@@ -1,0 +1,5 @@
+/* Field labels here break only between words. The dialog lets text wrap anywhere for long values, which
+   let a long value squeeze its label to a few letters a line at 390. */
+#akashic-health-records-patient-portal-root .doc-ref-details [role="listitem"] .font-semibold {
+    overflow-wrap: normal;
+}

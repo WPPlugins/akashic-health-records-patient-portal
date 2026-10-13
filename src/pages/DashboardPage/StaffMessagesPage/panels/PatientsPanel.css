@@ -1,0 +1,17 @@
+/* Reply ownership could not be read: say so beside the conversation instead of offering the claim. */
+#akashic-health-records-patient-portal-root .staff-messages-claim-unavailable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--red-soft);
+  font-size: 13px;
+}
+
+#akashic-health-records-patient-portal-root .staff-messages-claim-unavailable p {
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+}

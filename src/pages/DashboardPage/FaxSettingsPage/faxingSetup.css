@@ -1,0 +1,16 @@
+/* Faxing form as referrals.html#s-faxing draws the provider card. */
+#akashic-health-records-patient-portal-root .faxing-setup legend,
+#akashic-health-records-patient-portal-root .faxing-setup .ak-label {
+  font-size: 13.5px;
+  font-weight: var(--ak-label-weight);
+  color: var(--ink-strong);
+}
+#akashic-health-records-patient-portal-root .faxing-setup label.grid {
+  gap: 1px 9px;
+  margin-bottom: 9px;
+}
+#akashic-health-records-patient-portal-root .faxing-setup .ak-field-help {
+  margin-top: 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}

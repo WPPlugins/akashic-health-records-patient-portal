@@ -1,0 +1,35 @@
+/* An invitation onto somebody else's collaboration team, in the banner slot, drawn as the
+   collaboration-teams deck's invitation card: blue, the invitation in a line, Join then Decline. */
+
+#akashic-health-records-patient-portal-root .collab-invite-notice {
+  margin-bottom: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--blue-line);
+  border-radius: 9px;
+  background: var(--blue-soft);
+}
+#akashic-health-records-patient-portal-root .collab-invite-item + .collab-invite-item {
+  margin-top: 12px;
+}
+#akashic-health-records-patient-portal-root .collab-invite-title {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: var(--ak-heading-weight);
+  color: var(--ink-strong);
+}
+#akashic-health-records-patient-portal-root .collab-invite-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+#akashic-health-records-patient-portal-root .collab-invite-error {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--destructive);
+}
+#akashic-health-records-patient-portal-root .collab-invite-actions {
+  display: flex;
+  gap: 7px;
+  margin-top: 9px;
+}

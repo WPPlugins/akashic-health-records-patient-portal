@@ -1,0 +1,81 @@
+/* Review step (step 2) of the Sign Akashic BAA modal. */
+
+/* Full-document preview rendered from the S3 HTML template in a sandboxed iframe. */
+.baa-doc-frame {
+    width: 100%;
+    height: 178px;
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    background: var(--surface);
+}
+
+/* Signature-block summary — fallback when the HTML template is unavailable. */
+
+.baa-review {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--ak-card-radius);
+    padding: 20px 24px;
+    background: var(--paper);
+}
+
+.baa-review__heading {
+    margin: 0 0 4px;
+    font-size: 13px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--ink);
+}
+
+.baa-review__field {
+    display: flex;
+    gap: 8px;
+    font-size: 14px;
+}
+
+.baa-review__label {
+    color: var(--ink);
+    min-width: 80px;
+    flex-shrink: 0;
+}
+
+.baa-review__value {
+    font-weight: 500;
+    color: var(--ink-strong);
+    overflow-wrap: anywhere;
+}
+
+.baa-review__signature-block {
+    border-top: 1px solid var(--line);
+    margin-top: 8px;
+    padding-top: 16px;
+}
+
+.baa-review__signature {
+    display: inline-block;
+    min-width: 260px;
+    max-width: 100%;
+    padding: 8px 4px 4px;
+    border-bottom: 1px solid var(--line);
+    font-family: 'Segoe Script', 'Brush Script MT', cursive;
+    font-size: 26px;
+    line-height: 1.2;
+    color: var(--ink-strong);
+    overflow-wrap: anywhere;
+}
+
+.baa-review__signer {
+    margin-top: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-strong);
+}
+
+.baa-review__date {
+    margin-top: 2px;
+    font-size: 13px;
+    color: var(--ink);
+}

@@ -1,0 +1,21 @@
+.ahr-staff-workspace-assignment__header {
+    display: grid;
+    gap: 4px;
+}
+
+.ahr-staff-workspace-assignment__options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+@media (max-width: 639px) {
+    .ahr-staff-workspace-assignment__options {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.ahr-staff-workspace-assignment__option .components-base-control__help {
+    margin-top: 4px;
+    margin-left: 24px;
+}

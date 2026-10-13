@@ -1,0 +1,651 @@
+import { isAsOfIncomplete } from '../utils/searchTruncation';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { Bundle, Patient, PractitionerRole, Resource } from 'fhir/r4';
+
+import { selectVersionAsOf } from '../utils/selectVersionAsOf';
+import { asSearched, onViewerChange, viewerEpoch } from '../utils/writeThroughHold';
+import { forThisViewer, ownedRead, type ReadRequest } from '../utils/ownedRead';
+
+// How long deleted-row discovery may take before the snapshot says deleted rows were not shown.
+const DELETED_DISCOVERY_DEADLINE_MS = 20_000;
+import { useSnapshotRowLabels } from './useSnapshotRowLabels';
+import {
+    SNAPSHOT_TYPES,
+    type SnapshotSection,
+} from '../components/PatientSnapshot/snapshotRegistry';
+import {
+    useAdverseEventServiceContext,
+    useAllergyIntoleranceServiceContext,
+    useAuthServiceContext,
+    useCarePlanServiceContext,
+    useCareTeamServiceContext,
+    useClinicalImpressionServiceContext,
+    useConditionServiceContext,
+    useCoverageServiceContext,
+    useDetectedIssueServiceContext,
+    useDeviceRequestServiceContext,
+    useDeviceServiceContext,
+    useDeviceUseStatementServiceContext,
+    useDocumentReferenceServiceContext,
+    useEncounterServiceContext,
+    useEpisodeOfCareServiceContext,
+    useFamilyMemberHistoryServiceContext,
+    useFlagServiceContext,
+    useGoalServiceContext,
+    useImmunizationEvaluationServiceContext,
+    useImmunizationRecommendationServiceContext,
+    useImmunizationServiceContext,
+    useMedicationAdministrationServiceContext,
+    useMedicationDispenseServiceContext,
+    useMedicationRequestServiceContext,
+    useMedicationStatementServiceContext,
+    useNutritionOrderServiceContext,
+    useObservationServiceContext,
+    useProcedureServiceContext,
+    useQuestionnaireResponseServiceContext,
+    useRiskAssessmentServiceContext,
+    useTaskServiceContext,
+    useVisionPrescriptionServiceContext,
+    useAuditEventServiceContext,
+} from '../services';
+import { conditionIdsDeletedInAudit } from '../utils/deletedConditionIdsFromAudit';
+import { STAFF_WORKSPACES, getPractitionerRoleWorkspaces } from '../utils/staffRoleCatalog';
+
+export interface SnapshotItem {
+    resourceType: string;
+    id: string;
+    resource: Resource;
+    label: string;
+    lastUpdated?: string;
+}
+
+export interface SnapshotTypeResult {
+    resourceType: string;
+    label: string;
+    section: SnapshotSection;
+    status: 'idle' | 'loading' | 'ready' | 'error';
+    items: SnapshotItem[];
+    truncatedCount: number;
+    error?: string;
+    /** Rows deleted from the record could not be looked for, so they are missing from a past date. */
+    omitsDeleted?: boolean;
+}
+
+/**
+ * A simple promise pool: schedule up to `limit` tasks concurrently. Used to cap the
+ * per-resource `_history` reads across the whole reconstruction run (no new dependency).
+ */
+function createPool(limit: number) {
+    let active = 0;
+    const queue: Array<() => void> = [];
+
+    const pump = () => {
+        while (active < limit && queue.length > 0) {
+            const run = queue.shift() as () => void;
+            active++;
+            run();
+        }
+    };
+
+    return function schedule<T>(task: () => Promise<T>): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+            queue.push(() => {
+                task()
+                    .then(resolve, reject)
+                    .finally(() => {
+                        active--;
+                        pump();
+                    });
+            });
+            pump();
+        });
+    };
+}
+
+export interface BoundEntry {
+    resourceType: string;
+    section: SnapshotSection;
+    label: string;
+    hasDisplay: boolean;
+    search: (p: Patient) => Promise<Bundle<Resource>>;
+    history: (id: string) => Promise<Bundle<Resource>>;
+    rowLabel: (r: Resource) => string;
+    /**
+     * Ids the live search cannot see. FHIR DELETE drops the row from SEARCH; `_history` still
+     * reconstructs once the id is known. Discovery is additive and must not invent clinical facts.
+     */
+    idsBeyondSearch?: (p: Patient, request?: ReadRequest) => Promise<string[]>;
+    /** Deleted rows exist for this type but this user cannot discover them, so the result must say so. */
+    deletedOutOfReach?: boolean;
+}
+
+/** The React-side dependencies `processSnapshotType` needs, passed in rather than closed over. */
+export interface SnapshotRunContext {
+    patient: Patient;
+    asOfIso: string;
+    /** False once this run has been superseded (patient or "as of" changed mid-flight). */
+    isCurrent: () => boolean;
+    /** Every discovery read this run started, so its end can cancel them. */
+    reads?: Set<AbortController>;
+    /** Caps concurrent `_history` reads across the whole run. */
+    schedule: <T>(task: () => Promise<T>) => Promise<T>;
+    updateResult: (resourceType: string, patch: Partial<SnapshotTypeResult>) => void;
+    /**
+     * Versions this page wrote itself, for a snapshot of NOW only. The record's history trails a write by
+     * a minute or more (C9: Finish returned v8, and `_history` 69 seconds later still ended at v7, in
+     * progress), so a known version that is newer than what the history returned is the one shown.
+     */
+    known?: readonly Resource[];
+}
+
+/**
+ * One chart type's pipeline: enumerate via the raw patient search, walk each resource's `_history`,
+ * pick the version live at T, and report `ready` - or report `error` if the SEARCH itself failed.
+ *
+ * Why this is exported rather than a closure inside the hook
+ * The question this card turns on is whether a REFUSED read reaches the UI as an error or is folded
+ * into a successful-but-empty result that renders as "Nothing recorded currently" - a false clinical
+ * assertion. That could not be answered by mounting `usePatientSnapshot`: it pulls ~30 service
+ * contexts and memoises its entry list on all of them, so any stub with an unstable identity causes
+ * an infinite re-render that starves the event loop (the run emits only vitest's RUN banner and even
+ * `--testTimeout` never fires). Lifting the pipeline out makes the behaviour testable directly, the
+ * same way extracted pure geometry because jsdom reports zero for every bounding box.
+ *
+ * THE ASYMMETRY HERE IS DELIBERATE, and both halves are pinned by tests:
+ * - a failed **search** fails the whole type -> `status: 'error'`, because we then know nothing
+ * about it and must not imply the patient has none;
+ * - a failed **per-resource history** does NOT -> it folds into `truncatedCount`, because the other
+ * items are still trustworthy and "couldn't reconstruct this one" is the honest report.
+ *
+ * Staleness on the error path is enforced by the caller's `updateResult` (the hook's own copy
+ * returns early when the run token has moved), matching the behaviour this replaced exactly.
+ */
+const instant = (iso?: string): number => {
+    const t = iso ? Date.parse(iso) : NaN;
+    return Number.isNaN(t) ? -Infinity : t;
+};
+
+/** The server grants Admin per organization, so only an active role at this one counts. */
+export function holdsAdminAt(
+    roles: readonly PractitionerRole[] | undefined,
+    organizationId: string | undefined,
+    groupOf: ((role: PractitionerRole) => string | undefined) | undefined,
+): boolean {
+    if (!organizationId) return false;
+    return (roles ?? []).some((role) => role.active !== false
+        && role.organization?.reference === `Organization/${organizationId}`
+        && getPractitionerRoleWorkspaces(role, groupOf?.(role)).includes(STAFF_WORKSPACES.ADMIN));
+}
+
+export async function processSnapshotType(
+    bound: BoundEntry,
+    { patient, asOfIso, isCurrent, schedule, updateResult, known, reads }: SnapshotRunContext,
+): Promise<void> {
+    try {
+        // Every id the index has, not the current view: a delete hides a row now, not on an earlier date.
+        const bundle = asSearched(await bound.search(patient));
+        if (!isCurrent()) return;
+
+        const resources = (bundle.entry ?? [])
+            .map((e) => e.resource)
+            .filter((r): r is Resource => Boolean(r && r.id));
+        const knownHere = new Map((known ?? [])
+            .filter((r) => r.resourceType === bound.resourceType && r.id)
+            .map((r) => [r.id as string, r]));
+        // A visit the search has not indexed yet is still this patient's.
+        for (const [id, r] of knownHere) if (!resources.some((x) => x.id === id)) resources.push(r);
+
+        // FHIR DELETE drops the row from SEARCH. Extra ids use the same history path as search hits;
+        // a refused discovery must not blank types the live search already returned.
+        let omitsDeleted = Boolean(bound.deletedOutOfReach);
+        if (bound.idsBeyondSearch) {
+            try {
+                const discover = bound.idsBeyondSearch;
+                const extraIds = await ownedRead((request) => discover(patient, request),
+                    { deadlineMs: DELETED_DISCOVERY_DEADLINE_MS, owns: isCurrent, track: reads });
+                if (!isCurrent()) return;
+                for (const id of extraIds) {
+                    if (!id || resources.some((x) => x.id === id)) continue;
+                    resources.push({ resourceType: bound.resourceType, id } as Resource);
+                }
+            } catch {
+                if (!isCurrent()) return;
+                omitsDeleted = true;
+            }
+        }
+
+        const items: SnapshotItem[] = [];
+        // A search served as of a cutoff and not in full left something unknown out: never a complete type.
+        let truncatedCount = isAsOfIncomplete(bundle) ? 1 : 0;
+
+        await Promise.all(
+            resources.map((resource) =>
+                schedule(async () => {
+                    if (!isCurrent()) return;
+                    const id = resource.id as string;
+                    try {
+                        const hist = await bound.history(id);
+                        if (!isCurrent()) return;
+                        const fromHistory = selectVersionAsOf(hist, asOfIso);
+                        const mine = knownHere.get(id);
+                        const sel = mine && (fromHistory.kind !== 'selected'
+                            || instant(mine.meta?.lastUpdated) > instant(fromHistory.lastUpdated))
+                            ? { kind: 'selected' as const, resource: mine, lastUpdated: mine.meta?.lastUpdated }
+                            : fromHistory;
+                        if (sel.kind === 'selected') {
+                            items.push({
+                                resourceType: bound.resourceType,
+                                id,
+                                resource: sel.resource,
+                                label: bound.rowLabel(sel.resource),
+                                lastUpdated: sel.lastUpdated,
+                            });
+                        } else if (sel.kind === 'truncated') {
+                            truncatedCount += 1;
+                        }
+                        // sel.kind === 'omit' -> skip (didn't exist / deleted at T)
+                    } catch {
+                        // Per-resource isolation: one resource's history/select
+                        // failure doesn't fail the whole type. Fold it into
+                        // truncatedCount (both mean "couldn't reconstruct this item").
+                        truncatedCount += 1;
+                    }
+                }),
+            ),
+        );
+
+        if (!isCurrent()) return;
+        items.sort((a, b) => (b.lastUpdated ?? '').localeCompare(a.lastUpdated ?? ''));
+        updateResult(bound.resourceType, { status: 'ready', items, truncatedCount, ...(omitsDeleted ? { omitsDeleted } : {}) });
+    } catch (err) {
+        updateResult(bound.resourceType, {
+            status: 'error',
+            items: [],
+            truncatedCount: 0,
+            error: err instanceof Error ? err.message : String(err),
+        });
+    }
+}
+
+const HISTORY_CONCURRENCY = 6;
+
+const emptyBundle = (): Promise<Bundle<Resource>> =>
+    Promise.resolve({ resourceType: 'Bundle', type: 'searchset', entry: [] } as Bundle<Resource>);
+
+const metaFor = (resourceType: string) =>
+    SNAPSHOT_TYPES.find((t) => t.resourceType === resourceType);
+
+/**
+ * Reconstruct a patient's chart as of an ISO instant `asOfIso`.
+ *
+ * Self-driving: reconstruction runs in this hook's OWN effect keyed on `[patient?.id, asOfIso]`.
+ * No `run()` is exposed to the view (avoids the provider-fetch reload-loop landmine - see
+ * `reference-app-provider-auth-gate`). A changed patient/T abandons any in-flight run via a
+ * run-token guard, so late async results never overwrite newer state.
+ *
+ * Each included chart type is enumerated via its RAW (unfiltered) patient search - so a
+ * resource archived AFTER T is still present - then each resource's `_history` is walked and the
+ * version live at T is chosen with `selectVersionAsOf`. FHIR DELETE removes the row from SEARCH;
+ * Condition supplies those ids from AuditEvent `patient` + `action=D`. Results emit progressively
+ * per type.
+ */
+export function usePatientSnapshot(
+    patient: Patient | undefined,
+    asOfIso: string | undefined,
+    /** Versions this page wrote itself; pass them only for a snapshot of now. See `SnapshotRunContext`. */
+    known?: readonly Resource[],
+): { results: SnapshotTypeResult[]; running: boolean } {
+    // Read when a run starts. Callers move `asOfIso` whenever what they know changes, which starts one.
+    const knownRef = useRef(known);
+    knownRef.current = known;
+    const { wpOrganization, practitionerRoles, getCognitoGroup } = useAuthServiceContext();
+    const org = wpOrganization.current; // Organization | null
+    // GET /AuditEvent is Admin-only at the server; anyone else gets a 403, so they skip the discovery and
+    // deleted Conditions stay out of their snapshot as the live search leaves them.
+    const canReadAuditEvents = holdsAdminAt(practitionerRoles, org?.id, getCognitoGroup);
+
+    const conditionCtx = useConditionServiceContext();
+    const auditEventCtx = useAuditEventServiceContext();
+    const allergyCtx = useAllergyIntoleranceServiceContext();
+    const procedureCtx = useProcedureServiceContext();
+    const adverseEventCtx = useAdverseEventServiceContext();
+    const clinicalImpressionCtx = useClinicalImpressionServiceContext();
+    const detectedIssueCtx = useDetectedIssueServiceContext();
+    const familyHistoryCtx = useFamilyMemberHistoryServiceContext();
+    const observationCtx = useObservationServiceContext();
+    const medStatementCtx = useMedicationStatementServiceContext();
+    const medRequestCtx = useMedicationRequestServiceContext();
+    const medAdminCtx = useMedicationAdministrationServiceContext();
+    const medDispenseCtx = useMedicationDispenseServiceContext();
+    const immunizationCtx = useImmunizationServiceContext();
+    const immunizationEvalCtx = useImmunizationEvaluationServiceContext();
+    const immunizationRecCtx = useImmunizationRecommendationServiceContext();
+    const deviceCtx = useDeviceServiceContext();
+    const deviceRequestCtx = useDeviceRequestServiceContext();
+    const deviceUseCtx = useDeviceUseStatementServiceContext();
+    const carePlanCtx = useCarePlanServiceContext();
+    const careTeamCtx = useCareTeamServiceContext();
+    const goalCtx = useGoalServiceContext();
+    const nutritionOrderCtx = useNutritionOrderServiceContext();
+    const riskAssessmentCtx = useRiskAssessmentServiceContext();
+    const visionPrescriptionCtx = useVisionPrescriptionServiceContext();
+    const encounterCtx = useEncounterServiceContext();
+    const episodeCtx = useEpisodeOfCareServiceContext();
+    const taskCtx = useTaskServiceContext();
+    const docRefCtx = useDocumentReferenceServiceContext();
+    const questionnaireResponseCtx = useQuestionnaireResponseServiceContext();
+    const coverageCtx = useCoverageServiceContext();
+    const flagCtx = useFlagServiceContext();
+
+    // Shared, single-source row-label functions (also consumed by the anchor result mapper).
+    const rowLabels = useSnapshotRowLabels();
+
+    const boundEntries = useMemo<BoundEntry[]>(() => {
+        const entry = (
+            resourceType: string,
+            search: (p: Patient) => Promise<Bundle<Resource>>,
+            history: (id: string) => Promise<Bundle<Resource>>,
+            rowLabel: (r: Resource) => string,
+            idsBeyondSearch?: BoundEntry['idsBeyondSearch'],
+        ): BoundEntry => {
+            const meta = metaFor(resourceType);
+            return {
+                resourceType,
+                section: meta?.section ?? 'Records',
+                label: meta?.label ?? resourceType,
+                hasDisplay: meta?.hasDisplay ?? false,
+                search,
+                history,
+                rowLabel,
+                idsBeyondSearch,
+            };
+        };
+
+        return [
+            {
+                ...entry(
+                    'Condition',
+                    (p) => conditionCtx.fetchConditions(p),
+                    (id) => conditionCtx.fetchConditionHistory(id),
+                    rowLabels['Condition'],
+                    canReadAuditEvents
+                        ? async (p, request) => {
+                            if (!p.id) return [];
+                            const bundle = await auditEventCtx.fetchAuditEvents({ patient: p.id, action: 'D' }, request);
+                            return conditionIdsDeletedInAudit(bundle);
+                        }
+                        : undefined,
+                ),
+                deletedOutOfReach: !canReadAuditEvents,
+            },
+            entry(
+                'AllergyIntolerance',
+                (p) => allergyCtx.fetchAllergyIntolerances(p),
+                (id) => allergyCtx.fetchAllergyIntoleranceHistory(id),
+                rowLabels['AllergyIntolerance'],
+            ),
+            entry(
+                'Procedure',
+                (p) => procedureCtx.fetchProcedures(p),
+                (id) => procedureCtx.fetchProcedureHistory(id),
+                rowLabels['Procedure'],
+            ),
+            entry(
+                'AdverseEvent',
+                (p) => adverseEventCtx.fetchAdverseEvents(p),
+                (id) => adverseEventCtx.fetchAdverseEventHistory(id),
+                rowLabels['AdverseEvent'],
+            ),
+            entry(
+                'ClinicalImpression',
+                (p) => clinicalImpressionCtx.fetchClinicalImpressions(p),
+                (id) => clinicalImpressionCtx.fetchClinicalImpressionHistory(id),
+                rowLabels['ClinicalImpression'],
+            ),
+            entry(
+                'DetectedIssue',
+                (p) => detectedIssueCtx.fetchDetectedIssues(p),
+                (id) => detectedIssueCtx.fetchDetectedIssueHistory(id),
+                rowLabels['DetectedIssue'],
+            ),
+            entry(
+                'FamilyMemberHistory',
+                (p) => familyHistoryCtx.fetchFamilyMemberHistories(p),
+                // NOTE: doubled "History" - the history reader is fetchFamilyMemberHistoryHistory.
+                (id) => familyHistoryCtx.fetchFamilyMemberHistoryHistory(id),
+                rowLabels['FamilyMemberHistory'],
+            ),
+            entry(
+                'Observation',
+                (p) => observationCtx.fetchObservations(p),
+                (id) => observationCtx.fetchObservationHistory(id),
+                rowLabels['Observation'],
+            ),
+            entry(
+                'MedicationStatement',
+                (p) => medStatementCtx.searchMedicationStatementsForHistory(p),
+                (id) => medStatementCtx.fetchMedicationStatementHistory(id),
+                rowLabels['MedicationStatement'],
+            ),
+            entry(
+                'MedicationRequest',
+                (p) => medRequestCtx.fetchMedicationRequests(p),
+                (id) => medRequestCtx.fetchMedicationRequestHistory(id),
+                rowLabels['MedicationRequest'],
+            ),
+            entry(
+                'MedicationAdministration',
+                (p) => medAdminCtx.fetchMedicationAdministrations(p),
+                (id) => medAdminCtx.fetchMedicationAdministrationHistory(id),
+                rowLabels['MedicationAdministration'],
+            ),
+            entry(
+                'MedicationDispense',
+                (p) => medDispenseCtx.fetchMedicationDispenses(p),
+                (id) => medDispenseCtx.fetchMedicationDispenseHistory(id),
+                rowLabels['MedicationDispense'],
+            ),
+            entry(
+                'Immunization',
+                (p) => immunizationCtx.fetchImmunizations(p),
+                (id) => immunizationCtx.fetchImmunizationHistory(id),
+                rowLabels['Immunization'],
+            ),
+            entry(
+                'ImmunizationEvaluation',
+                (p) => immunizationEvalCtx.fetchImmunizationEvaluations(p),
+                (id) => immunizationEvalCtx.fetchImmunizationEvaluationHistory(id),
+                rowLabels['ImmunizationEvaluation'],
+            ),
+            entry(
+                'ImmunizationRecommendation',
+                (p) => immunizationRecCtx.fetchImmunizationRecommendations(p),
+                (id) => immunizationRecCtx.fetchImmunizationRecommendationHistory(id),
+                rowLabels['ImmunizationRecommendation'],
+            ),
+            entry(
+                'Device',
+                (p) => deviceCtx.fetchDevices(p),
+                (id) => deviceCtx.fetchDeviceHistory(id),
+                rowLabels['Device'],
+            ),
+            entry(
+                'DeviceRequest',
+                (p) => deviceRequestCtx.fetchDeviceRequests(p),
+                (id) => deviceRequestCtx.fetchDeviceRequestHistory(id),
+                rowLabels['DeviceRequest'],
+            ),
+            entry(
+                'DeviceUseStatement',
+                (p) => deviceUseCtx.fetchDeviceUseStatements(p),
+                (id) => deviceUseCtx.fetchDeviceUseStatementHistory(id),
+                rowLabels['DeviceUseStatement'],
+            ),
+            entry(
+                'CarePlan',
+                (p) => carePlanCtx.fetchCarePlans(p),
+                (id) => carePlanCtx.fetchCarePlanHistory(id),
+                rowLabels['CarePlan'],
+            ),
+            entry(
+                'CareTeam',
+                // org OBJECT (fetchCareTeams reads organization.id); empty when org missing.
+                org ? (p) => careTeamCtx.fetchCareTeams(p, org) : emptyBundle,
+                (id) => careTeamCtx.fetchCareTeamHistory(id),
+                rowLabels['CareTeam'],
+            ),
+            entry(
+                'Goal',
+                (p) => goalCtx.fetchGoals(p),
+                (id) => goalCtx.fetchGoalHistory(id),
+                rowLabels['Goal'],
+            ),
+            entry(
+                'NutritionOrder',
+                (p) => nutritionOrderCtx.fetchNutritionOrders(p),
+                (id) => nutritionOrderCtx.fetchNutritionOrderHistory(id),
+                rowLabels['NutritionOrder'],
+            ),
+            entry(
+                'RiskAssessment',
+                (p) => riskAssessmentCtx.fetchRiskAssessments(p),
+                (id) => riskAssessmentCtx.fetchRiskAssessmentHistory(id),
+                rowLabels['RiskAssessment'],
+            ),
+            entry(
+                'VisionPrescription',
+                (p) => visionPrescriptionCtx.fetchVisionPrescriptions(p),
+                (id) => visionPrescriptionCtx.fetchVisionPrescriptionHistory(id),
+                rowLabels['VisionPrescription'],
+            ),
+            entry(
+                'Encounter',
+                // destructured object arg.
+                (p) => encounterCtx.fetchEncounters({ patient: p }),
+                (id) => encounterCtx.fetchEncounterHistory(id),
+                rowLabels['Encounter'],
+            ),
+            entry(
+                'EpisodeOfCare',
+                // org OBJECT; empty when org missing.
+                org ? (p) => episodeCtx.fetchEpisodeOfCares(p, org) : emptyBundle,
+                (id) => episodeCtx.fetchEpisodeOfCareHistory(id),
+                rowLabels['EpisodeOfCare'],
+            ),
+            entry(
+                'Task',
+                (p) => taskCtx.fetchTasks(p),
+                (id) => taskCtx.fetchTaskHistory(id),
+                rowLabels['Task'],
+            ),
+            entry(
+                'DocumentReference',
+                // org OBJECT + isRoot=false; empty when org missing.
+                org ? (p) => docRefCtx.fetchDocumentReferences(p, org, false) : emptyBundle,
+                (id) => docRefCtx.fetchDocumentReferenceHistory(id),
+                rowLabels['DocumentReference'],
+            ),
+            entry(
+                'QuestionnaireResponse',
+                (p) => questionnaireResponseCtx.fetchQuestionnaireResponses(p),
+                (id) => questionnaireResponseCtx.fetchQuestionnaireResponseHistory(id),
+                rowLabels['QuestionnaireResponse'],
+            ),
+            entry(
+                'Coverage',
+                (p) => coverageCtx.fetchCoverages(p),
+                (id) => coverageCtx.fetchCoverageHistory(id),
+                rowLabels['Coverage'],
+            ),
+            entry(
+                'Flag',
+                (p) => flagCtx.fetchFlags(p),
+                (id) => flagCtx.fetchFlagHistory(id),
+                rowLabels['Flag'],
+            ),
+        ];
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [
+        org, canReadAuditEvents,
+        conditionCtx, auditEventCtx, allergyCtx, procedureCtx, adverseEventCtx, clinicalImpressionCtx,
+        detectedIssueCtx, familyHistoryCtx, observationCtx, medStatementCtx, medRequestCtx,
+        medAdminCtx, medDispenseCtx, immunizationCtx, immunizationEvalCtx, immunizationRecCtx,
+        deviceCtx, deviceRequestCtx, deviceUseCtx, carePlanCtx, careTeamCtx, goalCtx,
+        nutritionOrderCtx, riskAssessmentCtx, visionPrescriptionCtx, encounterCtx, episodeCtx,
+        taskCtx, docRefCtx, questionnaireResponseCtx, coverageCtx, flagCtx, rowLabels,
+    ]);
+
+    const [results, setResults] = useState<SnapshotTypeResult[]>([]);
+    const [running, setRunning] = useState<boolean>(false);
+    const runTokenRef = useRef<number>(0);
+    // A new viewer, practice or acted-as subject starts a new run, as a new patient does.
+    const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+
+    useEffect(() => {
+        const token = ++runTokenRef.current;
+
+        if (!patient || !asOfIso) {
+            setRunning(false);
+            setResults([]);
+            return;
+        }
+
+        // Capture the (now-narrowed) values so the async closures keep the non-null types.
+        const activePatient: Patient = patient;
+        const activeAsOf: string = asOfIso;
+
+        setRunning(true);
+        setResults(
+            SNAPSHOT_TYPES.map((t) => ({
+                resourceType: t.resourceType,
+                label: t.label,
+                section: t.section,
+                status: 'loading' as const,
+                items: [],
+                truncatedCount: 0,
+            })),
+        );
+
+        const isCurrent = forThisViewer(() => runTokenRef.current === token);
+        const reads = new Set<AbortController>();
+
+        const updateResult = (resourceType: string, patch: Partial<SnapshotTypeResult>) => {
+            if (!isCurrent()) return;
+            setResults((prev) =>
+                prev.map((r) => (r.resourceType === resourceType ? { ...r, ...patch } : r)),
+            );
+        };
+
+        const schedule = createPool(HISTORY_CONCURRENCY);
+
+        // The pipeline itself lives at module scope so it can be tested without mounting this hook
+        // (see `processSnapshotType`). This closure only supplies its React-side dependencies.
+        const processType = (bound: BoundEntry): Promise<void> =>
+            processSnapshotType(bound, {
+                patient: activePatient,
+                asOfIso: activeAsOf,
+                isCurrent,
+                schedule,
+                updateResult,
+                known: knownRef.current,
+                reads,
+            });
+
+        Promise.allSettled(boundEntries.map(processType)).then(() => {
+            if (!isCurrent()) return;
+            setRunning(false);
+        });
+
+        return () => {
+            // Ends this run at once, unmount included, and cancels the discovery reads it started.
+            runTokenRef.current += 1;
+            reads.forEach((read) => read.abort());
+        };
+        // Self-driving: re-run when the patient, the "as of" instant, or the resolved org
+        // changes. `org?.id` covers org-dependent types (CareTeam/EpisodeOfCare/DocumentReference)
+        // that would otherwise stay empty if org was null on the first run.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [patient?.id, asOfIso, org?.id, viewer]);
+
+    return { results, running };
+}

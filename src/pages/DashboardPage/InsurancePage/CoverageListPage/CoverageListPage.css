@@ -1,0 +1,179 @@
+/* These were the only badges in the portal not on the palette. The eight fills were WordPress admin
+   colours - #2271b1, #3858e9, #d63638, #814d0b - cold and saturated against a warm off-white page,
+   and white on the old #9ea1a7 measured about 2.5:1, under AA. --ink-muted measures 4.9:1.
+
+   Two blues are gone because the palette has one blue on purpose, sampled from the logo. Priority
+   descends by emphasis now: brand blue, ink, muted. White on a filled badge is the house pattern,
+   as in the destructive variant of ui/badge.tsx.
+
+   The --ink-muted fills assume the light theme, which is the only reachable one. --ink-muted
+   lightens in dark, so making that theme reachable needs a fill that holds its value. */
+.coverage-badge {
+    display: inline-block;
+    padding: 2px 6px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: var(--ak-label-weight);
+    letter-spacing: 0.03em;
+    line-height: 1.55;
+    white-space: nowrap;
+}
+
+/* The insurance deck's badges (.cb): priority descends from the brand fill to a blue tint to a quiet
+   well. Every tone but the brand fill is the shared square pill (.ak-pill--square); the fill has no
+   shared recipe yet (proposal F19), so it alone stays here. */
+.coverage-badge--primary {
+    background: var(--primary);
+    color: var(--primary-foreground);
+}
+
+/* The header: the sentence explaining the three choices, and the three buttons.
+   Wraps as TWO GROUPS, never four independent items - the sentence takes a row of its own the moment
+   there is not room beside the buttons, and the buttons stay together rather than breaking 2 + 1.
+   Replaces `<Flex wrap>`, which at 390px drew the buttons on top of the sentence. */
+.coverage-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.coverage-head__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+/* `max-width` because a measure that runs the full width of a laptop is unreadable. The flex basis is
+   what makes the sentence claim its own row on a phone rather than being crushed into a column of
+   two-word lines beside three buttons. */
+.coverage-intro-text {
+    display: block;
+    font-size: 13px;
+    flex: 1 1 20rem;
+    max-width: 46ch;
+}
+
+.coverage-item-title {
+    font-size: 15px;
+    font-weight: var(--ak-heading-weight);
+    color: var(--ink-strong);
+}
+
+.coverage-expires-text {
+    color: var(--ink-muted);
+    font-size: 13px;
+}
+
+/* THE COVERAGE LIST. React + Radix + Lucide only (the WordPress ItemGroup it replaced is absent on the
+   stand-alone client). Each plan is its own lifted card on the paper, the shared list card
+   (.ahr-list-card), as the insurance deck draws them. Badges are the shared square pill; only the
+   solid "Primary" badge stays local (no shared solid pill, proposal F19).
+   One plan per card. The whole card opens the edit overlay; the pencil marks that it does. */
+#akashic-health-records-patient-portal-root .coverage-card {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+
+#akashic-health-records-patient-portal-root button.coverage-card {
+    cursor: pointer;
+}
+
+#akashic-health-records-patient-portal-root button.coverage-card:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+}
+
+.coverage-card__body {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+}
+
+/* Badges and the date on one line under the plan name (deck .cov .exp). */
+.coverage-card__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+}
+
+.coverage-card__pencil {
+    flex: none;
+    width: 19px;
+    height: 19px;
+    margin-top: 4px;
+    color: var(--faint);
+}
+
+/* ── The patient's own page: title row, the sentence, Mark as Uninsured on its own line ─────────── */
+/* The deck spaces the list 34px under the header: its 12px row gap, a 10px spacer, and 12px again. */
+#akashic-health-records-patient-portal-root .coverage-top {
+    margin-bottom: 34px;
+}
+
+#akashic-health-records-patient-portal-root .coverage-titlerow {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+#akashic-health-records-patient-portal-root .coverage-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The sub above carries the page head's one gap. */
+#akashic-health-records-patient-portal-root .coverage-markrow {
+    display: flex;
+    justify-content: flex-end;
+}
+
+#akashic-health-records-patient-portal-root .coverage-unsaid {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .coverage-lapsed {
+    margin-top: 12px;
+}
+
+
+/* ── The add / edit overlay, as the deck's overlay sheet (.ovsheet) ───────────────────────────────
+   The form's three groups are the deck's field cards: a hairline box with its name in a header band. */
+#akashic-health-records-patient-portal-root .coverage-overlay [data-slot="card"] {
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+}
+#akashic-health-records-patient-portal-root .coverage-overlay [data-slot="card-header"] {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+}
+#akashic-health-records-patient-portal-root .coverage-overlay [data-slot="card-header"] :is(h1, h2, h3, h4, h5, h6) {
+    margin: 0;
+    font-size: 13px;
+    font-weight: var(--ak-heading-weight);
+    color: var(--ink-strong);
+}
+#akashic-health-records-patient-portal-root .coverage-overlay [data-slot="card-content"] {
+    padding: 12px;
+}
+/* Every choice runs the width of its card, as the deck's fields do. */
+#akashic-health-records-patient-portal-root .coverage-overlay [data-slot="select-trigger"] {
+    width: 100%;
+}
+

@@ -1,0 +1,13 @@
+/* The shared list's own spacing. A page that draws it differently restyles it through the
+   className it passes the Paginator, in that page's own stylesheet. */
+#akashic-health-records-patient-portal-root .ahr-paginator__search {
+  margin-bottom: 16px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-paginator__nav {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  column-gap: 48px;
+  margin-top: 16px;
+}

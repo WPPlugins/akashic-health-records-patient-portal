@@ -1,0 +1,19 @@
+.phone-input {
+    margin-bottom: 16px;
+}
+
+.phone-input .components-text-control__input.has-error {
+    border-color: var(--danger);
+}
+
+.phone-input__error {
+    color: var(--danger);
+    font-size: 12px;
+    margin-top: 4px;
+}
+
+.phone-input__formatted {
+    color: var(--ink-muted);
+    font-size: 12px;
+    margin-top: 4px;
+}

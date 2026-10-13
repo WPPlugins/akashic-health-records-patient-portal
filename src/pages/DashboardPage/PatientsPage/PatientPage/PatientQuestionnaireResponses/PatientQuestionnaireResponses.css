@@ -1,0 +1,15 @@
+/* A narrow row drops its actions under the title and wraps them, rather than letting the nowrap buttons
+   shrink into one another: every flex item here may shrink to nothing, so the actions must refuse to. */
+#akashic-health-records-patient-portal-root .qr-row__head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+#akashic-health-records-patient-portal-root .qr-row__actions {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+#akashic-health-records-patient-portal-root .qr-row__actions > * {
+  flex-shrink: 0;
+}

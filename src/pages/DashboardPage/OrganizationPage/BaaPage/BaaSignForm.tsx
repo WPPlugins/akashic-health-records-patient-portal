@@ -1,0 +1,312 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { useDirtyReport } from '../../../../hooks/useDirtyReport';
+import { CheckboxControl } from "../../../../components/ui/checkbox-control";
+import { TextControl } from "../../../../components/ui/text-control";
+import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
+import { Flex, FlexItem } from '../../../../components/ui/flex';
+import { Spacer } from '../../../../components/ui/spacer';
+import { useAuthServiceContext } from '../../../../services/AuthService';
+import {
+    BaaRecord,
+    PublishedBaaDocument,
+    SignBaaRequest,
+    useBAAService,
+    BAA_SIGNING_ATTESTATION,
+} from '../../../../services/BAAService.tsx';
+import { AgreementBlocks } from '../../../../components/FirstSignInGate/AgreementBlocks';
+import { formatSingleAddress } from '../../../../utils/fhirAddress';
+import { formatPhoneNumber } from '../../../../utils/phoneNumber';
+import { formatFhirHumanName } from '../../../../utils/fhirHumanName.tsx';
+import { baaSignErrorMessage, isAgreementChanged } from './baaSignErrors';
+import { isBaaFormDirty } from './baaSignDraft';
+import './BaaSignModal.css';
+
+export interface BaaSignFormParts {
+    body: React.ReactNode;
+    actions: React.ReactNode;
+    // The agreement shown in full wants a wider frame.
+    wide: boolean;
+}
+
+interface BaaSignFormProps {
+    pdfTemplateUrl?: string;
+    htmlTemplateUrl?: string;
+    /** The published agreement in force. When set it is the text shown and the version signed. */
+    published?: PublishedBaaDocument | null;
+    onSigned: (record: BaaRecord) => void;
+    onDirtyChange?: (dirty: boolean) => void;
+    // The Sign Akashic BAA modal and the setup guide's BAA panel frame the same form differently.
+    children: (parts: BaaSignFormParts) => React.ReactNode;
+}
+
+
+const escapeHtml = (value: string): string =>
+    value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+// Tokens expected in the S3 HTML template (baa-templates/akashic-standard-baa.html).
+// The authoritative document is still the server-generated PDF; this HTML is a
+// presentation copy and must be kept in step with the PDF template in S3.
+const fillTemplate = (template: string, form: SignBaaRequest, signDate: string): string =>
+    template
+        .replace(/\{\{ORG_NAME\}\}/g, escapeHtml(form.orgName))
+        .replace(/\{\{SIGNER_NAME\}\}/g, escapeHtml(form.signerName))
+        .replace(/\{\{SIGNER_TITLE\}\}/g, escapeHtml(form.signerTitle))
+        .replace(/\{\{ORG_ADDRESS\}\}/g, escapeHtml(form.orgAddress))
+        .replace(/\{\{ORG_PHONE\}\}/g, escapeHtml(form.orgPhone))
+        .replace(/\{\{SIGN_DATE\}\}/g, escapeHtml(signDate));
+
+// The deck shows the agreement as compact reading text; the template's own heading sizes are for the PDF.
+// Placed last in the head so it wins over the template's own rules.
+const COMPACT_DOC_STYLE = '<style>body{margin:13px 15px!important;font:12.5px/1.55 system-ui,sans-serif!important;color:#6c665c!important}'
+    + '.page{max-width:none!important;margin:0!important;padding:0!important}'
+    + 'h1,h2,h3,h4{font-size:12.5px!important;line-height:1.5!important;margin:10px 0 4px!important;color:#24211d!important;font-weight:600!important}'
+    + 'h1{text-transform:uppercase}p,li{margin:0 0 8px!important;font-size:12.5px!important}</style>';
+
+const withCompactStyle = (html: string): string =>
+    /<\/head>/i.test(html) ? html.replace(/<\/head>/i, (end) => COMPACT_DOC_STYLE + end) : html + COMPACT_DOC_STYLE;
+
+// Every field is printed into the executed agreement, so none may be blank; the labels name what is missing.
+const REQUIRED_FIELDS: ReadonlyArray<[keyof SignBaaRequest, string]> = [
+    ['signerName', 'Who is signing'],
+    ['signerTitle', 'Your title or role'],
+    ['orgName', 'Organization legal name'],
+    ['orgAddress', 'Organization address'],
+    ['orgPhone', 'Organization phone'],
+];
+
+// The published agreement, through the same block renderer the sign-in gate uses for Akashic's own
+// agreements, so a numbered list keeps its numbers and a link stays a link here too.
+const PublishedAgreement = ({ agreement }: { agreement: PublishedBaaDocument }) => (
+    <div className="baa-published max-h-[50vh] space-y-3 overflow-y-auto rounded border border-border bg-muted p-4 text-sm text-foreground">
+        <AgreementBlocks blocks={agreement.blocks} />
+    </div>
+);
+
+const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onDirtyChange, children }: BaaSignFormProps) => {
+    const { wpOrganization, currentUser } = useAuthServiceContext();
+    const { signBaa, getBaa } = useBAAService();
+
+    const orgPhone = formatPhoneNumber(wpOrganization.current?.telecom?.find((t) => t.system === 'phone')?.value ?? '');
+
+    const [initialForm] = useState<SignBaaRequest>(() => ({
+        // The person signing is usually the one signed in; the field stays editable.
+        signerName: currentUser?.fhir?.name?.[0] ? formatFhirHumanName(currentUser.fhir.name[0]) : '',
+        signerTitle: '',
+        orgName: wpOrganization.current?.name ?? '',
+        orgAddress: wpOrganization.current?.address?.[0] ? formatSingleAddress(wpOrganization.current.address[0]) : '',
+        orgPhone,
+    }));
+    const [form, setForm] = useState<SignBaaRequest>(initialForm);
+    // The sheet focuses its first field with the text selected; on that first focus the caret goes to the
+    // end, so a keystroke does not replace the prefilled signer. Later selections are the person's own.
+    const signerFirstFocus = useRef(true);
+    const keepSignerName = (event: React.FocusEvent<HTMLInputElement>) => {
+        if (!signerFirstFocus.current) return;
+        signerFirstFocus.current = false;
+        const input = event.currentTarget;
+        setTimeout(() => input.setSelectionRange(input.value.length, input.value.length));
+    };
+    const [templateHtml, setTemplateHtml] = useState<string | null>(null);
+    // What the signer reads and signs. Replaced when the server says a newer version is in force.
+    const [agreement, setAgreement] = useState<PublishedBaaDocument | null>(published ?? null);
+    useEffect(() => { setAgreement(published ?? null); }, [published]);
+    const [checkedRead, setCheckedRead] = useState(false);
+    const [checkedBind, setCheckedBind] = useState(false);
+    const [isSaving, setIsSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const dirty = isBaaFormDirty(form, initialForm, checkedRead || checkedBind);
+    const missing = REQUIRED_FIELDS.filter(([field]) => !String(form[field] ?? '').trim()).map(([, label]) => label);
+    useDirtyReport(dirty, onDirtyChange);
+
+    useEffect(() => {
+        // The S3 template is the agreement only while nothing is published.
+        if (!htmlTemplateUrl || agreement) return undefined;
+        let active = true;
+        fetch(htmlTemplateUrl)
+            .then((response) => {
+                if (!response.ok) throw new Error(`Template fetch failed: ${response.status}`);
+                return response.text();
+            })
+            .then((html) => { if (active) setTemplateHtml(html); })
+            .catch(() => { if (active) setTemplateHtml(null); });
+        return () => { active = false; };
+    }, [htmlTemplateUrl, agreement]);
+
+    const handleSign = async () => {
+        if (missing.length > 0) {
+            setError(`To sign, fill in: ${missing.join(', ')}.`);
+            return;
+        }
+        if (!checkedRead || !checkedBind) {
+            setError('You must check both acknowledgment boxes before signing.');
+            return;
+        }
+        setIsSaving(true);
+        setError(null);
+        try {
+            const signed = await signBaa({
+                ...form,
+                signingAttestation: { statementVersion: BAA_SIGNING_ATTESTATION.version },
+                ...(agreement ? { documentVersion: agreement.version } : {}),
+            });
+            // The sign response is confirmed server state; a failed re-read must not undo it.
+            const record = await getBaa().catch((): BaaRecord => ({
+                ...signed,
+                type: 'default',
+                signedBy: { name: form.signerName, title: form.signerTitle, orgName: form.orgName },
+            }));
+            onSigned(record);
+        } catch (e: unknown) {
+            // THE REFUSALS THIS ROUTE CAN NOW RETURN ARE NOT FAILURES TO RETRY, and a bare
+            // "Failed to sign BAA. Please try again." would send an admin round a loop that cannot end.
+            // Read the server's `reason` CODE, never its prose: the copy is allowed to change, and a
+            // client that matched on sentences would break silently the first time it did.
+            setError(baaSignErrorMessage(e));
+            if (isAgreementChanged(e)) {
+                // Show the agreement now in force. Having read different text, the signer confirms again.
+                const current = await getBaa().catch(() => undefined);
+                if (current) setAgreement(current.document ?? null);
+                setCheckedRead(false);
+                setCheckedBind(false);
+            }
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
+    const set = (field: keyof SignBaaRequest) => (value: string) =>
+        setForm((prev) => ({ ...prev, [field]: value }));
+
+    // Display-only; the authoritative signedAt is stamped server-side on submit.
+    // Same format the server writes into the PDF's date field.
+    const signDate = new Date().toLocaleString('en-US', {
+        month: '2-digit', day: '2-digit', year: 'numeric',
+        hour: '2-digit', minute: '2-digit',
+        timeZone: 'UTC', timeZoneName: 'short',
+    });
+
+    const filledHtml = !agreement && templateHtml !== null ? withCompactStyle(fillTemplate(templateHtml, form, signDate)) : null;
+
+    const templateLink = pdfTemplateUrl && !agreement ? (
+        <a href={pdfTemplateUrl} target="_blank" rel="noreferrer" className="text-primary">
+            Business Associate Agreement
+        </a>
+    ) : (
+        'Business Associate Agreement'
+    );
+
+    // No Cancel: both frames close from their own X.
+    const actions = (
+        <Flex justify="end">
+            {missing.length > 0 && (
+                <FlexItem>
+                    <p className="ak-field-help baa-sign__missing">To sign, fill in: {missing.join(', ')}.</p>
+                </FlexItem>
+            )}
+            <FlexItem>
+                <button
+                    type="button"
+                    className={`btn btn-green${isSaving ? ' btn-busy' : ''}`}
+                    onClick={handleSign}
+                    disabled={isSaving || missing.length > 0 || !checkedRead || !checkedBind}
+                >
+                    Sign agreement
+                </button>
+            </FlexItem>
+        </Flex>
+    );
+
+    const body = (
+            <div className="flex flex-col gap-4">
+                {error && (
+                    <>
+                        <DismissibleAlert status="error" onDismiss={() => setError(null)}>
+                            {error}
+                        </DismissibleAlert>
+                        <Spacer margin="1" />
+                    </>
+                )}
+                <div className="grid gap-4 sm:grid-cols-2">
+                    <TextControl label="Who is signing" value={form.signerName} onChange={set('signerName')} onFocus={keepSignerName} />
+                    <TextControl label="Your title or role" value={form.signerTitle} onChange={set('signerTitle')} />
+                    <div className="sm:col-span-2">
+                        <TextControl
+                            label="Organization legal name"
+                            help="The legal entity, which is not always the name patients know you by."
+                            value={form.orgName}
+                            onChange={set('orgName')}
+                        />
+                    </div>
+                    <TextControl label="Organization address" value={form.orgAddress} onChange={set('orgAddress')} />
+                    <TextControl label="Organization phone" value={form.orgPhone} onChange={set('orgPhone')} />
+                </div>
+                <div className="flex flex-col gap-2">
+                    <p className="block text-sm font-medium">
+                        {agreement ? 'The agreement' : 'The agreement, with your details in it'}
+                    </p>
+                    {agreement ? (
+                        <PublishedAgreement agreement={agreement} />
+                    ) : filledHtml !== null ? (
+                        <iframe
+                            className="baa-doc-frame"
+                            title="Business Associate Agreement"
+                            sandbox=""
+                            srcDoc={filledHtml}
+                        />
+                    ) : (
+                        <div className="baa-review">
+                            <h3 className="baa-review__heading">Business Associate Agreement</h3>
+                            <div className="baa-review__field">
+                                <span className="baa-review__label">Entity</span>
+                                <span className="baa-review__value">{form.orgName}</span>
+                            </div>
+                            <div className="baa-review__field">
+                                <span className="baa-review__label">Address</span>
+                                <span className="baa-review__value">{form.orgAddress}</span>
+                            </div>
+                            <div className="baa-review__field">
+                                <span className="baa-review__label">Phone</span>
+                                <span className="baa-review__value">{form.orgPhone}</span>
+                            </div>
+                            <div className="baa-review__signature-block">
+                                <div className="baa-review__signature">{form.signerName}</div>
+                                <div className="baa-review__signer">
+                                    {form.signerName} &mdash; {form.signerTitle}
+                                </div>
+                                <div className="baa-review__date">Date: {signDate}</div>
+                            </div>
+                        </div>
+                    )}
+                    <p className="text-sm text-ink-muted">
+                        It is signed only when you click below, and you can read the whole {templateLink} here first.
+                    </p>
+                </div>
+                <div className="flex flex-col gap-2">
+                    <CheckboxControl
+                        label="I have read and understood this agreement."
+                        checked={checkedRead}
+                        onChange={setCheckedRead}
+                        disabled={isSaving}
+                    />
+                    {/* The label is the shared constant: this exact sentence is stored on the executed
+                        agreement as the attestation, so rewording it means a new server version. */}
+                    <CheckboxControl
+                        label={BAA_SIGNING_ATTESTATION.text}
+                        checked={checkedBind}
+                        onChange={setCheckedBind}
+                        disabled={isSaving}
+                    />
+                </div>
+            </div>
+    );
+
+    return <>{children({ body, actions, wide: Boolean(agreement) || filledHtml !== null })}</>;
+};
+
+export default BaaSignForm;

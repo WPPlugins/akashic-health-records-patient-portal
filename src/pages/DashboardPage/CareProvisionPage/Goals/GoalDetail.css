@@ -1,0 +1,25 @@
+/* Who took each reading, as a glyph (the goals deck, .rd .who). */
+
+#akashic-health-records-patient-portal-root .ak-goal-reading__who {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  width: 20px;
+  height: 20px;
+  align-self: center;
+}
+
+#akashic-health-records-patient-portal-root .ak-goal-reading__who svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.9;
+}
+
+#akashic-health-records-patient-portal-root .ak-goal-reading__who[data-source="self"] {
+  color: var(--primary);
+}
+
+#akashic-health-records-patient-portal-root .ak-goal-reading__who[data-source="measured"] {
+  color: var(--success);
+}

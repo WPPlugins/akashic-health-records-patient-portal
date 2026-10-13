@@ -1,0 +1,11 @@
+/* A staff invoice row on a phone wraps to two lines with the billing frame's padding and 11px gap. */
+@media (max-width: 639px) {
+  #akashic-health-records-patient-portal-root .ak-row.billing-invoice-row {
+    padding: 12px 15px;
+    gap: 11px;
+  }
+}
+/* The shared header padding outranks pr-10, so the detail header clears the close X here. */
+#akashic-health-records-patient-portal-root .ak-overlay__header.invoice-detail-head {
+  padding-right: 56px;
+}

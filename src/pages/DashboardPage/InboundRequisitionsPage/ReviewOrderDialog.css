@@ -1,0 +1,14 @@
+/* The matched patient and test, read before the order is accepted. */
+#akashic-health-records-patient-portal-root .review-identity {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    border-left: 3px solid var(--primary);
+    background: var(--blue-soft);
+}
+
+#akashic-health-records-patient-portal-root .review-identity span {
+    font-size: 12px;
+    color: var(--ink-muted);
+}

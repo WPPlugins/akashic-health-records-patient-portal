@@ -1,0 +1,7 @@
+.simple-reading-form { display: flex; flex-direction: column; gap: 1rem; padding-top: 0.5rem; }
+.simple-reading-form__row { display: flex; flex-direction: column; gap: 0.35rem; }
+.simple-reading-form__row--grow { flex: 1; }
+.simple-reading-form__value-row { display: flex; gap: 0.5rem; align-items: flex-end; }
+.simple-reading-form__unit { min-width: 5rem; }
+.simple-reading-form__hint { font-size: 0.8rem; color: var(--warning); }
+.simple-reading-form__actions { display: flex; justify-content: flex-end; gap: 0.75rem; }

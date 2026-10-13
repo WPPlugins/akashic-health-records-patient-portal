@@ -1,0 +1,1191 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { UIEvent } from "react";
+import { Appointment, Task } from "fhir/r4";
+import { formatPreferredAvailability } from "../../../utils/appointmentAvailabilityPreference";
+import {
+  CircleAlert,
+  CircleCheck,
+  CircleX,
+  ClipboardList,
+  Clock3,
+  Eye,
+  FileText,
+  LoaderCircle,
+  Pencil,
+  TriangleAlert,
+} from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "../../../components/ui/dialog.tsx";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "../../../components/ui/select.tsx";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "../../../components/ui/tabs.tsx";
+import { VisitInvitationPanel } from "../../../components/VisitInvitation/VisitInvitationPanel.tsx";
+import RecordAuthorizationDialog from "../../../components/RecordAuthorizationDialog/RecordAuthorizationDialog.tsx";
+import { ORG_AGREEMENT_ORDER } from "../../../components/OrgAgreements/orgAgreements";
+import {
+  AKASHIC_TASK_STATUS_REASON_SYSTEM,
+  getAkashicTaskKind,
+  getCustomTaskDueDisplay,
+  getCustomTaskDueMode,
+  isCustomTask,
+  PATIENT_UNABLE_TO_COMPLETE_CODE,
+} from "../../../services/TaskService.tsx";
+import type { PatientReadinessSummary } from "../../../services/PatientReadinessService.tsx";
+import { getAppointmentLocationName } from "../../../utils/appointmentLocation.ts";
+import { resolveBookingTimeZone, viewerZoneLabelFor } from "../../../utils/practiceTimezone.ts";
+import { useAuthServiceContext } from "../../../services";
+import { useFhirLocations, useFhirPractitioners } from "../../../hooks";
+import {
+  appointmentPatientId,
+  resolveAppointmentPatientLabel,
+  resolveAppointmentPractitionerLabel,
+  type PatientNameResolution,
+} from "../../../utils/appointmentParticipants.ts";
+import {
+  arrivalDayUnavailableReason,
+  careUnavailableReason,
+  getAppointmentArrivalTimeliness,
+  getReceptionistAppointmentStatus,
+  getReceptionistAppointmentStatusLabel,
+  noShowUnavailableReason,
+  RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS,
+} from "./receptionistAppointmentStatus.ts";
+import type { ReceptionistAppointmentStatus } from "./receptionistAppointmentStatus.ts";
+import { appointmentSubjectLine } from "../../../utils/appointmentSubject";
+import { useTreatmentAgreements } from "./useTreatmentAgreements.ts";
+import { customTaskTitle } from "../../../utils/appointmentTasks.ts";
+
+interface ReceptionistAppointmentDetailsDialogProps {
+  open: boolean;
+  appointment?: Appointment;
+  /**
+ * HANDED DOWN FROM THE BOARD, not resolved again here. done-when 4: a row that names its
+ * patient must not open a dialog that does not - and the only way to guarantee that is for both to
+ * read ONE resolution. A second hook here would also re-read a patient the row already fetched.
+ */
+  patientNames: PatientNameResolution;
+  tasks: Task[];
+  tasksLoading: boolean;
+  taskError?: string;
+  readiness?: PatientReadinessSummary;
+  readinessLoading: boolean;
+  readinessError?: string;
+  onRetryReadiness?: () => void;
+  patientAppointments: Appointment[];
+  patientAppointmentsLoading: boolean;
+  patientAppointmentsError?: string;
+  statusUpdating: boolean;
+  statusError?: string;
+  /** The status asked for and not saved; named in the failure and offered again by Retry. */
+  requestedStatus?: ReceptionistAppointmentStatus;
+  onRetryStatus?: () => void;
+  /** A write that may have landed, with the confirming read failed: no status is claimed. */
+  statusUnknown?: boolean;
+  onCheckStatus?: () => void;
+  /** The server's refusal of the last status change, in its own words. Nothing retries it. */
+  statusRefusal?: string;
+  /** The visit changed since it was read here: nothing is chosen until it is loaded as it is now. */
+  statusStale?: boolean;
+  onReloadStatus?: () => void;
+  /** What the last saved status change left unfinished on the schedule; the change itself was saved. */
+  statusNote?: string[];
+  highlightStatus?: boolean;
+  onOpenChange: (open: boolean) => void;
+  onEdit: () => void;
+  onStatusChange: (status: ReceptionistAppointmentStatus) => void;
+  onViewProfile?: () => void;
+  /** Leaves a definitely failed change and returns to the visit's details. */
+  onDismissStatusError?: () => void;
+  /** Present only while a finished visit waits for checkout. Payment and a follow-up are optional. */
+  checkout?: {
+    /** Absent for someone who cannot open invoices; the button would only lead to a refusal. */
+    onInvoices?: () => void;
+    onScheduleFollowUp: () => void;
+    onDone: () => void;
+    saving: boolean;
+    error?: string;
+    /** What the saved checkout left unfinished; the checkout itself was saved. */
+    note?: string[];
+  };
+  /** What a checkout saved from these details left unfinished, once the visit no longer waits for checkout. */
+  checkoutSavedNote?: string[];
+}
+
+type TaskDisplayStatus = "complete" | "incomplete" | "unable" | "cancelled";
+
+type AppointmentHistoryTab = "upcoming" | "past";
+type AppointmentTimelineStatus =
+  | "on-time"
+  | "late"
+  | "cancelled"
+  | "missed"
+  | "scheduled"
+  | "pending";
+
+type AppointmentTimelineIndicator = {
+  status: AppointmentTimelineStatus;
+  label: string;
+};
+
+const APPOINTMENT_HISTORY_PAGE_SIZE = 5;
+
+const ACTIVE_APPOINTMENT_STATUSES = new Set<Appointment["status"]>([
+  "proposed",
+  "pending",
+  "booked",
+  "arrived",
+  "checked-in",
+  "waitlist",
+]);
+
+// WHAT THE VISIT IS FOR, from the one shared helper - see utils/appointmentSubject. The second of three
+// local copies of the same idea, all of which showed the routine default in the place the service belongs.
+const getAppointmentTypeDisplay = (appointment: Appointment) => appointmentSubjectLine(appointment);
+
+const getAppointmentStatusDisplay = (status?: Appointment["status"]) => {
+  switch (status) {
+    case "booked":
+      return "Booked";
+    case "proposed":
+      return "Proposed";
+    case "pending":
+      return "Pending";
+    case "arrived":
+      return "Arrived";
+    case "fulfilled":
+      return "Completed";
+    case "cancelled":
+      return "Cancelled";
+    case "noshow":
+      return "No-show";
+    case "entered-in-error":
+      return "Entered in error";
+    case "checked-in":
+      return "Checked in";
+    case "waitlist":
+      return "Waitlist";
+    default:
+      return "Unknown";
+  }
+};
+
+// "Aug 24 · 10:00–11:00 AM", as the deck writes the visit: the meridiem once when both ends share it.
+const formatAppointmentWhen = (appointment: Appointment, zoneLabel?: string | null) => {
+  if (!appointment.start) return "Date not available";
+  const start = new Date(appointment.start);
+  const day = start.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const clock = (at: Date) => at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
+  const suffix = zoneLabel ? ` ${zoneLabel}` : "";
+  if (!appointment.end) return `${day} · ${clock(start)}${suffix}`;
+  const [from, fromMeridiem] = clock(start).split(" ");
+  const until = clock(new Date(appointment.end));
+  const range = until.endsWith(fromMeridiem) ? `${from}–${until}` : `${clock(start)}–${until}`;
+  return `${day} · ${range}${suffix}`;
+};
+
+const formatAppointmentTime = (value?: string) => {
+  if (!value) return undefined;
+
+  return new Date(value).toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+};
+
+/**
+ * `zoneLabel` is supplied ONLY when this browser's clock differs from the practice's.
+ *
+ * An appointment's `start` is an absolute instant, so this renders it in the VIEWER's timezone -
+ * correct, and indistinguishable from the practice's own clock unless it says so. A remote receptionist
+ * reading "7:00 AM" for a 9:00 AM Central appointment has no way to notice. Appended once, at the end of
+ * the range, rather than on both ends: "7:00 AM - 8:00 AM PDT" reads as one span, which is what it is.
+ */
+const formatAppointmentTimeRange = (appointment: Appointment, zoneLabel?: string | null) => {
+  const start = formatAppointmentTime(appointment.start);
+  const end = formatAppointmentTime(appointment.end);
+  const suffix = zoneLabel ? ` ${zoneLabel}` : "";
+
+  if (start && end) return `${start} – ${end}${suffix}`;
+  const single = start || end;
+  return single ? `${single}${suffix}` : "Time not available";
+};
+
+const formatAppointmentListDate = (value?: string) => {
+  if (!value) return "Date not available";
+
+  return new Date(value).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+};
+
+const getAppointmentStartTimestamp = (appointment: Appointment) => {
+  if (!appointment.start) return undefined;
+
+  const timestamp = new Date(appointment.start).getTime();
+  return Number.isNaN(timestamp) ? undefined : timestamp;
+};
+
+const getAppointmentParticipantReference = (
+  appointment: Appointment,
+  resourceTypes: string[],
+) =>
+  appointment.participant?.find((participant) =>
+    resourceTypes.some((resourceType) =>
+      participant.actor?.reference?.startsWith(`${resourceType}/`),
+    ),
+  )?.actor?.reference;
+
+const isSameAppointment = (candidate: Appointment, selected: Appointment) => {
+  if (candidate.id && selected.id) {
+    return candidate.id === selected.id;
+  }
+
+  return (
+    candidate.start === selected.start &&
+    candidate.end === selected.end &&
+    getAppointmentParticipantReference(candidate, ["Practitioner", "PractitionerRole"]) ===
+      getAppointmentParticipantReference(selected, ["Practitioner", "PractitionerRole"])
+  );
+};
+
+const getAppointmentTimelineIndicator = (
+  appointment: Appointment,
+  now = Date.now(),
+): AppointmentTimelineIndicator => {
+  if (appointment.status === "cancelled") {
+    return { status: "cancelled", label: "Cancelled" };
+  }
+
+  if (appointment.status === "noshow") {
+    return { status: "missed", label: "Missed" };
+  }
+
+  if (
+    appointment.status === "fulfilled" ||
+    appointment.status === "arrived" ||
+    appointment.status === "checked-in"
+  ) {
+    return getAppointmentArrivalTimeliness(appointment) === "late"
+      ? { status: "late", label: "Late" }
+      : { status: "on-time", label: "On time" };
+  }
+
+  const startTimestamp = getAppointmentStartTimestamp(appointment);
+
+  if (
+    startTimestamp !== undefined &&
+    startTimestamp < now &&
+    ACTIVE_APPOINTMENT_STATUSES.has(appointment.status)
+  ) {
+    return { status: "late", label: "Late" };
+  }
+
+  if (appointment.status === "pending") {
+    return { status: "pending", label: "Pending" };
+  }
+
+  if (appointment.status === "proposed") {
+    return { status: "pending", label: "Proposed" };
+  }
+
+  if (appointment.status === "waitlist") {
+    return { status: "pending", label: "Waitlisted" };
+  }
+
+  if (appointment.status === "booked") {
+    return { status: "scheduled", label: "Booked" };
+  }
+
+  return { status: "pending", label: getAppointmentStatusDisplay(appointment.status) };
+};
+
+const AppointmentTimelineStatusIcon = ({
+  status,
+}: {
+  status: AppointmentTimelineStatus;
+}) => {
+  if (status === "scheduled") {
+    return <Clock3 size={15} />;
+  }
+
+  if (status === "late" || status === "pending") {
+    return <CircleAlert size={15} />;
+  }
+
+  if (status === "cancelled" || status === "missed") {
+    return <CircleX size={15} />;
+  }
+
+  return <CircleCheck size={15} />;
+};
+
+const isUnableToCompleteTask = (task: Task) =>
+  isCustomTask(task) &&
+  task.status === "failed" &&
+  (task.statusReason?.coding?.some(
+    (coding) =>
+      coding.system === AKASHIC_TASK_STATUS_REASON_SYSTEM &&
+      coding.code === PATIENT_UNABLE_TO_COMPLETE_CODE,
+  ) || Boolean(task.statusReason?.text?.trim()));
+
+const getTaskDisplayStatus = (task: Task): TaskDisplayStatus => {
+  if (task.status === "completed") return "complete";
+  if (task.status === "cancelled") return "cancelled";
+  if (isUnableToCompleteTask(task)) return "unable";
+  return "incomplete";
+};
+
+const getTaskStatusLabel = (status: TaskDisplayStatus) => {
+  if (status === "complete") return "Complete";
+  if (status === "unable") return "Unable to complete";
+  if (status === "cancelled") return "Cancelled";
+  return "Incomplete";
+};
+
+const getTaskTitle = (task: Task) => {
+  const kind = getAkashicTaskKind(task);
+  // A custom task's title is its name; its description is the instructions, shown under it.
+  const title = customTaskTitle(task);
+  if (title) return title;
+
+  if (kind === "questionnaire") {
+    return (
+      task.focus?.display?.trim() ||
+      task.description?.replace(/^Complete questionnaire:\s*/i, "").trim() ||
+      "Questionnaire"
+    );
+  }
+
+  return task.description?.trim() || task.code?.text?.trim() || "Assigned task";
+};
+
+const getTaskTypeLabel = (task: Task) => {
+  const kind = getAkashicTaskKind(task);
+
+  if (kind === "questionnaire") return "Questionnaire";
+  if (kind === "custom") return "Custom task";
+  return "Task";
+};
+
+const getTaskDueDisplay = (task: Task) => {
+  if (!isCustomTask(task)) {
+    return "Due for this appointment";
+  }
+
+  const dueMode = getCustomTaskDueMode(task);
+
+  if (dueMode === "this-appointment") {
+    return "Due for this appointment";
+  }
+
+  if (dueMode === "next-appointment") {
+    return "Due for this appointment";
+  }
+
+  if (dueMode === "specific-appointment") {
+    return "Assigned to this specific appointment";
+  }
+
+  return getCustomTaskDueDisplay(task);
+};
+
+const TaskStatusIcon = ({ status }: { status: TaskDisplayStatus }) => {
+  if (status === "complete") return <CircleCheck size={16} />;
+  if (status === "unable" || status === "cancelled") return <CircleX size={16} />;
+  return <CircleAlert size={16} />;
+};
+
+export default function ReceptionistAppointmentDetailsDialog({
+  open,
+  appointment,
+  patientNames,
+  tasks,
+  tasksLoading,
+  taskError,
+  readiness,
+  readinessLoading,
+  readinessError,
+  onRetryReadiness,
+  patientAppointments,
+  patientAppointmentsLoading,
+  patientAppointmentsError,
+  statusUpdating,
+  statusError,
+  requestedStatus,
+  onRetryStatus,
+  statusUnknown = false,
+  onCheckStatus,
+  statusRefusal,
+  statusStale = false,
+  onReloadStatus,
+  statusNote,
+  highlightStatus = false,
+  onOpenChange,
+  onEdit,
+  onStatusChange,
+  onViewProfile,
+  onDismissStatusError,
+  checkout,
+  checkoutSavedNote,
+}: ReceptionistAppointmentDetailsDialogProps) {
+  // For deciding whether these times need a timezone label - see zoneLabelFor below.
+  const { wpOrganization } = useAuthServiceContext();
+  const { locationsList } = useFhirLocations();
+  // The practitioner half needs no fetch - the reference resolves against records this page already
+  // loads. The PATIENT half is a PROP, not a hook here; see the note on it.
+  const { practitionersList } = useFhirPractitioners();
+
+  /**
+ * Whose clock is this appointment's time on, if not the viewer's own?
+ *
+ * RESOLVED PER APPOINTMENT, not once for the dialog. The patient-history list below shows OTHER
+ * appointments, which in a multi-site org can be at a DIFFERENT site on a different clock - one label
+ * computed from the appointment in focus would then be wrong for exactly the rows a receptionist is
+ * scanning to spot a conflict.
+ * Returns null when the clocks match, which is the ordinary case and renders no suffix at all.
+ */
+  const zoneLabelFor = (appt: Appointment | undefined): string | null => {
+    if (!appt?.start) return null;
+    const siteId = appt.participant
+      ?.map((p) => p.actor?.reference)
+      .find((ref) => ref?.startsWith("Location/"))
+      ?.split("/")[1];
+    return viewerZoneLabelFor(
+      new Date(appt.start),
+      resolveBookingTimeZone({
+        site: siteId ? locationsList.find((loc) => loc.id === siteId) : undefined,
+        organization: wpOrganization.current ?? undefined,
+      }),
+    );
+  };
+  const [activeAppointmentTab, setActiveAppointmentTab] =
+    useState<AppointmentHistoryTab>("upcoming");
+  const [visibleUpcomingCount, setVisibleUpcomingCount] = useState(
+    APPOINTMENT_HISTORY_PAGE_SIZE,
+  );
+  const [visiblePastCount, setVisiblePastCount] = useState(
+    APPOINTMENT_HISTORY_PAGE_SIZE,
+  );
+  const paginationLockRef = useRef(false);
+  const statusFieldRef = useRef<HTMLDivElement | null>(null);
+  const appointmentIdentity = appointment?.id ||
+    `${appointment?.start || "no-start"}:${appointment?.end || "no-end"}`;
+
+  useEffect(() => {
+    if (!open) return;
+
+    setActiveAppointmentTab("upcoming");
+    setVisibleUpcomingCount(APPOINTMENT_HISTORY_PAGE_SIZE);
+    setVisiblePastCount(APPOINTMENT_HISTORY_PAGE_SIZE);
+    paginationLockRef.current = false;
+  }, [appointmentIdentity, open]);
+
+  useEffect(() => {
+    if (!open || !highlightStatus) return;
+
+    const animationFrame = window.requestAnimationFrame(() => {
+      statusFieldRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      statusFieldRef.current
+        ?.querySelector<HTMLButtonElement>('[data-slot="select-trigger"]')
+        ?.focus();
+    });
+
+    return () => window.cancelAnimationFrame(animationFrame);
+  }, [appointmentIdentity, highlightStatus, open]);
+
+  const { upcomingAppointments, pastAppointments } = useMemo(() => {
+    if (!appointment) {
+      return {
+        upcomingAppointments: [] as Appointment[],
+        pastAppointments: [] as Appointment[],
+      };
+    }
+
+    const now = Date.now();
+    const otherAppointments = patientAppointments.filter((patientAppointment) => {
+      const startTimestamp = getAppointmentStartTimestamp(patientAppointment);
+
+      return (
+        startTimestamp !== undefined &&
+        patientAppointment.status !== "entered-in-error" &&
+        !isSameAppointment(patientAppointment, appointment)
+      );
+    });
+
+    return {
+      upcomingAppointments: otherAppointments
+        .filter((patientAppointment) =>
+          (getAppointmentStartTimestamp(patientAppointment) as number) >= now,
+        )
+        .sort(
+          (left, right) =>
+            (getAppointmentStartTimestamp(left) as number) -
+            (getAppointmentStartTimestamp(right) as number),
+        ),
+      pastAppointments: otherAppointments
+        .filter((patientAppointment) =>
+          (getAppointmentStartTimestamp(patientAppointment) as number) < now,
+        )
+        .sort(
+          (left, right) =>
+            (getAppointmentStartTimestamp(right) as number) -
+            (getAppointmentStartTimestamp(left) as number),
+        ),
+    };
+  }, [appointment, patientAppointments]);
+
+  const activeAppointments = activeAppointmentTab === "upcoming"
+    ? upcomingAppointments
+    : pastAppointments;
+  const activeVisibleCount = activeAppointmentTab === "upcoming"
+    ? visibleUpcomingCount
+    : visiblePastCount;
+  const hasMoreActiveAppointments = activeVisibleCount < activeAppointments.length;
+
+  useEffect(() => {
+    paginationLockRef.current = false;
+  }, [activeAppointmentTab, visiblePastCount, visibleUpcomingCount]);
+
+  const handleDialogBodyScroll = (event: UIEvent<HTMLDivElement>) => {
+    if (!hasMoreActiveAppointments || paginationLockRef.current) {
+      return;
+    }
+
+    const scrollElement = event.currentTarget;
+    const distanceFromBottom =
+      scrollElement.scrollHeight - scrollElement.scrollTop - scrollElement.clientHeight;
+
+    if (distanceFromBottom > 64) {
+      return;
+    }
+
+    paginationLockRef.current = true;
+
+    if (activeAppointmentTab === "upcoming") {
+      setVisibleUpcomingCount((currentCount) =>
+        Math.min(
+          currentCount + APPOINTMENT_HISTORY_PAGE_SIZE,
+          upcomingAppointments.length,
+        ),
+      );
+      return;
+    }
+
+    setVisiblePastCount((currentCount) =>
+      Math.min(
+        currentCount + APPOINTMENT_HISTORY_PAGE_SIZE,
+        pastAppointments.length,
+      ),
+    );
+  };
+
+  const { agreements, recheck: recheckAgreements } = useTreatmentAgreements(
+    appointment ? appointmentPatientId(appointment) : undefined,
+    wpOrganization.current?.id,
+    open,
+  );
+
+  // A refusal means the agreements this screen last read are out of date.
+  useEffect(() => {
+    if (statusRefusal) void recheckAgreements();
+  }, [statusRefusal, recheckAgreements]);
+
+  if (!appointment) return null;
+
+  const patient = resolveAppointmentPatientLabel(appointment, patientNames);
+  const preferredAvailability = formatPreferredAvailability(appointment);
+  // A time-window request is not placed yet: no practitioner or time has been chosen, by design.
+  const awaitingPlacement = !appointment.start && Boolean(preferredAvailability);
+  const NOT_CHOSEN = "Not chosen yet";
+  const practitioner = resolveAppointmentPractitionerLabel(
+    appointment,
+    practitionersList,
+    awaitingPlacement ? NOT_CHOSEN : "Unknown practitioner",
+  );
+  const appointmentType = getAppointmentTypeDisplay(appointment);
+  // follow-on. Deliberately given NO organization fallback - see the render site below.
+  const appointmentLocation = getAppointmentLocationName(appointment, undefined, locationsList);
+  const viewerZoneLabel = zoneLabelFor(appointment);
+  const visitSiteId = appointment.participant
+    ?.map((p) => p.actor?.reference)
+    .find((ref) => ref?.startsWith("Location/"))
+    ?.split("/")[1];
+  // The visit's own clock decides its day, as the server does.
+  const visitTimeZone = resolveBookingTimeZone({
+    site: visitSiteId ? locationsList.find((loc) => loc.id === visitSiteId) : undefined,
+    organization: wpOrganization.current ?? undefined,
+  });
+  const reasonText = appointment.reasonCode?.[0]?.text?.trim();
+  // A time-window request has no slot - it can't be confirmed in place; route it to the edit form so
+  // the receptionist can place a practitioner + time before it becomes booked.
+  const hasSlot = Boolean(
+    appointment.slot?.some((s) => s.reference?.startsWith("Slot/")),
+  );
+  const receptionistStatus = getReceptionistAppointmentStatus(appointment);
+  const lastSavedLabel = getReceptionistAppointmentStatusLabel(appointment);
+  const completedTaskCount = tasks.filter((task) => task.status === "completed").length;
+  const otherAppointmentCount = upcomingAppointments.length + pastAppointments.length;
+  const firstName = patient.split(/\s+/)[0] || patient;
+  const requestedLabel = requestedStatus
+    ? RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS.find((option) => option.value === requestedStatus)?.label ?? requestedStatus
+    : undefined;
+  const requestedIsCheckIn = requestedStatus === "arrived-on-time" || requestedStatus === "arrived-late";
+  // The overlay focuses on the one change in flight, or on the one that definitely failed, as drawn.
+  const view: "saving" | "failed" | "details" =
+    statusUpdating && requestedStatus && !statusUnknown
+      ? "saving"
+      : statusError && requestedStatus && !statusUnknown && !statusRefusal && !statusStale
+        ? "failed"
+        : "details";
+
+  const statusSelect = (value: string, disabled: boolean, label: string) => (
+    <Select
+      value={value}
+      onValueChange={(next) => onStatusChange(next as ReceptionistAppointmentStatus)}
+      disabled={disabled}
+    >
+      <SelectTrigger className="ahr-rx__select" aria-label={label}>
+        <SelectValue placeholder={statusUnknown ? "Not confirmed yet" : "Select appointment status"} />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectGroup>
+          <SelectLabel>Appointment Status</SelectLabel>
+          {receptionistStatus === "pending" && (
+            <SelectItem value="pending">{lastSavedLabel}</SelectItem>
+          )}
+          {RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS.map((option) => {
+            // The refusal is shown ON the option rather than by removing it: No Show waits on the clock,
+            // the statuses that begin care wait on the agreements.
+            const unavailable =
+              option.value === "noshow"
+                ? noShowUnavailableReason(appointment)
+                : arrivalDayUnavailableReason(appointment, option.value, visitTimeZone)
+                  ?? careUnavailableReason(appointment, option.value, agreements);
+
+            return (
+              <SelectItem key={option.value} value={option.value} disabled={Boolean(unavailable)}>
+                {unavailable ? `${option.label} — ${unavailable}` : option.label}
+              </SelectItem>
+            );
+          })}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  );
+
+  const alert = (title: string, message: string, action?: { label: string; onClick: () => void }) => (
+    <div className="ak-notice ak-notice--error ahr-rx__alert" role="alert">
+      <TriangleAlert className="ahr-rx__alert-icon" size={18} aria-hidden="true" />
+      <div>
+        <p className="ahr-rx__alert-title">{title}</p>
+        <p className="ahr-rx__alert-text">{message}</p>
+        {action && (
+          <button type="button" className="btn btn-blue-ghost-sm ahr-rx__alert-action" onClick={action.onClick}>
+            {action.label}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  const confirmAction = (appointment.status === "proposed" || appointment.status === "pending")
+    ? hasSlot
+      ? (
+        <button
+          type="button"
+          className="btn btn-green-sm"
+          onClick={() => onStatusChange("booked")}
+          disabled={statusUpdating}
+        >
+          {appointment.status === "pending" ? "Confirm appointment" : "Confirm request"}
+        </button>
+      )
+      : (
+        <button type="button" className="btn btn-blue-sm" onClick={onEdit} disabled={statusUpdating}>
+          Place appointment
+        </button>
+      )
+    : null;
+
+  const renderAppointmentList = (
+    appointmentList: Appointment[],
+    visibleCount: number,
+    emptyMessage: string,
+  ) => {
+    if (patientAppointmentsLoading && patientAppointments.length === 0) {
+      return (
+        <div className="ahr-receptionist-appointment-loading">
+          <LoaderCircle className="ahr-receptionist-spin" size={17} />
+          Loading patient appointments…
+        </div>
+      );
+    }
+
+    if (patientAppointmentsError) {
+      return (
+        <div className="ahr-receptionist-appointment-inline-error">
+          {patientAppointmentsError}
+        </div>
+      );
+    }
+
+    if (appointmentList.length === 0) {
+      return <p className="ahr-rx__plain">{emptyMessage}</p>;
+    }
+
+    const visibleAppointments = appointmentList.slice(0, visibleCount);
+    const hasMoreAppointments = visibleAppointments.length < appointmentList.length;
+    const nextPageSize = Math.min(
+      APPOINTMENT_HISTORY_PAGE_SIZE,
+      appointmentList.length - visibleAppointments.length,
+    );
+
+    return (
+      <>
+        <div className="ahr-receptionist-appointment-history-list">
+          {visibleAppointments.map((patientAppointment, index) => {
+            const timelineIndicator = getAppointmentTimelineIndicator(patientAppointment);
+            const appointmentPractitioner = resolveAppointmentPractitionerLabel(
+              patientAppointment,
+              practitionersList,
+              "Unknown practitioner",
+            );
+
+            return (
+              <article
+                key={patientAppointment.id || `${patientAppointment.start || "no-start"}-${index}`}
+                className="ahr-receptionist-appointment-history-row"
+              >
+                <div className="ahr-receptionist-appointment-history-row__date">
+                  <strong>{formatAppointmentListDate(patientAppointment.start)}</strong>
+                  <span>{formatAppointmentTimeRange(patientAppointment, zoneLabelFor(patientAppointment))}</span>
+                </div>
+
+                <div className="ahr-receptionist-appointment-history-row__details">
+                  <strong>{getAppointmentTypeDisplay(patientAppointment)}</strong>
+                  <span>{appointmentPractitioner}</span>
+                </div>
+
+                <span
+                  className={`ahr-receptionist-appointment-history-status ahr-receptionist-appointment-history-status--${timelineIndicator.status}`}
+                  aria-label={`Appointment status: ${timelineIndicator.label}`}
+                >
+                  <AppointmentTimelineStatusIcon status={timelineIndicator.status} />
+                  {timelineIndicator.label}
+                </span>
+              </article>
+            );
+          })}
+        </div>
+
+        <div className="ahr-receptionist-appointment-history-pagination" aria-live="polite">
+          <span>
+            Showing {visibleAppointments.length} of {appointmentList.length}
+          </span>
+          {hasMoreAppointments && (
+            <span>Scroll down to load {nextPageSize} more.</span>
+          )}
+        </div>
+      </>
+    );
+  };
+
+  const statusDetails = (
+    <div
+      ref={statusFieldRef}
+      className={`ahr-receptionist-appointment-status-field ahr-rx__field${
+        highlightStatus ? " ahr-receptionist-appointment-status-field--attention" : ""
+      }`}
+    >
+      <span className="ak-label ahr-rx__label">Appointment status</span>
+      {statusSelect(statusUnknown ? "" : receptionistStatus, statusUpdating || statusUnknown || statusStale, "Appointment status")}
+      {statusUnknown ? (
+        alert(
+          "Could not confirm the change",
+          "We could not confirm whether this change was saved. Nothing will be sent again until it is checked.",
+          onCheckStatus ? { label: "Check again", onClick: onCheckStatus } : undefined,
+        )
+      ) : statusStale ? (
+        alert(
+          `Could not change ${firstName}'s appointment`,
+          statusRefusal ?? statusError ?? "Someone else changed this appointment, so nothing was saved.",
+          onReloadStatus ? { label: "Load it as it is now", onClick: onReloadStatus } : undefined,
+        )
+      ) : statusRefusal ? (
+        alert(`Could not change ${firstName}'s appointment`, `${statusRefusal} It is still ${lastSavedLabel}.`)
+      ) : statusError ? (
+        alert(`Could not change ${firstName}'s appointment`, `${statusError} It is still ${lastSavedLabel}.`)
+      ) : statusNote && statusNote.length > 0 ? (
+        <div role="status" className="ahr-rx__note" data-testid="appointment-status-note">
+          {statusNote.map((line) => <p key={line}>{line}</p>)}
+        </div>
+      ) : (
+        <p className="ahr-rx__note ahr-receptionist-appointment-status-field__hint">
+          Changes save when selected. The board updates after the save succeeds.
+        </p>
+      )}
+    </div>
+  );
+
+  const detailRows = [
+    { label: "Appointment type", value: appointmentType },
+    { label: "Reason", value: reasonText },
+    { label: "Prefers", value: awaitingPlacement ? undefined : preferredAvailability },
+    { label: "Description", value: appointment.description },
+    { label: "Patient instructions", value: appointment.patientInstruction },
+    { label: "Comment", value: appointment.comment },
+  ].filter((row): row is { label: string; value: string } => Boolean(row.value));
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="ahr-receptionist-appointment-dialog">
+        <DialogHeader className="ahr-rx__head">
+          <DialogTitle>Appointment Details</DialogTitle>
+          <DialogDescription className="sr-only">
+            {patient} · {appointmentType}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="ahr-rx__body" onScroll={handleDialogBodyScroll}>
+          <dl className="ahr-rx__facts">
+            <div>
+              <dt>Patient</dt>
+              <dd>{patient}</dd>
+            </div>
+            {awaitingPlacement && (
+              <div>
+                <dt>Requested</dt>
+                <dd>{preferredAvailability}</dd>
+              </div>
+            )}
+            <div>
+              <dt>Practitioner</dt>
+              <dd className={practitioner === NOT_CHOSEN ? "text-muted-foreground" : undefined}>{practitioner}</dd>
+            </div>
+            <div>
+              <dt>Appointment</dt>
+              {awaitingPlacement ? (
+                <dd className="text-muted-foreground">{NOT_CHOSEN}</dd>
+              ) : (
+                <dd>{formatAppointmentWhen(appointment, viewerZoneLabel)}</dd>
+              )}
+            </div>
+            {/* No organization fallback: on a staff surface a missing Location is left absent rather than
+                named as the practice, which would call a video visit an in-person one. */}
+            {appointmentLocation && (
+              <div>
+                <dt>Location</dt>
+                <dd>{appointmentLocation}</dd>
+              </div>
+            )}
+          </dl>
+
+          {view === "saving" && (
+            <div className="ahr-rx__field">
+              <span className="ak-label ahr-rx__label">Appointment status</span>
+              {statusSelect(requestedStatus ?? receptionistStatus, true, "Appointment status")}
+              <p className="ahr-rx__updating">Updating…</p>
+              <p className="ahr-rx__note">
+                Last saved status: {lastSavedLabel}.
+                {requestedIsCheckIn ? ` ${firstName} has not moved to Checked in yet.` : ""}
+              </p>
+            </div>
+          )}
+
+          {view === "failed" && (
+            <>
+              {alert(
+                requestedIsCheckIn ? `Could not check in ${firstName}` : `Could not change ${firstName}'s appointment to ${requestedLabel}`,
+                `The appointment is still ${lastSavedLabel}. The selection and patient context are retained.`,
+                onRetryStatus ? { label: requestedIsCheckIn ? "Retry check-in" : "Retry", onClick: onRetryStatus } : undefined,
+              )}
+              <div className="ahr-rx__field">
+                <span className="ak-label ahr-rx__label">Requested status</span>
+                {statusSelect(requestedStatus as string, false, "Requested status")}
+                <p className="ahr-rx__note">Last saved status: {lastSavedLabel}</p>
+              </div>
+            </>
+          )}
+
+          {view === "details" && (
+            <>
+              {statusDetails}
+
+              {checkout && (
+                <section className="ahr-rx__section" aria-labelledby="appointment-checkout-heading">
+                  <h4 id="appointment-checkout-heading" className="ahr-rx__heading">Checkout</h4>
+                  <p className="ahr-rx__note">
+                    The visit is finished.{" "}
+                    {checkout.onInvoices
+                      ? "Take a payment or book a follow-up if needed, then mark checkout done."
+                      : "Book a follow-up if needed, then mark checkout done."}
+                  </p>
+                  {checkout.note && checkout.note.length > 0 && (
+                    <div role="status" className="ahr-rx__note" data-testid="checkout-note">
+                      {checkout.note.map((line) => <p key={line}>{line}</p>)}
+                    </div>
+                  )}
+                  {checkout.error && (
+                    <p role="alert" className="ahr-rx__note text-destructive">{checkout.error}</p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {checkout.onInvoices && (
+                      <button type="button" className="btn btn-blue-ghost-sm" onClick={checkout.onInvoices}>
+                        Invoices
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-blue-ghost-sm" onClick={checkout.onScheduleFollowUp}>
+                      Schedule follow-up
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-blue-sm"
+                      onClick={checkout.onDone}
+                      disabled={checkout.saving}
+                    >
+                      {checkout.saving ? "Saving…" : "Checkout done"}
+                    </button>
+                  </div>
+                </section>
+              )}
+              {!checkout && checkoutSavedNote && checkoutSavedNote.length > 0 && (
+                <section className="ahr-rx__section" aria-labelledby="appointment-checkout-heading">
+                  <h4 id="appointment-checkout-heading" className="ahr-rx__heading">Checkout</h4>
+                  <div role="status" className="ahr-rx__note" data-testid="checkout-note">
+                    {checkoutSavedNote.map((line) => <p key={line}>{line}</p>)}
+                  </div>
+                </section>
+              )}
+
+              {appointmentPatientId(appointment) && (
+                <section className="ahr-rx__section" aria-labelledby="appointment-authorization-heading">
+                  <h4 id="appointment-authorization-heading" className="ahr-rx__heading">Agreements</h4>
+                  {/* Three documents, one row each, the same bundle the patient meets. An outstanding one
+                      draws the capture panel; an answered one draws its settled row. */}
+                  {ORG_AGREEMENT_ORDER.map((instrument) => (
+                    <RecordAuthorizationDialog
+                      key={instrument}
+                      instrument={instrument}
+                      patientId={appointmentPatientId(appointment) as string}
+                      patientName={patient}
+                      patientHasLogin={patientNames.logins?.[appointmentPatientId(appointment) as string]}
+                      presentation="fallback"
+                      onRecorded={() => void recheckAgreements()}
+                    />
+                  ))}
+                </section>
+              )}
+
+              <section className="ahr-rx__section" aria-labelledby="patient-readiness-heading">
+                <h4 id="patient-readiness-heading" className="ahr-rx__heading">Patient Profile &amp; History</h4>
+                {readinessLoading && !readiness ? (
+                  <p className="ahr-rx__plain ahr-receptionist-appointment-loading">
+                    <LoaderCircle className="ahr-receptionist-spin" size={15} />
+                    Checking patient setup…
+                  </p>
+                ) : readinessError ? (
+                  alert(
+                    "Unable to check patient readiness",
+                    readinessError,
+                    onRetryReadiness ? { label: "Retry", onClick: onRetryReadiness } : undefined,
+                  )
+                ) : readiness ? (
+                  <>
+                    <p className="ahr-rx__plain" data-readiness={readiness.completed ? "complete" : "incomplete"}>
+                      {readiness.completed
+                        ? "Setup complete"
+                        : `${readiness.completedCount} of ${readiness.totalCount} setup areas complete`}
+                    </p>
+                    {!readiness.completed && (
+                      <p className="ahr-rx__note">Still needed: {readiness.incompleteLabels.join(", ")}.</p>
+                    )}
+                  </>
+                ) : (
+                  <p className="ahr-rx__note">Patient profile and history status is unavailable.</p>
+                )}
+              </section>
+
+              <section className="ahr-rx__section" aria-labelledby="appointment-tasks-heading">
+                <h4 id="appointment-tasks-heading" className="ahr-rx__heading">
+                  Assigned tasks
+                  {tasks.length > 0 && (
+                    <span className="ahr-rx__count">{completedTaskCount} of {tasks.length} complete</span>
+                  )}
+                </h4>
+
+                {tasksLoading && tasks.length === 0 ? (
+                  <p className="ahr-rx__plain ahr-receptionist-appointment-loading">
+                    <LoaderCircle className="ahr-receptionist-spin" size={15} />
+                    Loading appointment tasks…
+                  </p>
+                ) : taskError ? (
+                  <p className="ahr-rx__note">{taskError}</p>
+                ) : tasks.length === 0 ? (
+                  <p className="ahr-rx__plain">No outstanding tasks for this visit.</p>
+                ) : (
+                  <div className="ahr-receptionist-appointment-task-list">
+                    {tasks.map((task, index) => {
+                      const displayStatus = getTaskDisplayStatus(task);
+                      const taskType = getTaskTypeLabel(task);
+
+                      return (
+                        <article key={task.id || `${taskType}-${index}`} className="ahr-receptionist-appointment-task">
+                          <div className="ahr-receptionist-appointment-task__icon" aria-hidden="true">
+                            {taskType === "Questionnaire" ? <FileText size={17} /> : <ClipboardList size={17} />}
+                          </div>
+
+                          <div className="ahr-receptionist-appointment-task__content">
+                            <div className="ahr-receptionist-appointment-task__top-row">
+                              <div>
+                                <span className="ahr-receptionist-appointment-task__type">{taskType}</span>
+                                <h5>{getTaskTitle(task)}</h5>
+                                {customTaskTitle(task) && task.description?.trim() && (
+                                  <p className="ahr-receptionist-appointment-task__instructions text-sm">
+                                    {task.description.trim()}
+                                  </p>
+                                )}
+                              </div>
+
+                              <span className={`ahr-receptionist-modal-status ahr-receptionist-modal-status--${displayStatus}`}>
+                                <TaskStatusIcon status={displayStatus} />
+                                {getTaskStatusLabel(displayStatus)}
+                              </span>
+                            </div>
+
+                            <div className="ahr-receptionist-appointment-task__due">
+                              {/* A voided task is no longer due; the server says why (cancelling the visit writes "Appointment cancelled"). */}
+                              {displayStatus === "cancelled"
+                                ? task.statusReason?.text?.trim() || "No longer needed"
+                                : getTaskDueDisplay(task)}
+                            </div>
+
+                            {displayStatus === "unable" && (
+                              <div className="ahr-receptionist-appointment-task__unable-reason">
+                                <strong>Patient explanation</strong>
+                                <p>{task.statusReason?.text?.trim() || "No explanation was provided."}</p>
+                              </div>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <details className="ahr-rx__more">
+                <summary>More appointment details</summary>
+
+                {detailRows.map((row) => (
+                  <div key={row.label} className="ahr-rx__answer">
+                    <span>{row.label}</span>
+                    {row.value}
+                  </div>
+                ))}
+
+                {/* The collaboration team hangs off a saved appointment id. */}
+                {appointment.id && (
+                  <section className="ahr-rx__section" aria-labelledby="visit-invitation-heading">
+                    <VisitInvitationPanel appointmentId={appointment.id} />
+                  </section>
+                )}
+
+                <section className="ahr-rx__section" aria-labelledby="patient-appointments-heading">
+                  <h4 id="patient-appointments-heading" className="ahr-rx__heading">
+                    Other appointments
+                    {!patientAppointmentsLoading && !patientAppointmentsError && (
+                      <span className="ahr-rx__count">{otherAppointmentCount} total</span>
+                    )}
+                  </h4>
+
+                  <Tabs
+                    value={activeAppointmentTab}
+                    onValueChange={(value) => {
+                      if (value === "upcoming" || value === "past") {
+                        setActiveAppointmentTab(value);
+                        paginationLockRef.current = false;
+                      }
+                    }}
+                    className="ahr-receptionist-appointment-history-tabs"
+                  >
+                    <TabsList
+                      variant="line"
+                      className="ahr-receptionist-appointment-history-tabs__list"
+                      aria-label="Patient appointment history"
+                    >
+                      <TabsTrigger value="upcoming" className="ahr-receptionist-appointment-history-tabs__trigger">
+                        Upcoming
+                        <span>{upcomingAppointments.length}</span>
+                      </TabsTrigger>
+                      <TabsTrigger value="past" className="ahr-receptionist-appointment-history-tabs__trigger">
+                        Past
+                        <span>{pastAppointments.length}</span>
+                      </TabsTrigger>
+                    </TabsList>
+
+                    <TabsContent value="upcoming" className="ahr-receptionist-appointment-history-tabs__content">
+                      {renderAppointmentList(upcomingAppointments, visibleUpcomingCount, "No other upcoming appointments are scheduled.")}
+                    </TabsContent>
+
+                    <TabsContent value="past" className="ahr-receptionist-appointment-history-tabs__content">
+                      {renderAppointmentList(pastAppointments, visiblePastCount, "No past appointments were found.")}
+                    </TabsContent>
+                  </Tabs>
+                </section>
+              </details>
+            </>
+          )}
+        </div>
+
+        <div className="ahr-rx__footer">
+          {view === "saving" ? (
+            <p className="ahr-rx__note">Saving appointment status…</p>
+          ) : view === "failed" && onDismissStatusError ? (
+            <button type="button" className="btn btn-blue-ghost-sm" onClick={onDismissStatusError}>
+              ← Back
+            </button>
+          ) : view === "failed" ? null : (
+            <>
+              {onViewProfile && (
+                <button type="button" className="btn btn-blue-ghost-sm" onClick={onViewProfile}>
+                  <Eye size={14} aria-hidden="true" />
+                  View patient
+                </button>
+              )}
+              <span className="ahr-rx__spacer" />
+              {confirmAction}
+              <button type="button" className="btn btn-blue-ghost-sm" onClick={onEdit}>
+                <Pencil size={14} aria-hidden="true" />
+                Edit appointment
+              </button>
+            </>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

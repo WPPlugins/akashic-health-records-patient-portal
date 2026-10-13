@@ -1,0 +1,693 @@
+import { useState, useEffect, useCallback } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { DismissibleAlert } from '../../../../../../components/ui/dismissible-alert';
+import { Flex, FlexItem } from '../../../../../../components/ui/flex';
+import { Text } from '../../../../../../components/ui/text';
+import { Spacer } from '../../../../../../components/ui/spacer';
+import { Modal } from '../../../../../../components/ui/wp-modal-shim';
+import { useForm, FormProvider } from 'react-hook-form';
+import { Coding, Practitioner, PractitionerRole } from 'fhir/r4';
+import { Check, FileText, Trash2 } from 'lucide-react';
+import {
+    IValueSet,
+    useAuthServiceContext,
+    usePractitionerRoleServiceContext,
+    usePractitionerServiceContext,
+    useValueSetServiceContext
+} from '../../../../../../services';
+import { AppHeader, HistoryNavigator, ProfileLayoutContainer, ScrollableTab, FhirPractitionerRole, operationStatusToast } from '../../../../../../components';
+import { useFhirPractitionerRoleTargetedBroadcast } from '../../../../../../hooks';
+import { getOrganizationSetupMissingItems, isOrganizationSetupComplete } from '../../../../../../utils/organizationSetup';
+import { useFhirLocations } from '../../../../../../hooks/useFhirLocations';
+import { onlySites } from '../../../../../../utils/roomLocation';
+import { defaultRoleLocationPatch } from '../../../../../../utils/locationAssignments';
+import {
+    STAFF_ORGANIZATION_ROLE_SYSTEM,
+    STAFF_WORKSPACES,
+    WORKSPACE_COUPLED_ORG_ROLE_CODES,
+    type StaffRoleOption,
+    type StaffWorkspace,
+    getAuthenticationGroupForWorkspace,
+    getOrgRoleByCode,
+    getPractitionerRoleDefaultWorkspace,
+    getPractitionerRoleOrganizationCodings,
+    getPractitionerRoleWorkspaces,
+    getRequiredWorkspacesForOrgRoleCodes,
+    getWorkspaceFormValue,
+    getWorkspaceFormValues,
+    getWorkspaceFromFormValue,
+    getWorkspaceLabel,
+    reconcileCoupledAssignments,
+    setPractitionerRoleWorkspaceAssignments,
+} from '../../../../../../utils/staffRoleCatalog.ts';
+import { describeWriteFailure } from '../../../../../../utils/fetchFailureMessage';
+import { activeStaffRoles } from '../../../../../../utils/activeStaffRoles';
+import { SandboxRoleNote } from '../../../../../../components/SandboxMode/SandboxRoleNote';
+
+// Thin adapter over the shared reconciler for the Roles & Specialties edit save path: diffs the
+// submitted org-role codes against what the form loaded with (the additive coupling alone cannot
+// tell "the code was never there" from "the code was just removed" - only an explicit
+// removedOrgRoleCodes signal can), then converts workspace FORM keys to canonical and back. Mirrors
+// reconcileRolesAndWorkspaces (NewUserPage.tsx) for the create path - all coupling logic still lives
+// in reconcileCoupledAssignments; do not reimplement it here. Exported so the diff/reconcile
+// behaviour can be unit-tested without mounting the page.
+export const reconcileEditedRolesAndWorkspaces = (
+    loadedCodings: Array<{ code?: string }>,
+    submittedCodings: Array<{ code?: string; system?: string; display?: string }>,
+    workspaceFormKeys: string[],
+) => {
+    const loadedCodes = new Set(
+        loadedCodings.map((coding) => coding.code).filter((code): code is string => Boolean(code)),
+    );
+    const submittedCodes = submittedCodings
+        .map((coding) => coding.code)
+        .filter((code): code is string => Boolean(code));
+    const removedOrgRoleCodes = Array.from(loadedCodes).filter(
+        (code) => !submittedCodes.includes(code),
+    );
+
+    const canonicalWorkspaces = workspaceFormKeys
+        .map((key) => getWorkspaceFromFormValue(key))
+        .filter((workspace): workspace is StaffWorkspace => Boolean(workspace));
+
+    const { orgRoleCodes, workspaces } = reconcileCoupledAssignments({
+        orgRoleCodes: submittedCodes,
+        workspaces: canonicalWorkspaces,
+        removedOrgRoleCodes,
+    });
+
+    // Keep the caller's original coding objects (they carry system/display); append only the new
+    // ones the reconciler added.
+    const known = new Set(submittedCodes);
+    const additions = orgRoleCodes
+        .filter((code) => !known.has(code))
+        .map((code) => getOrgRoleByCode(code))
+        .filter((option): option is StaffRoleOption => Boolean(option));
+
+    // The coupled half of what the user removed, surfaced so the caller can (a) cascade the strip to
+    // the staff member's OTHER roles and (b) refuse a save that would leave zero workspaces. Derived
+    // from the same map as the reconcile itself, never hand-listed.
+    const removedCoupledOrgRoleCodes = removedOrgRoleCodes.filter(
+        (code) => WORKSPACE_COUPLED_ORG_ROLE_CODES.has(code),
+    );
+    const removedWorkspaces = getRequiredWorkspacesForOrgRoleCodes(removedCoupledOrgRoleCodes);
+
+    return {
+        codings: [...submittedCodings, ...additions],
+        workspaceFormKeys: workspaces.map(getWorkspaceFormValue),
+        removedCoupledOrgRoleCodes,
+        removedWorkspaces,
+    };
+};
+
+// Create-path adapter. A create has no prior saved state, so there is no removal signal - the
+// submitted org-role codes and the workspaces inherited from the practitioner's OTHER roles simply
+// reconcile additively through the same shared reconciler. Routing the create through the SAME
+// adapter is the whole point: the Roles tab reopens in create mode whenever the staff member holds no
+// role yet (PractitionerRolesPage falls back to 'new'), and picking "Billing Specialist" there
+// promises "Also assigns the Billing workspace" in the picker. Without this the role saved with a
+// `billing:manage` permission floor and no Billing workspace to authorize it.
+export const reconcileNewRoleAndWorkspaces = (
+    submittedCodings: Array<{ code?: string; system?: string; display?: string }>,
+    inheritedWorkspaceFormKeys: string[],
+) => reconcileEditedRolesAndWorkspaces([], submittedCodings, inheritedWorkspaceFormKeys);
+
+// IMPORTANT 1 fix: the confirm-time predicate behind evaluateCoupledRoleRemoval below (passed into
+// StaffRoleAssignmentFields as evaluateCoupledRoleRemoval). Runs the SAME reconciler the save-time
+// guard uses (reconcileEditedRolesAndWorkspaces), against the form's CURRENT values with `removedCode`
+// pulled out of the submitted codings one step early - so the coupled-removal confirm dialog can know,
+// BEFORE it offers "Remove both", whether completing the removal would leave zero workspaces. Exported
+// so this can be unit-tested without mounting the page or the dialog.
+export const wouldCoupledRoleRemovalEmptyWorkspaces = (
+    loadedCodings: Coding[],
+    currentCodings: Array<{ code?: string; system?: string; display?: string }>,
+    currentWorkspaceFormKeys: string[],
+    removedCode: string,
+): { blocked: boolean; removedWorkspaces: StaffWorkspace[] } => {
+    const codingsAfterRemoval = currentCodings.filter((entry) => entry.code !== removedCode);
+
+    const { removedWorkspaces, workspaceFormKeys } = reconcileEditedRolesAndWorkspaces(
+        loadedCodings,
+        codingsAfterRemoval,
+        currentWorkspaceFormKeys,
+    );
+
+    return {
+        blocked: removedWorkspaces.length > 0 && workspaceFormKeys.length === 0,
+        removedWorkspaces,
+    };
+};
+
+// Removing a coupled pair has to clear it from EVERY role the staff member holds, not just the one
+// this tab edits (roles[0]). The Workspaces tab reads the UNION across all roles and the server
+// resolves the permission floor from ANY role's coding, so stripping only roles[0] leaves the floor
+// standing and the union still reporting the workspace assigned - a revoke that was accepted and did
+// nothing. Returns undefined when the role carries neither half (nothing to write).
+export const stripCoupledAssignmentsFromRole = (
+    role: PractitionerRole,
+    removedOrgRoleCodes: string[],
+    removedWorkspaces: StaffWorkspace[],
+    fallbackGroup?: string,
+): PractitionerRole | undefined => {
+    const removedCodes = new Set(removedOrgRoleCodes);
+    const removedWorkspaceSet = new Set(removedWorkspaces);
+    const existingCode = role.code ?? [];
+
+    const retainedCode = existingCode.filter((concept) => {
+        const coding = concept.coding?.[0];
+        const code = coding?.code;
+        return !(
+            coding?.system === STAFF_ORGANIZATION_ROLE_SYSTEM &&
+            Boolean(code) &&
+            removedCodes.has(code as string)
+        );
+    });
+    const currentWorkspaces = getPractitionerRoleWorkspaces(role, fallbackGroup);
+    const retainedWorkspaces = currentWorkspaces.filter(
+        (workspace) => !removedWorkspaceSet.has(workspace),
+    );
+
+    const codeChanged = retainedCode.length !== existingCode.length;
+    const workspacesChanged = retainedWorkspaces.length !== currentWorkspaces.length;
+
+    if (!codeChanged && !workspacesChanged) return undefined;
+
+    const currentDefault = getPractitionerRoleDefaultWorkspace(role, fallbackGroup);
+    const nextDefault = currentDefault && retainedWorkspaces.includes(currentDefault)
+        ? currentDefault
+        : retainedWorkspaces[0];
+    const withWorkspaces = workspacesChanged
+        ? setPractitionerRoleWorkspaceAssignments(role, retainedWorkspaces, nextDefault)
+        : role;
+
+    return {
+        ...withWorkspaces,
+        code: retainedCode.length > 0 ? retainedCode : undefined,
+    };
+};
+
+const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
+    // Rendered both as a route (`/roles/:practitionerRoleId`) and inline in the Roles tab (roleId prop = the
+    // practitioner's identity role). The prop wins when provided.
+    const { practitionerRoleId: routeRoleId } = useParams<{ practitionerRoleId: string }>();
+    const practitionerRoleId = roleId ?? routeRoleId;
+    const navigate = useNavigate();
+    const {
+        wpOrganization,
+        getCognitoGroup,
+        upsertCurrentUserPractitionerRole,
+        removeCurrentUserPractitionerRole
+    } = useAuthServiceContext();
+    const {
+        transformToFhirPractitionerRole,
+        transformFromFhirPractitionerRole,
+        createPractitionerRole,
+        updatePractitionerRole,
+        deletePractitionerRole,
+    } = usePractitionerRoleServiceContext();
+    const { practitionerState, setPractitionerState, setPractitionersList } = usePractitionerServiceContext();
+    const { daysOfWeek } = useValueSetServiceContext();
+
+    const [submitting, setSubmitting] = useState(false);
+    const [success, setSuccess] = useState<string | undefined>();
+    const [error, setError] = useState<string | undefined>();
+    const [practitionerRole, setPractitionerRole] = useState<PractitionerRole | undefined>();
+    const [showDeleteModal, setShowDeleteModal] = useState(false);
+
+    const isNew = practitionerRoleId === 'new';
+    const spacerMargin = '24px';
+    const organizationSetupMissingItems = getOrganizationSetupMissingItems(wpOrganization.current);
+    const organizationSetupComplete = isOrganizationSetupComplete(wpOrganization.current);
+    // - only to DEFAULT a new role's location (see the create branch below). Deliberately NOT
+    // used to gate this page: unlike Add Staff, this surface also EDITS existing roles, and blocking it
+    // on org setup would lock an org out of maintaining staff it already has.
+    const { locationsList } = useFhirLocations();
+    const orgSites = onlySites(locationsList);
+
+    const methods = useForm({
+        defaultValues: {
+            workspaces: [],
+            defaultWorkspace: '',
+            active: true,
+            organization: null,
+            code: [],
+            primaryOrganizationRole: '',
+            leadershipDesignations: [],
+            trainingLevel: null,
+            specialty: [],
+            extension: [],
+            location: [],
+            allLocations: true,
+            healthcareService: [],
+            telecom: [],
+            alwaysAvailable: true,
+            availabilityExceptions: '',
+            availableTime: daysOfWeek.map((dayOfWeek: IValueSet) => ({
+                available: true,
+                daysOfWeek: [dayOfWeek.code],
+                allDay: true,
+                availableStartTime: '00:00',
+                availableEndTime: '23:59'
+            })),
+            notAvailable: []
+        }
+    });
+
+    const { handleSubmit, reset } = methods;
+
+    const init = useCallback((practitionerRole: PractitionerRole) => {
+        reset(transformFromFhirPractitionerRole(practitionerRole));
+        setPractitionerRole(practitionerRole);
+    }, [transformFromFhirPractitionerRole, reset]);
+
+    useFhirPractitionerRoleTargetedBroadcast({
+        practitionerRole,
+        practitionerRoleId,
+        onUpdate: (updatedPractitionerRole) => {
+            init(updatedPractitionerRole);
+            upsertCurrentUserPractitionerRole(updatedPractitionerRole);
+
+            setPractitionerState((prev) =>
+                prev ? {
+                    practitioner: prev.practitioner,
+                    roles: prev.roles.map(p => p.id === updatedPractitionerRole.id ? updatedPractitionerRole : p)
+                } : prev
+            );
+
+            setPractitionersList(prev =>
+                prev.map(item =>
+                    item.practitioner.id === practitionerState?.practitioner.id
+                        ? { ...item, roles: item.roles.map(p => p.id === updatedPractitionerRole.id ? updatedPractitionerRole : p) }
+                        : item
+                )
+            );
+        },
+        onDelete: () => {
+            if (practitionerRole) {
+                removeCurrentUserPractitionerRole(practitionerRole);
+            }
+            navigate('..', { relative: 'path' });
+        }
+    });
+
+    useEffect(() => {
+        const loadPractitionerRole = async () => {
+            if (isNew || practitionerRole || !practitionerState) return;
+
+            const role: PractitionerRole = practitionerState?.roles.find(role => role.id === practitionerRoleId) as PractitionerRole;
+
+            if (role) {
+                init(role);
+            }
+        };
+
+        loadPractitionerRole();
+    }, [practitionerRole, practitionerState, practitionerRoleId, init]);
+
+    // IMPORTANT 1 fix: evaluated by StaffRoleAssignmentFields BEFORE it offers the "Remove both" confirm
+    // for a coupled role, so the dialog itself never promises a removal the submit-time guard below can
+    // refuse. Simulates that same guard against the form's CURRENT (pre-removal) values - the identical
+    // reconciler (reconcileEditedRolesAndWorkspaces), the identical inputs shape, just with `code` run
+    // one removal ahead. Undefined on the create path (isNew): a brand-new role has no PractitionerRole
+    // of its own yet, so its onSubmit branch never reads this tab's `workspaces` field at all - it
+    // inherits from the practitioner's OTHER roles (falling back to Generic) - so "would leave zero
+    // workspaces" cannot arise there, and StaffRoleAssignmentFields keeps its plain "Remove both" flow.
+    const evaluateCoupledRoleRemoval = isNew ? undefined : (code: string) => {
+        const currentCode = (methods.getValues('code') ?? []) as Array<{ code?: string; system?: string; display?: string }>;
+        const currentWorkspaceKeys = (methods.getValues('workspaces') ?? []) as string[];
+
+        const { blocked, removedWorkspaces } = wouldCoupledRoleRemovalEmptyWorkspaces(
+            getPractitionerRoleOrganizationCodings(practitionerRole),
+            currentCode,
+            currentWorkspaceKeys,
+            code,
+        );
+
+        if (!blocked) return { blocked: false };
+
+        const removedWorkspaceLabels = removedWorkspaces
+            .map((workspace) => getWorkspaceLabel(workspace))
+            .join(', ');
+
+        return {
+            blocked: true,
+            reason: `Removing this role would also remove the ${removedWorkspaceLabels} workspace, which would leave no workspace assigned. Assign another workspace on the Workspaces tab first, then remove this role.`,
+        };
+    };
+
+    const onSubmit = async (data: any) => {
+        if (!organizationSetupComplete) {
+            setError(`Complete primary organization information before assigning staff roles. Missing: ${organizationSetupMissingItems.join(', ')}.`);
+            return;
+        }
+
+        if (!wpOrganization.current) {
+            setError('Organization information is missing. Please try again.');
+            return;
+        }
+
+        setSubmitting(true);
+        setSuccess(undefined);
+        setError(undefined);
+
+        const operationToastId = operationStatusToast.saving();
+
+        try {
+            const roleFormData = { ...data };
+            delete roleFormData.role;
+            // A new role inherits workspaces from active roles only, never from a deactivated one.
+            const existingRoles = activeStaffRoles(practitionerState?.roles);
+            const inheritedWorkspaces = Array.from(new Set(
+                existingRoles.flatMap((existingRole) =>
+                    getPractitionerRoleWorkspaces(
+                        existingRole,
+                        getCognitoGroup(existingRole),
+                    ),
+                ),
+            ));
+            const inheritedDefaultWorkspace = existingRoles
+                .map((existingRole) => getPractitionerRoleDefaultWorkspace(
+                    existingRole,
+                    getCognitoGroup(existingRole),
+                ))
+                .find(Boolean) ||
+                inheritedWorkspaces[0] ||
+                STAFF_WORKSPACES.GENERIC;
+            const inheritedWorkspaceFormValues = getWorkspaceFormValues(
+                inheritedWorkspaces.length > 0
+                    ? inheritedWorkspaces
+                    : [inheritedDefaultWorkspace],
+            );
+            const inheritedDefaultWorkspaceFormValue = getWorkspaceFormValue(
+                inheritedDefaultWorkspace,
+            );
+            let result: PractitionerRole;
+
+            if (isNew) {
+                // The create path reconciles too. The Roles tab reopens in create mode whenever the
+                // staff member holds no PractitionerRole yet, and the four workspace-coupled roles are
+                // selectable in its picker - so a coupled coding chosen here must bring its workspace,
+                // exactly as it does on the update path. The inherited workspaces (from the
+                // practitioner's other roles) are the workspace input; a create has no removal signal.
+                const {
+                    codings: newRoleCodings,
+                    workspaceFormKeys: newRoleWorkspaceFormKeys,
+                } = reconcileNewRoleAndWorkspaces(
+                    roleFormData.code ?? [],
+                    inheritedWorkspaceFormValues,
+                );
+
+                result = await createPractitionerRole({
+                    practitioner: practitionerState?.practitioner as Practitioner,
+                    practitionerRole: transformToFhirPractitionerRole({
+                        ...roleFormData,
+                        code: newRoleCodings,
+                        workspaces: newRoleWorkspaceFormKeys,
+                        defaultWorkspace: inheritedDefaultWorkspaceFormValue,
+                        // - THE SECOND DOOR. This page renders no location control at all, and
+                        // its form default is `location: []`, so every role created here was born with an
+                        // empty location - which the product reads as "covers EVERY site". Add Staff was
+                        // the door the card named; this one creates an ADDITIONAL role on an existing
+                        // staff member and had exactly the same gap.
+                        // Only fills a blank, never overrides: an existing role being EDITED keeps
+                        // whatever it already had, because `init()` loads the real location into the form
+                        // and this branch only runs on create.
+                        ...defaultRoleLocationPatch(roleFormData.location, orgSites),
+                    }, wpOrganization.current, practitionerState?.practitioner),
+                    userGroup: getAuthenticationGroupForWorkspace(
+                        inheritedDefaultWorkspaceFormValue,
+                    )
+                });
+
+                setPractitionerState((prev) =>
+                    prev ? {
+                        practitioner: prev.practitioner,
+                        roles: [...prev.roles, result]
+                    } : prev
+                );
+
+                setPractitionersList(prev =>
+                    prev.map(item =>
+                        item.practitioner.id === practitionerState?.practitioner.id
+                            ? { ...item, roles: [...item.roles, result] }
+                            : item
+                    )
+                );
+
+                upsertCurrentUserPractitionerRole(result);
+                navigate('..', { relative: 'path' });
+            } else {
+                // Reconcile role <-> workspace coupling on save: a coupled org-role coding removed on
+                // this tab must take its workspace with it (not just leave the workspace extension
+                // standing), and a coupled coding added here must assign its workspace - mirroring the
+                // Workspaces tab's own reconciliation so a revoked coupled role can never come back on
+                // its own via a later unrelated save.
+                const {
+                    codings: reconciledCode,
+                    workspaceFormKeys: reconciledWorkspaceFormKeys,
+                    removedCoupledOrgRoleCodes,
+                    removedWorkspaces,
+                } = reconcileEditedRolesAndWorkspaces(
+                    getPractitionerRoleOrganizationCodings(practitionerRole),
+                    roleFormData.code ?? [],
+                    roleFormData.workspaces ?? [],
+                );
+
+                // This tab writes the workspace extensions even though it shows no workspace UI, so a
+                // coupled removal that empties the workspace set would silently drop the staff member to
+                // the Generic fallback - bypassing StaffWorkspaceAssignment's "assign at least one
+                // workspace" rule on a page where they cannot see or fix it. Refuse instead, naming what
+                // would go. Scoped to saves that actually removed a coupled workspace so an unrelated
+                // save can never be blocked by it.
+                if (removedWorkspaces.length > 0 && reconciledWorkspaceFormKeys.length === 0) {
+                    const removedRoleLabels = removedCoupledOrgRoleCodes
+                        .map((code) => getOrgRoleByCode(code)?.display ?? code)
+                        .join(', ');
+                    const removedWorkspaceLabels = removedWorkspaces
+                        .map((workspace) => getWorkspaceLabel(workspace))
+                        .join(', ');
+
+                    setError(
+                        `Removing ${removedRoleLabels} also removes the ${removedWorkspaceLabels} workspace, which would leave no workspace assigned. Assign another workspace on the Workspaces tab first, then remove this role.`,
+                    );
+                    return;
+                }
+
+                result = await updatePractitionerRole({
+                    id: practitionerRole?.id,
+                    ...transformToFhirPractitionerRole(
+                        {
+                            ...roleFormData,
+                            code: reconciledCode,
+                            workspaces: reconciledWorkspaceFormKeys,
+                        },
+                        wpOrganization.current,
+                        practitionerState?.practitioner,
+                    )
+                });
+
+                // Cascade the removal across the staff member's OTHER roles. The permission floor
+                // resolves from ANY role's coding and the Workspaces tab reads the union of every role's
+                // workspaces, so a strip confined to this role would leave both standing.
+                const cascadedRoles = removedCoupledOrgRoleCodes.length > 0
+                    ? await Promise.all(
+                        existingRoles
+                            .filter((existingRole) => existingRole.id && existingRole.id !== result.id)
+                            .map((existingRole) => stripCoupledAssignmentsFromRole(
+                                existingRole,
+                                removedCoupledOrgRoleCodes,
+                                removedWorkspaces,
+                                getCognitoGroup(existingRole),
+                            ))
+                            .filter((stripped): stripped is PractitionerRole => Boolean(stripped))
+                            .map((stripped) => updatePractitionerRole(stripped)),
+                    )
+                    : [];
+
+                const savedRoles = [result, ...cascadedRoles];
+                const savedRoleById = new Map(
+                    savedRoles
+                        .filter((role): role is PractitionerRole & { id: string } => Boolean(role.id))
+                        .map((role) => [role.id, role]),
+                );
+
+                setPractitionerState((prev) =>
+                    prev ? {
+                        practitioner: prev.practitioner,
+                        roles: prev.roles.map(p => (p.id ? savedRoleById.get(p.id) : undefined) ?? p)
+                    } : prev
+                );
+
+                setPractitionersList(prev =>
+                    prev.map(item =>
+                        item.practitioner.id === practitionerState?.practitioner.id
+                            ? { ...item, roles: item.roles.map(p => (p.id ? savedRoleById.get(p.id) : undefined) ?? p) }
+                            : item
+                    )
+                );
+
+                savedRoles.forEach(upsertCurrentUserPractitionerRole);
+            }
+
+            setSuccess(`Staff role ${isNew ? 'created' : 'updated'} successfully.`);
+            setTimeout(() => setSuccess(undefined), 3_000);
+        } catch (err: any) {
+            console.error(`Error ${isNew ? 'creating' : 'updating'} staff role:`, err);
+            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} staff role`));
+        } finally {
+            operationStatusToast.dismiss(operationToastId);
+            setSubmitting(false);
+        }
+    };
+
+    const handleDeletePractitionerRole = async () => {
+        if (!practitionerRole) return;
+
+        try {
+            await deletePractitionerRole(practitionerRole);
+            removeCurrentUserPractitionerRole(practitionerRole);
+
+            setPractitionerState((prev) =>
+                prev ? {
+                    practitioner: prev.practitioner,
+                    roles: prev.roles.filter(p => p.id !== practitionerRole.id)
+                } : prev
+            );
+
+            setPractitionersList(prev =>
+                prev.map(item =>
+                    item.practitioner.id === practitionerState?.practitioner.id
+                        ? { ...item, roles: item.roles.filter(p => p.id !== practitionerRole.id) }
+                        : item
+                )
+            );
+
+            navigate('..', { relative: 'path' });
+        } catch (error) {
+            console.error('Failed to delete staff role:', error);
+            setError('Failed to delete staff role. Please try again.');
+        } finally {
+            setShowDeleteModal(false);
+        }
+    };
+
+    return (
+        <HistoryNavigator<PractitionerRole> resourceType="PractitionerRole" resourceId={practitionerRoleId || ''}>
+            {(showHistory) => (
+                <FormProvider {...methods}>
+                    <form onSubmit={handleSubmit(onSubmit)}>
+                        {/* When embedded in the Roles & Specialties tab (roleId prop set), UserPage's header already
+                            provides the back button — only show our own on the standalone /roles/:id route. */}
+                        <AppHeader showBackButton={!roleId}>
+
+                            {!isNew && (
+                                <button
+                                    type="button"
+                                    className="btn btn-blue-ghost"
+                                    disabled={submitting}
+                                    onClick={showHistory}
+                                >
+                                    <FileText />
+                                    History
+                                </button>
+                            )}
+
+                            <button
+                                className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
+                                disabled={submitting || !organizationSetupComplete}
+                                type="submit"
+                            >
+                                <Check />
+                                Save
+                            </button>
+
+                            {!isNew && practitionerRoleId && (
+                                <button
+                                    type="button"
+                                    className="btn btn-red"
+                                    onClick={() => setShowDeleteModal(true)}
+                                    disabled={submitting}
+                                >
+                                    <Trash2 />
+                                    Delete
+                                </button>
+                            )}
+                        </AppHeader>
+
+                        {!organizationSetupComplete && (
+                            <>
+                                <DismissibleAlert status="warning">
+                                    Complete primary organization information before assigning staff roles. Missing: {organizationSetupMissingItems.join(', ')}.
+                                </DismissibleAlert>
+
+                                <Spacer margin={spacerMargin}/>
+                            </>
+                        )}
+
+                        {success && (
+                            <>
+                                <DismissibleAlert status="success" onDismiss={() => setSuccess(undefined)}>
+                                    {success}
+                                </DismissibleAlert>
+
+                                <Spacer margin={spacerMargin}/>
+                            </>
+                        )}
+
+                        {error && (
+                            <>
+                                <DismissibleAlert status="error" onDismiss={() => setError(undefined)}>
+                                    <div style={{ whiteSpace: 'pre-line' }}>{error}</div>
+                                </DismissibleAlert>
+
+                                <Spacer margin={spacerMargin}/>
+                            </>
+                        )}
+
+                        <ScrollableTab>
+                            <ProfileLayoutContainer>
+                                <SandboxRoleNote />
+
+                                <FhirPractitionerRole isNew={isNew}
+                                                      elevated={true}
+                                                      disabled={submitting}
+                                                      evaluateCoupledRoleRemoval={evaluateCoupledRoleRemoval}/>
+                            </ProfileLayoutContainer>
+                        </ScrollableTab>
+
+                        {/* Delete Confirmation Modal */}
+                        {showDeleteModal && (
+                            <Modal title="Delete Staff Role"
+                                   onRequestClose={() => setShowDeleteModal(false)}>
+                                <Text>
+                                    Are you sure you want to delete this staff role?
+                                    This action cannot be undone.
+                                </Text>
+
+                                <Flex justify="end" className="mt-8">
+                                    {/* Cancel removed: the Modal's own X calls the same
+                                        setShowDeleteModal(false). The Cancel additionally carried
+                                        disabled={submitting}, i.e. it was strictly MORE restrictive
+                                        than the X, so removing it removes no capability. */}
+                                    <FlexItem>
+                                        <button
+                                            type="button"
+                                            className={`btn btn-red${submitting ? ' btn-busy' : ''}`}
+                                            onClick={handleDeletePractitionerRole}
+                                            disabled={submitting}
+                                        >
+                                            <Trash2 />
+                                            Delete
+                                        </button>
+                                    </FlexItem>
+                                </Flex>
+                            </Modal>
+                        )}
+                    </form>
+                </FormProvider>
+            )}
+        </HistoryNavigator>
+    );
+};
+
+export default EditPractitionerRolePage;

@@ -1,0 +1,9 @@
+/* The card for the bucket the panel beside the cards is showing reads as chosen, in the same amber
+   an opened card takes. Scoped to the portal root like index.css so it outranks the card's own rule. */
+#akashic-health-records-patient-portal-root .ak-clinday__count[aria-current="true"] {
+    background: var(--amber-soft);
+}
+
+#akashic-health-records-patient-portal-root .ak-clinday__count[aria-current="true"] .ak-clinday__count-value {
+    color: var(--amber-ink);
+}

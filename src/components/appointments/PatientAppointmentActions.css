@@ -1,0 +1,29 @@
+/* Cancel and Directions as the appointments deck draws them: two small outline actions, and a cancel
+   that asks in place, in an amber box, before anything is sent. */
+
+#akashic-health-records-patient-portal-root .ahr-cancel-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-cancel-confirm {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--warning);
+  border-radius: 8px;
+  background: var(--amber-soft);
+}
+
+#akashic-health-records-patient-portal-root .ahr-cancel-confirm-q {
+  font-size: 13px;
+  color: var(--ink-strong);
+}
+
+#akashic-health-records-patient-portal-root .ahr-cancel-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}

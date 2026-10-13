@@ -1,0 +1,88 @@
+/* Reviewing and releasing one test, to the approved labs frame. Scoped to the mount. */
+
+#akashic-health-records-patient-portal-root .release-identity {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    border-left: 3px solid var(--primary);
+    background: var(--blue-soft);
+}
+
+#akashic-health-records-patient-portal-root .release-identity span,
+#akashic-health-records-patient-portal-root .release-note {
+    font-size: 12px;
+    color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .release-loading {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+#akashic-health-records-patient-portal-root .release-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+#akashic-health-records-patient-portal-root .release-table th {
+    padding: 6px 8px;
+    text-align: left;
+    font-size: 11px;
+    color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .release-table td {
+    padding: 8px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink);
+}
+
+#akashic-health-records-patient-portal-root .release-findings,
+#akashic-health-records-patient-portal-root .release-text {
+    color: var(--ink);
+}
+
+#akashic-health-records-patient-portal-root .release-more > summary {
+    cursor: pointer;
+    color: var(--primary);
+}
+
+#akashic-health-records-patient-portal-root .release-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    padding-top: 12px;
+}
+
+#akashic-health-records-patient-portal-root .release-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+#akashic-health-records-patient-portal-root .release-wide {
+    grid-column: 1 / -1;
+}
+
+#akashic-health-records-patient-portal-root .release-inline {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+}
+
+@media (max-width: 782px) {
+    #akashic-health-records-patient-portal-root .release-form {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+#akashic-health-records-patient-portal-root .release-qc {
+    margin: 0;
+    padding: 8px 12px;
+    font-size: 13px;
+    border-left: 3px solid var(--warning);
+    background: var(--amber-soft);
+}

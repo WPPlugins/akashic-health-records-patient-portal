@@ -1,0 +1,43 @@
+/* admin-v2 #sandbox-empty: the band every sandbox screen carries under the header. */
+
+#akashic-health-records-patient-portal-root .sbx-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px 16px;
+  background: var(--amber-soft);
+  border-bottom: 1px solid var(--amber-line);
+  color: var(--amber-ink);
+  font-size: 13px;
+}
+
+#akashic-health-records-patient-portal-root .sbx-banner strong {
+  font-weight: 600;
+}
+
+#akashic-health-records-patient-portal-root .sbx-banner .sbx-spacer {
+  flex: 1;
+  min-width: 12px;
+}
+
+#akashic-health-records-patient-portal-root .sbx-banner .btn {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  #akashic-health-records-patient-portal-root .sbx-banner {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    gap: 5px;
+  }
+
+  #akashic-health-records-patient-portal-root .sbx-banner .sbx-spacer {
+    display: none;
+  }
+
+  #akashic-health-records-patient-portal-root .sbx-banner .btn {
+    margin-left: auto;
+  }
+}

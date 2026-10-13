@@ -1,0 +1,152 @@
+/* The imaging worklist row: fixed accession and modality columns, then the study, then its age, state
+   and one move. Card surface, title and meta come from the shared card rules. */
+#akashic-health-records-patient-portal-root .imaging-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+#akashic-health-records-patient-portal-root .imaging-row--urgent {
+    border-left-color: var(--danger);
+}
+
+#akashic-health-records-patient-portal-root .imaging-row__acc {
+    flex: none;
+    width: 92px;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: var(--ak-font-12-5);
+    color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .imaging-row__mod {
+    flex: none;
+    width: 44px;
+    font-size: var(--ak-font-12);
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--ink-strong);
+}
+
+#akashic-health-records-patient-portal-root .imaging-row__who {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+}
+
+#akashic-health-records-patient-portal-root .imaging-row__detail {
+    margin-top: 2px;
+}
+
+#akashic-health-records-patient-portal-root .imaging-row__age {
+    width: 74px;
+    text-align: right;
+}
+
+#akashic-health-records-patient-portal-root .imaging-row__state {
+    margin-left: 0;
+    width: 96px;
+    text-align: left;
+}
+
+#akashic-health-records-patient-portal-root .imaging-row__state--go {
+    color: var(--primary);
+}
+
+#akashic-health-records-patient-portal-root .imaging-row__acts {
+    flex: none;
+    display: flex;
+    gap: 8px;
+}
+
+#akashic-health-records-patient-portal-root .imaging-group + .imaging-group {
+    margin-top: 14px;
+}
+
+/* A technologist is at a machine, not a desk: the codes and state stay on the first line and the
+   study wraps beneath with its move. */
+@media (max-width: 639px) {
+    #akashic-health-records-patient-portal-root .imaging-row {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    #akashic-health-records-patient-portal-root .imaging-row__acc {
+        width: auto;
+    }
+
+    #akashic-health-records-patient-portal-root .imaging-row__age,
+    #akashic-health-records-patient-portal-root .imaging-row__state {
+        width: auto;
+    }
+
+    #akashic-health-records-patient-portal-root .imaging-row__state {
+        margin-left: auto;
+    }
+
+    #akashic-health-records-patient-portal-root .imaging-row__age + .imaging-row__state {
+        margin-left: 8px;
+    }
+
+    #akashic-health-records-patient-portal-root .imaging-row__who,
+    #akashic-health-records-patient-portal-root .imaging-row__acts {
+        flex: 1 0 100%;
+    }
+
+    #akashic-health-records-patient-portal-root .imaging-row__who {
+        order: 1;
+    }
+
+    #akashic-health-records-patient-portal-root .imaging-row__acts {
+        order: 2;
+    }
+}
+
+#akashic-health-records-patient-portal-root .imaging-field {
+    display: grid;
+    gap: 4px;
+    align-content: start;
+    min-width: 0;
+}
+
+#akashic-health-records-patient-portal-root .imaging-field .ak-caption {
+    margin: 0;
+}
+
+#akashic-health-records-patient-portal-root .imaging-field .ak-field-help {
+    margin-top: 0;
+}
+
+
+/* Schedule a study as imaging.html lays it out: the study's facts, then room, time and who performs it. */
+#akashic-health-records-patient-portal-root .schedule-study-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+}
+
+#akashic-health-records-patient-portal-root .schedule-study-facts {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+#akashic-health-records-patient-portal-root .schedule-study-back {
+    align-self: flex-start;
+}
+
+#akashic-health-records-patient-portal-root .schedule-study-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.75rem;
+}
+
+#akashic-health-records-patient-portal-root .schedule-study-cancel {
+    margin-right: auto;
+}
+
+@media (max-width: 640px) {
+    #akashic-health-records-patient-portal-root .schedule-study-grid,
+    #akashic-health-records-patient-portal-root .schedule-study-facts {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

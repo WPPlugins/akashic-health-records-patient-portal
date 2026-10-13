@@ -1,0 +1,10 @@
+/* A long option (a sign-in address) shrinks and breaks inside the room kept for the check mark. */
+#akashic-health-records-patient-portal-root [data-slot="select-item"] > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The frozen base sheet pads every option 12px a side, which beat the 32px kept for the check mark. */
+#akashic-health-records-patient-portal-root [data-slot="select-content"] [data-slot="select-item"] {
+  padding-right: 2rem;
+}

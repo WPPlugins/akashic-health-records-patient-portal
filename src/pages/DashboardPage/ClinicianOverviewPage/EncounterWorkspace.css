@@ -1,0 +1,26 @@
+/* The encounter header's own marks, as practitioner#s-video-visit "Before the call" draws them. */
+
+/* A video visit says so beside its status: the deck's chip, blue-soft with strong ink and no border. */
+#akashic-health-records-patient-portal-root .enc-video-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--ink-strong);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
+/* The small caption before the reason. */
+#akashic-health-records-patient-portal-root .enc-reason-label {
+  margin-right: 7px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.55;
+  color: var(--faint);
+  text-transform: uppercase;
+}

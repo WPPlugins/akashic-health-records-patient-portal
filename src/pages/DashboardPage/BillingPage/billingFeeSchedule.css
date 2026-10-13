@@ -1,0 +1,59 @@
+/* Services & rates list as billing.html#s-pricing-options draws the 4-column board. */
+#akashic-health-records-patient-portal-root .billing-fee-schedule.ak-table-wrap {
+  overflow: hidden;
+  padding: 0;
+}
+#akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table thead th {
+  background: var(--sunken);
+  font-size: 11px;
+  font-weight: var(--ak-label-weight);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  padding: 9px 15px;
+}
+#akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table td {
+  font-size: 13px;
+  color: var(--ink-strong);
+  padding: 9px 15px;
+}
+#akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table td:nth-child(2) {
+  color: var(--ink-muted);
+}
+#akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table td:nth-child(3) {
+  font-variant-numeric: tabular-nums;
+}
+#akashic-health-records-patient-portal-root .billing-fee-schedule .billing-fee-pen {
+  width: 16px;
+  height: 16px;
+  color: var(--ink-muted);
+}
+@media (max-width: 767px) {
+  #akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table thead {
+    display: none;
+  }
+  /* Each service stacks: name, then category, then price beside its edit control. */
+  #akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table,
+  #akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table tbody {
+    display: block;
+  }
+  #akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table tbody tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 11px;
+    align-items: center;
+    min-height: 48px;
+    padding: 9px 15px;
+  }
+  #akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table tbody tr + tr {
+    border-top: 1px solid var(--line-soft);
+  }
+  #akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table td {
+    padding: 0;
+    border-top: 0;
+  }
+  #akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table td:nth-child(2) {
+    grid-column: 1 / -1;
+    font-size: 12px;
+  }
+}

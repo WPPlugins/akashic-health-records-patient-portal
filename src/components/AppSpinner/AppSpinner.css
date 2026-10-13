@@ -1,0 +1,10 @@
+#akashic-health-records-patient-portal-root .ahr-app-spinner {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 200px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-app-spinner__message {
+  margin-left: 12px;
+}

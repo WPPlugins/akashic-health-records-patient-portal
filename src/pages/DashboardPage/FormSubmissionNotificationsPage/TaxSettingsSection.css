@@ -1,0 +1,68 @@
+.ahr-tax-settings {
+    min-width: 0;
+    max-width: 640px;
+    margin-top: 32px;
+}
+
+.ahr-tax-settings__header {
+    margin-bottom: 16px;
+}
+
+.ahr-tax-settings__title {
+    margin: 0 0 4px;
+    color: var(--ink-strong);
+    font-size: 20px;
+    font-weight: 700;
+}
+
+.ahr-tax-settings__description {
+    margin: 0;
+    color: var(--ink-muted);
+    font-size: 14px;
+}
+
+.ahr-tax-settings__alert {
+    margin-bottom: 16px;
+}
+
+.ahr-tax-settings__card {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding: 20px;
+    border: 1px solid var(--line);
+    border-radius: 0;
+    background: var(--surface);
+}
+
+.ahr-tax-settings__field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ahr-tax-settings__rate-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 160px;
+}
+
+.ahr-tax-settings__rate-suffix {
+    color: var(--ink-muted);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.ahr-tax-settings__save-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-top: 16px;
+}
+
+.ahr-tax-settings__spinner {
+    width: 14px;
+    height: 14px;
+}

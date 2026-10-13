@@ -1,0 +1,625 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ShieldCheck } from 'lucide-react';
+import { useAuthServiceContext } from '../../services';
+import type { AdminGrantOutcome } from '../../utils/settleAdminGrant';
+
+const OWNERSHIP_OUTCOME: Record<AdminGrantOutcome, string> = {
+    granted: 'You now own this practice and have administrator access.',
+    reload: 'You now own this practice. Reload the page to use your administrator access.',
+    pending: 'You now own this practice. Your administrator access is still being set up; reload the page in a minute to use it.',
+};
+import { useOrganizationOwnerService, type OwnerState } from '../../services/OrganizationOwnerService.tsx';
+import { ownerNotice, nomineeNotifiedMessage } from './organizationOwnerCopy';
+import { relayServerFailure } from '../../utils/fetchFailureMessage';
+import { referencesPractitioner } from './ownerReference';
+import { useRefreshSessionOrganization } from '../../hooks/useRefreshSessionOrganization';
+import { Checkbox } from '../ui/checkbox';
+
+// - the notice that says who this practice belongs to, and warns when nobody does.
+//
+// THE SUPPORT CASE IT PREVENTS BEGINS WITH NOBODY HAVING NOTICED. An agency installs the plugin,
+// becomes the founding admin, configures everything, pays, and vanishes - and the practice discovers it
+// has no authority over its own account at the worst possible moment. A notice staff see every day is
+// the cheapest fix there is.
+//
+// ZERO WordPress: Tailwind + lucide only.
+
+export interface OwnerCandidate {
+    id: string;
+    name: string;
+}
+
+interface Props {
+    organizationId: string | undefined;
+    /** Whether this viewer may nominate. The notice must never offer what the reader cannot do. */
+    canNominate: boolean;
+    /** Who could be named. The practice's own staff - an owner is a person who works here. */
+    candidates: OwnerCandidate[];
+    /**
+ * - reports whether this practice HAS an owner, so the onboarding step beside the BAA one
+ * can be driven from the same read this notice already makes.
+ *
+ * LIFTED RATHER THAN FETCHED TWICE. The obvious alternative - having the page call `fetchOwner`
+ * itself - puts two reads behind one screen and, worse, creates two answers to *"does this practice
+ * have an owner?"* that can disagree while one is in flight. One fetch, one answer.
+ *
+ * `undefined` means NOT ANSWERED - including when the read FAILED, which this component treats as
+ * "say nothing" rather than as "no owner". The step contract is identical, so a failed read omits the
+ * step instead of accusing the practice.
+ */
+    onOwnerAssignedChange?: (ownerAssigned: boolean | undefined) => void;
+    // The whole ownership state, so a handover (owner changes, still assigned) is visible too.
+    onOwnerStateChange?: (state: OwnerState | undefined) => void;
+    /**
+ * - is the READER the owner? Lifted for exactly the reason above: this component
+ * already makes the one read that answers it, and a second answer that can disagree while one is
+ * in flight is worse than none.
+ *
+ * `undefined` means NOT ANSWERED - initial, and on a failed read. A consumer gating a screen
+ * on this must treat it as "not yet", never as "no": a transport failure is not a statement
+ * about who owns the practice.
+ */
+    onViewerIsOwnerChange?: (viewerIsOwner: boolean | undefined) => void;
+}
+
+const OrganizationOwnerNotice: React.FC<Props> = ({
+    organizationId, canNominate, candidates, onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange,
+}) => {
+    // The reports below fire when the owner facts change, not when a parent passes a new callback:
+    // a parent that re-reads the owner on a report would otherwise re-read on every render.
+    const reports = useRef({ onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange });
+    reports.current = { onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange };
+    const {
+        fetchOwner, acceptOwner, nominateOwner, startOwnerTransfer, acceptOwnerTransfer,
+        startOwnerClaim, confirmOwnerClaim,
+    } = useOrganizationOwnerService();
+    const { practitionerId } = usePractitionerIdentity();
+    const { takeUpAdminGrant } = useAuthServiceContext() as { takeUpAdminGrant?: (organizationId: string) => Promise<AdminGrantOutcome> };
+    // Owning the practice makes you its administrator at once: this session takes the access up in place,
+    // and says so only once a renewed token carries it.
+    const takeUpOwnership = useCallback(async () => {
+        const outcome = organizationId && takeUpAdminGrant
+            ? await takeUpAdminGrant(organizationId).catch((): AdminGrantOutcome => 'pending')
+            : 'pending';
+        setOutcome(OWNERSHIP_OUTCOME[outcome]);
+    }, [organizationId, takeUpAdminGrant]);
+
+    const [state, setState] = useState<OwnerState | undefined>();
+    const [accepting, setAccepting] = useState(false);
+    const [agreed, setAgreed] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [expanded, setExpanded] = useState(false);
+    const [chosen, setChosen] = useState('');
+    const [outcome, setOutcome] = useState<string | null>(null);
+    // Where the claim code went, masked, and therefore also whether one is outstanding. The server
+    // tells us rather than the screen assuming: a claim can be open from an earlier visit.
+    const [claimSentTo, setClaimSentTo] = useState<string | null>(null);
+    const [claimCode, setClaimCode] = useState('');
+    // Set when an ownership write landed but the practice could not be re-read afterwards.
+    const [organizationStale, setOrganizationStale] = useState(false);
+    const refreshOrganization = useRefreshSessionOrganization();
+
+    const load = useCallback(async () => {
+        if (!organizationId) return;
+        try {
+            const next = await fetchOwner(organizationId);
+            setState(next);
+            // - `!needsOwner`, never re-derived from `status`. The service's own note says the
+            // server owns that judgement: `needsOwner` is TRUE for a PENDING nomination as well as for
+            // none (a nomination nobody accepted is the state that looks handled and is not), and FALSE
+            // throughout a pending transfer (the practice keeps its owner the whole time). A client-side
+            // rule would disagree with both the first time either changed.
+        } catch {
+            // SILENT ON FAILURE, deliberately. This is a governance notice, not a gate: if the read
+            // fails we show nothing rather than a warning we cannot substantiate, because "this practice
+            // has no owner" is a serious claim to make on the strength of a failed request.
+            setState(undefined);
+            // And the onboarding step is told NOTHING rather than told "no owner" - same reasoning, and
+            // the step contract already treats `undefined` as "omit" rather than as "outstanding".
+            // The reporting itself now lives in the effect below, keyed on the state it describes.
+        }
+    }, [organizationId, fetchOwner]);
+
+    useEffect(() => { void load(); }, [load]);
+
+    // Every ownership write moves the Organization version, and practice saves are built from the
+    // session copy, so it is re-read here or the next save is refused as a conflict.
+    const commit = useCallback((next: OwnerState) => {
+        setState(next);
+        void refreshOrganization().then((fresh) => setOrganizationStale(!fresh));
+    }, [refreshOrganization]);
+
+    /**
+ * THE CHECKLIST IS TOLD BY THE STATE CHANGING, NOT BY EACH HANDLER REMEMBERING TO SAY SO.
+ *
+ * Confirming ownership updated THIS card to "You own this practice" and left the setup checklist
+ * beside it still reading 3 of 13, with the step flagged red, until a reload. Two things on one screen
+ * disagreed about whether the step was done - and the one that was right was the one nobody was
+ * watching, which invites an admin to do it twice.
+ *
+ * THE CAUSE WAS THE SHAPE, NOT THE CALL. The report lived in `load()` alone, while three other
+ * handlers - accept, accept transfer and nominate - each did `setState(next)` and told nobody.
+ * Adding three more calls would have fixed this symptom and left the defect: a fourth handler would
+ * forget in exactly the same way, because remembering is the thing that failed.
+ *
+ * Keyed on `state`, so the fact reports itself however it changed. `undefined` still means "not known"
+ * and omits the step, which covers first mount and the failed-read path alike - and the parent already
+ * starts at `undefined`, so the mount-time report changes nothing.
+ */
+    useEffect(() => {
+        reports.current.onOwnerAssignedChange?.(state === undefined ? undefined : !state.needsOwner);
+    }, [state]);
+
+    useEffect(() => {
+        reports.current.onOwnerStateChange?.(state);
+    }, [state]);
+
+    const isViewer = (reference: string | undefined): boolean => referencesPractitioner(reference, practitionerId);
+
+    const viewerIsNominee = isViewer(state?.nomineePractitionerId);
+    const viewerIsOwner = isViewer(state?.ownerPractitionerId);
+    const viewerIsPendingTransferee = isViewer(state?.pendingTransferToPractitionerId);
+
+    // Reported up for a parent that gates on ownership without an owner read of its own.
+    //
+    // `undefined` while there is no state - which is both the initial and the FAILED read. A gate
+    // that treated a failed read as "not the owner" would hide the signing screen from the one person
+    // who may use it, on the strength of a dropped request.
+    useEffect(() => {
+        reports.current.onViewerIsOwnerChange?.(state ? viewerIsOwner : undefined);
+    }, [state, viewerIsOwner]);
+
+    const notice = useMemo(
+        () => ownerNotice(state, {
+            viewerIsNominee, viewerCanNominate: canNominate, viewerIsOwner, viewerIsPendingTransferee,
+        }),
+        [state, viewerIsNominee, canNominate, viewerIsOwner, viewerIsPendingTransferee],
+    );
+
+    const accept = useCallback(async () => {
+        if (!organizationId || !state?.attestation) return;
+        setAccepting(true);
+        setError(null);
+        try {
+            // WHICH ACCEPTANCE depends on what is actually pending, not on which button was drawn.
+            // They are separate routes with separate refusals - accepting a transfer through the
+            // nomination route returns "this organization already has an owner", which is true and
+            // useless to somebody who was just asked to take it over.
+            const next = viewerIsPendingTransferee
+                ? await acceptOwnerTransfer(organizationId, { statementVersion: state.attestation.version })
+                : await acceptOwner(organizationId, { statementVersion: state.attestation.version });
+            commit(next);
+            setExpanded(false);
+            if (next.status === 'accepted') await takeUpOwnership();
+        } catch (acceptError) {
+            setError(relayServerFailure(acceptError, 'That could not be completed.'));
+        } finally {
+            setAccepting(false);
+        }
+    }, [organizationId, state?.attestation, acceptOwner, acceptOwnerTransfer, viewerIsPendingTransferee, commit, takeUpOwnership]);
+
+    /**
+ * Ask for the code. Nothing has moved when this returns - the practice has no new owner until the
+ * code comes back.
+ */
+    const requestClaimCode = useCallback(async () => {
+        if (!organizationId) return;
+        setAccepting(true);
+        setError(null);
+        try {
+            const started = await startOwnerClaim(organizationId);
+            setClaimSentTo(started.sentTo);
+        } catch (claimError) {
+            // The server's own words where it has them: "this practice already has an owner", "you do
+            // not work here any more" and "there is nowhere to send a code" need three different
+            // things from the person reading them, and a generic sentence sends them nowhere.
+            setError(relayServerFailure(claimError, 'That could not be completed.'));
+        } finally {
+            setAccepting(false);
+        }
+    }, [organizationId, startOwnerClaim]);
+
+    const confirmClaim = useCallback(async () => {
+        if (!organizationId || !state?.attestation || !claimCode.trim()) return;
+        // The second fence. The button is disabled without the tick, and a callback that could fire
+        // without it would send a request the server then refuses.
+        if (!agreed) return;
+        setAccepting(true);
+        setError(null);
+        try {
+            const next = await confirmOwnerClaim(
+                organizationId, claimCode.trim(), { statementVersion: state.attestation.version },
+            );
+            commit(next);
+            setClaimSentTo(null);
+            setClaimCode('');
+            setAgreed(false);
+            setExpanded(false);
+            await takeUpOwnership();
+        } catch (confirmError) {
+            setError(relayServerFailure(confirmError, 'That could not be completed.'));
+        } finally {
+            setAccepting(false);
+        }
+    }, [organizationId, state?.attestation, claimCode, agreed, confirmOwnerClaim, commit, takeUpOwnership]);
+
+    const transfer = useCallback(async () => {
+        if (!organizationId || !chosen) return;
+        setAccepting(true);
+        setError(null);
+        try {
+            const next = await startOwnerTransfer(organizationId, chosen);
+            commit(next);
+            // Same rule as a nomination: an unreachable recipient becomes an INSTRUCTION rather than
+            // silence. A hand-off nobody was told about is the state that looks handled and is not.
+            setOutcome(nomineeNotifiedMessage(next.notified) ?? null);
+            setExpanded(false);
+        } catch (transferError) {
+            setError(relayServerFailure(transferError, 'That could not be completed.'));
+        } finally {
+            setAccepting(false);
+        }
+    }, [organizationId, chosen, startOwnerTransfer, commit]);
+
+    /**
+ * - WHICH SENTENCE THIS PERSON HAS TO AGREE TO, or undefined if the server offered none.
+ *
+ * THE GATE FOLLOWS THE SENTENCE, NOT THE BRANCH, and that is the whole reason it is written this
+ * way. The plugin and the api deploy separately, so a build of this screen can meet an api that does
+ * not send the contractor wording yet. Requiring a tick that no checkbox can render would leave the
+ * button permanently disabled with nothing on screen explaining why - a dead control, which is a
+ * defect this product has paid for more than once. No sentence, no tick required; the server is the
+ * fence either way, and refuses a nomination it wanted an attestation for.
+ */
+    const attestationToAgree = chosen !== '' && chosen === practitionerId
+        ? state?.attestation
+        : state?.contractorAttestation;
+
+    const nominate = useCallback(async () => {
+        if (!organizationId || !chosen || !state?.attestation) return;
+        // The second fence, not the first - the button below is disabled without the tick. A callback
+        // that could fire unticked would send a nomination the server then refuses, and the person would
+        // see a failure message instead of a checkbox.
+        if (attestationToAgree && !agreed) return;
+        setAccepting(true);
+        setError(null);
+        try {
+            // WHICH ATTESTATION TRAVELS DEPENDS ON WHO IS BEING NAMED, and they are two different
+            // statements by two different people.
+            //
+            // CORRECTED THE SECOND HALF OF THIS. It used to read "naming somebody else
+            // asserts nothing about the admin", and that was the gap: naming somebody else IS a claim
+            // about you - that you are a contractor setting this practice up on its behalf - and it went
+            // unrecorded, leaving the one person the accountability was designed for with no record.
+            const next = await nominateOwner(
+                organizationId,
+                chosen,
+                chosen === practitionerId ? { statementVersion: state.attestation.version } : undefined,
+                chosen === practitionerId || !state.contractorAttestation
+                    ? undefined
+                    : { statementVersion: state.contractorAttestation.version },
+            );
+            commit(next);
+            setOutcome(nomineeNotifiedMessage(next.nomineeNotified, next.nomineeNotNotifiedReason) ?? null);
+            setExpanded(false);
+            setAgreed(false);
+        } catch (nominateError) {
+            setError(relayServerFailure(nominateError, 'That could not be completed.'));
+        } finally {
+            setAccepting(false);
+        }
+    }, [
+        organizationId, chosen, state?.attestation, state?.contractorAttestation,
+        attestationToAgree, agreed, practitionerId, nominateOwner, commit,
+    ]);
+
+    const staleNotice = organizationStale && (
+        <p role="alert" className="mt-2 text-sm font-medium text-destructive">
+            Ownership is saved, but this page could not reload your practice details. Reload the page before changing other practice settings.
+        </p>
+    );
+    if (notice.tone === 'none') return staleNotice || null;
+
+    const action = notice.tone === 'action';
+    // `info` is a healthy state, so it gets neither the alarm colour nor the warning icon. Dressing a
+    // hand-off as a problem is how the real "this practice has no owner" warning stops being read.
+    const info = notice.tone === 'info';
+    const nominatingSelf = chosen !== '' && chosen === practitionerId;
+    // The owner is offered a HAND-OVER, never a nomination: a practice with an owner already has one,
+    // and the server refuses a nomination over a sitting owner precisely so an agency cannot re-nominate.
+    const offeringTransfer = info && viewerIsOwner;
+    // The staff member with nobody to ask. Computed here rather than read off the notice's wording,
+    // for the same reason `offeringTransfer` is: a string comparison against copy is a gate that
+    // breaks silently the first time somebody improves a sentence.
+    const offeringClaim = Boolean(state?.needsOwner) && !canNominate;
+
+    const tint = action
+        ? 'border-blue-300 bg-blue-50'
+        : info
+            ? 'border-border bg-card'
+            : 'border-amber-300 bg-amber-50';
+
+    return (
+        <div id="organization-owner-notice" tabIndex={-1} role="status" className={`mb-4 rounded border p-4 ${tint}`}>
+            <p className="flex items-center gap-2 font-semibold text-ink-strong">
+                {action || info ? <ShieldCheck className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
+                {notice.title}
+            </p>
+            <p className="mt-1 text-sm text-muted-foreground">{notice.body}</p>
+
+            {error && <p role="alert" className="mt-2 text-sm font-medium text-destructive">{error}</p>}
+
+            {/* ⚠️ Whether the nominee actually HEARD. ⛔ Silence is not success: an unreachable nominee
+                becomes an instruction, because a nomination nobody was told about is exactly the pending
+                state that looks handled and is not. */}
+            {outcome && <p className="mt-2 text-sm text-ink-strong">{outcome}</p>}
+            {staleNotice}
+
+            {/* ── THE OWNER HANDS IT OVER ─────────────────────────────────────────────────────────
+                ⛔ A SEPARATE CONTROL FROM THE NOMINATION PICKER BELOW, not a reuse of it. A practice
+                with an owner cannot be re-nominated — the server refuses that outright, precisely so an
+                agency cannot nominate over a sitting owner — so offering "choose an owner" here would
+                draw a button whose only outcome is a refusal.
+                ⛔ And the owner is not among the candidates: transferring to yourself is refused, and
+                offering it invites the click that produces the error. */}
+            {offeringTransfer && expanded && (
+                <div className="ak-card ak-card--panel mt-3">
+                    <label className="ak-label block" htmlFor="owner-transfer-to">
+                        Who are you handing this practice to?
+                    </label>
+                    <select
+                        id="owner-transfer-to"
+                        className="ak-field mt-1"
+                        value={chosen}
+                        onChange={(event) => setChosen(event.target.value)}
+                    >
+                        <option value="">Choose a member of staff</option>
+                        {candidates
+                            .filter((candidate) => candidate.id !== practitionerId)
+                            .map((candidate) => (
+                                <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
+                            ))}
+                    </select>
+
+                    {/* 🚨 The sentence that stops an owner believing they are done. They remain the
+                        owner — and the only person who cannot be removed — until the other person acts. */}
+                    <p className="mt-2 text-sm text-muted-foreground">
+                        You stay the owner until they accept it themselves. Nothing moves before that.
+                    </p>
+
+                    <div className="mt-3 flex justify-end">
+                        <button
+                            type="button"
+                            className={`btn btn-green ${accepting ? 'btn-busy' : ''}`}
+                            disabled={!chosen || accepting}
+                            onClick={() => void transfer()}
+                        >
+                            Ask them to take it over
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {!action && !info && expanded && canNominate && (
+                <div className="ak-card ak-card--panel mt-3">
+                    <label className="ak-label block" htmlFor="owner-candidate">
+                        Who does this practice belong to?
+                    </label>
+                    <select
+                        id="owner-candidate"
+                        className="ak-field mt-1"
+                        value={chosen}
+                        onChange={(event) => { setChosen(event.target.value); setAgreed(false); }}
+                    >
+                        <option value="">Choose a member of staff</option>
+                        {candidates.map((candidate) => (
+                            <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
+                        ))}
+                    </select>
+
+                    {/* ⭐ WHICH SENTENCE APPEARS DEPENDS ON WHO IS BEING NAMED — two attestations, by
+                        two different people, and each person only ever sees their own.
+
+                        🔬 CARD 764, CONTROL ①: THE OWNER-OPERATOR PATH DOES NOT MOVE. Somebody setting up
+                        their own single-practitioner practice names themselves, ticks the box that is
+                        already true, and is the Owner. Same click, same sentence, same number of steps —
+                        they are never asked whether they are an agency. */}
+                    {nominatingSelf && state?.attestation && (
+                        <label className="mt-3 flex items-start gap-2 text-sm">
+                            <Checkbox
+                                className="mt-0.5"
+                                checked={agreed}
+                                onCheckedChange={(checked) => setAgreed(checked === true)}
+                            />
+                            <span>{state.attestation.text}</span>
+                        </label>
+                    )}
+
+                    {chosen !== '' && !nominatingSelf && (
+                        <>
+                            {/* 🖊️ THE OTHER HALF, AND IT IS THE ONE THE ACCOUNTABILITY WAS BUILT FOR.
+                                Naming somebody else means you are setting this practice up on its behalf,
+                                and that claim is now a record with a name and a date on it rather than an
+                                unticked box. ⛔ SHOWN, NEVER SUMMARISED — this exact sentence is what gets
+                                stored, so a paraphrase here would be evidence of something nobody read. */}
+                            {state?.contractorAttestation && (
+                                <label className="mt-3 flex items-start gap-2 text-sm">
+                                    <Checkbox
+                                        className="mt-0.5"
+                                        checked={agreed}
+                                        onCheckedChange={(checked) => setAgreed(checked === true)}
+                                    />
+                                    <span>{state.contractorAttestation.text}</span>
+                                </label>
+                            )}
+
+                            <p className="mt-2 text-sm text-muted-foreground">
+                                They will be asked to confirm it themselves. Until they do, this practice
+                                still has no owner.
+                            </p>
+                        </>
+                    )}
+
+                    <div className="mt-3 flex justify-end">
+                        <button
+                            type="button"
+                            className={`btn btn-green ${accepting ? 'btn-busy' : ''}`}
+                            disabled={!chosen || (!!attestationToAgree && !agreed) || accepting}
+                            onClick={() => void nominate()}
+                        >
+                            {nominatingSelf ? 'Confirm' : 'Ask them to confirm'}
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* ⭐ THE ATTESTATION IS SHOWN, NOT SUMMARISED. The nominee is agreeing to a specific
+                sentence, and that exact sentence is what gets stored as the evidence — a paraphrase on
+                screen would mean the record proves agreement to words they never read. */}
+            {action && expanded && state?.attestation && (
+                <div className="ak-card ak-card--panel mt-3">
+                    <label className="flex items-start gap-2 text-sm">
+                        <Checkbox
+                            className="mt-0.5"
+                            checked={agreed}
+                            onCheckedChange={(checked) => setAgreed(checked === true)}
+                        />
+                        <span>{state.attestation.text}</span>
+                    </label>
+                    <div className="mt-3 flex justify-end">
+                        <button
+                            type="button"
+                            className={`btn btn-green ${accepting ? 'btn-busy' : ''}`}
+                            disabled={!agreed || accepting}
+                            onClick={() => void accept()}
+                        >
+                            Accept
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* TAKING AN ABANDONED PRACTICE BACK - promotion from within, which the takeover design
+                prefers over anything support-mediated. Two steps, and the first one changes nothing:
+                the code goes to the PRACTICE'S own recorded contact details, and only reading it back
+                moves anything. */}
+            {offeringClaim && expanded && (
+                <div className="ak-card ak-card--panel mt-3">
+                    {!claimSentTo ? (
+                        <>
+                            {/* It says where the code is going BEFORE it is sent, because somebody who
+                                cannot reach that inbox needs to know now rather than after waiting for
+                                a message they will never see. */}
+                            {/* SPANS, NOT PARAGRAPHS, for the reason index.css states about
+                                itself: it normalises colour on the root and on p / li / label / input /
+                                select / textarea / button at a specificity the utility layer cannot beat
+                                and later in the file, so a `text-...` class on a <p> here is inert. A
+                                span is not on that list, so the colour lands and it costs no override. */}
+                            <span className="block text-sm text-muted-foreground">
+                                We will send a code to this practice's recorded contact details. Enter it to confirm you can receive messages there.
+                            </span>
+                            <div className="mt-3 flex justify-end">
+                                <button
+                                    type="button"
+                                    className={`btn btn-blue ${accepting ? 'btn-busy' : ''}`}
+                                    disabled={accepting}
+                                    onClick={() => void requestClaimCode()}
+                                >
+                                    Send the code
+                                </button>
+                            </div>
+                        </>
+                    ) : (
+                        <>
+                            <span className="block text-sm text-ink-strong">
+                                We have sent a code to <strong>{claimSentTo}</strong>. It is good for
+                                fifteen minutes.
+                            </span>
+
+                            <label className="ak-label mt-3 block" htmlFor="owner-claim-code">
+                                The code
+                            </label>
+                            <input
+                                id="owner-claim-code"
+                                className="ak-field mt-1"
+                                value={claimCode}
+                                autoComplete="one-time-code"
+                                inputMode="numeric"
+                                onChange={(event) => setClaimCode(event.target.value)}
+                            />
+
+                            {/* SHOWN, NEVER SUMMARISED - this exact sentence is what gets stored, so a
+                                paraphrase here would be evidence of something nobody read. Same rule and
+                                the same statement as the nomination path, which is the point: two ways
+                                of becoming the owner must not carry different evidence for one act. */}
+                            {state?.attestation && (
+                                <label className="mt-3 flex items-start gap-2 text-sm">
+                                    <Checkbox
+                                        className="mt-0.5"
+                                        checked={agreed}
+                                        onCheckedChange={(checked) => setAgreed(checked === true)}
+                                    />
+                                    <span>{state.attestation.text}</span>
+                                </label>
+                            )}
+
+                            <span className="mt-2 block text-sm text-muted-foreground">
+                                Taking ownership also gives you administrator access to manage this practice.
+                            </span>
+
+                            <div className="mt-3 flex items-center justify-between">
+                                {/* A code that expired needs another one, and the only control that
+                                    could send it would otherwise be behind a panel this person has
+                                    already left. */}
+                                <button
+                                    type="button"
+                                    className="btn btn-blue-ghost"
+                                    disabled={accepting}
+                                    onClick={() => void requestClaimCode()}
+                                >
+                                    Send another code
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`btn btn-green ${accepting ? 'btn-busy' : ''}`}
+                                    disabled={!claimCode.trim() || !agreed || accepting}
+                                    onClick={() => void confirmClaim()}
+                                >
+                                    Take back this practice
+                                </button>
+                            </div>
+                        </>
+                    )}
+                </div>
+            )}
+
+            {notice.action && !expanded && (
+                <button
+                    type="button"
+                    className={`btn ${action ? 'btn-blue' : 'btn-blue-ghost'} mt-3`}
+                    onClick={() => setExpanded(true)}
+                >
+                    {notice.action}
+                </button>
+            )}
+        </div>
+    );
+};
+
+/**
+ * The signed-in practitioner's own id.
+ *
+ * Read from auth rather than passed in: whether the reader IS the nominee decides whether this shows
+ * a warning or a task, and a caller that got it wrong would show the one person who can fix it a notice
+ * saying somebody ought to.
+ */
+function usePractitionerIdentity(): { practitionerId: string | undefined } {
+    const auth = useAuthServiceContext() as { currentUser?: { fhir?: { resourceType?: string; id?: string } } };
+    const fhir = auth?.currentUser?.fhir;
+    // Only a Practitioner. A patient or related person reading this must never be mistaken for the
+    // nominee, which would turn a warning into an accept button they cannot use.
+    return { practitionerId: fhir?.resourceType === 'Practitioner' ? fhir.id : undefined };
+}
+
+export default OrganizationOwnerNotice;
+export { OrganizationOwnerNotice };

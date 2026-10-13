@@ -1,0 +1,17 @@
+/* The record rows on the medication and immunization lists. Scoped to the root so these win over
+   the WordPress components' own emotion styles, which sit at a single class. */
+#akashic-health-records-patient-portal-root .ahr-record-row__icon {
+  margin-right: 12px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-record-row__title {
+  font-weight: 500;
+}
+
+#akashic-health-records-patient-portal-root .ahr-record-row__line {
+  display: block;
+}
+
+#akashic-health-records-patient-portal-root .ahr-record-row__line-icon {
+  margin-right: 4px;
+}

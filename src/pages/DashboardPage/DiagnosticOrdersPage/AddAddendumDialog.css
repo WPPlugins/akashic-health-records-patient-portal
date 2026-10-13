@@ -1,0 +1,23 @@
+/*
+ * Adding to a report after it was signed.
+ *
+ * The colours live here rather than as Tailwind text utilities for the reason the bench records:
+ * `index.css` wins at (1,0,1) against a bare class on a `p`, so a `text-` utility silently does
+ * nothing.
+ */
+
+.add-addendum-dialog {
+    max-width: 36rem;
+}
+
+.add-addendum-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+}
+
+/* What is already on the report scrolls inside the dialog rather than pushing the box off screen. */
+.add-addendum-existing {
+    max-height: 14rem;
+    overflow-y: auto;
+}

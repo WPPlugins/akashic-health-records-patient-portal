@@ -1,0 +1,6 @@
+/* A row names a service, a provider and a site. On a phone that runs past the panel, so it wraps. */
+.ahr-bookability__row {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}

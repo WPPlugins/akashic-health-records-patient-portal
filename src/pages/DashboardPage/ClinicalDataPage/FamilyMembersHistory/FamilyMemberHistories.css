@@ -1,0 +1,212 @@
+/* Family health history, per the approved patient-portal deck: relatives as list cards, and the one
+   opened shown over the list on a phone and beside it with room for two panes. */
+
+#akashic-health-records-patient-portal-root .ahr-fh-intro {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-lede {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-open {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-row.ahr-list-card--on .ahr-list-card-title {
+  color: var(--primary);
+}
+
+/* Icon buttons keep the portal's 44px touch target; the negative margin keeps it inside the row
+   padding so the row stays as compact as the deck draws it. */
+#akashic-health-records-patient-portal-root .ahr-fh-edit {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  margin: -13px -12px -13px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+/* The pencil is drawn at 19px in --faint, a UI glyph at the 3:1 it needs. */
+#akashic-health-records-patient-portal-root .ahr-fh-edit svg {
+  width: 19px;
+  height: 19px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-edit:hover {
+  color: var(--primary);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-sheet {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--ak-card-radius);
+  background: var(--surface);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-sheet-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: var(--ak-heading-weight);
+  color: var(--ink-strong);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: -13px -12px -13px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-sheet-body {
+  padding: 12px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-sub {
+  margin: 0 0 2px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-sec-label {
+  margin: 12px 0 2px;
+  font-size: 13px;
+  font-weight: var(--ak-label-weight);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-p {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-condition {
+  padding: 8px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-sec-label + .ahr-fh-condition {
+  border-top: 0;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-condition-name {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: var(--ak-heading-weight);
+  color: var(--ink-strong);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-field {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 0;
+  font-size: 13px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-k {
+  flex: 0 0 116px;
+  font-size: 12px;
+  font-weight: var(--ak-label-weight);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-v {
+  flex: 1;
+  min-width: 0;
+  font-weight: var(--ak-body-weight);
+  color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .ahr-fh-note {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+/* A phone drills in: the opened relative replaces the list, and the close mark goes back. */
+@media (max-width: 767px) {
+  #akashic-health-records-patient-portal-root .ahr-fh:not(.ahr-fh--open) .ahr-fh-detail,
+  #akashic-health-records-patient-portal-root .ahr-fh--open .ahr-fh-intro,
+  #akashic-health-records-patient-portal-root .ahr-fh--open .ahr-fh-list {
+    display: none;
+  }
+}
+
+/* Two panes: the list, and the relative beside it. */
+@media (min-width: 768px) {
+  #akashic-health-records-patient-portal-root .ahr-fh-panes {
+    display: grid;
+    grid-template-columns: minmax(0, 360px) minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-fh-close {
+    display: none;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-list-card.ahr-fh-row--lead,
+  #akashic-health-records-patient-portal-root .ahr-list-card.ahr-fh-row--lead:hover {
+    background: var(--blue-soft);
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-fh-row--lead .ahr-list-card-title {
+    color: var(--primary);
+  }
+}

@@ -1,0 +1,10 @@
+.required-asterisk {
+    color: var(--danger);
+}
+
+/* Cancel and Save at the foot of the insurance overlay, as the approved deck draws them. */
+.coverage-form__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}

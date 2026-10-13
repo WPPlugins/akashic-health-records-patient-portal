@@ -1,0 +1,339 @@
+import { useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { FileClock, ListFilter, Search, X } from "lucide-react";
+
+import { usePatientRecordStream } from "../../../../../hooks/usePatientRecordStream";
+import { EmptyState } from "../../../../../components/ui/empty-state";
+import { Skeleton } from "../../../../../components/ui/skeleton";
+import { groupEventsByMonth } from "../../../../../utils/patientRecordStream";
+import {
+    activeFilterCount,
+    appliedChips,
+    applyRecordFilters,
+    deriveFacets,
+    eventMatchesSearch,
+    withoutFacet,
+    type RecordFilters,
+} from "../../../../../utils/patientRecordFacets";
+import RecordEventRow from "./RecordEventRow";
+import ConditionHeader from "./ConditionHeader";
+import HealthSummary from "./HealthSummary";
+import RecordFilterSheet from "./RecordFilterSheet";
+import RecordDetailOverlay, { useRecordDetailOpen, useTwoPanes } from "./RecordDetailOverlay";
+import PatientRecordNav from "../PatientRecordNav";
+import "./RecordStream.css";
+
+/**
+ * MY VISITS & RESULTS - the stream, the two lenses over it, and the facets., steps 2 and 3.
+ *
+ * THE ORGANISING RULE: a record holds two kinds of thing and they want opposite treatments. **EVENTS
+ * happened**, so each opens onto what it produced, newest first. **STATE is true now**, so it belongs on
+ * one page with no dates to navigate. `History` is the event lens; `Now` is the state lens.
+ *
+ * WHAT IT REPLACES: thirteen flat lists a patient has to know the names of. A patient looking for
+ * "the appointment where he ordered the blood test" cannot find it under *Clinical Impressions*.
+ *
+ * Every measurement is the deck's own, in RecordStream.css. With room for two panes the list keeps a
+ * 360px column and whatever is open sits beside it; on a phone the open visit is the page.
+ */
+
+type Lens = "now" | "history";
+
+/** Read ONCE per render rather than inside the date rules, which are all tested against a passed-in day. */
+const todayKeyOf = (): string => {
+    const at = new Date();
+    return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+};
+
+export const RecordStream = () => {
+    const { events, showPractice, loading, error, partialError } = usePatientRecordStream();
+    const [searchParams, setSearchParams] = useSearchParams();
+    // Medications sends vaccinations here with `?lens=now`: they live on the Now lens.
+    const [lens, setLens] = useState<Lens>(() => (searchParams.get("lens") === "now" ? "now" : "history"));
+    const [filters, setFilters] = useState<RecordFilters>({});
+    const [query, setQuery] = useState("");
+    const [filtersOpen, setFiltersOpen] = useState(false);
+    const navigate = useNavigate();
+    const location = useLocation();
+    const detailOpen = useRecordDetailOpen();
+    const twoPanes = useTwoPanes();
+
+    /**
+ * ARRIVING WITH A CONDITION ALREADY CHOSEN - what the health summary's condition rows open
+ * onto, and the deck's *"Everything about one condition"* screen.
+ *
+ * The parameter is CONSUMED, not left in the address bar. Left there it survives every later
+ * change the reader makes - clear the chip, and a reload silently puts it back, so the record
+ * appears to refuse to unfilter. Seed once, then remove it.
+ */
+    useEffect(() => {
+        if (!searchParams.has("lens")) return;
+        if (searchParams.get("lens") === "now") setLens("now");
+        const next = new URLSearchParams(searchParams);
+        next.delete("lens");
+        setSearchParams(next, { replace: true });
+    }, [searchParams, setSearchParams]);
+
+    // A visit or result opened by its address belongs to History; left on Now, it would open onto nothing.
+    useEffect(() => {
+        if (detailOpen) setLens("history");
+    }, [detailOpen, location.pathname]);
+
+    const about = searchParams.get("about");
+    useEffect(() => {
+        if (!about) return;
+        setFilters({ about, aboutLabel: searchParams.get("name") ?? undefined });
+        setLens("history");
+        const next = new URLSearchParams(searchParams);
+        next.delete("about");
+        next.delete("name");
+        setSearchParams(next, { replace: true });
+    }, [about, searchParams, setSearchParams]);
+
+    const shown = useMemo(
+        () => applyRecordFilters(events, filters).filter((event) => eventMatchesSearch(event, query)),
+        [events, filters, query],
+    );
+    const months = useMemo(() => groupEventsByMonth(shown), [shown]);
+    const facets = useMemo(() => deriveFacets(events, filters), [events, filters]);
+    const chips = useMemo(() => appliedChips(facets, filters), [facets, filters]);
+    const setCount = activeFilterCount(filters);
+    // The name the About chip is showing - derived once rather than looked up twice, so the header
+    // and the chip can never disagree about what the record is filtered to.
+    const aboutName = chips.find((chip) => chip.key === "about")?.label;
+    const narrowed = setCount > 0 || query.trim().length > 0;
+
+    /**
+     * WITH TWO PANES, THE NEWEST THING IS ALREADY OPEN - the deck's laptop and tablet frames arrive with
+     * the top row open beside the list, and an empty second pane would be a column of nothing. Replaced
+     * rather than pushed, so Back does not step through a page the patient never chose.
+     */
+    const firstOpenable = months.flatMap((month) => month.events).find((event) => event.to)?.to;
+    useEffect(() => {
+        if (!twoPanes || lens !== "history" || detailOpen || loading || !firstOpenable) return;
+        if (searchParams.has("lens")) return;
+        navigate(firstOpenable, { replace: true });
+    }, [twoPanes, lens, detailOpen, loading, firstOpenable, navigate, searchParams]);
+    const paneMode = lens === "history" && (twoPanes || detailOpen);
+
+    return (
+        <div className={detailOpen && lens === "history" ? "ahr-rs ahr-rs--open" : "ahr-rs"}>
+            {/* 🔻 NO HEADING HERE, AND THAT IS THE FIX RATHER THAN AN OMISSION.
+                🔴 Seen in a browser 2026-08-26: the page carried the title TWICE, stacked — the shell’s
+                own `h2` in `PatientPage.tsx:734`, then this one directly under it. Every source test
+                passed, because each half is correct on its own and nothing renders the two together.
+                ⚠️ It is the same defect card 742 fixed on the tasks page — *"stops naming itself twice
+                one line apart"* — arriving on the record from the other direction.
+                ⭐ THE SHELL OWNS THE TITLE. This surface is mounted inside it and must not add one. */}
+            {/* 🗂️ TWO EQUAL HALVES on a sunken ground — the deck's `.tabs`, and the same shape the
+                task list uses. ⛔ Not a row of chips: there are exactly two lenses and there will not
+                be a third, so a control that can grow is the wrong promise. */}
+            {/* The shared segmented control draws it; the page keeps only the two equal columns. */}
+            <div role="tablist" aria-label="How to look at your record" className="ak-tabs ak-tabs--segmented ahr-rs-tabs">
+                {(["now", "history"] as const).map((value) => (
+                    <button
+                        key={value}
+                        type="button"
+                        role="tab"
+                        aria-selected={lens === value}
+                        data-state={lens === value ? "active" : "inactive"}
+                        onClick={() => setLens(value)}
+                        className="ak-tab"
+                    >
+                        {value === "now" ? "Now" : "History"}
+                    </button>
+                ))}
+            </div>
+
+            <div
+                className={`${paneMode ? "ahr-rs-panes ahr-rs-panes--two" : "ahr-rs-panes"}${
+                    detailOpen && lens === "history" ? " ahr-rs-panes--open" : ""
+                }`}
+            >
+            <div className="ahr-rs-list">
+            {lens === "history" && (
+                <>
+                    {/* 🔎 ONE BAR: a box that searches, and one control that opens every facet.
+                        🚨 Spencer: *"all of these selects in a row won't work in the real world, they
+                        already run off the screen."* ⇒ The facet count is fixed and the width is not, so
+                        a permanent row of selects cannot be made to fit at any size. */}
+                    <div className="ahr-rs-fbar">
+                        <label className="ahr-rs-search">
+                            <Search aria-hidden="true" />
+                            {/* 🚨 AND IT SEARCHES CONTENTS. The record's other box matches SECTION NAMES
+                                and says so in its own empty state — a patient typing `metformin` is told
+                                nothing matches while the medicine sits one tap away. ⛔ A rebuild that
+                                kept that behaviour would have rebuilt the lie. */}
+                            <input
+                                value={query}
+                                onChange={(changed) => setQuery(changed.target.value)}
+                                placeholder="Search or filter your record"
+                                aria-label="Search your record"
+                                className={`ak-field ak-field--search${query ? " ak-field--trailing" : ""}`}
+                            />
+                            {query && (
+                                <button
+                                    type="button"
+                                    onClick={() => setQuery("")}
+                                    aria-label="Clear your search"
+                                    className="ahr-rs-search-clear"
+                                >
+                                    <X className="size-[14px]" aria-hidden="true" />
+                                </button>
+                            )}
+                        </label>
+                        <button
+                            type="button"
+                            onClick={() => setFiltersOpen(true)}
+                            className="btn btn-blue-ghost ahr-rs-fbtn"
+                        >
+                            <ListFilter aria-hidden="true" />
+                            Filters
+                            {setCount > 0 && (
+                                <b className="ahr-count-badge">{setCount}</b>
+                            )}
+                        </button>
+                    </div>
+
+                    {/* 🏷️ WHAT THE READER CHOSE, AND NOTHING ELSE.
+                        ⚖️ Quieter than the control that made it: the chips take the same tint the Filters
+                        button wears when it is active, so the two read as one state rather than competing.
+                        ⭐ The bar is EMPTY until something is filtered, which is the trade that let one
+                        control replace a row of selects. */}
+                    {chips.length > 0 && (
+                        <div className="ahr-rs-chips">
+                            {chips.map((chip) => (
+                                <button
+                                    key={chip.key}
+                                    type="button"
+                                    onClick={() => setFilters(withoutFacet(filters, chip.key))}
+                                    className="ak-pill ak-pill--info"
+                                >
+                                    {chip.label}
+                                    <X aria-hidden="true" />
+                                    <span className="sr-only">Remove this filter</span>
+                                </button>
+                            ))}
+                            <button
+                                type="button"
+                                onClick={() => setFilters({})}
+                                className="ak-link"
+                            >
+                                Clear
+                            </button>
+                        </div>
+                    )}
+                </>
+            )}
+
+            {lens === "now" ? (
+                <HealthSummary />
+            ) : loading ? (
+                /* A LOADING RECORD IS NOT AN EMPTY ONE, and on a health record the difference is
+ between a slow page and a frightening one. */
+                <div className="mt-4 space-y-1">
+                    {[0, 1, 2].map((row) => (
+                        <Skeleton key={row} className="h-[91px] w-full rounded-none" />
+                    ))}
+                </div>
+            ) : error ? (
+                <p className="ak-notice ak-notice--error mt-6" role="alert">
+                    We could not load your record just now. Please try again.
+                </p>
+            ) : partialError && shown.length === 0 && !narrowed ? (
+                <p className="ak-notice ak-notice--error mt-6" role="alert">{partialError} Please try again.</p>
+            ) : shown.length === 0 ? (
+                /* A FILTERED-EMPTY RECORD IS NOT AN EMPTY RECORD, and telling a patient their record
+ is empty when they have merely over-narrowed it is the most alarming sentence this
+ screen can produce. Two different states, and the narrowed one offers the way out. */
+                narrowed ? (
+                    <>
+                    {/* A row that could not be read could still match, so a filter never hides that, and "nothing
+                        matches" speaks only for what was read. */}
+                    {partialError && <p className="ak-notice ak-notice--error mt-6" role="alert">{partialError}</p>}
+                    <EmptyState
+                        icon={Search}
+                        title={partialError ? "Nothing that could be read matches what you asked for" : "Nothing matches what you asked for"}
+                        description="Try removing a filter, or search for something else."
+                        action={
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setFilters({});
+                                    setQuery("");
+                                }}
+                                className="btn btn-blue-ghost-sm"
+                            >
+                                Clear everything
+                            </button>
+                        }
+                    />
+                    </>
+                ) : (
+                    <EmptyState
+                        icon={FileClock}
+                        title="Nothing in your record yet"
+                        description="Visits, results and prescriptions appear here as they happen, from every practice you see."
+                    />
+                )
+            ) : (
+                <>
+                    {/* Rows from an earlier read stay, but a part that failed to load is named above them:
+                        they may be out of date or incomplete. */}
+                    {partialError && (
+                        <p className="ak-notice ak-notice--error mb-4" role="alert">{partialError} Please try again.</p>
+                    )}
+                    {/* 🔎 EVERYTHING ABOUT ONE CONDITION. ⛔ Only when a condition IS the filter: over an
+                        unfiltered stream this would summarise nothing, and over a Where or When filter it
+                        would summarise the wrong thing. */}
+                    {filters.about && aboutName && (
+                        <ConditionHeader
+                            conditionId={filters.about}
+                            name={aboutName}
+                            events={shown}
+                        />
+                    )}
+                    {months.map((month) => (
+                        <section key={month.key} aria-label={month.label}>
+                            <p className="ahr-rs-month">{month.label}</p>
+                            {month.events.map((event) => (
+                                <RecordEventRow
+                                    key={event.id}
+                                    event={event}
+                                    showPractice={showPractice}
+                                    selected={paneMode && event.to === location.pathname}
+                                />
+                            ))}
+                        </section>
+                    ))}
+                </>
+            )}
+
+            <RecordFilterSheet
+                open={filtersOpen}
+                onOpenChange={setFiltersOpen}
+                events={events}
+                filters={filters}
+                onApply={setFilters}
+                todayKey={todayKeyOf()}
+            />
+
+            {/* 🗂️ THE CATEGORIES SURVIVE AS THE SECOND WAY IN.
+                ⭐ And its search box stays exactly as built — Spencer, 2026-08-25, ruling against the
+                deck's own browse-by-kind drawing. ⇒ `2026-08-25-my-records-keeps-its-search.md` */}
+            <div className="mt-6">
+                <PatientRecordNav variant="index" label="Browse your record" />
+            </div>
+            </div>
+
+            {/* A visit or a result opens BESIDE this, or in its place on a phone, and this keeps
+                rendering either way. Everything the patient narrowed the record with - the chips, the
+                search term - is local state in this component, so the only thing that protects it is
+                not unmounting. */}
+            {lens === "history" && <RecordDetailOverlay />}
+            </div>
+        </div>
+    );
+};
+
+export default RecordStream;

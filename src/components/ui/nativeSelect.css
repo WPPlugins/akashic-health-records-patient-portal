@@ -1,0 +1,9 @@
+/* A native select resting on its empty choice shows a prompt, not an answer: placeholder ink, as an
+   input's placeholder. The open list keeps its choices at full ink. */
+#akashic-health-records-patient-portal-root select.ak-field:has(> option[value=""]:checked) {
+  color: var(--muted-foreground);
+}
+
+#akashic-health-records-patient-portal-root select.ak-field option {
+  color: var(--ink);
+}

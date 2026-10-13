@@ -1,0 +1,25 @@
+/* ImagingStudies.css — DICOM Stage 1 ingest list view (Task 8). All styling for
+   ImagingStudies.tsx lives here; the component itself carries no inline `style` props. */
+
+.imaging-studies-upload-progress {
+    white-space: nowrap;
+}
+
+.imaging-studies-item-icon {
+    margin-right: 12px;
+}
+
+.imaging-studies-item-title {
+    font-weight: 500;
+}
+
+/* Series/instance counts are a safety affordance, not decoration (see the comment above them in
+   ImagingStudies.tsx) — weighted so they read at a glance next to the modality/date. */
+.imaging-studies-item-counts {
+    font-weight: 600;
+}
+
+.imaging-studies-item-note {
+    display: block;
+    margin-top: 4px;
+}

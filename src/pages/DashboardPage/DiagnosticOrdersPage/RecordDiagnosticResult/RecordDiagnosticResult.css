@@ -1,0 +1,43 @@
+/* An imaging report is written beside its images, as the reading board draws it; on a phone the
+   images come first and the words follow. */
+#akashic-health-records-patient-portal-root .report-read {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px;
+    align-items: start;
+}
+
+@media (max-width: 899px) {
+    #akashic-health-records-patient-portal-root .report-read {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+#akashic-health-records-patient-portal-root .report-read__images {
+    min-width: 0;
+}
+
+#akashic-health-records-patient-portal-root .report-read__none {
+    margin: 0;
+    padding: 18px 14px;
+    background: #15181c;
+    color: #9aa7b4;
+    font-size: 13px;
+}
+
+/* A study's name is long; on a phone each choice wraps inside the page rather than running off it. */
+#akashic-health-records-patient-portal-root .report-studies {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+
+#akashic-health-records-patient-portal-root .report-studies .btn {
+    max-width: 100%;
+    height: auto;
+    white-space: normal;
+    padding-block: 6px;
+    line-height: 1.3;
+    text-align: left;
+}

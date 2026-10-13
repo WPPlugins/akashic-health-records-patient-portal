@@ -1,0 +1,72 @@
+/* NoteVisibilitySelect — mode select + role-category chip multi-select for
+   org-internal patient notes. Uses the app's shadcn design tokens to stay
+   consistent in light/dark. */
+
+.ahr-note-visibility-select {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ahr-note-visibility-select__mode-trigger {
+  width: 100%;
+}
+
+.ahr-note-visibility-select__categories {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ahr-note-visibility-select__trigger {
+  width: 100%;
+}
+
+.ahr-note-visibility-select__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ahr-note-visibility-select__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.ahr-note-visibility-select__chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--muted-foreground);
+}
+
+.ahr-note-visibility-select__chip-remove:hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.ahr-note-visibility-select__chip-remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ahr-note-visibility-select__chip-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.ahr-note-visibility-select__hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}

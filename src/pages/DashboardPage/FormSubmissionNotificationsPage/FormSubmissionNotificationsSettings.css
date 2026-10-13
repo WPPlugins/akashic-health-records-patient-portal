@@ -1,0 +1,62 @@
+/* No heading rules here: inside the portal root the global h2 rule outranks any single class,
+   so the headings use ui/heading's inline typography. */
+.ahr-public-form-settings {
+    min-width: 0;
+    max-width: 640px;
+}
+
+.ahr-form-submission-notifications {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+}
+
+.ahr-form-submission-notifications__card {
+    padding: 20px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+}
+
+.ahr-form-submission-notifications__toggle-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+}
+
+.ahr-form-submission-notifications__recipient-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ahr-form-submission-notifications__recipient-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+}
+
+.ahr-form-submission-notifications__recipient-email {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink-strong);
+}
+
+.ahr-form-submission-notifications__add {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.ahr-form-submission-notifications__save-row {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 16px;
+}

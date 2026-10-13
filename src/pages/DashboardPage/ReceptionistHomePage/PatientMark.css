@@ -1,0 +1,9 @@
+/* A patient's initials, tan with white letters, as the receptionist deck draws every patient mark
+   (`.pav-l.real`). A photograph is shown as it is, so the tone applies only when there is none. */
+#akashic-health-records-patient-portal-root .ahr-inbox-avatar.ahr-inbox-avatar--patient {
+  --patient-mark-from: #e2cdbd;
+  --patient-mark-to: #c19a76;
+  --on-fill: #ffffff;
+  background: linear-gradient(150deg, var(--patient-mark-from), var(--patient-mark-to));
+  color: var(--on-fill);
+}

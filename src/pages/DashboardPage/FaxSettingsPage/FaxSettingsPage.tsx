@@ -1,0 +1,277 @@
+import { useEffect, useState } from "react";
+import { Printer, ShieldCheck } from "lucide-react";
+import { useAuthServiceContext, useOrganizationServiceContext } from "../../../services";
+import { useCapabilityServiceContext } from "../../../services/CapabilityService.tsx";
+import { readOrganizationFaxSettings, type OrganizationFaxSettings } from "../../../utils/organizationFaxSettings";
+import { Input } from "../../../components/ui/input.tsx";
+import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
+import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.tsx";
+import { relayServerFailure } from "../../../utils/fetchFailureMessage";
+import ReceiveFaxesSection from "./ReceiveFaxesSection";
+import "./faxingSetup.css";
+
+// - CHOOSE a fax vendor, then configure it.
+//
+// Spencer, 2026-08-22: *"the reason for 2 instead of 1 is so we already have the ui and settings in
+// place to select more than one making it easier to add additional vendors later."*
+//
+// SO THE CHOICE COMES FIRST, and that ordering IS the card. One vendor produces a "fax settings"
+// screen; two produce a "choose your fax vendor" screen - different designs, and the second cannot be
+// reached from the first without tearing it up. Adding a third vendor should add one entry to the list
+// below and nothing else.
+//
+// THE PRACTICE BRINGS THE ACCOUNT, and the screen says so out loud rather than leaving it implied.
+// It is why Akashic needs no fax-vendor BAA: we never transmit their PHI to a subcontractor of ours.
+//
+// ZERO WordPress: Tailwind + lucide + the shared ui primitives.
+
+const VENDORS = [
+  {
+    id: "phaxio",
+    name: "Phaxio",
+    // Named because it decides the whole testing story: without a test mode, every trial send costs a
+    // real transmission to a real number and needs a receiving line to observe.
+    note: "Self-serve signup, and it has a test mode so you can try this without sending a real fax.",
+    needsSecret: true,
+  },
+  {
+    id: "documo",
+    name: "Documo (mFax)",
+    note: "Self-serve signup. Uses a single API token.",
+    needsSecret: false,
+  },
+  {
+    id: "sinch",
+    name: "Sinch Fax",
+    // NAMED SECOND-TO-PHAXIO ON PURPOSE: Phaxio's signup IS Sinch now, so a practice sent to Phaxio
+    // today lands here and gets credentials the Phaxio option cannot use. Both are listed because a
+    // practice with a genuine legacy Phaxio account still has one that works.
+    note: "Where Phaxio signups now go. Uses a key ID, a key secret and the project ID from your Sinch dashboard.",
+    needsSecret: true,
+    needsProjectId: true,
+  },
+] as const;
+
+const FaxSettingsPage = () => {
+  const { updateFaxSettings } = useOrganizationServiceContext();
+  const { currentOrganization } = useAuthServiceContext();
+  // The server's own answer on who may save the fax account; only a yes shows the editor.
+  const { state: capabilityState, mayCall } = useCapabilityServiceContext();
+  const mayConfigure = mayCall("PUT", "/fax-settings") === true;
+  // The organization never carries the credentials themselves, only whether they are saved.
+  const [stored, setStored] = useState<OrganizationFaxSettings | undefined>(() => readOrganizationFaxSettings(currentOrganization));
+
+  const [vendorId, setVendorId] = useState<string>("");
+  const [fromNumber, setFromNumber] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [apiSecret, setApiSecret] = useState("");
+  const [projectId, setProjectId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => { setStored(readOrganizationFaxSettings(currentOrganization)); }, [currentOrganization]);
+  // Typed keys never outlive the editor that took them.
+  useEffect(() => {
+    if (mayConfigure) return;
+    setApiKey("");
+    setApiSecret("");
+  }, [mayConfigure]);
+  useEffect(() => {
+    if (!stored) return;
+    setVendorId((current) => current || stored.vendorId);
+    setFromNumber((current) => current || stored.fromNumber || "");
+  }, [stored]);
+  const chosen = VENDORS.find((v) => v.id === vendorId);
+  const storedVendor = VENDORS.find((v) => v.id === stored?.vendorId);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const result = await updateFaxSettings({
+        vendorId,
+        fromNumber: fromNumber.trim() || undefined,
+        apiKey: apiKey.trim() || undefined,
+        apiSecret: apiSecret.trim() || undefined,
+        projectId: projectId.trim() || undefined,
+      });
+      setSaved(true);
+      if (result?.settings) setStored(result.settings as OrganizationFaxSettings);
+      // CLEARED FROM MEMORY THE MOMENT IT IS SAVED. The server never echoes these back, so leaving
+      // them in a form field is the only place they would linger - on a shared front-desk machine.
+      setApiKey("");
+      setApiSecret("");
+    } catch (err) {
+      setError(relayServerFailure(err, "Those fax settings could not be saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <div>
+        <h1 className="ak-page-title flex items-center gap-2">
+          <Printer className="h-5 w-5" aria-hidden="true" />
+          Faxing
+        </h1>
+        <p className="ak-page-title__sub">
+          Send referrals by fax using your own fax account.
+        </p>
+      </div>
+
+      <div className="ak-page-body faxing-setup">
+      {/* 🔑 THE ARRANGEMENT, STATED TO THE PRACTICE. It is not legal boilerplate — it is the reason we
+          ask them for an account instead of providing one, and a practice that does not understand that
+          will ask why they cannot just use ours. */}
+      <div className="ak-notice flex gap-2">
+        <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>
+          You bring your own fax account, and your agreement for it is with that provider. Your patients&apos;
+          records go from us straight to the provider you chose — they never pass through a fax service of
+          ours.
+        </span>
+      </div>
+
+      {error && (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      {saved && (
+        <Alert>
+          <AlertDescription>Fax settings saved.</AlertDescription>
+        </Alert>
+      )}
+
+      {storedVendor && (
+        <Alert>
+          <AlertDescription>
+            {stored?.credentialsConfigured
+              ? `Faxes send through ${storedVendor.name}${stored.fromNumber ? ` from ${stored.fromNumber}` : ""}. Your account details are saved.`
+              : `${storedVendor.name} is chosen, but its account details are not saved yet, so faxes cannot be sent.`}
+          </AlertDescription>
+        </Alert>
+      )}
+      {!mayConfigure && capabilityState === "ready" && (
+        <p className="ak-notice">
+          {storedVendor ? "" : "No fax account is set up yet, so faxes can’t be sent. "}
+          Only a practice administrator can set up or change the fax account.
+        </p>
+      )}
+      {!mayConfigure && capabilityState === "unavailable" && (
+        <p className="ak-notice">
+          We couldn’t check whether you can change the fax account. Reload the page to try again.
+        </p>
+      )}
+
+      {mayConfigure && (
+      <div className="ak-card ak-card--panel space-y-4">
+        <fieldset className="space-y-2">
+          <legend className="ak-label">Which fax provider do you use?</legend>
+          {/* The portal stylesheet strips native radio appearance, so a bare input draws no circle at all. */}
+          <RadioGroup
+            value={vendorId}
+            onValueChange={(next) => { setVendorId(next); setSaved(false); }}
+            className="gap-2"
+          >
+          {VENDORS.map((vendor) => (
+            // Paired by htmlFor/id with the vendor name as a direct child, so the label keeps an accessible
+            // name; the grid stacks the note under it without a wrapper.
+            <label
+              key={vendor.id}
+              htmlFor={`fax-vendor-${vendor.id}`}
+              className="grid grid-cols-[auto_1fr] items-start gap-x-2"
+            >
+              <RadioGroupItem id={`fax-vendor-${vendor.id}`} value={vendor.id} className="mt-0.5" />
+              <span className="ak-label">{vendor.name}</span>
+              <span className="ak-field-help col-start-2 block">{vendor.note}</span>
+            </label>
+          ))}
+          </RadioGroup>
+        </fieldset>
+
+        {chosen && (
+          <div className="space-y-3 border-t border-border pt-3">
+            <div className="space-y-1.5">
+              <label className="ak-label block" htmlFor="fax-from-number">
+                Your fax number
+              </label>
+              <Input
+                id="fax-from-number"
+                value={fromNumber}
+                onChange={(e) => setFromNumber(e.target.value)}
+                placeholder="The number receiving offices will see"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="ak-label block" htmlFor="fax-api-key">
+                {chosen.needsSecret ? "API key" : "API token"}
+              </label>
+              <Input
+                id="fax-api-key"
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                autoComplete="off"
+              />
+            </div>
+            {/* ⭐ ONLY THE VENDOR THAT NEEDS IT IS ASKED FOR IT. A field a practice cannot fill is a
+                field they will put something wrong in. */}
+            {chosen.needsSecret && (
+              <div className="space-y-1.5">
+                <label className="ak-label block" htmlFor="fax-api-secret">
+                  API secret
+                </label>
+                <Input
+                  id="fax-api-secret"
+                  type="password"
+                  value={apiSecret}
+                  onChange={(e) => setApiSecret(e.target.value)}
+                  autoComplete="off"
+                />
+              </div>
+            )}
+            {/* NOT A SECRET, AND DELIBERATELY NOT MASKED. It is the project the account sends from,
+                and a practice checking they pasted the right one has to be able to read it back. */}
+            {"needsProjectId" in chosen && chosen.needsProjectId && (
+              <div className="space-y-1.5">
+                <label className="ak-label block" htmlFor="fax-project-id">
+                  Project ID
+                </label>
+                <Input
+                  id="fax-project-id"
+                  type="text"
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                  autoComplete="off"
+                  placeholder="From your Sinch dashboard"
+                />
+              </div>
+            )}
+            <p className="ak-field-help">
+              We store these encrypted and never show them again. To change them later, enter them once
+              more.
+            </p>
+            <div className="flex justify-end">
+              <button type="button" className="btn btn-blue" disabled={busy} onClick={() => void save()}>
+                Save fax settings
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      )}
+
+      {/* Receiving needs the saved Sinch account: the services are listed with its stored keys. */}
+      {mayConfigure && stored?.vendorId === "sinch" && stored.credentialsConfigured && (
+        <ReceiveFaxesSection fromNumber={stored.fromNumber} onSaved={setStored} />
+      )}
+      </div>
+    </div>
+  );
+};
+
+export default FaxSettingsPage;

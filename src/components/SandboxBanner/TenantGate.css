@@ -1,0 +1,31 @@
+/* admin-v2 "If Akashic cannot confirm the mode": one centred panel in place of the page. */
+#akashic-health-records-patient-portal-root .sbx-unknown {
+  max-width: 530px;
+  margin: 90px auto 0;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+#akashic-health-records-patient-portal-root .sbx-unknown .ak-section-title {
+  margin: 0 0 9px;
+}
+
+#akashic-health-records-patient-portal-root .sbx-unknown p {
+  margin: 0 0 16px;
+  font-size: var(--ak-font-13);
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+#akashic-health-records-patient-portal-root .sbx-unknown .sbx-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  #akashic-health-records-patient-portal-root .sbx-unknown {
+    margin: 36px 16px 0;
+  }
+}

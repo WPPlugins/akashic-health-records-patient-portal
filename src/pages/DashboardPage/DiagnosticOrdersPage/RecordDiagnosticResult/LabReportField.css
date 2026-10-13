@@ -1,0 +1,30 @@
+/*
+ * The laboratory's own report, attached beside the values typed from it.
+ *
+ * The colours live here rather than as Tailwind text utilities for the reason the bench records:
+ * `index.css` wins at (1,0,1) against a bare class on a `span`, so a `text-` utility silently does
+ * nothing.
+ */
+
+.lab-report-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: flex-start;
+}
+
+/* The control is driven by the button beside it, so the input itself is never shown. */
+.lab-report-input {
+    display: none;
+}
+
+.lab-report-chosen {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.lab-report-name {
+    font-size: 0.875rem;
+    color: var(--foreground);
+}

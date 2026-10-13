@@ -1,0 +1,30 @@
+/* admin-v2 "What Sandbox Mode does": four points on hairlines, each a strong lead and a muted line. */
+
+#akashic-health-records-patient-portal-root .sandbox-entry__points {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#akashic-health-records-patient-portal-root .sandbox-entry__points li {
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: var(--ak-font-13);
+  color: var(--ink);
+}
+
+#akashic-health-records-patient-portal-root .sandbox-entry__points li:last-child {
+  border-bottom: 0;
+}
+
+#akashic-health-records-patient-portal-root .sandbox-entry__points b {
+  display: block;
+  font-weight: 500;
+  color: var(--ink-strong);
+}
+
+#akashic-health-records-patient-portal-root .sandbox-entry__points span {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink-muted);
+}

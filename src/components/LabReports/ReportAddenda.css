@@ -1,0 +1,37 @@
+/*
+ * What was added to a report after it was signed.
+ *
+ * The colours live here rather than as Tailwind text utilities for the reason the bench records:
+ * `index.css` wins at (1,0,1) against a bare class on a `p`, so a `text-` utility silently does
+ * nothing.
+ */
+
+.report-addenda {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.report-addenda-heading {
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+
+/*
+ * An edge rather than a box: it marks the addendum as separate from the signed words without
+ * competing with them for the eye.
+ */
+.report-addendum {
+    border-left: 3px solid var(--border);
+    padding-left: 0.75rem;
+}
+
+.report-addendum-text {
+    font-size: 0.875rem;
+    white-space: pre-wrap;
+}
+
+.report-addendum-who {
+    font-size: 0.8125rem;
+    color: var(--muted-foreground);
+}

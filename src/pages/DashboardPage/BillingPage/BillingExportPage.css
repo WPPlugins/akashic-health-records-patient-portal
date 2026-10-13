@@ -1,0 +1,11 @@
+/* The frames' gap between the title and its description. */
+#akashic-health-records-patient-portal-root .ak-card--panel.billing-export > .ak-card__header {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* A phone cannot hold the whole provider hint, so it ends in an ellipsis rather than a cut letter. */
+#akashic-health-records-patient-portal-root .billing-export input[aria-label="Search providers"] {
+  text-overflow: ellipsis;
+}

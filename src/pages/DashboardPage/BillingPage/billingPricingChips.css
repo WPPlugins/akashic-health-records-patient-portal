@@ -1,0 +1,6 @@
+/* Pricing sections and invoice filters: a wrapping row of standard button toggles. */
+#akashic-health-records-patient-portal-root .billing-pricing-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
