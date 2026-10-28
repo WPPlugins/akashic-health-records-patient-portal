@@ -34,7 +34,7 @@ import { RECENT_WRITES_UNRESOLVED_RELATION, mayMissRecentWrite } from './recentW
 export { SEARCH_TRUNCATED_RELATION };
 
 /** Did this merged searchset stop before the end? */
-export const isSearchTruncated = (bundle: Bundle | null | undefined): boolean =>
+export const isSearchTruncated = (bundle: Pick<Bundle, 'link'> | null | undefined): boolean =>
     (bundle?.link ?? []).some((link) => link.relation === SEARCH_TRUNCATED_RELATION);
 
 /** Paging links are stripped: they point at the datastore, which the browser cannot call. */

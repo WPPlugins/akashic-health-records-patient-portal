@@ -40,12 +40,15 @@ export const scheduleConfirmation = (eligible: number, whenLabel: string): Campa
     destructive: false,
 });
 
+export const resumeConfirmation = (eligible: number): CampaignConfirmation => ({
+    title: 'Approve this SMS continuation?',
+    consequence: `This authorizes only unexecuted SMS work for the approved continuation audience of ${people(eligible)}. Previously accepted email and unknown prior SMS effects will not be replayed. Delivery is reported separately from dispatch.`,
+    confirmLabel: 'Approve continuation', keepLabel: 'Not yet', destructive: false,
+});
+
 export const cancelConfirmation = (campaign: Campaign): CampaignConfirmation => ({
     title: `Cancel ${campaign.name}?`,
-    consequence: campaign.status === 'sending'
-        ? 'Messages not yet sent will not go out. Messages already delivered stay delivered. '
-            + 'A cancelled campaign cannot be restarted.'
-        : 'Nothing will be sent. A cancelled campaign cannot be restarted.',
+    consequence: 'Cancellation stops new dispatch. Messages already in flight may still arrive, and their outcomes remain recorded. A cancelled campaign cannot be restarted.',
     confirmLabel: 'Cancel campaign',
     keepLabel: 'Keep campaign',
     destructive: true,

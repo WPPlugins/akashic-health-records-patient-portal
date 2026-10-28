@@ -5,8 +5,20 @@ import { getMountContext } from './mountContext';
 export type PortalPageType = 'patient' | 'staff';
 
 export type PortalPageState =
-  | { status: 'owned'; id: number; title: string; slug: string; url: string }
+  | { status: 'owned'; id: number; title: string; slug: string; url: string; revision?: number }
   | { status: 'none' };
+
+// What a page answer must be before anything is settled by it: a page the portal owns, complete, or none.
+const isPageState = (value: unknown): value is PortalPageState => {
+  const page = value as Record<string, unknown> | null;
+  if (!page || typeof page !== 'object') return false;
+  if (page.status === 'none') return true;
+  return page.status === 'owned' && typeof page.id === 'number' && typeof page.title === 'string'
+    && typeof page.slug === 'string' && typeof page.url === 'string'
+    && (page.revision === undefined || typeof page.revision === 'number');
+};
+// A success that is not the result it should be does not say what happened; with no status, a write stays unconfirmed.
+const unreadable = () => new Error('WordPress answered in a form we could not read. Check the website before trying again.');
 
 // What WordPress or the Akashic API refused, in words; anything else is a failure to reach it.
 export const PORTAL_PAGE_REFUSALS: Record<string, string> = {
@@ -21,6 +33,10 @@ export const PORTAL_PAGE_REFUSALS: Record<string, string> = {
   practice_inactive: 'This practice is closed, so its portal pages cannot be changed.',
   insecure_site: 'This website is not using https, so its pages cannot be changed from here.',
   verification_unavailable: 'We could not confirm your access right now, so nothing was changed. Try again.',
+  operation_busy: 'Another change to this portal page is being saved. Try again in a moment.',
+  page_changed: 'The portal page changed since this was opened, so this change was not made.',
+  page_exists: 'This portal already has its page, so no second one was created.',
+  page_superseded: 'That change was made, but another page has since taken over this portal.',
 };
 
 // The API the site asks before acting for an Akashic session. PHP calls this exact URL, and the
@@ -33,10 +49,21 @@ export type WebsiteSession = {
   organizationId: string | undefined;
 };
 
+/**
+ * The operation a website request belongs to, as HttpService takes it: admitted again after the token and proof
+ * waits and before its answer is used, cancelled by `signal`, and `onSend` once it is handed to the network.
+ */
+export type WebsiteTransport = {
+  admit?: (phase?: 'answer') => void;
+  signal?: AbortSignal;
+  onSend?: () => void;
+};
+
 const postPortalPagesAjax = async (
   action: string,
   params: Record<string, string> = {},
   session?: WebsiteSession,
+  transport?: WebsiteTransport,
 ): Promise<unknown> => {
   const wpData = environment.wpData;
   const ajaxUrl: string | undefined = wpData?.wpAjaxUrl;
@@ -65,26 +92,38 @@ const postPortalPagesAjax = async (
   }
   Object.entries(params).forEach(([key, value]) => body.set(key, value));
 
+  // The token and proof waits can outlast the caller; one cancelled or retired meanwhile is never sent.
+  if (transport?.signal?.aborted) throw new DOMException('The request was cancelled before it was sent.', 'AbortError');
+  transport?.admit?.();
+  transport?.onSend?.();
   const response = await fetch(ajaxUrl, {
     method: 'POST',
     credentials: asSession ? 'omit' : 'same-origin',
     headers,
     body: body.toString(),
+    ...(transport?.signal ? { signal: transport.signal } : {}),
   });
 
-  const json = await response.json().catch(() => null);
-  if (!response.ok || !json?.success) {
-    const refusal = typeof json?.data === 'string' ? PORTAL_PAGE_REFUSALS[json.data] : undefined;
-    throw new Error(refusal ?? 'Failed to reach WordPress. Please try again.');
-  }
-  return json.data;
+  const json = await response.json().catch(() => undefined);
+  transport?.admit?.('answer');
+  // Only WordPress's own answer says what happened: { success, data }. A success is its data; success false is a
+  // refusal made before anything changed (with the response's own status, or 400 when it came as a 2xx).
+  const answered = json !== null && typeof json === 'object' && typeof json.success === 'boolean';
+  if (answered && json.success) return json.data;
+  const code = answered && typeof json.data === 'string' ? json.data : undefined;
+  const message = (code && PORTAL_PAGE_REFUSALS[code]) ?? 'Failed to reach WordPress. Please try again.';
+  if (answered) throw Object.assign(new Error(message), { status: response.ok ? 400 : response.status, refusal: code });
+  // Anything else - an unreadable or cut-off body - does not say whether the request was carried out. A 2xx of
+  // that kind carries no status, so a write is treated as unconfirmed; a failed status keeps its own.
+  throw Object.assign(new Error(message), response.ok ? {} : { status: response.status });
 };
 
-export const getPortalPages = async (session?: WebsiteSession): Promise<{
+export const getPortalPages = async (session?: WebsiteSession, transport?: WebsiteTransport): Promise<{
   patient: PortalPageState;
   staff: PortalPageState;
 }> => {
-  const data = await postPortalPagesAjax('akashere_get_portal_pages', {}, session);
+  const data = await postPortalPagesAjax('akashere_get_portal_pages', {}, session, transport) as Record<string, unknown> | null;
+  if (!data || !isPageState(data.patient) || !isPageState(data.staff)) throw unreadable();
   return data as { patient: PortalPageState; staff: PortalPageState };
 };
 
@@ -94,14 +133,24 @@ export const savePortalPage = async (
   title: string,
   slug: string,
   session?: WebsiteSession,
+  transport?: WebsiteTransport,
+  // The operation this save is, so the same one sent again is answered with what it did; and for an edit, the page it
+  // is for and the title and address it was opened with, so it never lands on another page or over a newer change.
+  bound?: { operation: string; pageId?: number; expectedTitle?: string; expectedSlug?: string; expectedRevision?: number },
 ): Promise<PortalPageState> => {
   const data = await postPortalPagesAjax('akashere_save_portal_page', {
     type,
     mode,
     title,
     slug,
-  }, session);
-  return data as PortalPageState;
+    ...(bound ? { operation: bound.operation } : {}),
+    ...(bound?.pageId !== undefined ? { page_id: String(bound.pageId) } : {}),
+    ...(bound?.expectedTitle !== undefined ? { expected_title: bound.expectedTitle } : {}),
+    ...(bound?.expectedSlug !== undefined ? { expected_slug: bound.expectedSlug } : {}),
+    ...(bound?.expectedRevision !== undefined ? { expected_revision: String(bound.expectedRevision) } : {}),
+  }, session, transport);
+  if (!isPageState(data) || data.status !== 'owned') throw unreadable();
+  return data;
 };
 
 // Persists the AWS `public-form/register` response (`{ handle, secret }`) for a published

@@ -32,19 +32,23 @@ import { staffFactsFrom } from '../utils/staff/staffFacts';
 import { isOnLeaveNow } from '../utils/staff/scheduleAbsence';
 import { staffReadiness, type StaffReadiness } from '../utils/staff/staffReadiness';
 import { useStaffBookabilityContext } from './useStaffBookabilityContext';
+import type { ServiceCatalogueBasis } from '../utils/booking/serviceCatalogueBasis';
 
 interface Options {
     entry: PractitionerWithRoles | undefined;
     schedulesList: Schedule[];
+    /** The verified catalogue: with it, booking is a step only once services are verified. */
+    serviceBasis?: ServiceCatalogueBasis;
     /** Optional override, chiefly for tests. */
     now?: Date;
 }
 
-export const useStaffReadiness = ({ entry, schedulesList, now }: Options): StaffReadiness | undefined => {
+export const useStaffReadiness = ({ entry, schedulesList, serviceBasis, now }: Options): StaffReadiness | undefined => {
     // The hook is called unconditionally - `entry` may be undefined while the person loads, and
     // bailing before this line would break the rules of hooks on every first render.
     const bookabilityCtx = useStaffBookabilityContext({
         practitioners: useMemo(() => (entry ? [entry] : []), [entry]),
+        serviceBasis,
         now,
     });
 
@@ -69,7 +73,7 @@ export const useStaffReadiness = ({ entry, schedulesList, now }: Options): Staff
         return staffReadiness(staffFactsFrom({
             practitioner: entry.practitioner,
             roles: entry.roles,
-            booking: { staffBookable: readiness.staffBookable, blockers: readiness.blockers },
+            booking: { staffBookable: readiness.staffBookable, blockers: readiness.blockers, basis: readiness.basis },
             onLeave: isOnLeaveNow(periods, now ?? new Date()),
             scheduleHasLocation: own.some((s) => getScheduleLocationReferences(s).length > 0),
             // ⛔ `inviteAccepted` is deliberately NOT passed: it is not on these resources, and

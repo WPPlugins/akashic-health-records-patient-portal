@@ -1,3 +1,4 @@
+import { useChatSendRecovery } from '../../../../hooks/useChatSendRecovery';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Attachment, Communication, Practitioner } from 'fhir/r4';
 import {
@@ -18,9 +19,13 @@ import { Skeleton } from '../../../../components/ui/skeleton';
 import { RowStatus } from '../../../../components/ui/row-meta';
 import { Users, MessageSquare, Lock } from 'lucide-react';
 import { EmptyState } from '../../../../components/ui/empty-state';
-import { toast } from 'sonner';
 import clsx from 'clsx';
 import { MESSAGES_SPLIT_GRID, messagesInboxPane, messagesThreadPane } from '../../../../utils/messagesLayout';
+import { onViewerChange, viewerEpoch } from '../../../../utils/writeThroughHold';
+import { useOptionalWebSocketServiceContext } from '../../../../services/WebSocketService';
+import { TEAM_MEMBERSHIP_UPDATED, ROSTER_REREADS, ROSTER_REREAD_MS } from '../../../../components/PatientInbox/PatientInboxProvider';
+import { namedSend, type SendOperation } from "../../../../utils/messaging/sendOperation";
+import type { SaveTransport } from '../../../../utils/saveOperation';
 
 type TeamWithMembers = CollaborationTeam & { members: TeamMembership[] };
 
@@ -32,12 +37,15 @@ type TeamWithMembers = CollaborationTeam & { members: TeamMembership[] };
 interface CollaborationTeamsPanelProps { initialTeamId?: string; initialVariant?: 'public' | 'aside' }
 
 export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = ({ initialTeamId, initialVariant }) => {
+    // Chat holds each named send for a full reload and settles what a reload left.
+    const sendRecovery = useChatSendRecovery();
     const { currentUser } = useAuthServiceContext();
     const { listTeams } = useCollaborationTeamServiceContext();
     const {
         createCommunication,
         createCommunicationForThread,
         saveCommunicationBundle,
+        readCommunications,
         hasReadReceiptForReference,
         getCurrentUserReference,
     } = useCommunicationServiceContext();
@@ -46,23 +54,74 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [teamFilter, setTeamFilter] = useState<'open' | 'closed'>('open');
-    const [selectedTeam, setSelectedTeam] = useState<TeamWithMembers | null>(null);
+    const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+    const selectedTeam = useMemo(() => teams.find(team => team.teamId === selectedTeamId) ?? null, [teams, selectedTeamId]);
+    const setSelectedTeam = useCallback((team: TeamWithMembers | null) => setSelectedTeamId(team?.teamId ?? null), []);
     const [showConversationMobile, setShowConversationMobile] = useState(false);
     const [asideMode, setAsideMode] = useState(false);
 
-    const load = useCallback(async () => {
-        setLoading(true);
+    const readSeq = React.useRef(0);
+    const mounted = React.useRef(true);
+    const consumedInitialRef = React.useRef(false);
+    const teamsRef = React.useRef(teams);
+    teamsRef.current = teams;
+    const load = useCallback(async (background = false): Promise<TeamWithMembers[] | undefined> => {
+        const mine = ++readSeq.current;
+        const epoch = viewerEpoch();
+        const belongs = () => mounted.current && mine === readSeq.current && epoch === viewerEpoch();
+        if (!background) setLoading(true);
         setError(null);
         try {
-            setTeams(await listTeams());
+            const listed = await listTeams();
+            if (!belongs()) return;
+            if (!Array.isArray(listed)) throw new Error('Unreadable team list');
+            setTeams(listed);
+            setSelectedTeamId(previous => previous && listed.some(team => team.teamId === previous) ? previous : null);
+            return listed;
         } catch {
-            setError('Failed to load your collaboration teams');
+            if (belongs()) setError('Failed to load your collaboration teams');
         } finally {
-            setLoading(false);
+            if (belongs()) setLoading(false);
         }
     }, [listTeams]);
-    useEffect(() => { void load(); }, [load]);
-
+    useEffect(() => {
+        mounted.current = true;
+        void load();
+        return () => { mounted.current = false; readSeq.current++; };
+    }, [load]);
+    useEffect(() => onViewerChange(() => {
+        readSeq.current++;
+        setTeams([]); setSelectedTeamId(null); setShowConversationMobile(false);
+        consumedInitialRef.current = true;
+        void load();
+    }), [load]);
+    const sockets = useOptionalWebSocketServiceContext();
+    const subscribe = sockets?.subscribe;
+    const unsubscribe = sockets?.unsubscribe;
+    useEffect(() => {
+        if (!subscribe || !unsubscribe) return;
+        let stopped = false;
+        const timers: ReturnType<typeof setTimeout>[] = [];
+        const stamp = (list: TeamWithMembers[], id: string) => {
+            const team = list.find(row => row.teamId === id);
+            return JSON.stringify([team?.status, team?.name, team?.members.map(member => [member.memberRef, member.state, member.displayName])]);
+        };
+        const onRoster = (data: { teamId?: string } | undefined) => {
+            const epoch = viewerEpoch();
+            const id = data?.teamId;
+            if (!id || !teamsRef.current.some(team => team.teamId === id)) return;
+            const before = stamp(teamsRef.current, id);
+            const read = async (left: number) => {
+                if (stopped || epoch !== viewerEpoch()) return;
+                const listed = await load(true);
+                if (stopped || epoch !== viewerEpoch() || !listed || !left || stamp(listed, id) !== before) return;
+                timers.push(setTimeout(() => void read(left - 1), ROSTER_REREAD_MS));
+            };
+            void read(ROSTER_REREADS);
+        };
+        subscribe(TEAM_MEMBERSHIP_UPDATED, onRoster);
+        return () => { stopped = true; timers.forEach(clearTimeout); unsubscribe(TEAM_MEMBERSHIP_UPDATED, onRoster); };
+    }, [subscribe, unsubscribe, load]);
     // The Slice 1 server read gate requires ACTIVE membership on the thread - listTeams() also returns
     // teams the caller is only invited/pending-approval on (those belong on StaffCareTeamsPage to
     // accept, not here), so this tab must only ever list teams the caller can actually chat in.
@@ -85,7 +144,6 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
 
     // One-shot deep-link pre-selection (e.g. from the overview Messages card): open a specific team, flip the
     // Open/Closed filter so a dissolved team is visible, and toggle to the aside if the link asked for it.
-    const consumedInitialRef = React.useRef(false);
     useEffect(() => {
         if (consumedInitialRef.current || !initialTeamId || loading) return;
         const target = chatableTeams.find((t) => t.teamId === initialTeamId);
@@ -127,16 +185,35 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
     const active = asideMode ? aside : pub;
     // Only the server's own refusal of this team's thread says this viewer is no longer on it; the list cannot.
     const notParticipant = pub.participation === 'refused' || active.participation === 'refused';
-    const refusedTeamId = notParticipant ? activeTeamId : null;
+    // Teams whose thread refused this viewer, each with the team thread's latest answer seen when it was refused.
+    // Closing or leaving the thread does not make the roster readable again; only a read of that team's own thread
+    // that answers AFTER the refusal does, and never while anything still refuses. A new viewer starts with none.
+    const [refusedTeams, setRefusedTeams] = useState<ReadonlyMap<string, number>>(() => new Map());
+    useEffect(() => onViewerChange(() => setRefusedTeams(new Map())), []);
+    useEffect(() => {
+        if (!activeTeamId) return;
+        const seenWhenRefused = refusedTeams.get(activeTeamId);
+        if (notParticipant) {
+            if (seenWhenRefused === undefined) {
+                setRefusedTeams((held) => new Map(held).set(activeTeamId, pub.lastConfirmed ?? -1));
+            }
+            return;
+        }
+        if (seenWhenRefused !== undefined && pub.lastConfirmed !== null && pub.lastConfirmed > seenWhenRefused) {
+            setRefusedTeams((held) => { const next = new Map(held); next.delete(activeTeamId); return next; });
+        }
+    }, [activeTeamId, notParticipant, pub.lastConfirmed, refusedTeams]);
+    const isRefused = (teamId: string | null | undefined) => !!teamId && (refusedTeams.has(teamId) || (notParticipant && teamId === activeTeamId));
 
     // Reuses Chat's existing read-receipt mechanism (identical to ColleaguesPanel/PatientsPanel):
     // Chat's markMessagesAsRead effect is gated on onUpdateMessages and writes the caller's read
     // receipts for the active thread on view via this handler.
-    const handleUpdateMessages = async (updatedMessages: Communication[]) => {
+    const handleUpdateMessages = async (updatedMessages: Communication[], transport?: SaveTransport): Promise<Communication[]> => {
         try {
-            await saveCommunicationBundle(updatedMessages);
+            return await saveCommunicationBundle(updatedMessages, transport);
         } catch (e) {
             console.error('Failed to update collab read receipts:', e);
+            return [];
         }
     };
 
@@ -150,7 +227,7 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
     // Taken at render, so a Send pressed in an opening stays that opening's even when Chat calls back after preparing a
     // file: a callback from a replaced opening sends nothing and cannot settle the one now shown.
     const sendFrom = active.sendOpening;
-    const handleTeamSend = async (text: string, attachment?: Attachment) => {
+    const handleTeamSend = async (text: string, attachment?: Attachment, operation?: SendOperation) => {
         if (!selectedTeam || (!text.trim() && !attachment)) return;
         // Server derives the recipient roster from team membership - no client recipients. sender is
         // set by createCommunicationForThread itself from the passed Practitioner; do not hand-set it.
@@ -164,13 +241,14 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
         const send = active.beginSend(sendFrom);
         if (!send.owns()) return;
         try {
-            const sent = await createCommunication(built);
+            const sent = await createCommunication(namedSend(built, operation), operation);
             if (send.owns()) active.appendOptimistic(sent);
         } catch (err) {
             if (!send.owns()) return;
             // Refused as not a participant: the thread says so in place of the composer, so no toast asks for a retry.
             if (send.noteRefusal(err)) return;
-            toast.error('Could not send the message. Try again.', { position: 'top-right' });
+            // Anything else goes back to the chat, which keeps the words and says whether it may have been sent.
+            throw err;
         }
     };
 
@@ -203,7 +281,7 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
             );
         }
 
-        if (error) {
+        if (error && teams.length === 0) {
             return <p className="ak-notice ak-notice--error ak-notice--sm" role="alert">{error}</p>;
         }
 
@@ -223,6 +301,7 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
 
         return (
             <div>
+                {error && <p className="ak-notice ak-notice--error ak-notice--sm" role="alert">{error}</p>}
                 {shownTeams.map((team) => {
                     const memberCount = 1 + team.members.filter((m) => m.state === 'active').length;
 
@@ -251,7 +330,7 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
                                     <p className="ak-row__name flex items-center gap-1.5">
                                         <span className="truncate">{team.name}</span>
                                         {/* A state is coloured text, never a filled pill. */}
-                                        {team.teamId === refusedTeamId ? (
+                                        {isRefused(team.teamId) ? (
                                             <RowStatus tone="ended">Not a participant</RowStatus>
                                         ) : (
                                             <RowStatus tone={TEAM_STATUS_TONE[team.status]}>
@@ -274,9 +353,11 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
                                             Care of {team.patientDisplay}
                                         </p>
                                     )}
-                                    <p className="ak-row__detail">
-                                        {memberCount} member{memberCount === 1 ? '' : 's'}
-                                    </p>
+                                    {!isRefused(team.teamId) && (
+                                        <p className="ak-row__detail">
+                                            {memberCount} member{memberCount === 1 ? '' : 's'}
+                                        </p>
+                                    )}
                                     <TeamMessagePreview summary={summaries.get(team.teamId)} now={now} />
                                 </div>
                             </div>
@@ -378,14 +459,19 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
                             <Chat
                                 key={`${sendFrom.at}|${asideMode ? 'aside' : 'public'}`}
                                 messages={active.messages}
+                                // The open thread, team or aside, so a draft or an unconfirmed send stays with it.
+                                requestId={asideMode ? buildCollabTeamAsideThreadId(selectedTeam.teamId) : buildCollabTeamThreadId(selectedTeam.teamId)}
                                 practitioner={currentUser?.fhir as Practitioner}
                                 isGroupThread
                                 groupName={asideMode ? `${selectedTeam.name} · Aside` : selectedTeam.name}
                                 // The aside's roster is not the team's: the patient the team is
                                 // about cannot see it, so "the team" names the wrong audience.
                                 composerPlaceholder={asideMode ? 'Message practitioners only…' : undefined}
+                                // A refused member's roster is the one they last saw, not the team's: say no size.
                                 participantCount={
-                                    asideMode
+                                    isRefused(activeTeamId)
+                                        ? null
+                                        : asideMode
                                         ? selectedTeam.members.filter((m) => m.state === 'active' && m.memberClass === 'practitioner').length
                                         : 1 + selectedTeam.members.filter((m) => m.state === 'active').length
                                 }
@@ -395,7 +481,9 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
                                     ? "You are not a participant in this collaboration team, so you can't send here."
                                     : undefined}
                                 onSendMessage={handleTeamSend}
+                                sendRecovery={sendRecovery}
                                 onUpdateMessages={handleUpdateMessages}
+                                onReadMessages={readCommunications}
                                 onClose={handleCloseChat}
                                 // Back on a phone returns to the list with this conversation still chosen.
                                 onBack={() => setShowConversationMobile(false)}

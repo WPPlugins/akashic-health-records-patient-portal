@@ -35,22 +35,61 @@ const daysPhrase = (days: number | undefined): string =>
                 : `in ${days} days`;
 
 /**
+ * A practice whose subscription a contractor pays, and who owns it as read for this viewer: the viewer, someone
+ * else, nobody yet, or not known. Only an accepted owner may take billing back.
+ */
+export interface SponsoredBilling {
+    owner: 'viewer' | 'other' | 'none' | 'unknown';
+}
+
+/** Where the contractor-access panel, and its existing Take billing back control, opens. */
+export const TAKE_BILLING_BACK_HREF = '#/dashboard/organization/account?panel=agency';
+const PRACTICE_ACCOUNT_HREF = '#/dashboard/organization/account';
+
+/**
+ * An administrator of a contractor-paid practice cannot fix the contractor's card, so they are told who handles it
+ * and given the remedy they actually have. Nothing here buys anything: the link only opens the existing control.
+ */
+function sponsoredWarning(dunning: SubscriptionDunning, sponsorship: SponsoredBilling): SubscriptionWarning {
+    const lead = 'The contractor-paid subscription for this practice needs billing attention';
+    const consequence = dunning.stage === 'stopped'
+        ? `${lead}, so paid add-ons are off. The core system keeps working.`
+        : `${lead}, and paid add-ons switch off ${daysPhrase(dunning.daysRemaining)} if it isn’t settled.`;
+    const remedy = {
+        viewer: { text: 'You own this practice, so you can take billing back from the contractor.', actionHref: TAKE_BILLING_BACK_HREF, actionLabel: 'Take billing back' },
+        other: { text: 'Contact the practice owner or the contractor.' },
+        none: { text: 'This practice has no owner yet, and only an owner can take billing back. Set one up under Practice account.', actionHref: PRACTICE_ACCOUNT_HREF, actionLabel: 'Practice account' },
+        unknown: { text: 'The contractor handles this practice’s billing.' },
+    }[sponsorship.owner];
+    return {
+        severity: dunning.stage === 'admin-only' ? 'warning' : 'error',
+        message: `${consequence} ${remedy.text}`,
+        dismissible: dunning.stage === 'admin-only',
+        ...('actionHref' in remedy ? { actionHref: remedy.actionHref, actionLabel: remedy.actionLabel } : {}),
+    };
+}
+
+/**
  * The banner for this viewer, or null when there is nothing to say to them.
  *
  * `isAdmin` decides only whether the ADMIN-ONLY stage is shown; once the stage widens, everyone sees it.
+ * `sponsorship`, for an administrator of a contractor-paid practice, replaces the payment-method remedy.
  */
 export function resolveSubscriptionWarning(
     dunning: SubscriptionDunning | null | undefined,
     isAdmin: boolean,
+    sponsorship?: SponsoredBilling,
 ): SubscriptionWarning | null {
     if (!dunning || dunning.stage === 'none') return null;
+    if (isAdmin && sponsorship) return sponsoredWarning(dunning, sponsorship);
 
     if (dunning.stage === 'stopped') {
+        // Stopped is also a live subscription whose payment is overdue, so it never claims the subscription ended.
         return {
             severity: 'error',
             message: isAdmin
-                ? 'Your subscription has ended, so the practice is on the free plan: the core system keeps working and paid add-ons are off. Update your payment method to restore them.'
-                : 'This practice’s subscription has ended, so paid add-ons are off. The core system keeps working. Please let an administrator know.',
+                ? 'Your subscription needs attention, so paid add-ons are off. The core system keeps working. Update your payment method to restore them.'
+                : 'This practice’s subscription needs attention, so paid add-ons are off. The core system keeps working. Please let an administrator know.',
             dismissible: false,
             ...(isAdmin ? { actionHref: '#/dashboard/subscription', actionLabel: 'Update payment method' } : {}),
         };

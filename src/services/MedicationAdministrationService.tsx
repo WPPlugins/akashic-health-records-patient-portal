@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -79,7 +80,7 @@ export const useMedicationAdministrationService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchMedicationAdministrations = useCallback(async (patient: Patient): Promise<Bundle<MedicationAdministration>> => {
+    const fetchMedicationAdministrations = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<MedicationAdministration>> => {
         return overlayHeldBundle('MedicationAdministration', await fetchAllPagesAsBundle<MedicationAdministration>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -87,7 +88,7 @@ export const useMedicationAdministrationService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<MedicationAdministration>>(`${API_URL}/MedicationAdministration?${params.toString()}`);
+            return get<Bundle<MedicationAdministration>>(`${API_URL}/MedicationAdministration?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<MedicationAdministration>;
     }, [get]);
 
@@ -144,8 +145,8 @@ export const useMedicationAdministrationService = () => {
         return get<MedicationAdministration>(`${API_URL}/MedicationAdministration/${id}`);
     }, [get, medicationAdministrationsList]);
 
-    const fetchMedicationAdministrationHistory = useCallback(async (id: string): Promise<Bundle<MedicationAdministration>> => {
-        return get<Bundle<MedicationAdministration>>(`${API_URL}/MedicationAdministration/${id}/_history`);
+    const fetchMedicationAdministrationHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<MedicationAdministration>> => {
+        return get<Bundle<MedicationAdministration>>(`${API_URL}/MedicationAdministration/${id}/_history`, options);
     }, [get]);
 
     const createMedicationAdministration = useCallback(async (medicationAdministration: MedicationAdministration): Promise<MedicationAdministration> => {

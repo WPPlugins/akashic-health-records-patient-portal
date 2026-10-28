@@ -12,7 +12,7 @@ import {
 } from "../ui/dialog";
 import { type ListFreshness, useMyOrganizations } from "../../hooks/useMyOrganizations";
 import { useAuthServiceContext } from "../../services";
-import { getPatientPortalUrl } from "../../utils/patientPortalUrl";
+import { getHostedPatientPortalUrl, getPatientPortalUrl } from "../../utils/patientPortalUrl";
 import { formatSingleAddress } from "../../utils/fhirAddress";
 import { getFirstContactPointBySystem } from "../../utils/fhirContactPoint";
 import { formatPhoneNumber } from "../../utils/phoneNumber";
@@ -143,7 +143,8 @@ const PracticeRow = ({
   const name = organization.name?.trim() || "This practice";
   const phone = practicePhone(organization);
   const address = organization.address?.[0] ? formatSingleAddress(organization.address[0]) : "";
-  const portalUrl = getPatientPortalUrl(organization);
+  // A configured portal page first, else the hosted door the server derived for this listed practice.
+  const portalUrl = getPatientPortalUrl(organization) || getHostedPatientPortalUrl(organization);
 
   const mark = <PracticeMark name={name} logoUrl={resolveHeaderBranding(organization).logoUrl} />;
 

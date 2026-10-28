@@ -48,7 +48,7 @@ export const sendSignInCode = async (email: string): Promise<CodeChallenge> => {
         AuthParameters: { USERNAME: username, PREFERRED_CHALLENGE: 'EMAIL_OTP' },
         ClientMetadata: withDpopThumbprint({}, jkt),
     }));
-    let clientId = environment.cognitoPatientClient;
+    let clientId: string = environment.cognitoPatientClient;
     let response;
     try {
         response = await ask(clientId);

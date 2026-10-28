@@ -11,7 +11,7 @@ import {
 } from '../services';
 import { FhirLocation } from '../components';
 import { useFhirLocationTargetedBroadcast } from '../hooks';
-import { describeWriteFailure } from '../utils/fetchFailureMessage';
+import { describeWriteFailure, ownFailureSentence } from '../utils/fetchFailureMessage';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
 import { defaultHoursRows } from '../utils/defaultHoursRows';
 import { useEditBaseline } from '../hooks/useEditBaseline';
@@ -206,8 +206,8 @@ export const LocationModal: React.FC<LocationModalProps> = ({
                 return;
             }
             if (isSaveTimedOut(err)) {
-                setError(err.message);
-                onError?.(err.message);
+                setError(ownFailureSentence(err));
+                onError?.(ownFailureSentence(err));
                 return;
             }
             console.error(`Error ${isNew ? 'creating' : 'updating'} location:`, err);

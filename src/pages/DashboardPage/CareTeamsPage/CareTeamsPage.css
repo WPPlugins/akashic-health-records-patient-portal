@@ -248,6 +248,11 @@
   grid-column: 2;
   margin: 0;
 }
+/* An invitee may be only an email address, and one long enough to push Deny off a phone. */
+#akashic-health-records-patient-portal-root .team-view .team-member-who > *,
+#akashic-health-records-patient-portal-root .team-view .team-member-identity > * {
+  overflow-wrap: anywhere;
+}
 #akashic-health-records-patient-portal-root .team-view .team-member-identity {
   display: contents;
   font-size: 13px;
@@ -282,6 +287,18 @@
   flex-direction: row;
   align-items: center;
   gap: 6px;
+}
+/* A row being decided carries two identities; on a phone its buttons take their own line under them. */
+@media (max-width: 767px) {
+  #akashic-health-records-patient-portal-root .team-view .team-member-row:has(> .team-member-end--decide) {
+    flex-wrap: wrap;
+  }
+  #akashic-health-records-patient-portal-root .team-view .team-member-row:has(> .team-member-end--decide) > .team-member-who {
+    flex-basis: 100%;
+  }
+  #akashic-health-records-patient-portal-root .team-view .team-member-end--decide {
+    margin-left: 37px;
+  }
 }
 #akashic-health-records-patient-portal-root .team-view .team-member-state {
   font-size: 11px;

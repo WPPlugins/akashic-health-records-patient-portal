@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
     useAkashicAgreementsServiceContext,
+    type AgreementKind,
     type OutstandingAgreement,
 } from '../../services/AkashicAgreementsService.tsx';
 import { useAuthServiceContext } from '../../services/AuthService.tsx';
-import { HttpError } from '../../services/HttpService.tsx';
+import { HttpError, UnreadableWriteAnswerError } from '../../services/HttpService.tsx';
 import { recordSessionEnd } from '../../services/sessionEndReason.ts';
 import { isPatientExperience } from '../../utils/mountContext.ts';
 import { blocksShowTheirText, deriveBody, resolveCopy } from './agreementCopy.ts';
@@ -76,6 +77,10 @@ const FirstSignInGate = () => {
     const [birthDateError, setBirthDateError] = useState<string | null>(null);
     // The save in flight, owned by the viewer who started it; anything else that answers is ignored.
     const birthDateSave = useRef<{ epoch: number; controller: AbortController } | null>(null);
+    // The accept/decline in flight, owned by the viewer and the exact item it answered; a late result
+    // for a different viewer, or for an item no longer first in line, changes nothing.
+    // The subject is part of the item: a guardian's own Terms and a child's at the same version are two answers.
+    const decisionRef = useRef<{ epoch: number; kind: AgreementKind; version?: string; subject?: string; controller: AbortController } | null>(null);
     // Each viewer, act-as or practice has its own read of what is owed; a change starts a new one.
     const [readScope, setReadScope] = useState(0);
     // The read in flight and the viewer it was made for; only it may change what the gate shows.
@@ -90,6 +95,8 @@ const FirstSignInGate = () => {
             agreementsRead.current = null;
             birthDateSave.current?.controller.abort();
             birthDateSave.current = null;
+            decisionRef.current?.controller.abort();
+            decisionRef.current = null;
             setBirthDateDraft('');
             setBirthDateError(null);
             setSavingBirthDate(false);
@@ -99,7 +106,13 @@ const FirstSignInGate = () => {
             setReadScope((n) => n + 1);
         };
         const stop = onViewerChange(retire);
-        return () => { stop(); birthDateSave.current?.controller.abort(); birthDateSave.current = null; };
+        return () => {
+            stop();
+            birthDateSave.current?.controller.abort();
+            birthDateSave.current = null;
+            decisionRef.current?.controller.abort();
+            decisionRef.current = null;
+        };
     }, []);
 
     const surface = isPatientExperience() ? 'patient-portal' : 'staff';
@@ -360,32 +373,77 @@ const FirstSignInGate = () => {
         ? servedCopy
         : resolveCopy(current.kind, current.version);
 
+    // A failure that does not mean "nothing happened": the request may still land, or already have.
+    // A retry is safe either way - the server finishes the same operation - so this re-reads what is
+    // actually outstanding rather than asserting a refusal the server never made.
+    const isUnresolvedDecisionOutcome = (err: unknown): boolean => {
+        if (err instanceof BirthDateSaveUnconfirmed || err instanceof UnreadableWriteAnswerError) return true;
+        if (!(err instanceof HttpError)) return true; // network error: never reaches the server's own answer.
+        if (err.status >= 500) return true;
+        const code = (err.body as { code?: string } | undefined)?.code;
+        const retryable = (err.body as { retryable?: boolean } | undefined)?.retryable;
+        return err.status === 503 && (retryable === true || code === 'ACCEPTANCE_UNCONFIRMED' || code === 'ACCEPTANCE_BUSY' || code === 'ACCEPTANCE_UNRESOLVED');
+    };
+
+    const answers = (item: OutstandingAgreement, attempt: { kind: AgreementKind; version?: string; subject?: string }) =>
+        item.kind === attempt.kind && item.version === attempt.version && item.forPatient?.id === attempt.subject;
+
     const handleAccept = async () => {
+        if (!current) return;
+        const attempt = { epoch: viewerEpoch(), kind: current.kind, version: current.version, subject: current.forPatient?.id, controller: new AbortController() };
+        decisionRef.current = attempt;
+        const owns = () => decisionRef.current === attempt && viewerEpoch() === attempt.epoch && !attempt.controller.signal.aborted;
         setSubmitting(true);
         setError(null);
         try {
-            await recordDecision(current.kind, 'accept', surface, forChild?.id, current.version);
-            setOutstanding((prev) => (prev ? prev.slice(1) : prev));
+            await recordDecision(current.kind, 'accept', surface, forChild?.id, current.version, { signal: attempt.controller.signal });
+            if (!owns()) return;
+            setOutstanding((prev) => (prev ? prev.filter((item) => !answers(item, attempt)) : prev));
         } catch (err) {
+            if (!owns()) return;
             // A newer version was published while this was open: show it rather than a failure to retry.
             const body = err instanceof HttpError ? err.body as { code?: string } | undefined : undefined;
             if (err instanceof HttpError && err.status === 409 && body?.code === 'stale-version') {
                 try {
-                    setOutstanding((await getOutstanding(surface)).outstanding);
+                    const response = await getOutstanding(surface, { signal: attempt.controller.signal });
+                    if (!owns()) return;
+                    setOutstanding(response.outstanding);
                     setError('This agreement changed since you opened it. Please read the current version.');
-                    return;
                 } catch (reloadErr) {
+                    if (!owns()) return;
                     console.error('Failed to reload the current agreement:', reloadErr);
+                    setError('Could not record your acceptance. Try again.');
                 }
+                return;
+            }
+            if (isUnresolvedDecisionOutcome(err)) {
+                try {
+                    const response = await getOutstanding(surface, { signal: attempt.controller.signal });
+                    if (!owns()) return;
+                    const stillOwed = response.outstanding.some((item) => answers(item, attempt));
+                    setOutstanding(response.outstanding);
+                    // Recorded already, under a slow or dropped answer: nothing to retry, and no failure to show.
+                    if (stillOwed) setError('We could not confirm your acceptance yet. Please try again.');
+                } catch (reloadErr) {
+                    if (!owns()) return;
+                    // Can't say either way - stay unresolved rather than mark it clear or call it a failure.
+                    console.error('Failed to confirm agreement acceptance:', reloadErr);
+                    setError('We could not confirm your acceptance yet. Please try again.');
+                }
+                return;
             }
             console.error('Failed to record agreement acceptance:', err);
             setError('Could not record your acceptance. Try again.');
         } finally {
-            setSubmitting(false);
+            if (owns()) { setSubmitting(false); decisionRef.current = null; }
         }
     };
 
     const handleDecline = async () => {
+        if (!current) return;
+        const attempt = { epoch: viewerEpoch(), kind: current.kind, version: current.version, subject: current.forPatient?.id, controller: new AbortController() };
+        decisionRef.current = attempt;
+        const owns = () => decisionRef.current === attempt && viewerEpoch() === attempt.epoch && !attempt.controller.signal.aborted;
         setSubmitting(true);
         setError(null);
         try {
@@ -393,12 +451,15 @@ const FirstSignInGate = () => {
             // sign-out that runs before it lands would lose that evidence, not merely delay it -
             // logout() clears local session state and reloads, so there is no "record it after" once
             // that has happened.
-            await recordDecision(current.kind, 'decline', surface, undefined, current.version);
+            await recordDecision(current.kind, 'decline', surface, undefined, current.version, { signal: attempt.controller.signal });
         } catch (err) {
+            if (!owns()) return;
             console.error('Failed to record agreement decline:', err);
         } finally {
-            setSubmitting(false);
+            if (owns()) setSubmitting(false);
         }
+        if (!owns()) return;
+        decisionRef.current = null;
         recordSessionEnd('agreement-declined');
         logout();
     };
@@ -406,19 +467,26 @@ const FirstSignInGate = () => {
     // Declining for a child records the child's refusal, then returns the guardian to their own account.
     // A decline that was not recorded keeps them here, so leaving never stands in for an answer.
     const handleChildDecline = async () => {
-        if (!forChild) return;
+        if (!forChild || !current) return;
+        const attempt = { epoch: viewerEpoch(), kind: current.kind, version: current.version, subject: current.forPatient?.id, controller: new AbortController() };
+        decisionRef.current = attempt;
+        const owns = () => decisionRef.current === attempt && viewerEpoch() === attempt.epoch && !attempt.controller.signal.aborted;
         setSubmitting(true);
         setError(null);
         try {
-            await recordDecision(current.kind, 'decline', surface, forChild.id, current.version);
+            await recordDecision(current.kind, 'decline', surface, forChild.id, current.version, { signal: attempt.controller.signal });
         } catch (err) {
+            if (!owns()) return;
             const body = err instanceof HttpError ? err.body as { code?: string } | undefined : undefined;
             if (err instanceof HttpError && err.status === 409 && (body?.code === 'stale-version' || body?.code === 'already-accepted')) {
                 try {
-                    setOutstanding((await getOutstanding(surface)).outstanding);
+                    const response = await getOutstanding(surface, { signal: attempt.controller.signal });
+                    if (!owns()) return;
+                    setOutstanding(response.outstanding);
                     if (body.code === 'stale-version') setError('This agreement changed since you opened it. Please read the current version.');
                     return;
                 } catch (reloadErr) {
+                    if (!owns()) return;
                     console.error('Failed to reload the current agreement:', reloadErr);
                 }
             }
@@ -426,8 +494,10 @@ const FirstSignInGate = () => {
             setError(`Could not record the decline for ${forChild.name}. Try again.`);
             return;
         } finally {
-            setSubmitting(false);
+            if (owns()) setSubmitting(false);
         }
+        if (!owns()) return;
+        decisionRef.current = null;
         if (actingAs) void exit();
         else handleSignOut();
     };

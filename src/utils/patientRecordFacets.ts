@@ -61,6 +61,8 @@ export interface RecordFilters {
  * own words. It never participates in matching: the id is what an event carries.
  */
     aboutLabel?: string;
+    /** The name of the practice `where` is set to, for when the record holds nothing from it. Display only, like `aboutLabel`. */
+    whereLabel?: string;
 }
 
 export const NO_FILTERS: RecordFilters = {};
@@ -288,6 +290,8 @@ const buildFacet = (
         : new Set(vocabulary.keys());
 
     const chosen = filters[key];
+    // A practice the record has no words for reads by its given name, or neutrally; never by its id.
+    const whereName = filters.whereLabel ?? "Selected practice";
     // See `partitions`: one option is noise for a facet that buckets every event, and a real choice
     // for one that does not.
     if (offerable.size < (partitions ? 2 : 1) && !chosen) return undefined;
@@ -302,7 +306,7 @@ const buildFacet = (
     // of ZERO rather than omitted: the empty list is then EXPLAINED by the row that caused it, instead of
     // quietly dropping the one option they are looking for.
     if (chosen && !options.some((option) => option.value === chosen)) {
-        options.push({ value: chosen, label: vocabulary.get(chosen) ?? chosen, count: 0 });
+        options.push({ value: chosen, label: vocabulary.get(chosen) ?? (key === "where" ? whereName : chosen), count: 0 });
     }
 
     return {
@@ -311,7 +315,7 @@ const buildFacet = (
         anything,
         find,
         current: chosen
-            ? (vocabulary.get(chosen) ?? (key === "about" ? (filters.aboutLabel ?? chosen) : chosen))
+            ? (vocabulary.get(chosen) ?? (key === "where" ? whereName : key === "about" ? (filters.aboutLabel ?? chosen) : chosen))
             : anything,
         options,
     };
@@ -371,6 +375,7 @@ export const withoutFacet = (filters: RecordFilters, key: FacetKey): RecordFilte
         delete next[key as Exclude<FacetKey, "when">];
         // Or the name outlives the filter it described, and the next choice inherits it.
         if (key === "about") delete next.aboutLabel;
+        if (key === "where") delete next.whereLabel;
     }
     return next;
 };

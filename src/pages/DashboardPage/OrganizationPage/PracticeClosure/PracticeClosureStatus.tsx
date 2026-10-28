@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Card } from "../../../../components/ui/card";
 import { initialsOf } from "../../../../components/ui/org-badge";
+import { useAuthServiceContext } from "../../../../services/AuthService";
 import {
-  usePracticeClosureService, type ClosureRead, type PlanQuote,
+  usePracticeClosureService, type ClosureRead, type PlanQuote, type RestoreState,
 } from "../../../../services/PracticeClosureService";
+import { onViewerChange, viewerEpoch } from "../../../../utils/writeThroughHold";
 import { CLOSURE_CARD, NOTICE_TONE, counted, formatBillingDate, formatDay, formatMoney } from "./closureText";
 import "./PracticeClosure.css";
 
@@ -18,13 +20,21 @@ interface Outcome {
 export const BILLING_LINK_PENDING = "The practice is reopened on its paid plan, but its billing record is still"
   + " being updated. That finishes on its own within a few minutes; nothing more will be charged.";
 
-const STILL_CLOSED = "Nothing was charged and the practice is still closed. Try again.";
+// Only for answers that refused before anything was sent for this attempt.
+const STILL_CLOSED = "Nothing was sent for this attempt and the practice is still closed. Try again.";
 const REOPEN_OUTCOMES: Record<string, Outcome> = {
   "payment-pending": {
     tone: "wait",
     title: "Waiting on the payment",
-    text: "The previous plan is waiting on its payment, so the practice is still closed and nothing more was"
-      + " charged. It reopens once that payment goes through.",
+    text: "The previous plan is waiting on its payment, so the practice is still closed. It reopens once that"
+      + " payment goes through.",
+  },
+  "restore-unconfirmed": {
+    tone: "stop",
+    title: "The billing result is not confirmed",
+    text: "The billing result is not confirmed. The practice is still closed. Check this attempt again or contact"
+      + " support.",
+    support: true,
   },
   "plan-not-restored": {
     tone: "stop",
@@ -45,8 +55,16 @@ const REOPEN_OUTCOMES: Record<string, Outcome> = {
   },
   "restore-in-progress": {
     tone: "wait",
-    title: "Already reopening",
-    text: "This practice is already being reopened. Wait a few minutes and try again; nothing more was charged.",
+    title: "Still being confirmed",
+    text: "A reopen attempt for this practice is still being confirmed, so the practice is still closed. Check"
+      + " this attempt again in a few minutes.",
+  },
+  "needs-resolution": {
+    tone: "stop",
+    title: "This reopen needs Akashic support",
+    text: "The billing result of this attempt needs a person to resolve it. The practice is still closed."
+      + " Contact Akashic support.",
+    support: true,
   },
   "reopen-not-finished": {
     tone: "stop",
@@ -56,7 +74,12 @@ const REOPEN_OUTCOMES: Record<string, Outcome> = {
   },
   "reopen-not-started": { tone: "stop", title: "Reopening did not start", text: STILL_CLOSED },
   "quote-unavailable": { tone: "stop", title: "The current price could not be read", text: STILL_CLOSED },
-  "billing-unavailable": { tone: "stop", title: "Billing could not be checked", text: STILL_CLOSED },
+  "billing-unavailable": {
+    tone: "stop",
+    title: "Billing could not be checked",
+    text: "The result of the last attempt could not be checked, so it is not confirmed. The practice is still"
+      + " closed. Check this attempt again later.",
+  },
   conflict: { tone: "stop", title: "The practice changed while you were reopening it", text: STILL_CLOSED },
   "not-the-owner": {
     tone: "stop",
@@ -72,7 +95,18 @@ const PRICE_CHANGED: Outcome = {
 const UNCONFIRMED: Outcome = {
   tone: "stop",
   title: "Reopening could not be confirmed",
-  text: "Reload this page to see where it stands before trying again.",
+  text: "There was no answer about this attempt. Check this attempt again before doing anything else.",
+};
+
+/** Answers and saved states that leave an attempt unresolved: it can only be checked again, never confirmed anew. */
+const HELD_CODES = new Set(["restore-unconfirmed", "restore-in-progress", "payment-pending", "billing-unavailable"]);
+const HELD_STATES: Record<RestoreState, string | undefined> = {
+  "in-progress": "restore-in-progress",
+  unconfirmed: "restore-unconfirmed",
+  "needs-resolution": "needs-resolution",
+  "payment-pending": "payment-pending",
+  "not-sent": undefined,
+  paid: undefined,
 };
 const NOT_RESUMED: Outcome = {
   tone: "stop",
@@ -80,9 +114,9 @@ const NOT_RESUMED: Outcome = {
   text: "Cancelling its appointments has not started again. Try again.",
 };
 
-const unreached = (count: number) =>
-  `${counted(count, "patient", "patients")} could not be sent a notice the way they chose, or chose no way`
-  + " to be told.";
+// Closing's progress is not counted exactly (see ClosureRecord.progress), so it is said without numbers.
+const PROCESSING = "Processing appointment cancellations and patient notices.";
+const UNREACHED = "Some patients could not be sent a notice the way they chose, or chose no way to be told.";
 
 const OutcomeBox = ({ outcome, onSupport }: { outcome: Outcome; onSupport: () => void }) => (
   <div className={NOTICE_TONE[outcome.tone]} role={outcome.tone === "stop" ? "alert" : "status"}>
@@ -170,10 +204,62 @@ const SMALLEST_USABLE_IMAGE = 8;
 const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened, onChanged, timeZone, logoUrl, surface = "closure" }: Props) => {
   const navigate = useNavigate();
   const { closePractice, reopenPractice } = usePracticeClosureService();
+  const { actingAsSessionRef } = useAuthServiceContext();
+  // Only an acting-as session moves this; a context that keeps none never changes it.
+  const session = () => actingAsSessionRef?.current ?? 0;
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>();
   const [quote, setQuote] = useState<{ plan: PlanQuote; paidThrough?: string | null }>();
   const [logoFailed, setLogoFailed] = useState(false);
+  // Set by an answer that left the attempt unresolved, until a check or a fresh read says otherwise.
+  const [held, setHeld] = useState(false);
+  // A late answer for another practice, viewer, acting-as session or opening, or after this view is gone, must
+  // not change what this one shows. The opening counter retires every earlier attempt at once: a fresh one, a
+  // practice change, a live viewer change, or an unmount each move it past whatever token an in-flight call holds.
+  const current = useRef({ organizationId, alive: true, opening: 0 });
+  useEffect(() => {
+    current.current.organizationId = organizationId;
+    current.current.opening += 1;
+  }, [organizationId]);
+  useEffect(() => {
+    const view = current.current;
+    view.alive = true;
+    // Retires synchronously on the live viewer epoch's own change, never waiting on this view's rerender. A retired
+    // request no longer holds the view busy; its answer still never publishes.
+    const unsubscribe = onViewerChange(() => {
+      view.opening += 1;
+      if (view.alive) setBusy(false);
+    });
+    return () => {
+      view.alive = false;
+      view.opening += 1;
+      unsubscribe();
+    };
+  }, []);
+  type Opening = { organizationId: string; opening: number; epoch: number; session: number };
+  const openAttempt = (): Opening => {
+    current.current.opening += 1;
+    return {
+      organizationId,
+      opening: current.current.opening,
+      epoch: viewerEpoch(),
+      session: session(),
+    };
+  };
+  const isCurrent = (attempt: Opening): boolean =>
+    current.current.alive
+    && current.current.opening === attempt.opening
+    && current.current.organizationId === attempt.organizationId
+    && viewerEpoch() === attempt.epoch
+    && session() === attempt.session;
+  // Held by the request itself: a token or proof wait that outlasts its opening never goes on to send for it.
+  const admitFor = (attempt: Opening) => () => {
+    if (!isCurrent(attempt)) throw new Error("This close or reopen belongs to an opening that has since been retired.");
+  };
+  // Busy is released by the latest opening only, even one retired by a session change, so the view never sticks.
+  const release = (attempt: Opening) => {
+    if (current.current.alive && current.current.opening === attempt.opening) setBusy(false);
+  };
   const closure = read.closure;
   const totals = closure?.totals;
   const closing = closure?.status === "closing";
@@ -188,34 +274,42 @@ const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened,
         <p>
           {closedOn ? `The owner closed it on ${closedOn}. ` : ""}Everything it held is archived; nothing is deleted.
         </p>
-        {totals && (
-          <p>{`${counted(totals.cancelled, "appointment", "appointments")} cancelled${closing ? " so far" : ""}.`}</p>
-        )}
+        {closing && <p>{PROCESSING}</p>}
         <p>This workspace is unavailable while the practice is closed. Only the practice owner can open it again.</p>
       </Card>
     );
   }
 
   const resume = async () => {
+    const attempt = openAttempt();
     setBusy(true);
     setOutcome(undefined);
     try {
-      const result = await closePractice(organizationId, practiceName, closure?.acknowledgedAppointments ?? 0);
+      const result = await closePractice(
+        attempt.organizationId, practiceName, closure?.acknowledgedAppointments ?? 0, { admit: admitFor(attempt) },
+      );
+      if (!isCurrent(attempt)) return;
       if (result.status === 200 || result.status === 202) onChanged();
       else setOutcome(NOT_RESUMED);
     } catch {
+      if (!isCurrent(attempt)) return;
       setOutcome(NOT_RESUMED);
       onChanged();
     } finally {
-      setBusy(false);
+      release(attempt);
     }
   };
 
   const reopen = async (confirmedTotal?: number) => {
+    const attempt = openAttempt();
     setBusy(true);
     setOutcome(undefined);
     try {
-      const result = await reopenPractice(organizationId, confirmedTotal);
+      const result = await reopenPractice(attempt.organizationId, confirmedTotal, { admit: admitFor(attempt) });
+      if (!isCurrent(attempt)) return;
+      const unresolved = HELD_CODES.has(result.code ?? "");
+      setHeld(unresolved);
+      if (unresolved) setQuote(undefined);
       if (result.code === "confirm-plan" && result.plan) {
         // Asked again after confirming means the price moved.
         if (confirmedTotal !== undefined) setOutcome(PRICE_CHANGED);
@@ -230,14 +324,18 @@ const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened,
         const refusal = REOPEN_OUTCOMES[result.code ?? ""]
           ?? (result.status === 403 ? REOPEN_OUTCOMES["not-the-owner"] : undefined);
         setOutcome(refusal ?? UNCONFIRMED);
-        // An answer this page cannot place may still have reopened it; the closure read says which.
-        if (!refusal) onChanged();
+        // An answer this page cannot place may still have reopened it; the closure read says which. An unresolved
+        // attempt is read again too, so the saved state, not this answer, decides what is offered next.
+        if (!refusal || unresolved) onChanged();
       }
     } catch {
+      if (!isCurrent(attempt)) return;
+      setHeld(true);
+      setQuote(undefined);
       setOutcome(UNCONFIRMED);
       onChanged();
     } finally {
-      setBusy(false);
+      release(attempt);
     }
   };
 
@@ -252,18 +350,18 @@ const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened,
           <h2 className="ak-section-title">Closing {practiceName}</h2>
           <p className="ak-field-help">{byYou}</p>
         </div>
-        {totals && (
-          <p>
-            {`${totals.cancelled.toLocaleString()} of ${counted(closure?.acknowledgedAppointments ?? 0, "appointment", "appointments")}`}
-            {` cancelled so far; ${counted(totals.notified, "patient has", "patients have")} a notice queued the way they chose.`}
+        <p>{PROCESSING}</p>
+        {closure?.acknowledgedAppointments !== undefined && (
+          <p className="ak-field-help">
+            {`You confirmed ${counted(closure.acknowledgedAppointments, "appointment", "appointments")} before closing.`}
           </p>
         )}
-        {totals && totals.unresolved > 0 && <p>{unreached(totals.unresolved)}</p>}
+        {totals && totals.unresolved > 0 && <p>{UNREACHED}</p>}
         {stalled && (
           <div className={NOTICE_TONE.stop} role="alert">
             <div className="ak-notice__description flex flex-col items-start gap-1.5">
               <span className="ak-notice__title">
-                {planNotStopped ? "The plan has not been stopped from renewing yet" : "Closing stopped before it finished"}
+                {planNotStopped ? "The plan has not been stopped from renewing yet" : "Some steps need checking"}
               </span>
               <button type="button" className="btn btn-blue-sm" disabled={busy} onClick={resume}>
                 Resume closing
@@ -278,7 +376,10 @@ const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened,
   }
 
   const hasPlan = closure?.billing?.state === "ending";
-  const cancelled = closure?.acknowledgedAppointments ?? totals?.cancelled ?? 0;
+  const cancelled = (closure?.acknowledgedAppointments ?? 0) > 0 || (totals?.cancelled ?? 0) > 0;
+  const savedHeld = closure?.status === "closed" && closure.restore ? HELD_STATES[closure.restore.state] : undefined;
+  const checkOnly = hasPlan && (held || savedHeld !== undefined);
+  const shown = outcome ?? (savedHeld ? REOPEN_OUTCOMES[savedHeld] : undefined);
   return (
     <>
       {surface === "account" ? (
@@ -338,17 +439,17 @@ const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened,
           </div>
         </>
       )}
-      {totals && totals.unresolved > 0 && <p className="ak-field-help">{unreached(totals.unresolved)}</p>}
+      {totals && totals.unresolved > 0 && <p className="ak-field-help">{UNREACHED}</p>}
       <Card className={CLOSURE_CARD}>
         <div className="practice-closure__field">
           <h2 className="ak-section-title">Open {practiceName} again</h2>
           <p className="ak-field-help">
             Staff get their workspaces back and the practice appears to patients again.
             {hasPlan && " Your previous plan, seats and add-ons are ready to restore; review the current price before confirming paid billing."}
-            {cancelled > 0 && (
+            {cancelled && (
               <>
                 {" "}
-                <b>{`The ${counted(cancelled, "cancelled appointment is", "cancelled appointments are")} not restored`}</b>
+                <b>Cancelled appointments are not restored</b>
                 ; email notices were attempted where addresses were available, and patients would have to book again.
               </>
             )}
@@ -359,9 +460,13 @@ const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened,
             </p>
           )}
           {quote && <QuoteSummary quote={quote.plan} paidThrough={quote.paidThrough} timeZone={timeZone} />}
-          {outcome && <OutcomeBox outcome={outcome} onSupport={support} />}
+          {shown && <OutcomeBox outcome={shown} onSupport={support} />}
           <div className="practice-closure__actions">
-            {hasPlan && !quote ? (
+            {checkOnly ? (
+              <button type="button" className="btn btn-green" disabled={busy} onClick={() => reopen()}>
+                Check this attempt again
+              </button>
+            ) : hasPlan && !quote ? (
               <button type="button" className="btn btn-green" disabled={busy} onClick={() => reopen()}>
                 Review the current price
               </button>

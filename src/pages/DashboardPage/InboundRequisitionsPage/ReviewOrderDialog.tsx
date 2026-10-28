@@ -12,6 +12,7 @@ import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import type { InboundRequisition } from "../../../hooks/useInboundRequisitions.ts";
+import { testTermsOf } from "./requisitionTestTerms.ts";
 import "./ReviewOrderDialog.css";
 
 interface Props {
@@ -29,6 +30,8 @@ const ReviewOrderDialog = ({ requisition, onClose, accept }: Props) => {
 
     const who = requisition.matchedPatient.display ?? requisition.patientName ?? "Patient not named";
     const sender = [requisition.from, requisition.theirOrderCode].filter(Boolean).join(" · ");
+    // What was asked for in our own terms, so acceptance is of our test and not of the sender's wording.
+    const terms = testTermsOf(requisition);
 
     const submit = async () => {
         setBusy(true);
@@ -54,6 +57,7 @@ const ReviewOrderDialog = ({ requisition, onClose, accept }: Props) => {
                 <div className="review-identity">
                     <strong>{`${who} · ${requisition.test ?? "Test not named"}`}</strong>
                     <span>{`Patient matched · ${sender}`}</span>
+                    {terms ? <span>{terms}</span> : null}
                 </div>
 
                 <DialogDescription>

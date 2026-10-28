@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useId, useRef, useState } from "react";
 import { saveOverCurrent } from "../../../utils/saveOverCurrent";
-import { isSaveTimedOut, outcomeUnknown, SaveRetiredError, startSaveOperation } from "../../../utils/saveOperation";
+import { isSaveRetired, isSaveTimedOut, outcomeUnknown, SaveRetiredError, startSaveOperation } from "../../../utils/saveOperation";
 import { eitherAborted, stillOpen, type ReferralRequestScope } from "../../../utils/referralRequestScope";
 import { Address, Patient } from "fhir/r4";
 import { toast } from "sonner";
@@ -48,9 +48,13 @@ import {
   hasPostalAddress,
   identifiableWithoutEmail,
 } from "../../../utils/registerPatientRequirements";
-import type { MatchCandidate } from "../../../services/PatientService";
+import type { MatchCandidate, PatientMatchAdvice, PatientMatchInput } from "../../../services/PatientService";
+import { environment } from '../../../environments/environment';
+import { createCandidateAdoptionHoldStore, type CandidateAdoptionHold, type CandidateAdoptionOwner } from '../../../utils/candidateAdoptionHold';
 import DuplicateCandidateCard from "./DuplicateCandidateCard";
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
+import { accountLines, newRegistrationId, RECOVERED_REGISTRATION_COPY, RegistrationUnresolvedError, type RegistrationReceipt } from '../../../services/registrationReceipt';
+import RegistrationRecoveryPanel from './RegistrationRecoveryPanel';
 import {
   authorityFailureMayRetry,
   RelatedPersonAuthorityError,
@@ -70,7 +74,7 @@ import {
 } from '../../../services/relatedPersonDesignation';
 
 /** A step's check that it still belongs to the opening it started in, with that opening's cancellation. */
-type Owned = (() => boolean) & { signal: AbortSignal };
+type Owned = (() => boolean) & { signal: AbortSignal; organizationId?: string };
 
 /**
  * What a surface handing this dialog a patient already knows about them.
@@ -235,18 +239,36 @@ export default function ReceptionistRegisterPatientDialog({
   prefill,
   scope,
 }: ReceptionistRegisterPatientDialogProps) {
-  const { wpOrganization } = useAuthServiceContext();
+  const { wpOrganization, currentUser, actingAsRef } = useAuthServiceContext();
   const { createReferenceObject } = useFhirServiceContext();
   const { createRelatedPerson } = useRelatedPersonServiceContext();
   const { putAuthority } = useRelatedPersonAuthorityService();
   const lifetime = useLifetime();
   const {
     createPatient,
+    resumeRegistration,
+    listRegistrations,
     fetchPatient,
     updatePatient,
     matchCandidates,
     linkExistingPatient,
   } = usePatientServiceContext();
+
+  // The registration whose outcome this owner could not confirm. Sending the same form again reuses its id, so the
+  // server resumes it; a changed form waits until the desk checks it or explicitly registers a separate patient.
+  const firstNameInput = useRef<HTMLInputElement>(null);
+  const unresolvedRegistration = useRef<{ id: string; body: string; owner: string } | undefined>(undefined);
+  const separateRegistration = useRef(false);
+  const [unresolvedChoice, setUnresolvedChoice] = useState(false);
+  // A Check and a create never overlap: each takes the next action number, and only the latest may publish.
+  const actionSeq = useRef(0);
+  const recoveringRef = useRef(false);
+  // Set in the same tick a create starts, so a Check clicked before the next render still sees it. Each opening
+  // starts clear: a create still pending from an earlier opening does not hold this one.
+  const creatingRef = useRef<object | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  // A new viewer or practice remounts the recovery list, so nothing it loaded under the last one is shown.
+  const [recoveryEpoch, setRecoveryEpoch] = useState(0);
 
   const [form, setForm] = useState<RegisterForm>(EMPTY_FORM);
   const fieldId = useId();
@@ -261,6 +283,45 @@ export default function ReceptionistRegisterPatientDialog({
   // while one is already in flight is ignored, so two concurrent link attempts can never both
   // resolve and both call onRegistered.
   const [linkingToken, setLinkingToken] = useState<string | undefined>();
+  const [advice, setAdvice] = useState<PatientMatchAdvice['advisory']>();
+  const [adoptionHold, setAdoptionHold] = useState<CandidateAdoptionHold>();
+  const [holdUnreadable, setHoldUnreadable] = useState(false);
+  const [boundAccounts, setBoundAccounts] = useState<ReadonlySet<string>>(new Set());
+  const holdStore = useRef(createCandidateAdoptionHoldStore());
+  const registeredCallback = useRef(onRegistered);
+  registeredCallback.current = onRegistered;
+  const revision = useRef(0);
+  const probeBasis = useRef<{ revision: number; payload: PatientMatchInput; started: number } | undefined>(undefined);
+  const adoptionBusy = useRef(false);
+  // Which retry of a held linked record holds adoptionBusy, so only that one releases it.
+  const linkedReadOwner = useRef<object | null>(null);
+  const ownerFor = (): CandidateAdoptionOwner | undefined => {
+    const signedIn = currentUser?.cognito?.sub;
+    const actor = currentUser?.fhir;
+    const organizationId = scope?.organizationId ?? wpOrganization.current?.id;
+    if (!signedIn || !actor?.resourceType || !actor.id || !organizationId) return undefined;
+    const acting = actingAsRef?.current;
+    return {
+      apiContext: environment.fhirIdentityApi,
+      storeContext: `${environment.localStoragePrefix}:${environment.cognitoUserPoolId}`,
+      signedIn,
+      actedAs: JSON.stringify([`${actor.resourceType}/${actor.id}`, acting ? [acting.relatedPersonId, acting.subjectPatientId, acting.scope ?? ''] : 'self']),
+      organizationId,
+    };
+  };
+  const readAdoptionHold = () => {
+    const owner = ownerFor();
+    if (!owner) { setAdoptionHold(undefined); setHoldUnreadable(false); return undefined; }
+    try {
+      const stored = holdStore.current.read(owner);
+      const held = stored?.state === 'opened' ? undefined : stored;
+      setAdoptionHold(held); setHoldUnreadable(false);
+      return held;
+    } catch {
+      setAdoptionHold(undefined); setHoldUnreadable(true);
+      throw new Error('The earlier add-to-practice result could not be read safely. Registration is held in this practice.');
+    }
+  };
 
   // Each opening (and each close) of the dialog is its own: a registration started in one never writes on,
   // or speaks, in the next. The patient it already created stays created.
@@ -268,6 +329,9 @@ export default function ReceptionistRegisterPatientDialog({
   // Cancels what the current opening sent: aborted when it closes, is replaced, the viewer changes or the dialog goes.
   const openingAbort = useRef(new AbortController());
   const nextOpening = () => {
+    setBoundAccounts(new Set());
+    revision.current += 1;
+    probeBasis.current = undefined;
     openingRef.current += 1;
     openingAbort.current.abort();
     openingAbort.current = new AbortController();
@@ -281,29 +345,57 @@ export default function ReceptionistRegisterPatientDialog({
   const own = (): Owned => {
     const alive = lifetime();
     const opening = openingRef.current;
+    const changed = revision.current;
+    const practice = wpOrganization.current?.id;
+    const organizationId = scope?.organizationId ?? practice;
     const { signal } = openingAbort.current;
     // The abort check repeats the counter on purpose: an aborted opening is never live, whatever aborted it.
-    return Object.assign(() => alive() && openingRef.current === opening && !signal.aborted && stillOpen(scope), { signal });
+    return Object.assign(() => alive() && openingRef.current === opening && revision.current === changed
+      && wpOrganization.current?.id === practice && !signal.aborted && stillOpen(scope), { signal, organizationId });
   };
-  // The request side of the same check, only when embedded: the desk's own registration keeps its requests as they were.
-  const transportFor = (current: Owned) => (scope
-    ? {
+  // Both desk and embedded requests retain the practice and opening that prepared them.
+  const transportFor = (current: Owned) => ({
       admit: () => { if (!current()) throw new SaveRetiredError(); },
-      signal: eitherAborted(scope.signal, current.signal),
-      organizationId: scope.organizationId,
-    }
-    : undefined);
+      signal: scope ? eitherAborted(scope.signal, current.signal) : current.signal,
+      organizationId: current.organizationId,
+    });
+  const withDeadline = async <T,>(current: Owned, work: (transport: ReturnType<typeof transportFor>) => Promise<T>): Promise<T> => {
+    const operation = startSaveOperation(current);
+    const transport = transportFor(current);
+    try {
+      return await operation.step(() => work({
+        ...transport,
+        signal: eitherAborted(transport.signal, operation.transport.signal),
+        admit: () => { transport.admit(); operation.admit(); },
+      }));
+    } finally { operation.retire(); }
+  };
   // Another viewer or practice is another opening: the dialog is usable again and shows nothing of the last one's.
   useEffect(() => onViewerChange(() => {
     nextOpening();
+    actionSeq.current += 1;
+    recoveringRef.current = false;
+    creatingRef.current = null;
+    setRecovering(false);
+    unresolvedRegistration.current = undefined;
+    separateRegistration.current = false;
+    setUnresolvedChoice(false);
+    setRecoveryEpoch((epoch) => epoch + 1);
     setSubmitting(false);
     setError(undefined);
     setCandidates([]);
     setTruncated(false);
     setLinkingToken(undefined);
+    setAdvice(undefined);
+    setAdoptionHold(undefined);
+    setHoldUnreadable(false);
   }), []);
   useEffect(() => {
     nextOpening();
+    actionSeq.current += 1;
+    creatingRef.current = null;
+    recoveringRef.current = false;
+    setRecovering(false);
     if (open) {
       // SEEDED FROM EMPTY, NEVER MERGED INTO WHAT WAS THERE. This effect exists to make every opening a
       // clean one, and a prefill spread over leftover state would carry the previous patient's fields
@@ -324,11 +416,19 @@ export default function ReceptionistRegisterPatientDialog({
       setCandidates([]);
       setTruncated(false);
       setLinkingToken(undefined);
+      setAdvice(undefined);
     }
     // `open` ALONE, and that is deliberate. A prefill object rebuilt by the parent on every render
     // would re-seed the form under a receptionist mid-typing; what matters is the moment it opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+  const currentLane = JSON.stringify(ownerFor());
+  useEffect(() => {
+    if (!open) return;
+    try { readAdoptionHold(); } catch { /* The held warning is rendered independently of the form. */ }
+  // Each identity tuple is a different durable lane; returning to it does not discard its hold.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, currentLane]);
 
   /**
    * The fields the duplicate check is actually computed from.
@@ -377,13 +477,19 @@ export default function ReceptionistRegisterPatientDialog({
 
   const set = (patch: Partial<RegisterForm>) => {
     if (MATCHED_FIELDS.some((field) => field in patch)) {
+      revision.current += 1;
+      probeBasis.current = undefined;
       setCandidates([]);
       setTruncated(false);
+      setAdvice(undefined);
+      setSubmitting(false);
+      setLinkingToken(undefined);
     }
     setForm((current) => ({ ...current, ...patch }));
   };
 
   const emailValid = EMAIL_PATTERN.test(form.email.trim());
+  const boundAccount = boundAccounts.has(form.email.trim().toLowerCase());
   const phoneValid = isValidPhoneNumber(form.phone);
 
   /**
@@ -470,100 +576,244 @@ export default function ReceptionistRegisterPatientDialog({
     postalCode: form.postalCode.trim() || undefined,
   });
 
-  // The match check is ADVISORY. Any failure - network, rate limit, a 500 - falls through to the
-  // create, because a front desk that cannot register a patient is a worse outcome than a duplicate
-  // we already detect asynchronously (Patient/put.ts re-queues the duplicate scan on the enrich PUT).
-  const handleSubmit = async () => {
-    if (!canSubmit || choosingAmongCandidates) return;
+  const requireNoHeldAdoption = () => {
+    if (readAdoptionHold()) throw new Error('An earlier add-to-practice result is still held. Check that original result before starting another registration.');
+  };
+
+  const handleSubmit = async (retry = false) => {
+    if (creatingRef.current || recoveringRef.current) return;
+    const token = {};
+    creatingRef.current = token;
+    try { await submitRegistration(retry); } finally { if (creatingRef.current === token) creatingRef.current = null; }
+  };
+
+  const submitRegistration = async (retry: boolean) => {
+    if (!canSubmit || (!retry && choosingAmongCandidates) || adoptionBusy.current) return;
+    actionSeq.current += 1;
+    revision.current += 1;
     const current = own();
     setError(undefined);
+    try { requireNoHeldAdoption(); } catch (heldError) { setError((heldError as Error).message); return; }
+    const payload = matchPayload();
+    const started = performance.now();
     setSubmitting(true);
+    setAdvice(undefined);
+    probeBasis.current = undefined;
     try {
-      const { candidates: found, truncated: wasTruncated } = await matchCandidates(
-        matchPayload(),
-        transportFor(current),
-      );
+      const result = await withDeadline(current, (transport) => matchCandidates(payload, transport));
       if (!current()) return;
-      if (found.length > 0) {
-        setCandidates(found);
-        setTruncated(Boolean(wasTruncated));
+      setCandidates(result.candidates);
+      setTruncated(result.displayLimited || result.truncated === true);
+      setAdvice(result.advisory);
+      probeBasis.current = { revision: revision.current, payload, started };
+      if (result.candidates.length > 0 || result.advisory !== 'complete' || boundAccount) {
         setSubmitting(false);
         return;
       }
-    } catch (matchError) {
-      console.error("Duplicate pre-check unavailable; creating anyway:", matchError);
+    } catch {
       if (!current()) return;
+      setAdvice('unavailable');
+      probeBasis.current = { revision: revision.current, payload, started };
+      setSubmitting(false);
+      return;
     }
     await performCreate(current);
   };
 
+  const retryMatching = () => {
+    if (submitting || linkingToken || adoptionBusy.current) return;
+    setCandidates([]);
+    setAdvice(undefined);
+    probeBasis.current = undefined;
+    void handleSubmit(true);
+  };
+
+  const fetchKnownLinked = async (patientId: string, owned: Owned, expectedOwner: CandidateAdoptionOwner) => {
+    const current = () => owned() && JSON.stringify(ownerFor()) === JSON.stringify(expectedOwner);
+    if (!current()) return false;
+    const linked = await withDeadline(owned, (transport) => fetchPatient(patientId, false, undefined, true, transport));
+    if (!current()) return false;
+    if (!linked || linked.resourceType !== 'Patient' || linked.id !== patientId) throw new Error('The added patient record could not be confirmed.');
+    toast.success('Added to their existing Akashic record. No new login was created.');
+    setCandidates([]);
+    setTruncated(false);
+    registeredCallback.current(linked);
+    return true;
+  };
+
   const handleLink = async (target: MatchCandidate) => {
-    // One link in flight at a time - a second click on a different card while the first is still
-    // resolving must not fire a second linkExistingPatient call (two concurrent links could both
-    // resolve and both call onRegistered).
-    if (linkingToken) return;
+    const basis = probeBasis.current;
+    if (recoveringRef.current) return;
+    if (adoptionBusy.current || linkingToken || !basis || basis.revision !== revision.current
+      || !candidates.some((candidate) => candidate.candidateToken === target.candidateToken)) return;
+    if (performance.now() - basis.started >= 600_000) {
+      setError('These matches may have expired. Retry matching before adding an existing patient.');
+      return;
+    }
     const owned = own();
+    const owner = ownerFor();
+    if (!owner) { setError('Your signed-in practice identity is unavailable. Sign in again before adding an existing patient.'); return; }
+    const payload = { ...basis.payload };
+    adoptionBusy.current = true;
     setLinkingToken(target.candidateToken);
     setError(undefined);
     try {
-      const { patientId } = await linkExistingPatient({
-        candidateToken: target.candidateToken,
-        ...matchPayload(),
-      }, transportFor(owned));
-      // The link was admitted and stands; what follows belongs to the opening that asked for it.
+      requireNoHeldAdoption();
+      const intentId = crypto.randomUUID();
+      const salt = crypto.randomUUID();
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([salt, payload, target.candidateToken])));
       if (!owned()) return;
-      const linked = await fetchPatient(patientId, false, undefined, true, transportFor(owned));
+      const payloadDigest = `${salt}:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+      await holdStore.current.withReservation(owner, { intentId, payloadDigest }, async (lease) => {
+        let sent = false;
+        let answerOpen = true;
+        try {
+          const linked = await withDeadline(owned, async (transport) => {
+            const result = await linkExistingPatient({ ...payload, candidateToken: target.candidateToken }, {
+              ...transport,
+              admit: (phase?: 'answer') => {
+                if (phase === 'answer') {
+                  if (!answerOpen || !sent) throw new SaveRetiredError();
+                  return;
+                }
+                transport.admit();
+              },
+              onSend: () => { lease.onSend(); sent = true; },
+            });
+            if (!sent || result.linked !== true || typeof result.patientId !== 'string' || !/^[A-Za-z0-9.-]{1,64}$/.test(result.patientId)) {
+              throw new Error('The add-to-practice result could not be confirmed.');
+            }
+            // Durable settlement precedes publication checks for the original executor.
+            lease.knownLinked(result.patientId);
+            return result;
+          });
+          if (!owned()) return;
+          readAdoptionHold();
+          if (await fetchKnownLinked(linked.patientId, owned, owner)) {
+            lease.opened();
+            if (owned()) readAdoptionHold();
+          }
+        } catch (failure) {
+          if (!sent) lease.releaseUnsent();
+          throw failure;
+        } finally { answerOpen = false; }
+      });
+    } catch (linkError) {
       if (!owned()) return;
-      // NO invite wording here: the link path creates no account, so promising an email would
-      // send the receptionist and the patient looking for one that never arrives.
-      toast.success("Linked to their existing Akashic record. No new login was created.");
+      let held: CandidateAdoptionHold | undefined;
+      try { held = readAdoptionHold(); } catch { /* Keep the unreadable-state refusal. */ }
+      setError(held?.state === 'linked'
+        ? 'This patient was added to the practice, but their record could not be opened. Retry opening that same record.'
+        : held ? 'The add-to-practice result is unconfirmed. Do not register or add another record for this attempt.'
+        : serverMessage(linkError) ?? 'Could not prepare the add-to-practice request. Search again before trying.');
       setCandidates([]);
       setTruncated(false);
-      onRegistered(linked);
-    } catch (linkError) {
-      console.error("Failed to link the existing patient:", linkError);
-      if (!owned()) return;
-      // fix wave (Important 2) - surface the SERVER's own message when there is one.
-      // linkExisting.ts returns a precise reason (e.g. the token expired); the old fallback text
-      // told the receptionist to "try again", which can never succeed - redeemCandidateToken
-      // deletes the token before validating, so it is burned on EVERY failure path, not just
-      // success. Only fall back to generic copy when the server sent nothing usable.
-      setError(
-        serverMessage(linkError) ??
-          "Could not link that record. Try again, or create a new patient.",
-      );
-      // That token is now burned server-side. Drop this candidate so its card (and Link button)
-      // stops being offered - re-clicking it is guaranteed to fail identically.
-      setCandidates((current) =>
-        current.filter((c) => c.candidateToken !== target.candidateToken),
-      );
+      setAdvice(undefined);
+      probeBasis.current = undefined;
     } finally {
+      adoptionBusy.current = false;
       if (owned()) setLinkingToken(undefined);
     }
   };
 
-  // "Different person" means none of the candidates shown is the same person - proceeding to
-  // create should not require dismissing every card individually, so any card's dismiss action
-  // clears the whole list.
-  //
-  // Coordinator follow-up - gated on `linkingToken` for the same reason `handleLink` is: while one
-  // card's link is in flight, a sibling's dismiss must not be able to fire `performCreate()`, or a
-  // link that resolves after create runs would call `onRegistered` twice - once for the linked
-  // patient, once for a freshly created duplicate of the same typed identity. This guard is a
-  // backstop (the button is also driven to a visible `disabled` state below, via the same
-  // `linkingToken` - see the `linking` prop passed to every card); both must hold, since a disabled
-  // DOM button is a rendering fact, not a guarantee no stale click handler can fire.
+  // Opening the held linked record is an action like a Check or a create: refused while either is out, and it takes
+  // the next action number, so only this action publishes, reports or releases its guard.
+  const retryLinkedRead = async () => {
+    if (adoptionBusy.current || creatingRef.current || recoveringRef.current) return;
+    const seq = actionSeq.current + 1;
+    actionSeq.current = seq;
+    const opened = own();
+    const owned: Owned = Object.assign(() => opened() && actionSeq.current === seq, { signal: opened.signal, organizationId: opened.organizationId });
+    const mine = {};
+    try {
+      const held = readAdoptionHold();
+      if (held?.state !== 'linked') return;
+      const owner = ownerFor();
+      if (!owner) return;
+      adoptionBusy.current = true;
+      linkedReadOwner.current = mine;
+      setSubmitting(true);
+      await holdStore.current.withLinkedHandoff(owner, held, () => fetchKnownLinked(held.patientId, owned, owner));
+      if (owned()) readAdoptionHold();
+    } catch {
+      if (owned()) setError('The added patient record could not be opened. Retry opening that same record.');
+    } finally {
+      if (linkedReadOwner.current === mine) {
+        linkedReadOwner.current = null;
+        adoptionBusy.current = false;
+      }
+      if (owned()) setSubmitting(false);
+    }
+  };
+
   const handleDismissCandidates = async () => {
-    if (linkingToken) return;
+    if (creatingRef.current || recoveringRef.current) return;
+    const token = {};
+    creatingRef.current = token;
+    try { await dismissCandidatesAndCreate(); } finally { if (creatingRef.current === token) creatingRef.current = null; }
+  };
+
+  const dismissCandidatesAndCreate = async () => {
+    if (linkingToken || adoptionBusy.current || boundAccount || candidates.some((candidate) => candidate.sameAccount === true)
+      || probeBasis.current?.revision !== revision.current) return;
+    const current = own();
+    try { requireNoHeldAdoption(); } catch (heldError) { setError((heldError as Error).message); return; }
     setCandidates([]);
     setTruncated(false);
-    await performCreate(own());
+    setAdvice(undefined);
+    await performCreate(current);
+  };
+
+  // A registration found again from the server's receipts: the record is shown, and nothing from the original form is
+  // replayed, because what it asked for beyond the record cannot be confirmed from here.
+  const handleRecovered = (receipt: RegistrationReceipt) => {
+    if (unresolvedRegistration.current?.id === receipt.registrationId) unresolvedRegistration.current = undefined;
+    setUnresolvedChoice(false);
+    toast.success([RECOVERED_REGISTRATION_COPY, ...accountLines(receipt)].join(" "));
+    onRegistered(receipt.patient);
+  };
+
+  // A Check runs alone: it is refused while a create or adoption is out, and publishes only if nothing started since.
+  const checkRegistration = async (registrationId: string): Promise<RegistrationReceipt> => {
+    if (creatingRef.current || submitting || adoptionBusy.current || linkingToken || recoveringRef.current) throw new SaveRetiredError();
+    const seq = actionSeq.current + 1;
+    actionSeq.current = seq;
+    recoveringRef.current = true;
+    setRecovering(true);
+    const current = own();
+    try {
+      const receipt = await withDeadline(current, (transport) => resumeRegistration(registrationId, transport));
+      if (!current() || actionSeq.current !== seq) throw new SaveRetiredError();
+      return receipt;
+    } finally {
+      if (actionSeq.current === seq) {
+        recoveringRef.current = false;
+        setRecovering(false);
+      }
+    }
+  };
+
+  const loadRegistrations = async (cursor?: string) => {
+    const current = own();
+    const page = await withDeadline(current, (transport) => listRegistrations(cursor, transport));
+    if (!current()) throw new SaveRetiredError();
+    return page;
+  };
+
+  // The desk chose to register someone else while an earlier registration is unconfirmed: that one stays listed.
+  const registerSeparately = () => {
+    separateRegistration.current = true;
+    setUnresolvedChoice(false);
+    void handleSubmit();
   };
 
   // `current` is the ownership its caller took before the first thing it awaited (the duplicate pre-check), so the
   // registration, the details, the designation, every message, the callback and the busy state belong to the
   // opening, viewer and practice it was started for. What it already wrote stands.
   const performCreate = async (current: Owned) => {
+    if (!current() || adoptionBusy.current) return;
+    if (boundAccount) { setSubmitting(false); setError('This email already belongs to a patient account. Retry matching before adding that existing patient.'); return; }
+    try { requireNoHeldAdoption(); } catch (heldError) { if (current()) { setError((heldError as Error).message); setSubmitting(false); } return; }
     const organization = wpOrganization.current;
     if (!organization?.id) {
       // Fix round 1 ( review): `performCreate` can now be reached AFTER `handleSubmit`
@@ -593,8 +843,11 @@ export default function ReceptionistRegisterPatientDialog({
     setError(undefined);
 
     try {
-      // 1. Minimal create (server contract: name + email + org).
-      const created = await createPatient({
+      const createOwner = ownerFor();
+      if (!createOwner) throw new Error('Your signed-in practice identity is unavailable. Sign in again before registering a patient.');
+      const createTransport = transportFor(current);
+      // 1. Minimal create (server contract: name + email + org), as an operation this opening names.
+      const createBody = {
         firstname: form.firstName.trim(),
         lastname: form.lastName.trim(),
         // - one of these two, never both and never neither. The server enforces exactly that
@@ -614,12 +867,39 @@ export default function ReceptionistRegisterPatientDialog({
           organization.id,
           organization.name,
         ),
-      }, transportFor(current));
-
-      if (!created.id) {
-        throw new Error("The patient was created without a resource ID.");
+      };
+      const bodyKey = JSON.stringify(createBody);
+      const owner = JSON.stringify(createOwner);
+      const pending = unresolvedRegistration.current?.owner === owner ? unresolvedRegistration.current : undefined;
+      // A changed form is never silently a new registration while the last one is unconfirmed.
+      if (pending && pending.body !== bodyKey && !separateRegistration.current) {
+        setUnresolvedChoice(true);
+        setError("Your last registration was not confirmed. Check it first, or register this as a separate patient.");
+        return;
       }
+      separateRegistration.current = false;
+      setUnresolvedChoice(false);
+      const registrationId = pending?.body === bodyKey ? pending.id : newRegistrationId();
+      unresolvedRegistration.current = { id: registrationId, body: bodyKey, owner };
+      const receipt = await createPatient(registrationId, createBody, {
+        ...createTransport,
+        admit: () => {
+          createTransport.admit();
+          if (JSON.stringify(ownerFor()) !== JSON.stringify(createOwner)) throw new SaveRetiredError();
+        },
+        dispatch: (prepare) => holdStore.current.dispatchCreate(createOwner, prepare).catch((failure) => {
+          if (current()) {
+            try { readAdoptionHold(); } catch { /* Preserve the unreadable-lane hold. */ }
+          }
+          throw failure;
+        }),
+      });
+
       if (!current()) return;
+      // A validated receipt settles this registration for its owner; its server-side follow-ups stay listed.
+      if (unresolvedRegistration.current?.id === registrationId) unresolvedRegistration.current = undefined;
+      const created = receipt.patient;
+      const loginLines = emailDeclined ? [] : accountLines(receipt, form.email.trim());
 
       // 2. Enrich the rest via guardrail-1 full fetch -> merge -> PUT. Best-effort: if it fails the record still
       // exists, so we open the workspace with what we have rather than risk a duplicate on retry.
@@ -761,9 +1041,9 @@ export default function ReceptionistRegisterPatientDialog({
             // and an access that may have been applied is not reported as missing.
             designated = true;
             toast.error(
-              authorityFailureMayRetry(designationError)
+              [authorityFailureMayRetry(designationError)
                 ? `Patient registered and ${manager} was invited, but we couldn't confirm the access they were given was saved.`
-                : `Patient registered and ${manager} was invited, but the access they were given was not saved.`,
+                : `Patient registered and ${manager} was invited, but the access they were given was not saved.`, ...loginLines].join(" "),
               { duration: Infinity },
             );
           } else {
@@ -771,7 +1051,7 @@ export default function ReceptionistRegisterPatientDialog({
             // keep. It stays until dismissed: a patient registered with nobody able to act for them is
             // not a notice the desk can miss while the success line fades.
             toast.error(
-              `Patient registered, but ${manager} could not be invited, so nobody manages this patient's account yet.`,
+              [`Patient registered, but ${manager} could not be invited, so nobody manages this patient's account yet.`, ...loginLines].join(" "),
               { duration: Infinity },
             );
           }
@@ -781,9 +1061,9 @@ export default function ReceptionistRegisterPatientDialog({
 
       if (enrichFailed) {
         toast.error(
-          enrichUnconfirmed
+          [enrichUnconfirmed
             ? "Patient created, but we could not confirm whether some details saved. Check them in the profile."
-            : "Patient created, but some details didn't save. Add them in the profile.",
+            : "Patient created, but some details didn't save. Add them in the profile.", ...loginLines].join(" "),
         );
       } else {
         /*
@@ -809,7 +1089,7 @@ export default function ReceptionistRegisterPatientDialog({
             ? designated
               ? "Patient registered, and the person managing their account has been invited. The patient has no portal login of their own."
               : "Patient registered. They have no portal login, so anything they need to sign or fill in has to be done in the office."
-            : "Patient registered. A login invite was emailed to the patient.",
+            : ["Patient registered.", ...loginLines].join(" "),
         );
       }
 
@@ -817,10 +1097,23 @@ export default function ReceptionistRegisterPatientDialog({
     } catch (err) {
       console.error("Failed to register patient:", err);
       if (!current()) return;
+      // Unconfirmed is not failed: the patient may exist, so the same form resumes the same registration.
+      const status = (err as { status?: unknown } | null)?.status;
+      const attempted = unresolvedRegistration.current;
+      if (attempted && (err instanceof RegistrationUnresolvedError || outcomeUnknown(err) || (typeof status === "number" && status >= 500))) {
+        setError("We could not confirm this registration. Register again with the same details to check it, or check it under Your recent registrations.");
+        return;
+      }
+      // A definite refusal of this attempt: it created nothing, so it is no longer outstanding.
+      if (attempted && !(err instanceof RegistrationUnresolvedError)) unresolvedRegistration.current = undefined;
       const message = relayServerFailure(err, "");
       // The server 409s when this email already has a patient record (dedup lives in the shared Patient/post
       // handler). Surface that as a clear, actionable message instead of the raw "Request failed:..." text.
       if (/already has a Patient resource|already exists/i.test(message)) {
+        const refusal = err as { status?: unknown; body?: { error?: unknown } } | null;
+        if (refusal?.status === 409 && refusal.body?.error === 'User already has a Patient resource') {
+          setBoundAccounts((known) => new Set([...known, form.email.trim().toLowerCase()]));
+        }
         setError(
           "A patient with this email is already registered. Search for them instead of creating a new record.",
         );
@@ -836,7 +1129,14 @@ export default function ReceptionistRegisterPatientDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="ahr-reg w-full">
+      <DialogContent
+        className="ahr-reg w-full"
+        // The form opens with its first field ready to type in.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          firstNameInput.current?.focus();
+        }}
+      >
         <DialogHeader className="ahr-reg__head">
           <DialogTitle>Register a new patient</DialogTitle>
           {/* The deck draws no line under the title; each portal answer says what follows from it. */}
@@ -849,6 +1149,56 @@ export default function ReceptionistRegisterPatientDialog({
         </DialogHeader>
 
         <div className="ak-overlay__body ahr-reg__body">
+          <RegistrationRecoveryPanel
+            key={recoveryEpoch}
+            disabled={submitting || Boolean(linkingToken) || recovering}
+            load={loadRegistrations}
+            check={checkRegistration}
+            onRecovered={handleRecovered}
+          />
+          {unresolvedChoice && unresolvedRegistration.current && (
+            <div role="alert" className="ahr-reg__matches">
+              <p>Your last registration was not confirmed, and this form has changed since. It may already have created that patient.</p>
+              <button type="button" className="btn btn-blue" disabled={submitting || recovering}
+                onClick={() => { const id = unresolvedRegistration.current?.id; if (id) void checkRegistration(id).then(handleRecovered, (checkError) => { if (!isSaveRetired(checkError)) setError("We could not confirm that registration yet. Nothing was created again."); }); }}>
+                Check the last registration
+              </button>
+              <button type="button" className="btn btn-blue" disabled={submitting || recovering || !canSubmit} onClick={registerSeparately}>
+                Register a separate patient
+              </button>
+            </div>
+          )}
+          {boundAccount && !adoptionHold && !holdUnreadable && (
+            <div role="alert" className="ahr-reg__matches">
+              <p>This email already belongs to a patient account. A new registration cannot replace it. Retry matching to confirm an existing record.</p>
+              <button type="button" className="btn btn-blue" disabled={submitting || Boolean(linkingToken)} onClick={retryMatching}>Retry matching</button>
+            </div>
+          )}
+          {(adoptionHold || holdUnreadable) && (
+            <div role="alert" className="ahr-reg__matches">
+              <p>{adoptionHold?.state === 'linked'
+                ? 'This patient was added to this practice. Only that same record can be opened for this attempt.'
+                : 'An earlier add-to-practice result is unconfirmed. Another registration or adoption is held in this practice.'}</p>
+              {adoptionHold?.state === 'linked' && (
+                <button type="button" className="btn btn-blue" disabled={submitting || Boolean(linkingToken) || recovering} onClick={() => void retryLinkedRead()}>
+                  Retry opening patient record
+                </button>
+              )}
+            </div>
+          )}
+          {advice && advice !== 'complete' && !adoptionHold && !holdUnreadable && !boundAccount && (
+            <div role="alert" className="ahr-reg__matches">
+              <p>{advice === 'rateLimited'
+                ? 'Matching is temporarily limited. Other existing records may not have been checked.'
+                : advice === 'unavailable'
+                  ? 'Matching is unavailable. Existing records could not be checked completely.'
+                  : 'Matching is incomplete. Other existing records may not have been checked.'}</p>
+              <button type="button" className="btn btn-blue" disabled={submitting || Boolean(linkingToken)} onClick={retryMatching}>Retry matching</button>
+              <button type="button" className="btn btn-blue" disabled={!canSubmit || Boolean(linkingToken) || candidates.some((candidate) => candidate.sameAccount === true)} onClick={() => void handleDismissCandidates()}>
+                Continue registration
+              </button>
+            </div>
+          )}
           {candidates.length > 0 && (
             <div className="ahr-reg__matches">
               {candidates.map((c) => (
@@ -857,6 +1207,7 @@ export default function ReceptionistRegisterPatientDialog({
                   candidate={c}
                   onLink={() => handleLink(c)}
                   onDismiss={handleDismissCandidates}
+                  allowCreate={!boundAccount && !candidates.some((candidate) => candidate.sameAccount === true)}
                   // Every card locks while any link is in flight, so no sibling's "Different person" can fire
                   // performCreate() mid-link; the idle cards' Link also reads as linking, which is true of the hold.
                   linking={Boolean(linkingToken)}
@@ -867,6 +1218,11 @@ export default function ReceptionistRegisterPatientDialog({
                   More possible matches exist than are shown here — narrow the details above if
                   none of these look right.
                 </p>
+              )}
+              {advice === 'complete' && !boundAccount && (
+                <button type="button" className="btn btn-blue" disabled={submitting || Boolean(linkingToken) || Boolean(adoptionHold) || holdUnreadable} onClick={retryMatching}>
+                  Retry matching
+                </button>
               )}
             </div>
           )}
@@ -879,7 +1235,7 @@ export default function ReceptionistRegisterPatientDialog({
                   value={form.firstName}
                   onChange={(event) => set({ firstName: event.target.value })}
                   disabled={submitting}
-                  autoFocus
+                  ref={firstNameInput}
                 />
               </Field>
               <Field label="Last name" required htmlFor={`${fieldId}-last-name`}>
@@ -1166,8 +1522,8 @@ export default function ReceptionistRegisterPatientDialog({
           <button
             type="button"
             className="btn btn-blue"
-            onClick={handleSubmit}
-            disabled={!canSubmit || choosingAmongCandidates}
+            onClick={() => void handleSubmit()}
+            disabled={!canSubmit || recovering || unresolvedChoice || choosingAmongCandidates || Boolean(adoptionHold) || holdUnreadable || boundAccount || (advice !== undefined && advice !== 'complete')}
           >
             {submitting ? "Registering…" : "Register Patient"}
           </button>

@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
+import { parsePracticeRemoval, type PracticeRemovalIntent, type PracticeRemovalOutcome } from '../utils/practiceAgencyRemoval';
 import { environment } from '../environments/environment.ts';
-import { useHttpService } from './HttpService.tsx';
+import { useHttpService, type RequestAdmission } from './HttpService.tsx';
 
 /**
  * WHO MANAGES US - the practice's own side of the agency relationship.
@@ -41,25 +42,31 @@ export interface OrganizationContractorRow {
     linkedAt?: string;
 }
 
-export interface AssumeSubscriptionResult {
-    /** Embedded Stripe Checkout, opened in the same modal the subscription page already uses. */
-    clientSecret: string;
-    /** The practice's next two questions, answered by the server before they are asked. */
-    contractorRelationshipUnchanged?: boolean;
-    currentSubscriptionRemainsLiveUntilPaid?: boolean;
-}
+export type AssumeSubscriptionResult =
+    | {
+        /** Embedded Stripe Checkout, opened in the same modal the subscription page already uses. */
+        clientSecret: string;
+        /** The practice's next two questions, answered by the server before they are asked. */
+        contractorRelationshipUnchanged?: boolean;
+        currentSubscriptionRemainsLiveUntilPaid?: boolean;
+    }
+    | {
+        /**
+         * Nothing is billed on the sponsored subscription, so taking it back costs nothing: `confirm` asks the Owner
+         * first, `completed` is done, and `sent` means Stripe ended it but the practice's record has not caught up.
+         */
+        zeroCost: true;
+        state: 'confirm' | 'completed' | 'sent';
+        message?: string;
+    };
 
 export const useOrganizationContractorsService = () => {
     const { get, post, delete: del } = useHttpService();
 
-    /**
- * No organization parameter, and there must never be one. The route declares `requireOrganizationId`,
- * so the authorizer has already resolved which practice this admin is acting for - there is no id to
- * tamper with, and nothing here to get wrong.
- */
+    // Freeze the visible practice in the header; the server resolves its authority.
     const listContractors = useCallback(
-        async (): Promise<{ contractors: OrganizationContractorRow[] }> =>
-            get<{ contractors: OrganizationContractorRow[] }>(`${API_URL}/organization/contractors`),
+        async (admit?: RequestAdmission, organizationId?: string): Promise<{ contractors: OrganizationContractorRow[] }> =>
+            get<{ contractors: OrganizationContractorRow[] }>(`${API_URL}/organization/contractors`, { ...(admit ? { admit } : {}), ...(organizationId ? { organizationId } : {}) }),
         [get],
     );
 
@@ -69,8 +76,14 @@ export const useOrganizationContractorsService = () => {
  * service. The link row survives with a timestamp rather than being deleted.
  */
     const revokeContractor = useCallback(
-        async (contractorId: string): Promise<void> => {
-            await del(`${API_URL}/organization/contractors/${encodeURIComponent(contractorId)}`);
+        async (intent: PracticeRemovalIntent, mode: 'send' | 'status' | 'resume', admit: RequestAdmission): Promise<PracticeRemovalOutcome> => {
+            admit();
+            const raw = await del<unknown>(`${API_URL}/organization/contractors/${encodeURIComponent(intent.contractorId)}`, {
+                body: JSON.stringify({ operationId: intent.operationId, ...(mode === 'send' ? {} : { action: mode }) }),
+                organizationId: intent.organizationId, admit,
+            });
+            admit('answer');
+            return parsePracticeRemoval(intent, raw);
         },
         [del],
     );
@@ -82,10 +95,13 @@ export const useOrganizationContractorsService = () => {
  * is the guard.
  */
     const assumeSubscription = useCallback(
-        async (organizationId: string, returnUrl: string): Promise<AssumeSubscriptionResult> =>
+        // `admit` is the caller's opening: checked again after the token and proof waits, so a request made for an
+        // opening that has since closed is never sent, and its answer is never used.
+        async (organizationId: string, returnUrl: string, confirmZeroCost = false, admit?: RequestAdmission): Promise<AssumeSubscriptionResult> =>
             post<AssumeSubscriptionResult>(
                 `${API_URL}/Organization/${organizationId}/subscription/assume`,
-                { returnUrl },
+                confirmZeroCost ? { returnUrl, zeroCost: 'confirm' } : { returnUrl },
+                ...(admit ? [{ admit }] : []),
             ),
         [post],
     );

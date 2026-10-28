@@ -158,3 +158,12 @@ export const describeServerRefusal = (error: unknown, rawContext: string): strin
 
     return `${context}. Please try again.`;
 };
+
+/**
+ * A refusal's reason where the write was refused, and the caller's own words for anything else: a failure that
+ * may have been saved, or that a retry can mend, is not this helper's to describe.
+ */
+export const refusalOr = (error: unknown, context: string, otherwise: string): string => {
+    const status = statusOf(error);
+    return status !== undefined && SHOWS_THE_SERVERS_OWN_SENTENCE.includes(status) ? describeServerRefusal(error, context) : otherwise;
+};

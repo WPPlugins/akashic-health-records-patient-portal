@@ -22,8 +22,10 @@ import { StaleRecordNotice } from '../../../../../components/StaleRecordNotice/S
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
 import { carePlanAuthorship } from '../../../../../utils/carePlanAuthorship';
 import { mayEditRecord } from '../../../../../utils/recordEditability';
-import { describeFetchFailure, describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
+import { useSeatStanding } from '../../../../../utils/seatStanding';
+import { describeFetchFailure, describeWriteFailure, ownFailureSentence } from '../../../../../utils/fetchFailureMessage';
 import { isRecordChanged } from '../../../../../utils/recordChanged';
+import { isArchived } from '../../../../../utils/archivedResource';
 import { isSaveRetired, isSaveTimedOut, outcomeUnknown, useSaveScope, TIMED_OUT_MAY_HAVE_SAVED, type SaveOperation } from '../../../../../utils/saveOperation';
 
 /** A save that was written but left the stopped plan's tasks running answers 502 with the plan as saved. */
@@ -63,6 +65,7 @@ const EditCarePlanPage: React.FC = () => {
     const { carePlanId } = useParams<{ carePlanId: string }>();
     const navigate = useNavigate();
     const { currentUser, userRole, USER_ROLES, currentOrganization, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { patientState, encounterState } = usePatientServiceContext();
     const {
         fetchCarePlan,
@@ -175,16 +178,21 @@ const EditCarePlanPage: React.FC = () => {
      * filled it in and was refused at Save. `isNew` short-circuits authorship because a plan nobody
      * has written yet belongs to nobody; it does not short-circuit the seat.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'CarePlan',
         viewerIsStaff: !isPatient,
         practitionerRoles,
     });
 
-    const mayWrite = !isPatient && (isNew || authorship.mayEdit) && seat.mayEdit;
+    // An archived plan is read, not edited: an ordinary save would carry it as the plan in current use. Archiving it
+    // again stays available, since that is how a partial stop is finished.
+    const archivedRecord = !isNew && isArchived(carePlan);
+    const mayArchive = !isNew && !isPatient && authorship.mayEdit && seat.mayEdit;
+    const mayWrite = !isPatient && (isNew || authorship.mayEdit) && seat.mayEdit && !archivedRecord;
 
-    /** Whichever reason applies. Authorship is the more specific answer, so it is asked first. */
-    const readOnlyReason = isNew ? seat.reason : (authorship.readOnlyReason ?? seat.reason);
+    /** Whichever reason applies. Authorship is the more specific answer, so it is asked first. The archive notice
+     * in the record says why an archived plan is read-only. */
+    const readOnlyReason = archivedRecord ? undefined : isNew ? seat.reason : (authorship.readOnlyReason ?? seat.reason);
     const spacerMargin = '24px';
 
     useFhirCarePlanTargetedBroadcast({
@@ -254,7 +262,7 @@ const EditCarePlanPage: React.FC = () => {
                     setError(TIMED_OUT_MAY_HAVE_SAVED);
                     return;
                 }
-                setError(isSaveTimedOut(err) ? err.message : describeWriteFailure(err, 'Failed to create care plan'));
+                setError(isSaveTimedOut(err) ? ownFailureSentence(err) : describeWriteFailure(err, 'Failed to create care plan'));
             } finally {
                 if (creation.belongs()) setSubmitting(false);
             }
@@ -364,7 +372,7 @@ const EditCarePlanPage: React.FC = () => {
                                 </button>
                             )}
 
-                            {!isNew && !isPatient && mayWrite && (
+                            {mayArchive && (
                                 <button type="button"
                                         className="btn btn-green"
                                         onClick={archive.open}
@@ -404,7 +412,7 @@ const EditCarePlanPage: React.FC = () => {
                             </>
                         )}
 
-                        {!isNew && mayWrite && <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />}
+                        {!isNew && (mayWrite || mayArchive) && <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />}
 
                         <ScrollableTab>
                             <ProfileLayoutContainer>
@@ -434,7 +442,7 @@ const EditCarePlanPage: React.FC = () => {
                             browser window, navigation and all. */}
                         {!mayWrite && carePlan && <PrintRecord/>}
 
-                        {mayWrite && (
+                        {mayArchive && (
                             <ArchiveConfirmModal
                                 open={archive.isOpen}
                                 onOpenChange={(o) => { if (!o) closeArchive(); }}

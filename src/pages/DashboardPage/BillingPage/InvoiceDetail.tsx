@@ -19,6 +19,15 @@ import { useInvoiceServiceContext, usePaymentServiceContext } from '../../../ser
 import { useAuthServiceContext } from '../../../services/AuthService.tsx';
 import { useOptionalBillingContext } from '../../../services/BillingContext';
 import { buildCheckoutUrls, parsePartialPayAmount } from '../../../utils/paymentFlow';
+import {
+    buildCheckoutRequestBody,
+    readCheckoutAttempt,
+    writeCheckoutAttempt,
+    type CheckoutAttempt,
+    type CheckoutOutcome,
+    type CheckoutRequestBody,
+    type CheckoutIntent,
+} from '../../../utils/invoiceCheckoutAttempt';
 import { getPaymentGatewayConfig } from '../../../utils/paymentGateway';
 import { environment } from '../../../environments/environment';
 import { Alert, AlertDescription, AlertTitle } from '../../../components/ui/alert';
@@ -39,6 +48,8 @@ import RecordPaymentModal from './RecordPaymentModal';
 import { readPendingStaffPayment, writePendingStaffPayment } from './pendingStaffPayment';
 import { paymentRefusal } from './staffPaymentRefusal';
 import { HttpError } from '../../../services/HttpService.tsx';
+import { useInvoicePayLinkService } from '../../../services/InvoicePayLinkService.tsx';
+import { PAY_LINK_ENDED, PAY_LINK_END_FAILED, payLinkSentMessage } from './payLinkCopy';
 import type { RecordedPayment } from '../../../services/InvoiceService.tsx';
 import InvoiceStatusModal, { type InvoiceStatusAction, type InvoiceConfirmedStatus } from './InvoiceStatusModal';
 import PrintableInvoice from './PrintableInvoice';
@@ -52,6 +63,7 @@ import { InvoiceStatusMark } from './InvoiceStatusMark';
 import { PAY_FROM_PRACTICE_MESSAGE, PRACTICE_READ_DEADLINE_MS } from './usePatientBills';
 import { ownedRead, type ReadRequest } from '../../../utils/ownedRead';
 import { viewerEpoch, writeThroughViewer } from '../../../utils/writeThroughHold';
+import { useSaveScope, type SaveOperation } from '../../../utils/saveOperation';
 
 export type InvoiceDetailProps = {
     // Provide exactly one: an id to fetch, or an already-loaded resource. Both absent renders "not found".
@@ -99,7 +111,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
         if (ledger.truncated) throw new Error('LEDGER_INCOMPLETE');
         return ledger.payments;
     };
-    const { createCheckout } = usePaymentServiceContext();
+    const { createCheckout, getPaymentSessionStatus } = usePaymentServiceContext();
     const { currentOrganization } = useAuthServiceContext();
     const orgId = currentOrganization?.id ?? '';
     const billing = useOptionalBillingContext();
@@ -122,6 +134,9 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     const [statusModal, setStatusModal] = useState<StatusModalState>(null);
     const [actionSubmitting, setActionSubmitting] = useState(false);
     const [actionError, setActionError] = useState<string | undefined>();
+    const { sendPayLink, endPayLinks } = useInvoicePayLinkService();
+    const [payLinkNotice, setPayLinkNotice] = useState<{ ok: boolean; text: string } | undefined>();
+    const [payLinkBusy, setPayLinkBusy] = useState(false);
     const [recordOpen, setRecordOpen] = useState(false);
     const [recordSubmitting, setRecordSubmitting] = useState(false);
     const [recordError, setRecordError] = useState<string | undefined>();
@@ -135,6 +150,14 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     const [refusedFor, setRefusedFor] = useState<string | undefined>();
     const [payAtDesk, setPayAtDesk] = useState(false);
     const [payError, setPayError] = useState<string | undefined>();
+    // The original attempt's outcome is still unknown (202/503, a lost response, a network failure):
+    // offer "Check again" on the SAME operation id, never a fresh Pay.
+    const [payPending, setPayPending] = useState(false);
+    // The server's own remaining balance differs from what was shown when Pay was pressed; a confirmed
+    // retry (if the patient chooses to continue) starts a brand-new operation id.
+    const [payChanged, setPayChanged] = useState<{ remainingCents: number; currency: string; allowPartial: boolean } | undefined>();
+    // An earlier attempt is still open at the provider while another amount was pressed: offered as itself.
+    const [payOpen, setPayOpen] = useState<{ url: string; amountCents: number } | undefined>();
     // Who is paying what, where. Every change of opening - viewer, practice or invoice - and unmounting retires
     // the checkouts started before it for good, so returning to an earlier opening does not revive them; the
     // viewer's epoch is also read live, for a sign-in change that has not re-rendered this page yet.
@@ -142,10 +165,15 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     const opening = useRef({ scope, generation: 0 });
     if (opening.current.scope !== scope) opening.current = { scope, generation: opening.current.generation + 1 };
     const payRefused = refusedFor === scope;
+    // Each press is one operation of this opening: its request is admitted again after the token and proof waits.
+    const payScope = useSaveScope(scope);
     useEffect(() => {
         setPaySubmitting(false);
         setPayAtDesk(false);
         setPayError(undefined);
+        setPayPending(false);
+        setPayChanged(undefined);
+        setPayOpen(undefined);
     }, [scope]);
     useEffect(() => () => { opening.current = { scope: '', generation: opening.current.generation + 1 }; }, []);
     // The "Payment amount:" text as typed; null until edited, so it shows the remaining balance.
@@ -378,54 +406,225 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     // the raw invoice total - critical after an earlier partial payment); when provided it's the patient's
     // chosen partial amount, already client-validated by parsePartialPayAmount at the call site - the
     // server independently re-validates it regardless (client validation is UX only).
-    const handlePayNow = async (amountCents?: number) => {
+    // The viewer+practice+invoice key the pending-attempt store is scoped by (opening.current.scope
+    // already carries exactly this, generation aside).
+    const checkoutScope = () => ({ viewer: writeThroughViewer() ?? '', practiceId: orgId, invoiceId: invoice?.id ?? '' });
+
+    // A stored attempt with no stored request: read by its session when it has one, never created or replayed. Paid and
+    // settled, or ended unpaid, disposes of it; anything else leaves it unresolved, said so, with Check again.
+    const checkUnreplayable = async (
+        attempt: CheckoutAttempt, viewer: string, practiceId: string, id: string, operation: SaveOperation, current: () => boolean,
+    ) => {
+        const unresolved = () => {
+            setPayPending(true);
+            setPayError(attempt.sessionId
+                ? 'We have not been able to confirm an earlier payment for this invoice yet. Check again in a moment.'
+                : 'An earlier payment for this invoice cannot be checked from this page. It may have gone through, so please contact the practice before paying again.');
+        };
+        try {
+            if (!attempt.sessionId) {
+                unresolved();
+                return;
+            }
+            const status = await getPaymentSessionStatus(attempt.sessionId, attempt.operationId, operation.transport);
+            if (!current()) return;
+            if (status.settled) {
+                writeCheckoutAttempt(viewer, practiceId, id, null);
+                setPayPending(false);
+                await refreshInvoice(id);
+                return;
+            }
+            if (status.sessionStatus === 'expired' && !status.paid) {
+                writeCheckoutAttempt(viewer, practiceId, id, null);
+                setPayPending(false);
+                setPayError('That payment did not go through and nothing was charged. You can pay again.');
+                return;
+            }
+            unresolved();
+        } catch (checkError) {
+            if (!current()) return;
+            console.error('Could not check the earlier payment:', checkError);
+            unresolved();
+        } finally {
+            const still = current();
+            operation.retire();
+            if (still) setPaySubmitting(false);
+        }
+    };
+
+    const handlePayNow = async (amountCents?: number, recheck = false) => {
         if (!invoice?.id || environment.inSandboxMode) return;
+        const id = invoice.id;
         const startedFor = scope;
         const generation = opening.current.generation;
         const epoch = viewerEpoch();
-        const current = () => opening.current.generation === generation && viewerEpoch() === epoch;
+        const operation = payScope.start();
+        const current = () => operation.belongs() && opening.current.generation === generation && viewerEpoch() === epoch;
+        const { viewer, practiceId } = checkoutScope();
+        const intent: CheckoutIntent = amountCents !== undefined ? 'partial' : 'full';
+
         setPaySubmitting(true);
         setPayAtDesk(false);
         setPayError(undefined);
-        const { successUrl, cancelUrl } = buildCheckoutUrls(
-            window.location.origin,
-            window.location.pathname,
-            window.location.hash,
-        );
+        setPayChanged(undefined);
+        setPayOpen(undefined);
+        const storageFailed = (storageError: unknown) => {
+            console.error('Could not keep the checkout attempt:', storageError);
+            if (current()) {
+                setPaySubmitting(false);
+                setPayError('This device could not prepare the payment for a safe retry. Please try again, or pay at the desk.');
+            }
+        };
+
+        // An unresolved attempt is settled first, by sending exactly what it first sent; a new amount or a new
+        // balance becomes a new operation only once that one has an answer that disposes of it.
+        let existing: CheckoutAttempt | null;
         try {
-            const result = await createCheckout(invoice.id, successUrl, cancelUrl, amountCents);
+            existing = readCheckoutAttempt(viewer, practiceId, id);
+        } catch (storageError) {
+            storageFailed(storageError);
+            operation.retire();
+            return;
+        }
+        const reconciling = Boolean(existing);
+        // An attempt kept before its request was stored cannot be sent again as first sent: rebuilt from today's policy
+        // and addresses it would be another request under its id. It is only ever checked, and stays unresolved until a
+        // check settles it.
+        if (existing && !existing.request) {
+            await checkUnreplayable(existing, viewer, practiceId, id, operation, current);
+            return;
+        }
+        let request: CheckoutRequestBody;
+        if (existing) {
+            request = existing.request as CheckoutRequestBody;
+        } else {
+            request = buildCheckoutRequestBody({
+                invoiceId: id,
+                operationId: crypto.randomUUID(),
+                intent,
+                amountCents,
+                expected: {
+                    remainingCents: remainingCents(invoice, payments),
+                    currency: (invoice.totalGross?.currency ?? 'USD').toLowerCase(),
+                    allowPartial: readInvoiceAllowPartialPay(invoice),
+                },
+                ...buildCheckoutUrls(window.location.origin, window.location.pathname, window.location.hash),
+            });
+        }
+        // What was pressed is what is stored: a press of another amount only checks the stored one.
+        const asPressed = recheck || !existing || (request.intent === intent && request.amountCents === amountCents);
+        const attempt: CheckoutAttempt = existing ?? {
+            operationId: request.operationId, invoiceId: id, intent: request.intent, amountCents: request.amountCents,
+            currency: request.expected.currency, expectedRemainingCents: request.expected.remainingCents, createdAt: Date.now(), request,
+        };
+        try {
+            writeCheckoutAttempt(viewer, practiceId, id, { ...attempt, request });
+        } catch (storageError) {
+            storageFailed(storageError);
+            operation.retire();
+            return;
+        }
+        const clear = () => writeCheckoutAttempt(viewer, practiceId, id, null);
+
+        try {
+            const answered = await createCheckout(request, operation.transport);
             // An answer for another viewer, practice or invoice than the one now shown neither redirects nor speaks.
             if (!current()) return;
-            if (result.ok) {
-                window.location.assign(result.url); // leaving the SPA for Stripe's hosted page
+            setPayPending(false);
+            // An answer counts only for the operation it was asked about; one naming another leaves this one unknown.
+            const bound = answered.operationId === undefined
+                ? answered.kind === 'refused' || answered.kind === 'pending'
+                : answered.operationId === request.operationId;
+            const outcome: CheckoutOutcome = bound ? answered : { kind: 'pending' };
+            if (outcome.kind === 'ready') {
+                writeCheckoutAttempt(viewer, practiceId, id, { ...attempt, request, currency: outcome.currency, sessionId: outcome.sessionId });
+                if (!asPressed) {
+                    setPayOpen({ url: outcome.url, amountCents: outcome.amountCents });
+                    return;
+                }
+                window.location.assign(outcome.url); // leaving the SPA for Stripe's hosted page
                 return; // keep the spinner up through navigation
             }
-            if (result.reason === 'no_payment_gateway') {
-                setPayAtDesk(true);
-            } else if (result.reason === 'invoice_not_payable') {
-                setPayError('This invoice can no longer be paid online. Please contact the practice.');
-            } else if (result.reason === 'payment_in_progress') {
+            if (outcome.kind === 'pending') {
+                // Outcome unknown: keep the stored id and offer Check again, never a fresh Pay.
+                setPayPending(true);
+                setPayError(asPressed
+                    ? 'We have not been able to confirm this payment yet. Check again in a moment.'
+                    : 'An earlier payment for this invoice is still being confirmed. Check again before paying another amount.');
+                return;
+            }
+            if (outcome.kind === 'paid') {
+                clear();
+                await refreshInvoice(id);
+                return;
+            }
+            if (outcome.kind === 'expired') {
+                clear();
+                setPayError('That payment did not go through and nothing was charged. You can pay again.');
+                return;
+            }
+            if (outcome.kind === 'changed') {
+                // No operation was stored under this id, so nothing of it is owed. A confirmed retry, if the
+                // patient continues, starts a brand-new operation id from the refreshed figure.
+                clear();
+                setPayChanged({ remainingCents: outcome.remainingCents, currency: outcome.currency, allowPartial: outcome.allowPartial });
+                setPayError('The amount owed has changed. Review it below and pay again to continue.');
+                await refreshInvoice(id);
+                return;
+            }
+            // A refusal disposes of a retried operation only when it was read from that operation; one about the
+            // retry alone (a reused id, an old handler's bare error) leaves the earlier send unknown. A first send
+            // has nothing earlier, so its refusal ends it - except payment-in-progress, a hold that may be live.
+            if (outcome.code === 'payment_in_progress') {
+                setPayPending(true);
                 setPayError('A payment for this invoice is already under way. Finish it where it was opened, or try again in about half an hour.');
-            } else if (result.reason === 'payments_unavailable') {
+                return;
+            }
+            if (reconciling && outcome.scope !== 'operation') {
+                setPayPending(true);
+                setPayError('We have not been able to confirm the earlier payment yet. Check again in a moment.');
+                return;
+            }
+            clear();
+            if (outcome.code === 'no_payment_gateway') {
+                setPayAtDesk(true);
+            } else if (outcome.code === 'invoice_not_payable') {
+                setPayError('This invoice can no longer be paid online. Please contact the practice.');
+            } else if (outcome.code === 'payments_unavailable') {
                 setPayError('This practice cannot take online payments right now. Please pay at the desk or contact the practice.');
-            } else if (result.reason === 'not_permitted') {
+            } else if (outcome.code === 'forbidden') {
                 setRefusedFor(startedFor);
                 setPayError('You don’t have permission to pay this invoice online. It can still be paid at the desk.');
-            } else if (result.reason === 'invalid_redirect_url') {
+            } else if (outcome.code === 'invalid_redirect_url') {
                 // The server accepts a return address only on the practice's registered portal host, so a
                 // retry from this page is refused the same way.
                 setPayError(
                     "This practice can't take online payment from this page yet. Please pay at the desk or contact the practice.",
                 );
+            } else if (outcome.code === 'amount_exceeds_balance' || outcome.code === 'invalid_amount' || outcome.code === 'partial_pay_not_allowed') {
+                setPayError('That amount is no longer valid for this invoice. Refresh the page and try again.');
+                await refreshInvoice(id);
             } else {
                 setPayError('We could not start the payment. Please try again, or pay at the desk.');
             }
         } catch (checkoutError) {
+            // Never reached in practice - PaymentService.createCheckout never throws - but a defensive
+            // fallback keeps the stored id rather than guessing this is a refusal.
             console.error('Failed to start checkout:', checkoutError);
-            if (current()) setPayError('We could not start the payment. Please try again, or pay at the desk.');
+            if (current()) {
+                setPayPending(true);
+                setPayError('We could not confirm whether this payment started. Check again in a moment.');
+            }
         } finally {
-            if (current()) setPaySubmitting(false);
+            const still = current();
+            operation.retire();
+            if (still) setPaySubmitting(false);
         }
+    };
+
+    // Replays the stored request unchanged - never a fresh one - while its outcome is still unknown.
+    const handleCheckAgain = () => {
+        void handlePayNow(undefined, true);
     };
 
     // Retroactive toggle: allowPartialPay is policy, not frozen financial content, so this works even on
@@ -525,6 +724,21 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     // "already issued (or beyond)" path. Never shown to non-managers or on the patient-portal view.
     // Only an open bill can still take part payments; a paid or voided one has nothing left to split.
     const canTogglePartialPay = canManage && invoice.status === 'issued';
+    // The emailed pay link: staff send it to whoever the server says pays, and can end every link sent.
+    const payLinkStaff = canManage && !patientPay && !environment.inSandboxMode && invoice.status === 'issued';
+    const canSendPayLink = payLinkStaff && paymentsRead === 'ready' && remaining > 0 && !onlinePaymentOff;
+    const runPayLink = async (action: 'send' | 'end') => {
+        if (!invoice.id) return;
+        setPayLinkBusy(true);
+        setPayLinkNotice(undefined);
+        if (action === 'send') {
+            setPayLinkNotice(payLinkSentMessage(await sendPayLink(invoice.id)));
+        } else {
+            const ended = await endPayLinks(invoice.id);
+            setPayLinkNotice({ ok: ended, text: ended ? PAY_LINK_ENDED : PAY_LINK_END_FAILED });
+        }
+        setPayLinkBusy(false);
+    };
     // The patient bill dialog keeps its own ruled skin (PatientInvoiceList.css); staff take the shared classes.
     const ui = (staff: string, patient: string) => (patientView ? patient : staff) || undefined;
 
@@ -548,6 +762,12 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             {actionError && (
                 <div className="ak-notice ak-notice--error">
                     {actionError}
+                </div>
+            )}
+
+            {payLinkNotice && (
+                <div role="status" className={`ak-notice ${payLinkNotice.ok ? 'ak-notice--success' : 'ak-notice--error'}`}>
+                    {payLinkNotice.text}
                 </div>
             )}
 
@@ -698,6 +918,19 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             {payError && (
                 <div className="rounded bg-destructive/10 px-3 py-2 text-sm text-destructive">{payError}</div>
             )}
+            {payOpen && (
+                <div role="status" className="invoice-detail-note rounded bg-muted px-3 py-2 text-sm text-muted-foreground">
+                    An earlier payment of {formatMoney(payOpen.amountCents)} for this invoice is still open.{' '}
+                    <button type="button" className="btn btn-blue-ghost-sm" onClick={() => window.location.assign(payOpen.url)}>
+                        Continue that payment
+                    </button>
+                </div>
+            )}
+            {payChanged && (
+                <div role="status" className="invoice-detail-note rounded bg-muted px-3 py-2 text-sm text-muted-foreground">
+                    The amount now owed is {formatMoney(payChanged.remainingCents)}.
+                </div>
+            )}
 
             {/* Opt-in per invoice (allowPartialPay). Validation is UX only; the server re-validates. */}
             {canPayPartial && (
@@ -739,8 +972,19 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
                         Print
                     </button>
                 )}
-                {/* Paying is a commit, so it is green, as the patient-portal deck paints it. */}
-                {canPay && (
+                {/* Paying is a commit, so it is green, as the patient-portal deck paints it. An attempt
+                    whose outcome is still unknown offers Check again on the SAME operation, never a
+                    second Pay beside it. */}
+                {canPay && payPending ? (
+                    <button
+                        type="button"
+                        className={patientView ? 'btn btn-green-sm' : 'btn btn-green'}
+                        disabled={paySubmitting}
+                        onClick={handleCheckAgain}
+                    >
+                        {paySubmitting ? 'Checking…' : 'Check again'}
+                    </button>
+                ) : canPay && (
                     <button
                         type="button"
                         className={patientView ? 'btn btn-green-sm' : 'btn btn-green'}
@@ -768,6 +1012,16 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
                 {canRecordPayment && (
                     <button type="button" className="btn btn-blue-ghost" onClick={openRecordPayment}>
                         Record payment
+                    </button>
+                )}
+                {canSendPayLink && (
+                    <button type="button" className="btn btn-blue-ghost" disabled={payLinkBusy} onClick={() => void runPayLink('send')}>
+                        Email pay link
+                    </button>
+                )}
+                {payLinkStaff && (
+                    <button type="button" className="btn btn-red-ghost" disabled={payLinkBusy} onClick={() => void runPayLink('end')}>
+                        End pay links
                     </button>
                 )}
                 {canMarkPaid && (

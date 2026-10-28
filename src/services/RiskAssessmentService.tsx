@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -75,7 +76,7 @@ export const useRiskAssessmentService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchRiskAssessments = useCallback(async (patient: Patient): Promise<Bundle<RiskAssessment>> => {
+    const fetchRiskAssessments = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<RiskAssessment>> => {
         return overlayHeldBundle('RiskAssessment', await fetchAllPagesAsBundle<RiskAssessment>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -83,7 +84,7 @@ export const useRiskAssessmentService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<RiskAssessment>>(`${API_URL}/RiskAssessment?${params.toString()}`);
+            return get<Bundle<RiskAssessment>>(`${API_URL}/RiskAssessment?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<RiskAssessment>;
     }, [get]);
 
@@ -140,8 +141,8 @@ export const useRiskAssessmentService = () => {
         return get<RiskAssessment>(`${API_URL}/RiskAssessment/${id}`);
     }, [get, riskAssessmentsList]);
 
-    const fetchRiskAssessmentHistory = useCallback(async (id: string): Promise<Bundle<RiskAssessment>> => {
-        return get<Bundle<RiskAssessment>>(`${API_URL}/RiskAssessment/${id}/_history`);
+    const fetchRiskAssessmentHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<RiskAssessment>> => {
+        return get<Bundle<RiskAssessment>>(`${API_URL}/RiskAssessment/${id}/_history`, options);
     }, [get]);
 
     const createRiskAssessment = useCallback(async (riskAssessment: RiskAssessment, transport?: SaveTransport): Promise<RiskAssessment> => {

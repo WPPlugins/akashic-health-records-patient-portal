@@ -7,6 +7,7 @@ import { getRefSelfBookableOverride, overrideToChoice } from '../../../../config
 import { getRefTelehealthEligibleOverride, overrideToTelehealthChoice } from '../../../../config/serviceTelehealthEligible';
 import StaffServicesOfferedPage from './StaffServicesOfferedPage/StaffServicesOfferedPage';
 import { SELF_BOOKABLE_CHOICE_LABELS, TELEHEALTH_CHOICE_LABELS } from './StaffServicesOfferedPage/offeredServiceLabels';
+import { EmptyState } from '../../../../components/ui/empty-state';
 
 const refId = (ref: Reference): string | undefined => ref.reference?.split('/').pop();
 
@@ -49,9 +50,9 @@ const StaffRecordServices = () => {
                 Services this person offers at {currentOrganization?.name ?? 'this practice'}.
             </p>
             {orgRoles.length === 0 ? (
-                <p className="ak-empty ak-empty--compact">This staff member has no role at this practice.</p>
+                <EmptyState size="compact" title="This staff member has no role at this practice." />
             ) : offered.length === 0 ? (
-                <p className="ak-empty ak-empty--compact">No services offered at this practice yet.</p>
+                <EmptyState size="compact" title="No services offered at this practice yet." />
             ) : (
                 <div className="ak-card-list">
                     {offered.map(([id, ref]) => (

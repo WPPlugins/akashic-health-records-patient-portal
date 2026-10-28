@@ -18,12 +18,14 @@ import { useFhirDetectedIssueTargetedBroadcast } from '../../../../../hooks';
 import { useArchive } from '../../../../../hooks/useArchive';
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
 import { mayEditRecord } from '../../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../../utils/seatStanding';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
 
 const EditDetectedIssuePage: React.FC = () => {
     const { detectedIssueId } = useParams<{ detectedIssueId: string }>();
     const navigate = useNavigate();
     const { userRole, USER_ROLES, selectedPractitionerRole, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { patientState } = usePatientServiceContext();
     const {
         cachedForPatientId: detectedIssuesOwner,
@@ -58,7 +60,7 @@ const EditDetectedIssuePage: React.FC = () => {
      * THE LIST IS NOT ENOUGH ON ITS OWN. A control removed only from the list is a client gate with a
      * door beside it - this page is reachable by URL - so the same question is asked again here.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'DetectedIssue',
         viewerIsStaff: !isPatient,
         practitionerRoles,

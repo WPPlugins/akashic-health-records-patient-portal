@@ -8,6 +8,7 @@ import { mediaFailureNotice } from '../../services/video/mediaFailure';
 import { DevicePicker } from './DevicePicker';
 import { useMeetingBarPanels } from './meetingBarPanels';
 import { useEncounterFinisher } from './encounterFinish';
+import { finishBlockedMessage, isFinishRefusal } from '../../services/scribe/recordingDisposition';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 
 interface CallControlsProps {
@@ -43,6 +44,14 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
     // the page's own finish. Absent when no encounter page has registered one for this call.
     const finishVisit = useEncounterFinisher(call.context?.startsWith('encounter#') ? call.context : undefined);
     const [confirmingFinish, setConfirmingFinish] = useState(false);
+    // On a phone the call covers the page, so a refused End visit is said here, in the call.
+    const [finishRefused, setFinishRefused] = useState<string | null>(null);
+    const endVisit = async () => {
+        setConfirmingFinish(false);
+        setFinishRefused(null);
+        const outcome = await finishVisit?.();
+        if (isFinishRefusal(outcome)) setFinishRefused(finishBlockedMessage(outcome.blocked));
+    };
 
     // Devices are acquired DURING the join, so every availability flag reads false until it
     // completes. Warning before then would tell every user on every call that their microphone is
@@ -172,6 +181,9 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
                     End visit
                 </button>
             )}
+            {barPanels && finishRefused && (
+                <p role="alert" className="ak-notice ak-notice--error ak-notice--sm m-0">{finishRefused}</p>
+            )}
             <Dialog open={confirmingFinish} onOpenChange={setConfirmingFinish}>
                 <DialogContent aria-describedby={undefined} className="ahr-call">
                     <DialogHeader>
@@ -183,7 +195,7 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
                     </p>
                     <DialogFooter>
                         <button type="button" className="btn btn-red"
-                            onClick={() => { setConfirmingFinish(false); void finishVisit?.(); }}>
+                            onClick={() => void endVisit()}>
                             End and finish
                         </button>
                     </DialogFooter>

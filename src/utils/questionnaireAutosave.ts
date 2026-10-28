@@ -27,6 +27,8 @@
 
 /** What the patient is told, under the progress line. `saved` is never claimed about an unwritten form. */
 export type AutosaveState =
+    | { kind: 'saved-withdrawn' }
+    | { kind: 'saved-unconfirmed' }
     | { kind: 'idle' }
     | { kind: 'saving' }
     | { kind: 'saved'; at: number }
@@ -99,6 +101,10 @@ export const shouldAutosave = ({
  */
 export const describeAutosave = (state: AutosaveState, now: number = Date.now()): string => {
     switch (state.kind) {
+        case 'saved-withdrawn':
+            return 'Your answers were saved, but this form was withdrawn. Reload to read its current status.';
+        case 'saved-unconfirmed':
+            return "Your answers were saved, but we could not confirm the form's status or link. Reload to read back the saved answers before continuing.";
         case 'saving':
             return 'Saving…';
         case 'saved':
@@ -147,3 +153,10 @@ const relativeMinutes = (at: number, now: number): string => {
  * a loop would hammer a server that is already refusing and bury the failure under noise.
  */
 export const AUTOSAVE_DEBOUNCE_MS = 2_000;
+
+/** Persistence is explicit; a failed standing check does not establish withdrawal. */
+export const savedAnswerRefusal = (error: unknown): 'saved-withdrawn' | 'saved-unconfirmed' | undefined => {
+    const body = (error as { body?: { saved?: unknown; code?: unknown } } | null)?.body;
+    if (body?.saved !== true) return undefined;
+    return body.code === 'FORM_CLOSED' ? 'saved-withdrawn' : 'saved-unconfirmed';
+};

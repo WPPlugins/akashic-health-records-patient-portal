@@ -1,8 +1,15 @@
-import { useCallback, createContext, useContext, ReactNode } from 'react';
-import type { Invoice } from 'fhir/r4';
+import { useCallback, useRef, createContext, useContext, ReactNode } from 'react';
 import { environment } from '../environments/environment.ts';
-import { useHttpService, HttpError } from './HttpService.tsx';
-import { buildCheckoutRequestBody, classifyCheckoutError, type CheckoutFailureReason } from '../utils/paymentFlow';
+import { useHttpService } from './HttpService.tsx';
+import {
+    buildCheckoutRequestBody,
+    classifyCheckoutAnswer,
+    classifyCheckoutFailure,
+    type CheckoutExpected,
+    type CheckoutIntent,
+    type CheckoutOutcome,
+} from '../utils/invoiceCheckoutAttempt';
+import type { SaveTransport } from '../utils/saveOperation';
 
 // Invoicing Phase 3, Slice B (direct patient payments, BYO processor) - the CLIENT half of the
 // money-moving flow. The org authors an invoice in Akashic; the patient pays the practice via the
@@ -10,58 +17,71 @@ import { buildCheckoutRequestBody, classifyCheckoutError, type CheckoutFailureRe
 // uses - /R4/payment/...), NOT apiUrl; a wrong base is a silently-swallowed 404.
 const API_URL = environment.fhirBaseApi;
 
-// createCheckout returns a discriminated result rather than throwing, so the UI can branch cleanly:
-// `ok` redirect the browser to Stripe's hosted page; otherwise show pay-at-desk / a soft error keyed
-// off `reason` (never a generic error wall for the expected no_payment_gateway case).
-export type CheckoutResult =
-    | { ok: true; url: string; sessionId: string }
-    | { ok: false; reason: CheckoutFailureReason; message: string };
+export type { CheckoutOutcome, CheckoutIntent, CheckoutExpected };
 
-// GET /payment/session/{id} response - `paid` is the boolean the return poll keys on; `invoiceStatus`
-// reflects the FHIR Invoice status after any webhook-driven flip (poll also treats `balanced` as done).
+// GET /payment/session/{id} response (F08) - `settled` is the ONLY field that means "this checkout's
+// payment is confirmed in Akashic"; `paid` is just the provider's own say-so, and `invoicePaid` can be
+// true from an entirely different payment. `operationId` echoes back what was asked for, if anything.
 export type PaymentSessionStatus = {
     sessionStatus: 'paid' | 'unpaid' | 'expired' | 'unknown';
-    invoiceStatus: Invoice['status'];
+    invoiceStatus: string;
     paid: boolean;
+    settled: boolean;
+    invoicePaid: boolean;
+    operationId?: string;
 };
+
+// The caller's operation admits each request after its token and proof waits, and cancels it once retired.
+const owned = (transport?: SaveTransport) => (transport ? { admit: transport.admit, signal: transport.signal } : {});
 
 export const usePaymentService = () => {
     const { get, post } = useHttpService();
+    // One in-flight checkout request per operation: a same-turn double click (the button disables, but a
+    // stray second event can still race it) is serialized here rather than opening two requests.
+    const inFlight = useRef(new Map<string, Promise<CheckoutOutcome>>());
 
-    // POST {fhirBaseApi}/payment/checkout {invoiceId, successUrl, cancelUrl, amountCents?} {url, sessionId}.
-    // The server appends session_id={CHECKOUT_SESSION_ID} to successUrl and validates BOTH urls' host
-    // against the org's configured portal host, so callers pass same-origin portal URLs with NO session_id
-    // query. `amountCents` is optional (Task 9, partial pay) - omitted charges the full remaining balance;
-    // when provided the server independently re-validates it (<= remaining, and a partial amount requires
-    // the invoice's allowPartialPay) - this client never assumes its own UX validation was the real gate.
+    // POST {fhirBaseApi}/payment/checkout - see invoiceCheckoutAttempt.ts for the request/typed-result
+    // shapes. Always sends the full original request (operationId, intent, the expected balance shown
+    // when the press was admitted); never throws - every endpoint answer, including a lost/unreadable
+    // one, comes back as a typed CheckoutOutcome so the caller branches on `kind`, never on a thrown
+    // status.
     const createCheckout = useCallback(
-        async (
-            invoiceId: string,
-            successUrl: string,
-            cancelUrl: string,
-            amountCents?: number,
-        ): Promise<CheckoutResult> => {
-            try {
-                const res = await post<{ url: string; sessionId: string }>(
-                    `${API_URL}/payment/checkout`,
-                    buildCheckoutRequestBody(invoiceId, successUrl, cancelUrl, amountCents),
-                );
-                return { ok: true, url: res.url, sessionId: res.sessionId };
-            } catch (err) {
-                const status = err instanceof HttpError ? err.status : 0;
-                const message = err instanceof Error ? err.message : String(err);
-                return { ok: false, reason: classifyCheckoutError(status, message), message };
-            }
+        (params: {
+            invoiceId: string;
+            operationId: string;
+            intent: CheckoutIntent;
+            amountCents?: number;
+            expected: CheckoutExpected;
+            successUrl: string;
+            cancelUrl: string;
+        }, transport?: SaveTransport): Promise<CheckoutOutcome> => {
+            const running = inFlight.current.get(params.operationId);
+            if (running) return running;
+            const call = (async () => {
+                try {
+                    const res = await post<unknown>(`${API_URL}/payment/checkout`, buildCheckoutRequestBody(params), owned(transport));
+                    return classifyCheckoutAnswer(res);
+                } catch (err) {
+                    return classifyCheckoutFailure(err);
+                }
+            })();
+            inFlight.current.set(params.operationId, call);
+            void call.finally(() => {
+                if (inFlight.current.get(params.operationId) === call) inFlight.current.delete(params.operationId);
+            });
+            return call;
         },
         [post],
     );
 
-    // GET {fhirBaseApi}/payment/session/{sessionId} {sessionStatus, invoiceStatus, paid}. Throws on a
-    // non-ok response (e.g. 404 session_not_found) so the return poll can decide to keep retrying; the
-    // hook treats any throw as "not yet confirmed".
+    // GET {fhirBaseApi}/payment/session/{sessionId}?operationId=<id>. `operationId` is sent whenever the
+    // caller has one stored, so the server reads back the ORIGINAL bound operation rather than
+    // whichever gateway/account is configured now. Throws on a non-ok response so the return poll can
+    // decide to keep retrying; the hook treats any throw as "not yet confirmed".
     const getPaymentSessionStatus = useCallback(
-        async (sessionId: string): Promise<PaymentSessionStatus> => {
-            return get<PaymentSessionStatus>(`${API_URL}/payment/session/${encodeURIComponent(sessionId)}`);
+        async (sessionId: string, operationId?: string, transport?: SaveTransport): Promise<PaymentSessionStatus> => {
+            const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : '';
+            return get<PaymentSessionStatus>(`${API_URL}/payment/session/${encodeURIComponent(sessionId)}${query}`, owned(transport));
         },
         [get],
     );

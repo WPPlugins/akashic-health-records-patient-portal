@@ -5,10 +5,12 @@
 import { useState, useCallback, useRef } from 'react';
 import type { ArchiveReason } from '../utils/archivedResource';
 
-import { describeFetchFailure } from '../utils/fetchFailureMessage';
+import { describeFetchFailure, ownFailureSentence } from '../utils/fetchFailureMessage';
 
 /** Thrown by an archive function to say, in its own words, why nothing (or not everything) was archived. */
 export class ArchiveNotice extends Error {
+  // A protected member makes the class nominal: no other error, whatever its fields, passes as this one.
+  protected readonly ownedNotice!: true;
   constructor(message: string) {
     super(message);
     this.name = 'ArchiveNotice';
@@ -69,7 +71,7 @@ export const useArchive = (
         return true;
       } catch (e) {
         console.error('Archive failed:', e);
-        if (operation.current === mine) setError(e instanceof ArchiveNotice ? e.message : describeFetchFailure(e, 'Failed to archive'));
+        if (operation.current === mine) setError(e instanceof ArchiveNotice ? ownFailureSentence(e) : describeFetchFailure(e, 'Failed to archive'));
         return false;
       } finally {
         if (operation.current === mine) setSubmitting(false);

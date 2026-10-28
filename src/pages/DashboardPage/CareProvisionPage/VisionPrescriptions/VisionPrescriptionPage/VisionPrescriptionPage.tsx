@@ -17,12 +17,14 @@ import { useArchive } from '../../../../../hooks/useArchive';
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
 import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
 import { mayEditRecord } from '../../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../../utils/seatStanding';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
 
 const EditVisionPrescriptionPage: React.FC = () => {
     const { visionPrescriptionId } = useParams<{ visionPrescriptionId: string }>();
     const navigate = useNavigate();
     const { currentUser, userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { patientState, encounterState } = usePatientServiceContext();
     const {
         cachedForPatientId: visionPrescriptionsOwner,
@@ -59,7 +61,7 @@ const EditVisionPrescriptionPage: React.FC = () => {
      * THE LIST IS NOT ENOUGH ON ITS OWN. A control removed only from the list is a client gate with a
      * door beside it - this page is reachable by URL - so the same question is asked again here.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'VisionPrescription',
         viewerIsStaff: !isPatient,
         practitionerRoles,

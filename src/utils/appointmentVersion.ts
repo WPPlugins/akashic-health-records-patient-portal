@@ -43,3 +43,38 @@ export const appointmentFollowUpLines = (followUps: readonly string[]): string[]
 
 export const parseAppointmentFollowUps = (header: string | null): string[] =>
     (header ?? '').split(',').map((part) => part.trim()).filter(Boolean);
+
+/**
+ * What a save that did not go through did to the visit's own records (its Encounter), when it changed any: kept because
+ * the visit already has the status they follow, put back, or not known. The save itself is not claimed either way.
+ */
+export type VisitEncounterOutcome = 'kept' | 'reverted' | 'unknown';
+const VISIT_ENCOUNTER_OUTCOMES: readonly string[] = ['kept', 'reverted', 'unknown'];
+const VISIT_ENCOUNTER_PREFIX = 'visit-encounter-';
+
+export const visitEncounterOutcomeOf = (error: unknown): VisitEncounterOutcome | undefined => {
+    const carried = (error as { visitEncounterOutcome?: unknown } | null)?.visitEncounterOutcome;
+    if (typeof carried === 'string' && VISIT_ENCOUNTER_OUTCOMES.includes(carried)) return carried as VisitEncounterOutcome;
+    const header = (error as { header?: (name: string) => string | null } | null)?.header?.(APPOINTMENT_FOLLOW_UP_HEADER) ?? null;
+    const reported = parseAppointmentFollowUps(header).find((followUp) => followUp.startsWith(VISIT_ENCOUNTER_PREFIX));
+    const outcome = reported?.slice(VISIT_ENCOUNTER_PREFIX.length);
+    return outcome && VISIT_ENCOUNTER_OUTCOMES.includes(outcome) ? outcome as VisitEncounterOutcome : undefined;
+};
+
+/** Carried on whatever the failure becomes, so a refusal turned into "changed since" still says it. */
+export const withVisitEncounterOutcome = <E,>(error: E, outcome: VisitEncounterOutcome | undefined): E => {
+    if (outcome && error && typeof error === 'object') Object.assign(error, { visitEncounterOutcome: outcome });
+    return error;
+};
+
+const VISIT_ENCOUNTER_LINES: Record<VisitEncounterOutcome, string> = {
+    kept: 'Its visit record was already brought in line with this visit, and that change stands.',
+    reverted: 'The change it made to its visit record was put back.',
+    unknown: 'Whether its visit record was changed could not be confirmed. Check the visit before trying again.',
+};
+
+/** One plain line for what a failed save did to the visit's record, or nothing when it did nothing there. */
+export const visitEncounterLineOf = (error: unknown): string | undefined => {
+    const outcome = visitEncounterOutcomeOf(error);
+    return outcome ? VISIT_ENCOUNTER_LINES[outcome] : undefined;
+};

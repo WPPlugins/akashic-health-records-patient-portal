@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Clock, Loader2 } from 'lucide-react';
 import { useOrganizationServiceContext } from '../../../services/OrganizationService.tsx';
+import { useAuthServiceContext } from '../../../services/AuthService.tsx';
+import { isSaveRetired, outcomeUnknown, useSaveScope, type SaveTransport } from '../../../utils/saveOperation';
+import { onViewerChange } from '../../../utils/writeThroughHold';
 import { Button } from '../../../components/ui/button.tsx';
 import { Input } from '../../../components/ui/input.tsx';
 import { Label } from '../../../components/ui/label.tsx';
@@ -36,13 +39,17 @@ const StatusLine = ({
     liveSubmit?: boolean;
 }) => {
     if (status === 'approved') {
+        // Each stream sends only from its own approved number, and the read can report approval before a number;
+        // a missing one is named rather than assumed.
+        const missing = [!pack?.transactionalNumber && 'reminder', !pack?.promotionalNumber && 'marketing'].filter(Boolean);
         return (
             <Alert>
                 <CheckCircle2 />
                 <AlertDescription>
-                    Carrier registration is complete. Reminders and marketing texts can send from this
-                    practice's own numbers
-                    {pack?.transactionalNumber ? ` (${pack.transactionalNumber} / ${pack.promotionalNumber})` : ''}.
+                    {missing.length === 0
+                        ? `Carrier registration is complete. Reminders can send only from this practice's reminder number (${pack?.transactionalNumber}) and marketing texts only from its marketing number (${pack?.promotionalNumber}); `
+                        : `Carrier registration is complete, but this practice does not have an approved ${missing.join(' or ')} number yet, so those texts cannot send until one is assigned. `}
+                    The SMS add-on and the other sending requirements still apply.
                 </AlertDescription>
             </Alert>
         );
@@ -52,7 +59,8 @@ const StatusLine = ({
             <Alert variant="destructive">
                 <AlertCircle />
                 <AlertDescription>
-                    The carriers asked for updates. Edit the form and submit again.
+                    The carriers asked for updates. Edit the form and submit again. Until it is approved again, do not
+                    count on text reminders or marketing texts.
                 </AlertDescription>
             </Alert>
         );
@@ -62,8 +70,8 @@ const StatusLine = ({
             <Alert>
                 <Clock />
                 <AlertDescription>
-                    Carrier submission is not enabled here. The form is saved; it has not been sent, and
-                    nothing has been charged.
+                    Carrier submission is not enabled here. The form is saved; it has not been sent to the carriers.
+                    Texts cannot send on it.
                 </AlertDescription>
             </Alert>
         );
@@ -81,7 +89,8 @@ const StatusLine = ({
             <Alert>
                 <Clock />
                 <AlertDescription>
-                    {step} Check again to refresh the status AWS reports.
+                    {step} Check again to refresh the status AWS reports. Texts cannot send on this registration
+                    until it is approved.
                 </AlertDescription>
             </Alert>
         );
@@ -90,8 +99,10 @@ const StatusLine = ({
         <Alert>
             <AlertCircle />
             <AlertDescription>
-                Carriers require a brand registration before marketing texts can send. Appointment
-                reminders use the practice SMS add-on and do not wait on this form.
+                Text appointment reminders and marketing texts both need this carrier registration and the
+                practice's own approved number for each: reminders send only from the reminder number, marketing
+                only from the marketing number. The SMS add-on and the other sending requirements still apply.
+                Saving or submitting this form does not start texting. Email reminders do not depend on it.
             </AlertDescription>
         </Alert>
     );
@@ -113,6 +124,11 @@ const Field = ({
 const SmsRegistrationSection = () => {
     const { getSmsRegistration, saveSmsRegistration, submitSmsRegistration, checkSmsRegistration } =
         useOrganizationServiceContext();
+    const { currentOrganization } = useAuthServiceContext();
+    const practiceId = currentOrganization?.id;
+    // Every read and action belongs to this practice and this signed-in person: a switch of either retires it, so
+    // nothing it sends goes out afterwards and nothing it answers lands on the next practice.
+    const scope = useSaveScope(practiceId);
     const [form, setForm] = useState<SmsRegistrationForm>(emptyForm);
     const [status, setStatus] = useState<SmsRegistrationPublic['status']>('none');
     const [rejectionReason, setRejectionReason] = useState<string>();
@@ -120,6 +136,12 @@ const SmsRegistrationSection = () => {
     const [liveSubmit, setLiveSubmit] = useState<boolean>();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string>();
+    // Nothing is saved or sent over a registration this form has not read.
+    const [loaded, setLoaded] = useState(false);
+    // An action whose answer was lost may have gone through; it is not offered again until the form is read again.
+    const [unconfirmed, setUnconfirmed] = useState(false);
+    const [readAgain, setReadAgain] = useState(0);
+    const acting = useRef(false);
     const locked = status === 'pending' || status === 'approved';
     const sandbox = environment.inSandboxMode;
     const readOnly = locked || sandbox;
@@ -133,30 +155,71 @@ const SmsRegistrationSection = () => {
     };
 
     useEffect(() => {
-        let cancelled = false;
+        // The last practice's registration is gone before this one is asked for, whatever this one answers.
+        setForm(emptyForm());
+        setStatus('none');
+        setRejectionReason(undefined);
+        setPack(undefined);
+        setLiveSubmit(undefined);
+        setError(undefined);
+        setLoaded(false);
+        setUnconfirmed(false);
+        setBusy(false);
+        if (!practiceId) return undefined;
+        scope.renew();
+        acting.current = false;
+        const operation = scope.start();
         setBusy(true);
-        getSmsRegistration()
-            .then((payload) => { if (!cancelled) apply(payload); })
-            .catch((err) => { if (!cancelled) setError(relayServerFailure(err, 'Could not load text message registration.')); })
-            .finally(() => { if (!cancelled) setBusy(false); });
-        return () => { cancelled = true; };
-    }, [getSmsRegistration]);
+        operation.step(() => getSmsRegistration(operation.transport))
+            .then((payload) => {
+                if (!operation.belongs()) return;
+                apply(payload);
+                setLoaded(true);
+            })
+            .catch((err) => {
+                if (isSaveRetired(err) || !operation.belongs()) return;
+                setError(relayServerFailure(err, 'Could not load text message registration.'));
+            })
+            .finally(() => {
+                if (operation.belongs()) setBusy(false);
+                operation.retire();
+            });
+        return () => operation.retire();
+    }, [practiceId, getSmsRegistration, scope, readAgain]);
+
+    // Another person signed in on this page reads the registration afresh; nothing of the last one carries over.
+    useEffect(() => onViewerChange(() => setReadAgain((count) => count + 1)), []);
 
     const set = (key: keyof SmsRegistrationForm) => (value: string) =>
         setForm((current) => ({ ...current, [key]: value }));
 
-    const run = async (work: () => Promise<SmsRegistrationPublic>) => {
-        if (sandbox) return;
+    const run = async (work: (transport: SaveTransport) => Promise<SmsRegistrationPublic>) => {
+        if (sandbox || !loaded || unconfirmed || acting.current) return;
+        acting.current = true;
+        const operation = scope.start();
         setBusy(true);
         setError(undefined);
         try {
-            apply(await work());
+            const payload = await operation.step(() => work(operation.transport), true);
+            if (!operation.belongs()) return;
+            apply(payload);
         } catch (err) {
+            if (isSaveRetired(err) || !operation.belongs()) return;
+            if (outcomeUnknown(err)) {
+                setUnconfirmed(true);
+                setError('The answer was lost, so this may have gone through. Read the registration again before trying again.');
+                return;
+            }
             setError(relayServerFailure(err, 'Could not update text message registration.'));
         } finally {
-            setBusy(false);
+            if (operation.belongs()) {
+                setBusy(false);
+                acting.current = false;
+            }
+            operation.retire();
         }
     };
+    const actionsOff = busy || sandbox || !loaded || unconfirmed;
 
     return (
         <div className="space-y-4">
@@ -222,24 +285,29 @@ const SmsRegistrationSection = () => {
 
                 <div className="flex flex-wrap gap-2">
                     {!locked && (
-                        <Button className="btn btn-blue" disabled={busy || sandbox}
-                            onClick={() => run(() => saveSmsRegistration(form))}>
+                        <Button className="btn btn-blue" disabled={actionsOff}
+                            onClick={() => void run((transport) => saveSmsRegistration(form, transport))}>
                             {busy && <Loader2 className="animate-spin" />}
                             Save draft
                         </Button>
                     )}
                     {!locked && (
-                        <Button className="btn btn-blue" disabled={busy || sandbox}
-                            onClick={() => run(() => submitSmsRegistration(form))}>
+                        <Button className="btn btn-blue" disabled={actionsOff}
+                            onClick={() => void run((transport) => submitSmsRegistration(form, transport))}>
                             {busy && <Loader2 className="animate-spin" />}
                             Submit to carriers
                         </Button>
                     )}
                     {status === 'pending' && (
-                        <Button className="btn btn-blue" disabled={busy || sandbox}
-                            onClick={() => run(() => checkSmsRegistration())}>
+                        <Button className="btn btn-blue" disabled={actionsOff}
+                            onClick={() => void run((transport) => checkSmsRegistration(transport))}>
                             {busy && <Loader2 className="animate-spin" />}
                             Check registration status
+                        </Button>
+                    )}
+                    {practiceId && !busy && (unconfirmed || !loaded) && (
+                        <Button className="btn btn-blue-ghost" onClick={() => setReadAgain((count) => count + 1)}>
+                            Read registration again
                         </Button>
                     )}
                 </div>

@@ -9,13 +9,15 @@ import { describeServerRefusal } from '../../utils/serverRefusalMessage';
 import { buildSubscriptionRows, computeDraftDelta, type SubscriptionRowKey } from './subscriptionRows';
 import { StripeCheckoutModal } from './StripeCheckoutModal';
 import { CheckAgainButton, CheckoutOutcome, receiptsNoteMessage, slowSettlementMessage, type CheckoutOutcomeState } from './CheckoutOutcome';
-import { useOwnerSession, usePurchaseRecovery, type ReadReceipts } from './usePurchaseRecovery';
+import { useFoundingCheck, useOwnerSession, usePurchaseRecovery, type ReadReceipts } from './usePurchaseRecovery';
+import { checkFounding, foundingSentence, isFoundingState } from '../../lib/billingCheckout.ts';
 import { isPermanentDenial } from '../../utils/fetchFailureMessage.ts';
 import { chargeDateLabel } from './chargeDate';
 import { practiceTimeZoneOf } from '../../utils/practiceTimezone';
 import { describeReceipt, type Receipt as ReceiptRow } from './receiptRows';
 import SubscriptionRowItem from './SubscriptionRowItem';
 import { resolveSubscriptionWarning } from '../../components/SubscriptionWarningBanner/subscriptionWarningCopy';
+import { useSponsoredBilling } from '../../components/SubscriptionWarningBanner/useSponsoredBilling';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -74,6 +76,11 @@ const refusedBeforeEffect = (error: unknown): boolean => {
     const reason = ((error as { body?: unknown } | null | undefined)?.body as { reason?: unknown } | null | undefined)?.reason;
     return typeof reason === 'string' && reason.length > 0;
 };
+// The checkout's answer when it could not confirm where a founding stands; it states that nothing more was charged.
+const foundingUnconfirmed = (error: unknown): string | undefined => {
+    const body = (error as { body?: unknown } | null | undefined)?.body as { code?: unknown; error?: unknown } | null | undefined;
+    return body?.code === 'FOUNDING_UNCONFIRMED' && typeof body.error === 'string' ? body.error : undefined;
+};
 
 const SubscriptionPage: React.FC = () => {
     const { get, post } = useHttpService();
@@ -85,6 +92,8 @@ const SubscriptionPage: React.FC = () => {
         subscription, otherActiveSubscriptions, clinicianCount, clinicianCountSettling, addOns, isLoading, billingChecked, refreshBilling,
         smsTransactionalConfigured, dunning, billingOwner,
     } = useBillingContext();
+    const isAdminViewer = userRole === USER_ROLES.ADMIN;
+    const sponsorship = useSponsoredBilling(billingMode, isAdminViewer && Boolean(dunning) && dunning?.stage !== 'none');
 
     // The sentence a failing subscription gets is the one written for it, never the status token.
     // This printed "Your subscription is grace." to an administrator a week from losing access: no
@@ -92,13 +101,13 @@ const SubscriptionPage: React.FC = () => {
     // wording, the days remaining and the admin/non-admin split.
     const subscriptionNotice = useMemo(() => {
         if (!billingStatus || billingStatus === 'active' || billingStatus === 'free_basic') return null;
-        const warning = resolveSubscriptionWarning(dunning, userRole === USER_ROLES.ADMIN);
+        const warning = resolveSubscriptionWarning(dunning, isAdminViewer, sponsorship);
         if (warning) return warning.message;
         // A live dunning stage it withheld (admin-only, read in another hat) is a practice still working,
         // not an inactive one; only a state the resolver has nothing to say about gets the fallback.
         if (dunning && dunning.stage !== 'none') return null;
         return 'Your subscription is not active. Update your payment method to restore access.';
-    }, [billingStatus, dunning, userRole, USER_ROLES]);
+    }, [billingStatus, dunning, isAdminViewer, sponsorship?.owner]);
     const [draft, setDraft] = useState<Partial<Record<SubscriptionRowKey, number>>>({});
     const [committingOpening, setCommittingOpening] = useState<number | null>(null);
     const committing = committingOpening !== null;
@@ -200,6 +209,17 @@ const SubscriptionPage: React.FC = () => {
             setReceiptsStatus(null);
         },
     });
+
+    const foundingStanding = useFoundingCheck({
+        wanted: isAdminViewer && billingChecked && billingMode === 'free_basic',
+        owner: billingOwner.generation,
+        ownerIsLive,
+        check: (signal) => checkFounding((url, data) => post(url, data, { organizationId: billingOwner.practiceId ?? undefined, signal })),
+    });
+    useEffect(() => {
+        if (foundingStanding === 'provider-complete') void refreshBilling().catch(() => undefined);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [foundingStanding]);
 
     // The page's own read, once per owner.
     useEffect(() => {
@@ -325,7 +345,7 @@ const SubscriptionPage: React.FC = () => {
             const changes = Object.fromEntries(
                 delta.changedKeys.map((key) => [key, (draft[key] ?? 0) - (rows.find((r) => r.key === key)?.quantity ?? 0)]),
             );
-            const response = await bounded(post<{ checkoutUrl?: string; clientSecret?: string; updated?: boolean; error?: string }>(
+            const response = await bounded(post<{ checkoutUrl?: string; clientSecret?: string; updated?: boolean; error?: string; state?: unknown }>(
                 `${environment.apiUrl}/Stripe/checkout`,
                 {
                     addOns: changes,
@@ -371,6 +391,12 @@ const SubscriptionPage: React.FC = () => {
                 setCommitError('We could not open the payment form here. Nothing has been charged.');
                 return;
             }
+            // A purchase the server already holds for this practice: nothing was applied, so the draft stays.
+            if (isFoundingState(response.state)) {
+                setChangeNote(foundingSentence(response.state));
+                if (response.state === 'provider-complete') await bounded(refreshBilling({ signal: controller.signal, deadline })).catch(() => undefined);
+                return;
+            }
             // An ordinary update the server applied. Its follow-up read keeps this opening's cancellation and allowance.
             acknowledged = true;
             setDraft({});
@@ -393,6 +419,11 @@ const SubscriptionPage: React.FC = () => {
             // be read, does not prove nothing happened, and is never resubmitted for the admin.
             if (statusOf(error) === undefined) {
                 setCommitError(sent ? SENT_UNANSWERED : 'We could not reach billing. Nothing was sent and nothing has been charged.');
+                return;
+            }
+            const unconfirmed = foundingUnconfirmed(error);
+            if (unconfirmed) {
+                setCommitError(unconfirmed);
                 return;
             }
             if (!refusedBeforeEffect(error)) {
@@ -517,7 +548,7 @@ const SubscriptionPage: React.FC = () => {
                                     </div>
 
                                     <div className="flex flex-col items-start gap-1 sm:items-end">
-                                        {subscription.paymentMethod && (
+                                        {billingMode !== 'contractor_sponsored' && subscription.paymentMethod && (
                                             <span className="text-sm text-muted-foreground">
                                                 {/* 💳 Card 535 — the server names the method. A Link or bank payment has no
                                                     brand and no last four, and composing "{brand} ending {last4}" from them
@@ -525,7 +556,7 @@ const SubscriptionPage: React.FC = () => {
                                                 {subscription.paymentMethod.label}
                                             </span>
                                         )}
-                                        {!isFreeBasic && (
+                                        {!isFreeBasic && billingMode !== 'contractor_sponsored' && (
                                             <button
                                                 type="button"
                                                 className={`btn btn-blue-ghost${portalLoading ? ' btn-busy' : ''}`}
@@ -590,7 +621,7 @@ const SubscriptionPage: React.FC = () => {
                                     Adjust anything here — nothing is charged until you review and pay.
                                 </p>
                             </div>
-                            <div className="divide-y divide-border">
+                            <div className="divide-y">
                                 {rows.map((row) => (
                                     <SubscriptionRowItem
                                         key={row.key}
@@ -722,6 +753,9 @@ const SubscriptionPage: React.FC = () => {
                 {changeNote && (
                     <p className="mb-4 text-sm font-medium text-muted-foreground" role="status">{changeNote}</p>
                 )}
+                {foundingStanding && !changeNote && (
+                    <p className="mb-4 text-sm font-medium text-muted-foreground" role="status">{foundingSentence(foundingStanding)}</p>
+                )}
                 {(recovery.phase === 'confirming' || recovery.phase === 'slow') && (
                     <div className="mb-4 flex flex-wrap items-center gap-2" data-purchase-recovery>
                         {recovery.phase === 'confirming' ? (
@@ -775,12 +809,11 @@ const SubscriptionPage: React.FC = () => {
                                         <div className="font-semibold text-ink-strong">
                                             {delta.deltaCents >= 0 ? '+' : '−'}{formatMoney(Math.abs(delta.deltaCents))}/mo
                                             {/* NOT added into the delta, and worded so it cannot be
-                                                read as part of it: the carriers' fee lands at
-                                                registration, which is a separate act the practice has
-                                                not taken yet. */}
+                                                read as part of it: the carriers' fee is billed on its
+                                                own invoice. */}
                                             {delta.oneTimeCents > 0 && (
                                                 <span className="ml-2 font-normal text-amber-700 dark:text-amber-500">
-                                                    {formatMoney(delta.oneTimeCents)} later, at registration
+                                                    {formatMoney(delta.oneTimeCents)} one-time, on its own invoice
                                                 </span>
                                             )}
                                         </div>
@@ -836,7 +869,7 @@ const SubscriptionPage: React.FC = () => {
                                 ? `This adds ${formatMoney(Math.abs(delta.deltaCents))} per month`
                                 : `This takes ${formatMoney(Math.abs(delta.deltaCents))} per month off`}
                             {delta.oneTimeCents > 0
-                                ? `, and a one-time ${formatMoney(delta.oneTimeCents)} carrier registration when you register a sending number`
+                                ? `, and a one-time ${formatMoney(delta.oneTimeCents)} carrier registration charged on its own invoice when SMS is turned on, unless your current registration is already paid for`
                                 : ''}
                             {`, taking your subscription to ${formatMoney(delta.newTotalCents)} per month`}
                             {subscription?.nextChargeAt ? `, next charged ${chargeDateLabel(subscription.nextChargeAt, subscription.nextChargeInstant, practiceZone)}` : ''}
@@ -851,8 +884,9 @@ const SubscriptionPage: React.FC = () => {
                             class this fell through to the default blue, so the one button on the page
                             that commits money looked like a button that opens a window. */}
                         <AlertDialogAction className="btn btn-green" onClick={handleReviewAndPay}>
+                            {/* A possible one-time fee is named too, as "any": the review says when it is not owed. */}
                             {delta.deltaCents > 0
-                                ? `Pay ${formatMoney(Math.abs(delta.deltaCents))} a month`
+                                ? `Pay ${formatMoney(Math.abs(delta.deltaCents))} a month${delta.oneTimeCents > 0 ? ' and any registration fee' : ''}`
                                 : 'Update my subscription'}
                         </AlertDialogAction>
                     </AlertDialogFooter>

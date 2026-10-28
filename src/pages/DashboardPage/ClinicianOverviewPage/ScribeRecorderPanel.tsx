@@ -4,6 +4,7 @@ import { MAX_SEND_ATTEMPTS, type ScribeStopOutcome } from '../../../services/scr
 import {
     ScribeRecordingOwner, useAnyScribeRecordingSession, useScribeRecordingSession, type ScribeRecordingSession,
 } from '../../../services/scribe/ScribeRecordingOwner';
+import { useViewerEpoch } from '../../../services/scribe/recordingDisposition';
 import { useOptionalVideoServiceContext } from '../../../services/VideoService';
 import { encounterContext } from '../../../services/video/videoContract';
 import { TelehealthRecordingAssertion } from './TelehealthRecordingAssertion';
@@ -92,13 +93,14 @@ const ERROR_TEXT: Record<string, string> = {
         + 'a new recording replaces this visit\'s scribe draft.',
     // Deliberately does NOT say whether they declined or were never asked - the server keeps those
     // together on purpose, and the action is the same either way: ask, and record the answer above.
-    'consent-refused': 'This visit is not consented to be recorded, so the recording was not sent and has '
-        + 'been discarded. Ask the patient and record their answer above, then record again.',
+    'consent-refused': 'This visit is not consented to be recorded, so the recording was not sent. Ask the patient '
+        + 'and record their answer above.',
     'consent-unverifiable': 'We couldn\'t check this patient\'s recording consent, so the recording was not '
         + 'sent. Nothing about their consent has changed — try again in a moment.',
     // A business fact, not a fault. Naming the ceiling is what stops it being read as a bug.
     'ceiling-reached': 'This clinician has reached the monthly recorded-minute limit for the scribe '
         + 'add-on, so the recording was not sent. Nothing was transcribed.',
+    'visit-finishing': 'This visit is being finished, so recording did not start.',
 };
 
 /** The errors a second ask for the microphone can clear. */
@@ -120,11 +122,13 @@ const CAP_TEXT: Record<ScribeStopOutcome | 'sending', string> = {
  */
 export const ScribeRecorderPanel: React.FC<Props> = (props) => {
     const session = useScribeRecordingSession(props.encounterId, props.patientId);
+    // Another viewer, or the same one signing in again, gets a new owner; the old one's teardown releases its audio.
+    const epoch = useViewerEpoch();
     if (session) return <RecorderView {...props} session={session} />;
     if (!props.patientId || !props.encounterId) return null;
     return (
         <ScribeRecordingOwner
-            key={`${props.patientId}|${props.encounterId}`}
+            key={`${epoch}|${props.patientId}|${props.encounterId}`}
             patientId={props.patientId}
             encounterId={props.encounterId}
             encounterStatus={props.encounterStatus}
@@ -345,7 +349,10 @@ const RecorderView: React.FC<Props & { session: ScribeRecordingSession }> = ({
 
             {confirmingDiscard && (
                 <p className="ak-field-help m-0">
-                    Discard this recording? It cannot be recovered.
+                    {/* An unanswered send may have arrived: discarding removes this copy, not that one. */}
+                    {!running && recorder.held?.mayHaveArrived
+                        ? 'Discard this device\'s copy of the recording? An earlier upload may already have arrived, and discarding cannot undo it.'
+                        : 'Discard this recording? It cannot be recovered.'}
                 </p>
             )}
 

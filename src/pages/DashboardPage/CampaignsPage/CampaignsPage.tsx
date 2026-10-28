@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { Megaphone, Plus, AlertTriangle } from 'lucide-react';
 import { useCampaignServiceContext, type Campaign } from '../../../services/CampaignService';
-import { describeCampaign, isCancellable, NOT_CONFIGURED_COPY, CAMPAIGN_TONE_PILL as TONE_CLASS } from './campaignStatus';
+import { describeCampaign, isCancellable, NOT_CONFIGURED_COPY, campaignSetupDestination, CAMPAIGN_TONE_PILL as TONE_CLASS } from './campaignStatus';
+import { useStaffPermissionServiceContext } from '../../../services';
+import { useSaveScope } from '../../../utils/saveOperation';
+import { onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
+import { holdSettingsWrite, settingsWriteHolder, unresolvedSettingsWrite, useUnresolvedSettingsWrite, newSettingsOperationId } from '../../../utils/unresolvedSettingsWrite';
 import { readRefusal } from './campaignRefusal';
 import CampaignConfirmDialog, { cancelConfirmation } from './CampaignConfirmDialog';
 import { HttpError } from '../../../services/HttpService';
@@ -26,47 +30,101 @@ import { Skeleton } from '../../../components/ui/skeleton';
 
 export default function CampaignsPage() {
     const navigate = useNavigate();
-    const { listCampaigns, cancelCampaign } = useCampaignServiceContext();
+    const { listCampaigns, cancelCampaign, getCampaign } = useCampaignServiceContext();
 
     const [campaigns, setCampaigns] = useState<Campaign[] | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [busyId, setBusyId] = useState<string | null>(null);
-    const [cancelling, setCancelling] = useState<Campaign | null>(null);
+    const [cancelling, setCancelling] = useState<{ campaign: Campaign; epoch: number } | null>(null);
 
+    const { permissionsSettled, canManage } = useStaffPermissionServiceContext();
+    const mayManage = permissionsSettled && canManage('campaigns');
+    const authority = useRef(mayManage); authority.current = mayManage;
+    const epoch = useSyncExternalStore(onViewerChange, viewerEpoch);
+    const saves = useSaveScope(`${epoch}|campaign-list|${mayManage}`);
+    const [loadedOwner, setLoadedOwner] = useState(epoch);
+    const readGeneration = useRef(0);
+    const flight = useRef<symbol | null>(null);
+    useUnresolvedSettingsWrite(settingsWriteHolder('campaign-cancellation'));
+    const cancellationHolder = (id: string) => settingsWriteHolder(`campaign-cancellation:${id}`);
+    const heldCancel = (campaignId: string) => {
+        const held = unresolvedSettingsWrite(cancellationHolder(campaignId));
+        try {
+            const value = JSON.parse(held?.detail ?? 'null') as { campaignId: string; recordVersion: string } | null;
+            return value && value.campaignId === campaignId && typeof value.recordVersion === 'string' ? value : undefined;
+        } catch { return undefined; }
+    };
     const load = useCallback(async () => {
+        if (viewerEpoch() !== epoch) return;
+        const read = saves.start(); const mine = ++readGeneration.current;
         setError(null);
         try {
-            const res = await listCampaigns();
-            setCampaigns(res.campaigns ?? []);
+            const result = await read.step(() => listCampaigns(read.transport)); read.admit();
+            if (mine !== readGeneration.current) return;
+            setCampaigns(result.campaigns ?? []); setLoadedOwner(epoch);
         } catch {
-            // A LOAD FAILURE MUST NOT RENDER AS "no campaigns". An empty list is a factual claim
-            // about the practice's data; a refusal or an outage is not.
-            //
-            setCampaigns(null);
-            setError('We could not load your campaigns. Please try again.');
-        }
-    }, [listCampaigns]);
+            if (read.belongs() && mine === readGeneration.current) { setCampaigns(null); setLoadedOwner(epoch); setError('We could not load your campaigns. Please try again.'); }
+        } finally { read.retire(); }
+    }, [listCampaigns, saves, epoch]);
+    useEffect(() => { setCampaigns(null); setError(null); setCancelling(null); setBusyId(null); flight.current = null; void load(); }, [load, mayManage]);
 
-    useEffect(() => { void load(); }, [load]);
-
-    const onCancel = useCallback(async (campaignId: string) => {
-        if (environment.inSandboxMode) return;
-        setBusyId(campaignId);
+    const onCancel = async (campaign: Pick<Campaign, 'campaignId' | 'recordVersion'>, retry = false) => {
+        const holder = cancellationHolder(campaign.campaignId);
+        const held = unresolvedSettingsWrite(holder);
+        if (viewerEpoch() !== epoch || environment.inSandboxMode || !authority.current || flight.current || !campaign.recordVersion || (!retry && held)) return;
+        const owner = saves.start(); const mine = Symbol(); flight.current = mine;
+        const attemptId = retry ? held?.sent?.id : newSettingsOperationId();
+        if (!attemptId) { owner.retire(); flight.current = null; return; }
+        setBusyId(campaign.campaignId); setCancelling(null); setError(null);
+        let sent = false;
+        const settle = () => { if (unresolvedSettingsWrite(holder)?.sent?.id === attemptId) holdSettingsWrite(holder, undefined); };
+        const admit = () => { owner.admit(); if (!authority.current) throw new Error('Campaign management is no longer permitted.'); };
+        const transport = { ...owner.transport, admit, onSend: () => {
+            admit(); sent = true; holdSettingsWrite(holder, { kind: 'cancel', state: 'unconfirmed', sent: { id: attemptId, attempt: 0 },
+                detail: JSON.stringify({ campaignId: campaign.campaignId, recordVersion: campaign.recordVersion }) });
+        } };
         try {
-            await cancelCampaign(campaignId);
-            await load();
+            const request = cancelCampaign(campaign.campaignId, transport, campaign.recordVersion).catch(error => {
+                const status = error instanceof HttpError ? error.status : undefined;
+                if (!retry && status && status >= 400 && status < 500) settle();
+                throw error;
+            });
+            const updated = await owner.step(() => request, true); admit();
+            if (updated.campaignId !== campaign.campaignId || updated.status !== 'cancelled') throw new Error('Unconfirmed cancellation.');
+            settle(); setCampaigns(rows => rows?.map(row => row.campaignId === updated.campaignId ? updated : row) ?? null);
         } catch (error) {
-            if (error instanceof HttpError && error.status === 409) {
-                // The campaign moved on (it finished or was already stopped), so show where it is now.
-                await load();
-                setError(readRefusal(error).message);
-            } else {
-                setError('We could not cancel that campaign. Please try again.');
-            }
+            if (!owner.belongs()) return;
+            if (error instanceof HttpError && [409, 412, 428].includes(error.status)) {
+                await load(); if (!owner.belongs()) return;
+                setError(retry ? 'The earlier cancellation remains unconfirmed. Check current campaign status.' : error.status === 409 ? readRefusal(error).message : 'This campaign changed or its edition was unavailable. Review the current campaign before cancelling again.');
+            } else setError(sent || retry ? 'Cancellation could not be confirmed. Check current status before another cancellation.' : 'Cancellation was not sent. Review the current campaign and try again.');
         } finally {
-            setBusyId(null);
+            if (owner.belongs()) setBusyId(null);
+            if (flight.current === mine) flight.current = null;
+            owner.retire();
         }
-    }, [cancelCampaign, load]);
+    };
+    const checkCancellation = async (campaignId: string) => {
+        if (viewerEpoch() !== epoch) return;
+        const holder = cancellationHolder(campaignId);
+        const original = heldCancel(campaignId); if (!original || flight.current) return;
+        const owner = saves.start(); const mine = Symbol(); flight.current = mine; setBusyId(original.campaignId);
+        try {
+            const current = await owner.step(() => getCampaign(original.campaignId, owner.transport)); owner.admit();
+            if (current.campaignId !== original.campaignId) throw new Error('Wrong campaign readback.');
+            setCampaigns(rows => rows?.map(row => row.campaignId === current.campaignId ? current : row) ?? null);
+            const editionChanged = typeof current.recordVersion === 'string' && current.recordVersion.length > 0
+                && current.recordVersion !== original.recordVersion;
+            if (['cancelled', 'sent', 'failed'].includes(current.status) || editionChanged) {
+                holdSettingsWrite(holder, undefined);
+                setError(editionChanged && isCancellable(current)
+                    ? 'The campaign has a different edition. Review its current state before cancelling again.' : null);
+            }
+            else setError('The campaign is still active. The original cancellation has not been confirmed.');
+        } catch { if (owner.belongs()) setError('Current campaign status could not be read. The cancellation remains held.'); }
+        finally { if (owner.belongs()) setBusyId(null); if (flight.current === mine) flight.current = null; owner.retire(); }
+    };
+    const visibleCampaigns = loadedOwner === epoch ? campaigns : null;
 
     return (
         <div className="p-6 space-y-6">
@@ -80,16 +138,24 @@ export default function CampaignsPage() {
                         </p>
                     </div>
                 </div>
-                <button type="button" className="btn btn-blue shrink-0" disabled={environment.inSandboxMode} onClick={() => navigate('/dashboard/campaigns/new')}>
-                    <Plus className="w-4 h-4" /> New campaign
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                    <Link className="btn btn-blue-ghost" to="/dashboard/campaigns/sending-domain">Marketing email setup</Link>
+                    <button type="button" className="btn btn-blue shrink-0" disabled={environment.inSandboxMode || !mayManage} onClick={() => navigate('/dashboard/campaigns/new')}>
+                        <Plus className="w-4 h-4" /> New campaign
+                    </button>
+                </div>
             </div>
 
             <div className="ak-page-body">
+            {visibleCampaigns?.filter(row => unresolvedSettingsWrite(cancellationHolder(row.campaignId))).map(row => <div key={row.campaignId} className="ak-notice" role="status">
+                An earlier cancellation is unconfirmed for {row.name}. Messages already in flight may still arrive.
+                <button type="button" className="btn btn-blue-ghost" disabled={busyId !== null} onClick={() => void checkCancellation(row.campaignId)}>Check campaign status</button>
+                {mayManage && heldCancel(row.campaignId) && <button type="button" className="btn btn-blue-ghost" disabled={busyId !== null || environment.inSandboxMode} onClick={() => void onCancel(heldCancel(row.campaignId)!, true)}>Retry original cancellation</button>}
+            </div>)}
             {error && (
                 <div className="ak-notice ak-notice--error" role="alert">
                     {error}
-                    {campaigns === null && (
+                    {visibleCampaigns === null && (
                         <>
                             {' '}
                             <button type="button" className="btn btn-blue-ghost-sm" onClick={() => void load()}>Try again</button>
@@ -98,14 +164,14 @@ export default function CampaignsPage() {
                 </div>
             )}
 
-            {campaigns === null && !error && (
+            {visibleCampaigns === null && !error && (
                 <div className="space-y-3">
                     <Skeleton className="h-20 w-full" />
                     <Skeleton className="h-20 w-full" />
                 </div>
             )}
 
-            {campaigns !== null && campaigns.length === 0 && (
+            {visibleCampaigns !== null && visibleCampaigns.length === 0 && (
                 <div className="ak-empty">
                     <Megaphone className="w-8 h-8 mx-auto" />
                     <p className="ak-empty__title">No campaigns yet</p>
@@ -115,9 +181,9 @@ export default function CampaignsPage() {
                 </div>
             )}
 
-            {campaigns !== null && campaigns.length > 0 && (
+            {visibleCampaigns !== null && visibleCampaigns.length > 0 && (
             <div className="ak-card-list">
-            {campaigns.map((campaign) => {
+            {visibleCampaigns.map((campaign) => {
                 const state = describeCampaign(campaign);
                 const blocked = campaign.notConfigured ? NOT_CONFIGURED_COPY[campaign.notConfigured] : null;
 
@@ -140,12 +206,12 @@ export default function CampaignsPage() {
                                 >
                                     Open
                                 </button>
-                                {isCancellable(campaign) && (
+                                {mayManage && isCancellable(campaign) && (
                                     <button
                                         type="button"
                                         className="btn btn-red"
-                                        disabled={environment.inSandboxMode || busyId === campaign.campaignId}
-                                        onClick={() => setCancelling(campaign)}
+                                        disabled={environment.inSandboxMode || busyId !== null || !!unresolvedSettingsWrite(cancellationHolder(campaign.campaignId)) || !campaign.recordVersion}
+                                        onClick={() => setCancelling({ campaign, epoch })}
                                     >
                                         Cancel
                                     </button>
@@ -162,6 +228,7 @@ export default function CampaignsPage() {
                                 <div>
                                     <strong className="block">{blocked.title}</strong>
                                     <span className="block">{blocked.fix}</span>
+                                    {campaignSetupDestination(campaign.notConfigured) && <Link className="btn btn-blue-ghost" to={campaignSetupDestination(campaign.notConfigured)!}>Open marketing email setup</Link>}
                                 </div>
                             </div>
                         )}
@@ -172,8 +239,8 @@ export default function CampaignsPage() {
             )}
 
             <CampaignConfirmDialog
-                confirmation={cancelling ? cancelConfirmation(cancelling) : null}
-                onConfirm={() => { if (cancelling) void onCancel(cancelling.campaignId); }}
+                confirmation={mayManage && cancelling?.epoch === epoch ? cancelConfirmation(cancelling.campaign) : null}
+                onConfirm={() => { if (cancelling?.epoch === epoch) void onCancel(cancelling.campaign); }}
                 onKeep={() => setCancelling(null)}
             />
             </div>

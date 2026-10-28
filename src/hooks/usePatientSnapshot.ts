@@ -9,6 +9,7 @@ import { forThisViewer, ownedRead, type ReadRequest } from '../utils/ownedRead';
 // How long deleted-row discovery may take before the snapshot says deleted rows were not shown.
 const DELETED_DISCOVERY_DEADLINE_MS = 20_000;
 import { useSnapshotRowLabels } from './useSnapshotRowLabels';
+import type { ReadOptions } from './anchorView/readOptions';
 import {
     SNAPSHOT_TYPES,
     type SnapshotSection,
@@ -107,8 +108,8 @@ export interface BoundEntry {
     section: SnapshotSection;
     label: string;
     hasDisplay: boolean;
-    search: (p: Patient) => Promise<Bundle<Resource>>;
-    history: (id: string) => Promise<Bundle<Resource>>;
+    search: (p: Patient, options?: ReadOptions) => Promise<Bundle<Resource>>;
+    history: (id: string, options?: ReadOptions) => Promise<Bundle<Resource>>;
     rowLabel: (r: Resource) => string;
     /**
      * Ids the live search cannot see. FHIR DELETE drops the row from SEARCH; `_history` still
@@ -127,6 +128,8 @@ export interface SnapshotRunContext {
     isCurrent: () => boolean;
     /** Every discovery read this run started, so its end can cancel them. */
     reads?: Set<AbortController>;
+    /** Per-call options for each search and history read, asked at the moment each read is sent. */
+    read?: () => ReadOptions | undefined;
     /** Caps concurrent `_history` reads across the whole run. */
     schedule: <T>(task: () => Promise<T>) => Promise<T>;
     updateResult: (resourceType: string, patch: Partial<SnapshotTypeResult>) => void;
@@ -179,11 +182,11 @@ export function holdsAdminAt(
 
 export async function processSnapshotType(
     bound: BoundEntry,
-    { patient, asOfIso, isCurrent, schedule, updateResult, known, reads }: SnapshotRunContext,
+    { patient, asOfIso, isCurrent, schedule, updateResult, known, reads, read }: SnapshotRunContext,
 ): Promise<void> {
     try {
         // Every id the index has, not the current view: a delete hides a row now, not on an earlier date.
-        const bundle = asSearched(await bound.search(patient));
+        const bundle = asSearched(await bound.search(patient, read?.()));
         if (!isCurrent()) return;
 
         const resources = (bundle.entry ?? [])
@@ -224,7 +227,7 @@ export async function processSnapshotType(
                     if (!isCurrent()) return;
                     const id = resource.id as string;
                     try {
-                        const hist = await bound.history(id);
+                        const hist = await bound.history(id, read?.());
                         if (!isCurrent()) return;
                         const fromHistory = selectVersionAsOf(hist, asOfIso);
                         const mine = knownHere.get(id);
@@ -294,10 +297,14 @@ export function usePatientSnapshot(
     asOfIso: string | undefined,
     /** Versions this page wrote itself; pass them only for a snapshot of now. See `SnapshotRunContext`. */
     known?: readonly Resource[],
+    /** The original view the reads are carried in; a run restarts when its key changes. */
+    view?: { read: () => ReadOptions | undefined; key: string | undefined },
 ): { results: SnapshotTypeResult[]; running: boolean } {
     // Read when a run starts. Callers move `asOfIso` whenever what they know changes, which starts one.
     const knownRef = useRef(known);
     knownRef.current = known;
+    const readRef = useRef(view?.read);
+    readRef.current = view?.read;
     const { wpOrganization, practitionerRoles, getCognitoGroup } = useAuthServiceContext();
     const org = wpOrganization.current; // Organization | null
     // GET /AuditEvent is Admin-only at the server; anyone else gets a 403, so they skip the discovery and
@@ -343,8 +350,8 @@ export function usePatientSnapshot(
     const boundEntries = useMemo<BoundEntry[]>(() => {
         const entry = (
             resourceType: string,
-            search: (p: Patient) => Promise<Bundle<Resource>>,
-            history: (id: string) => Promise<Bundle<Resource>>,
+            search: (p: Patient, options?: ReadOptions) => Promise<Bundle<Resource>>,
+            history: (id: string, options?: ReadOptions) => Promise<Bundle<Resource>>,
             rowLabel: (r: Resource) => string,
             idsBeyondSearch?: BoundEntry['idsBeyondSearch'],
         ): BoundEntry => {
@@ -365,8 +372,8 @@ export function usePatientSnapshot(
             {
                 ...entry(
                     'Condition',
-                    (p) => conditionCtx.fetchConditions(p),
-                    (id) => conditionCtx.fetchConditionHistory(id),
+                    (p, o) => conditionCtx.fetchConditions(p, o),
+                    (id, o) => conditionCtx.fetchConditionHistory(id, o),
                     rowLabels['Condition'],
                     canReadAuditEvents
                         ? async (p, request) => {
@@ -380,187 +387,187 @@ export function usePatientSnapshot(
             },
             entry(
                 'AllergyIntolerance',
-                (p) => allergyCtx.fetchAllergyIntolerances(p),
-                (id) => allergyCtx.fetchAllergyIntoleranceHistory(id),
+                (p, o) => allergyCtx.fetchAllergyIntolerances(p, o),
+                (id, o) => allergyCtx.fetchAllergyIntoleranceHistory(id, o),
                 rowLabels['AllergyIntolerance'],
             ),
             entry(
                 'Procedure',
-                (p) => procedureCtx.fetchProcedures(p),
-                (id) => procedureCtx.fetchProcedureHistory(id),
+                (p, o) => procedureCtx.fetchProcedures(p, o),
+                (id, o) => procedureCtx.fetchProcedureHistory(id, o),
                 rowLabels['Procedure'],
             ),
             entry(
                 'AdverseEvent',
-                (p) => adverseEventCtx.fetchAdverseEvents(p),
-                (id) => adverseEventCtx.fetchAdverseEventHistory(id),
+                (p, o) => adverseEventCtx.fetchAdverseEvents(p, o),
+                (id, o) => adverseEventCtx.fetchAdverseEventHistory(id, o),
                 rowLabels['AdverseEvent'],
             ),
             entry(
                 'ClinicalImpression',
-                (p) => clinicalImpressionCtx.fetchClinicalImpressions(p),
-                (id) => clinicalImpressionCtx.fetchClinicalImpressionHistory(id),
+                (p, o) => clinicalImpressionCtx.fetchClinicalImpressions(p, o),
+                (id, o) => clinicalImpressionCtx.fetchClinicalImpressionHistory(id, o),
                 rowLabels['ClinicalImpression'],
             ),
             entry(
                 'DetectedIssue',
-                (p) => detectedIssueCtx.fetchDetectedIssues(p),
-                (id) => detectedIssueCtx.fetchDetectedIssueHistory(id),
+                (p, o) => detectedIssueCtx.fetchDetectedIssues(p, o),
+                (id, o) => detectedIssueCtx.fetchDetectedIssueHistory(id, o),
                 rowLabels['DetectedIssue'],
             ),
             entry(
                 'FamilyMemberHistory',
-                (p) => familyHistoryCtx.fetchFamilyMemberHistories(p),
+                (p, o) => familyHistoryCtx.fetchFamilyMemberHistories(p, o),
                 // NOTE: doubled "History" - the history reader is fetchFamilyMemberHistoryHistory.
-                (id) => familyHistoryCtx.fetchFamilyMemberHistoryHistory(id),
+                (id, o) => familyHistoryCtx.fetchFamilyMemberHistoryHistory(id, o),
                 rowLabels['FamilyMemberHistory'],
             ),
             entry(
                 'Observation',
-                (p) => observationCtx.fetchObservations(p),
-                (id) => observationCtx.fetchObservationHistory(id),
+                (p, o) => observationCtx.fetchObservations(p, undefined, o),
+                (id, o) => observationCtx.fetchObservationHistory(id, o),
                 rowLabels['Observation'],
             ),
             entry(
                 'MedicationStatement',
-                (p) => medStatementCtx.searchMedicationStatementsForHistory(p),
-                (id) => medStatementCtx.fetchMedicationStatementHistory(id),
+                (p, o) => medStatementCtx.searchMedicationStatementsForHistory(p, o),
+                (id, o) => medStatementCtx.fetchMedicationStatementHistory(id, o),
                 rowLabels['MedicationStatement'],
             ),
             entry(
                 'MedicationRequest',
-                (p) => medRequestCtx.fetchMedicationRequests(p),
-                (id) => medRequestCtx.fetchMedicationRequestHistory(id),
+                (p, o) => medRequestCtx.fetchMedicationRequests(p, o),
+                (id, o) => medRequestCtx.fetchMedicationRequestHistory(id, o),
                 rowLabels['MedicationRequest'],
             ),
             entry(
                 'MedicationAdministration',
-                (p) => medAdminCtx.fetchMedicationAdministrations(p),
-                (id) => medAdminCtx.fetchMedicationAdministrationHistory(id),
+                (p, o) => medAdminCtx.fetchMedicationAdministrations(p, o),
+                (id, o) => medAdminCtx.fetchMedicationAdministrationHistory(id, o),
                 rowLabels['MedicationAdministration'],
             ),
             entry(
                 'MedicationDispense',
-                (p) => medDispenseCtx.fetchMedicationDispenses(p),
-                (id) => medDispenseCtx.fetchMedicationDispenseHistory(id),
+                (p, o) => medDispenseCtx.fetchMedicationDispenses(p, o),
+                (id, o) => medDispenseCtx.fetchMedicationDispenseHistory(id, o),
                 rowLabels['MedicationDispense'],
             ),
             entry(
                 'Immunization',
-                (p) => immunizationCtx.fetchImmunizations(p),
-                (id) => immunizationCtx.fetchImmunizationHistory(id),
+                (p, o) => immunizationCtx.fetchImmunizations(p, o),
+                (id, o) => immunizationCtx.fetchImmunizationHistory(id, o),
                 rowLabels['Immunization'],
             ),
             entry(
                 'ImmunizationEvaluation',
-                (p) => immunizationEvalCtx.fetchImmunizationEvaluations(p),
-                (id) => immunizationEvalCtx.fetchImmunizationEvaluationHistory(id),
+                (p, o) => immunizationEvalCtx.fetchImmunizationEvaluations(p, o),
+                (id, o) => immunizationEvalCtx.fetchImmunizationEvaluationHistory(id, o),
                 rowLabels['ImmunizationEvaluation'],
             ),
             entry(
                 'ImmunizationRecommendation',
-                (p) => immunizationRecCtx.fetchImmunizationRecommendations(p),
-                (id) => immunizationRecCtx.fetchImmunizationRecommendationHistory(id),
+                (p, o) => immunizationRecCtx.fetchImmunizationRecommendations(p, o),
+                (id, o) => immunizationRecCtx.fetchImmunizationRecommendationHistory(id, o),
                 rowLabels['ImmunizationRecommendation'],
             ),
             entry(
                 'Device',
-                (p) => deviceCtx.fetchDevices(p),
-                (id) => deviceCtx.fetchDeviceHistory(id),
+                (p, o) => deviceCtx.fetchDevices(p, undefined, o),
+                (id, o) => deviceCtx.fetchDeviceHistory(id, o),
                 rowLabels['Device'],
             ),
             entry(
                 'DeviceRequest',
-                (p) => deviceRequestCtx.fetchDeviceRequests(p),
-                (id) => deviceRequestCtx.fetchDeviceRequestHistory(id),
+                (p, o) => deviceRequestCtx.fetchDeviceRequests(p, o),
+                (id, o) => deviceRequestCtx.fetchDeviceRequestHistory(id, o),
                 rowLabels['DeviceRequest'],
             ),
             entry(
                 'DeviceUseStatement',
-                (p) => deviceUseCtx.fetchDeviceUseStatements(p),
-                (id) => deviceUseCtx.fetchDeviceUseStatementHistory(id),
+                (p, o) => deviceUseCtx.fetchDeviceUseStatements(p, o),
+                (id, o) => deviceUseCtx.fetchDeviceUseStatementHistory(id, o),
                 rowLabels['DeviceUseStatement'],
             ),
             entry(
                 'CarePlan',
-                (p) => carePlanCtx.fetchCarePlans(p),
-                (id) => carePlanCtx.fetchCarePlanHistory(id),
+                (p, o) => carePlanCtx.fetchCarePlans(p, undefined, o),
+                (id, o) => carePlanCtx.fetchCarePlanHistory(id, o),
                 rowLabels['CarePlan'],
             ),
             entry(
                 'CareTeam',
                 // org OBJECT (fetchCareTeams reads organization.id); empty when org missing.
-                org ? (p) => careTeamCtx.fetchCareTeams(p, org) : emptyBundle,
-                (id) => careTeamCtx.fetchCareTeamHistory(id),
+                org ? (p, o) => careTeamCtx.fetchCareTeams(p, org, undefined, o) : emptyBundle,
+                (id, o) => careTeamCtx.fetchCareTeamHistory(id, o),
                 rowLabels['CareTeam'],
             ),
             entry(
                 'Goal',
-                (p) => goalCtx.fetchGoals(p),
-                (id) => goalCtx.fetchGoalHistory(id),
+                (p, o) => goalCtx.fetchGoals(p, undefined, o),
+                (id, o) => goalCtx.fetchGoalHistory(id, o),
                 rowLabels['Goal'],
             ),
             entry(
                 'NutritionOrder',
-                (p) => nutritionOrderCtx.fetchNutritionOrders(p),
-                (id) => nutritionOrderCtx.fetchNutritionOrderHistory(id),
+                (p, o) => nutritionOrderCtx.fetchNutritionOrders(p, o),
+                (id, o) => nutritionOrderCtx.fetchNutritionOrderHistory(id, o),
                 rowLabels['NutritionOrder'],
             ),
             entry(
                 'RiskAssessment',
-                (p) => riskAssessmentCtx.fetchRiskAssessments(p),
-                (id) => riskAssessmentCtx.fetchRiskAssessmentHistory(id),
+                (p, o) => riskAssessmentCtx.fetchRiskAssessments(p, o),
+                (id, o) => riskAssessmentCtx.fetchRiskAssessmentHistory(id, o),
                 rowLabels['RiskAssessment'],
             ),
             entry(
                 'VisionPrescription',
-                (p) => visionPrescriptionCtx.fetchVisionPrescriptions(p),
-                (id) => visionPrescriptionCtx.fetchVisionPrescriptionHistory(id),
+                (p, o) => visionPrescriptionCtx.fetchVisionPrescriptions(p, o),
+                (id, o) => visionPrescriptionCtx.fetchVisionPrescriptionHistory(id, o),
                 rowLabels['VisionPrescription'],
             ),
             entry(
                 'Encounter',
                 // destructured object arg.
-                (p) => encounterCtx.fetchEncounters({ patient: p }),
-                (id) => encounterCtx.fetchEncounterHistory(id),
+                (p, o) => encounterCtx.fetchEncounters({ patient: p }, o),
+                (id, o) => encounterCtx.fetchEncounterHistory(id, o),
                 rowLabels['Encounter'],
             ),
             entry(
                 'EpisodeOfCare',
                 // org OBJECT; empty when org missing.
-                org ? (p) => episodeCtx.fetchEpisodeOfCares(p, org) : emptyBundle,
-                (id) => episodeCtx.fetchEpisodeOfCareHistory(id),
+                org ? (p, o) => episodeCtx.fetchEpisodeOfCares(p, org, o) : emptyBundle,
+                (id, o) => episodeCtx.fetchEpisodeOfCareHistory(id, o),
                 rowLabels['EpisodeOfCare'],
             ),
             entry(
                 'Task',
-                (p) => taskCtx.fetchTasks(p),
-                (id) => taskCtx.fetchTaskHistory(id),
+                (p, o) => taskCtx.fetchTasks(p, undefined, o),
+                (id, o) => taskCtx.fetchTaskHistory(id, o),
                 rowLabels['Task'],
             ),
             entry(
                 'DocumentReference',
                 // org OBJECT + isRoot=false; empty when org missing.
-                org ? (p) => docRefCtx.fetchDocumentReferences(p, org, false) : emptyBundle,
-                (id) => docRefCtx.fetchDocumentReferenceHistory(id),
+                org ? (p, o) => docRefCtx.fetchDocumentReferences(p, org, false, o) : emptyBundle,
+                (id, o) => docRefCtx.fetchDocumentReferenceHistory(id, o),
                 rowLabels['DocumentReference'],
             ),
             entry(
                 'QuestionnaireResponse',
-                (p) => questionnaireResponseCtx.fetchQuestionnaireResponses(p),
-                (id) => questionnaireResponseCtx.fetchQuestionnaireResponseHistory(id),
+                (p, o) => questionnaireResponseCtx.fetchQuestionnaireResponses(p, undefined, false, o),
+                (id, o) => questionnaireResponseCtx.fetchQuestionnaireResponseHistory(id, undefined, o),
                 rowLabels['QuestionnaireResponse'],
             ),
             entry(
                 'Coverage',
-                (p) => coverageCtx.fetchCoverages(p),
-                (id) => coverageCtx.fetchCoverageHistory(id),
+                (p, o) => coverageCtx.fetchCoverages(p, o),
+                (id, o) => coverageCtx.fetchCoverageHistory(id, o),
                 rowLabels['Coverage'],
             ),
             entry(
                 'Flag',
-                (p) => flagCtx.fetchFlags(p),
-                (id) => flagCtx.fetchFlagHistory(id),
+                (p, o) => flagCtx.fetchFlags(p, o),
+                (id, o) => flagCtx.fetchFlagHistory(id, o),
                 rowLabels['Flag'],
             ),
         ];
@@ -629,6 +636,7 @@ export function usePatientSnapshot(
                 updateResult,
                 known: knownRef.current,
                 reads,
+                read: () => readRef.current?.(),
             });
 
         Promise.allSettled(boundEntries.map(processType)).then(() => {
@@ -645,7 +653,7 @@ export function usePatientSnapshot(
         // changes. `org?.id` covers org-dependent types (CareTeam/EpisodeOfCare/DocumentReference)
         // that would otherwise stay empty if org was null on the first run.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [patient?.id, asOfIso, org?.id, viewer]);
+    }, [patient?.id, asOfIso, org?.id, viewer, view?.key]);
 
     return { results, running };
 }

@@ -2,7 +2,7 @@ import { useEffect, useMemo } from "react";
 import { onPractitionerRolesChanged } from "../../../utils/practitionerRolesChanged";
 import { useNavigate } from "react-router-dom";
 import { ChevronDown } from "lucide-react";
-import type { Location, PractitionerRole } from "fhir/r4";
+import type { Bundle, Location, PractitionerRole } from "fhir/r4";
 import { useFhirHealthcareServices, useFhirLocations, useFhirPractitioners, useFhirSchedules } from "../../../hooks";
 import { useStaffBookabilityContext } from "../../../hooks/useStaffBookabilityContext";
 import { usePhotoUrl } from "../../../hooks/usePhotoUrl";
@@ -11,13 +11,16 @@ import type { PractitionerWithRoles } from "../../../services/PractitionerServic
 import { resolveScope } from "../../../utils/booking/bookabilityScopes";
 import { resolveProviderSetupChain, type ChainLink, type ChainLinkId } from "../../../utils/booking/providerSetupChain";
 import { blockerCopy } from "../../../utils/booking/bookabilityCopy";
-import type { BookabilityBlocker } from "../../../utils/booking/bookabilityReasons";
+import { isPatientOnly, type BookabilityBlocker } from "../../../utils/booking/bookabilityReasons";
 import { isClinicianEnabled } from "../../../utils/clinicianEnabled";
 import { useAuthServiceContext } from "../../../services";
 import { locationTimeZoneOf, practiceTimeZoneOf } from "../../../utils/practiceTimezone";
 import { formatScheduleDate } from "../../../utils/initialScheduleHorizon";
 import { hoursEndingSoon, todayWhereScheduleRuns } from "../../../utils/scheduleExpiry";
 import { onlySites } from "../../../utils/roomLocation";
+import { isSearchTruncated } from "../../../utils/fetchAllPagesAsBundle";
+import { isAsOfIncomplete } from "../../../utils/searchTruncation";
+import { mayMissRecentWrite } from "../../../utils/recentWritesUnresolved";
 import { formatFhirCodeableConcept } from "../../../utils/fhirCodeableConcept";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName";
 import { DismissibleAlert } from "../../../components/ui/dismissible-alert";
@@ -31,6 +34,9 @@ type ClinicianReadiness = {
   telehealthReady: boolean;
   telehealthReason?: string;
   telehealthAction?: ReasonAction;
+  /** Why in-person visits cannot be booked, when no earlier setup step already says so. */
+  inPersonReason?: string;
+  inPersonAction?: ReasonAction;
   missingStep?: ChainLink;
   /** Their only active schedule, so Schedules can open straight to it. */
   scheduleId?: string;
@@ -42,7 +48,11 @@ type ClinicianReadiness = {
 };
 
 // Where each reason is fixed. Keyed on the resolver's typed codes, never on the copy.
-type ReasonAction = { to: "staff"; tab: "workspaces" | "services" } | { to: "schedules" } | { to: "bookingRules" };
+type ReasonAction = { to: "staff"; tab: "workspaces" | "services" } | { to: "schedules" } | { to: "bookingRules" } | { to: "locations" };
+
+// A practice may see patients only by video; this says what is missing without asking it to open a site.
+const NO_SITE_REASON = "This practice has no in-person location yet, so in-person visits cannot be booked. Add one in Locations if this clinician sees patients in person.";
+const ONLY_VIDEO_HOURS_REASON = "Their schedule holds hours only at the video location, so there is no in-person time to book.";
 
 const STEP_ACTION: Record<ChainLinkId, ReasonAction> = {
   workspace: { to: "staff", tab: "workspaces" },
@@ -89,6 +99,8 @@ const ClinicianAvatar = ({ entry, name }: { entry: PractitionerWithRoles; name: 
   );
 };
 
+const isWhole = (bundle: Pick<Bundle, "link">) => !isSearchTruncated(bundle) && !isAsOfIncomplete(bundle) && !mayMissRecentWrite(bundle);
+
 // Every verdict comes from the booking resolver the patient flow uses: in person and telehealth are
 // resolveScope's own service x location combinations, split on the practice's video location, and
 // the reason is the first unmet step of resolveProviderSetupChain. While loading or after a failed
@@ -107,21 +119,28 @@ export const useClinicianReadiness = () => {
     () => practitionersList.filter((entry) => seatRole(entry) !== undefined),
     [practitionersList],
   );
+  // Only a whole catalogue proves a service outside it is gone; a partial one says nothing about what it left out.
+  const catalogue = healthcareServicesBundle && isWhole(healthcareServicesBundle) ? healthcareServicesList : undefined;
   const ctx = useStaffBookabilityContext({
     practitioners: seatHolders,
     healthcareServicesList,
+    healthcareServicesComplete: catalogue !== undefined,
     locationCount: onlySites(locationsList).length,
   });
 
   const readiness = useMemo<ClinicianReadiness[]>(() => {
     const locationById = new Map<string, Location>(locationsList.filter((l) => l.id).map((l) => [l.id as string, l]));
-    const serviceNameById = new Map(healthcareServicesList.filter((s) => s.id).map((s) => [s.id as string, s.name ?? ""]));
+    const serviceById = new Map(healthcareServicesList.filter((s) => s.id).map((s) => [s.id as string, s]));
     const locationNameById = new Map([...locationById].map(([id, l]) => [id, l.name ?? id]));
     const practitionerNameById = new Map(
       seatHolders.map((e) => [e.practitioner.id ?? "", e.practitioner.name?.[0] ? formatFhirHumanName(e.practitioner.name[0]) : ""]),
     );
     const practiceZone = practiceTimeZoneOf(wpOrganization?.current);
     const virtualId = ctx.telehealth?.virtualLocationId;
+    const siteCount = onlySites(locationsList).length;
+    // An all-locations block covers the practice's physical sites and never its video location (matchSchedules),
+    // so it is in person exactly when there is a site to be in.
+    const isInPerson = (c: { locationId?: string }) => (c.locationId === undefined ? siteCount > 0 : c.locationId !== virtualId);
 
     return seatHolders.map((entry) => {
       const id = entry.practitioner.id ?? "";
@@ -131,18 +150,32 @@ export const useClinicianReadiness = () => {
         { kind: "practitioner", practitionerId: id },
         { schedules: schedulesList, ctx, practitionerNameById, locationNameById },
       );
-      const inPersonReady = combinations.some((c) => c.staffBookable && c.locationId !== virtualId);
+      const inPersonReady = combinations.some((c) => c.staffBookable && isInPerson(c));
       const virtualCombos = virtualId ? combinations.filter((c) => c.locationId === virtualId) : [];
       const telehealthReady = virtualCombos.some((c) => c.staffBookable);
-      const firstVirtualBlocker: BookabilityBlocker | undefined = virtualCombos.flatMap((c) => c.blockers)[0];
+      // Readiness is staff bookability, so a reason may only be one that stops staff too.
+      const staffBlockers = (combos: typeof combinations) => combos.flatMap((c) => c.blockers).filter((code) => !isPatientOnly(code));
+      const firstVirtualBlocker: BookabilityBlocker | undefined = staffBlockers(virtualCombos)[0];
       const telehealthBlocker: BookabilityBlocker | undefined = telehealthReady
         ? undefined
         : !ctx.telehealth?.orgEnabled
           ? "ORG_TELEHEALTH_DISABLED"
           : firstVirtualBlocker ?? "NO_VIRTUAL_LOCATION_ON_BLOCK";
       const telehealthReason = telehealthBlocker ? blockerCopy(telehealthBlocker) : undefined;
+      // The same combinations as the verdict, read for their first in-person blocker rather than guessed from the facts below.
+      const inPersonCombos = combinations.filter(isInPerson);
+      const firstInPersonBlocker: BookabilityBlocker | undefined = staffBlockers(inPersonCombos)[0];
+      const inPerson: { reason: string; action?: ReasonAction } | undefined = inPersonReady
+        ? undefined
+        : firstInPersonBlocker
+          ? { reason: blockerCopy(firstInPersonBlocker), action: blockerAction(firstInPersonBlocker) }
+          : siteCount === 0
+            ? { reason: NO_SITE_REASON, action: { to: "locations" } }
+            : virtualId && combinations.length > 0 && combinations.every((c) => c.locationId === virtualId)
+              ? { reason: ONLY_VIDEO_HOURS_REASON, action: { to: "schedules" } }
+              : undefined;
       const activeSchedules = schedulesList.filter((s) => s.active !== false && (s.actor ?? []).some((a) => a.reference === `Practitioner/${id}`));
-      const chain = resolveProviderSetupChain(entry, schedulesList, ctx);
+      const chain = resolveProviderSetupChain(entry, schedulesList, ctx, catalogue);
       const serviceRefs = entry.roles.flatMap((r) => r.healthcareService ?? []);
       const locationRefs = entry.roles.flatMap((r) => r.location ?? []);
       return {
@@ -153,9 +186,15 @@ export const useClinicianReadiness = () => {
         telehealthReady,
         telehealthReason,
         telehealthAction: blockerAction(telehealthBlocker),
+        inPersonReason: inPerson?.reason,
+        inPersonAction: inPerson?.action,
         missingStep: chain.find((link) => !link.done),
         scheduleId: activeSchedules.length === 1 ? activeSchedules[0].id : undefined,
-        services: [...new Set(serviceRefs.map((ref) => serviceNameById.get(ref.reference?.split("/")[1] ?? "") || ref.display || "").filter(Boolean))],
+        services: [...new Set(serviceRefs.map((ref) => {
+          const service = serviceById.get(ref.reference?.split("/")[1] ?? "");
+          const name = service?.name || ref.display;
+          return name ? `${name}${service?.active === false ? " (inactive)" : ""}` : "";
+        }).filter(Boolean))],
         locations: [...new Set(locationRefs.map((ref) => {
           const location = locationById.get(ref.reference?.split("/")[1] ?? "");
           if (!location) return ref.display ?? "";
@@ -166,7 +205,7 @@ export const useClinicianReadiness = () => {
         hoursEnd: hoursEndingSoon(schedulesList, id, (schedule) => todayWhereScheduleRuns(schedule, locationsList, practiceZone)),
       };
     });
-  }, [seatHolders, schedulesList, ctx, healthcareServicesList, locationsList, wpOrganization]);
+  }, [seatHolders, schedulesList, ctx, healthcareServicesList, catalogue, locationsList, wpOrganization]);
 
   // The telehealth verdict reads the practice's policy from currentOrganization. Until that is this
   // practice's organization, an absent policy would read as video switched off, so it is still checking.
@@ -179,7 +218,9 @@ export const useClinicianReadiness = () => {
     (practitionersError && !practitionersBundle) ||
       (schedulesError && !schedulesBundle) ||
       (servicesError && !healthcareServicesBundle) ||
-      (locationsError && !locationsBundle),
+      (locationsError && !locationsBundle) ||
+      // A list the API could not answer whole would give a settled verdict on what it left out.
+      [practitionersBundle, schedulesBundle, healthcareServicesBundle, locationsBundle].some((bundle) => bundle && !isWhole(bundle)),
   );
   // The list hooks report not-loading before their first fetch starts, so a missing bundle is
   // still loading too.
@@ -190,7 +231,7 @@ export const useClinicianReadiness = () => {
   // Every list again, forced: the failed one is not named, and a partial answer would be a guess.
   const retry = () => {
     void loadPractitioners?.(true);
-    void loadSchedules?.();
+    void loadSchedules?.(true);
     void loadHealthcareServices?.(true);
     void loadLocations?.(true);
   };
@@ -202,7 +243,7 @@ export const useClinicianReadiness = () => {
 // Booking rules is a Practice Dashboard panel, so only a parent that hosts it can open it.
 const ClinicianReadinessPage = ({ onOpenBookingRules }: { onOpenBookingRules?: () => void } = {}) => {
   const navigate = useNavigate();
-  const { canView, schedulesScope } = useStaffPermissionServiceContext();
+  const { canView, canManage, schedulesScope } = useStaffPermissionServiceContext();
   const { readiness, loading, error, retry } = useClinicianReadiness();
 
   if (loading) {
@@ -250,17 +291,21 @@ const ClinicianReadinessPage = ({ onOpenBookingRules }: { onOpenBookingRules?: (
   const mayReach = (action: ReasonAction, r: ClinicianReadiness) =>
     action.to === "staff" ? canView("staff") && Boolean(r.entry.practitioner.id)
       : action.to === "schedules" ? canView("schedules") && schedulesScope === "all"
+        : action.to === "locations" ? canManage("organization")
         : Boolean(onOpenBookingRules);
   const open = (action: ReasonAction, r: ClinicianReadiness) => {
     if (action.to === "staff") navigate(`/dashboard/staff/${r.entry.practitioner.id}/${action.tab}`);
+    else if (action.to === "locations") navigate("/dashboard/organization/locations");
     else if (action.to === "schedules") navigate("/dashboard/schedules", r.scheduleId ? { state: { openScheduleId: r.scheduleId } } : undefined);
     else onOpenBookingRules?.();
   };
   const offersSchedules = (r: ClinicianReadiness) =>
-    (r.missingStep && STEP_ACTION[r.missingStep.id].to === "schedules") || r.telehealthAction?.to === "schedules";
+    (r.missingStep && STEP_ACTION[r.missingStep.id].to === "schedules") || r.telehealthAction?.to === "schedules"
+    || (!r.missingStep && r.inPersonAction?.to === "schedules");
   const actionLabel = (action: ReasonAction) =>
     action.to === "staff" ? (action.tab === "workspaces" ? "Open workspaces" : "Open assigned services")
-      : action.to === "schedules" ? "Open Schedules" : "Open Booking rules";
+      : action.to === "schedules" ? "Open Schedules"
+        : action.to === "locations" ? "Open Locations" : "Open Booking rules";
   const renderAction = (action: ReasonAction | undefined, r: ClinicianReadiness) => {
     if (!action) return null;
     return mayReach(action, r) ? (
@@ -311,6 +356,16 @@ const ClinicianReadinessPage = ({ onOpenBookingRules }: { onOpenBookingRules?: (
             <dd>
               {r.missingStep.detail}
               {renderAction(STEP_ACTION[r.missingStep.id], r)}
+            </dd>
+          </div>
+        )}
+        {/* Only when no setup step above already names what to do first. */}
+        {!r.missingStep && !r.inPersonReady && r.inPersonReason && (
+          <div>
+            <dt className="text-xs text-muted-foreground">In person</dt>
+            <dd>
+              {r.inPersonReason}
+              {renderAction(r.inPersonAction, r)}
             </dd>
           </div>
         )}

@@ -17,7 +17,9 @@ interface Props { item: QueueItem; patient?: Patient; onChanged?: () => void; on
  * slot) with a support action bar (Room patient room picker, Mark ready, Open chart). Support staff
  * never document the encounter itself - the body is read-only prep, not a documentation workspace.
  */
-export const SupportFocusPanel: React.FC<Props> = ({ item, patient, onChanged, onEnter, rooming: roomsInUse = true }) => {
+export const SupportFocusPanel: React.FC<Props> = ({ item, patient: supplied, onChanged, onEnter, rooming: roomsInUse = true }) => {
+  // Only the patient this row names. Until it has loaded, nothing of another patient is shown or captured here.
+  const patient = supplied?.id === item.patientId ? supplied : undefined;
   const actions = useEncounterActions({ onChanged, onEnter });
   // Bump on a vitals save so `asOf` advances and the chart snapshot re-fetches - the just-entered
   // vitals then show in place, without waiting for the panel to be reopened.
@@ -77,15 +79,24 @@ export const SupportFocusPanel: React.FC<Props> = ({ item, patient, onChanged, o
         <div>
           <h3 className="text-xs font-bold uppercase tracking-wide text-faint mb-2">Prep</h3>
           {/* 🏷️ Card 644 — level 4: the "Prep" heading above is an h3. */}
-          <SnapshotChart results={results} emptyLabel="currently" collapseEmptySections headingLevel={4} />
+          <SnapshotChart results={results} emptyLabel="currently" collapseEmptySections headingLevel={4} staffReader />
         </div>
         <div>
           <h3 className="text-xs font-bold uppercase tracking-wide text-faint mb-2">Vitals</h3>
-          <VitalsForm
-            patient={patient}
-            encounter={item.encounter}
-            onSaved={() => { setVitalsTick((t) => t + 1); onChanged?.(); }}
-          />
+          {patient ? (
+            // One form per selected row: another row - even another appointment for the same patient - starts empty.
+            <VitalsForm
+              key={item.key}
+              rowKey={item.key}
+              patient={patient}
+              encounter={item.encounter}
+              onSaved={() => { setVitalsTick((t) => t + 1); onChanged?.(); }}
+            />
+          ) : (
+            <div className="rounded-lg border border-dashed border-line p-4 text-sm text-faint">
+              Vitals open once this patient's record has loaded.
+            </div>
+          )}
         </div>
       </div>
 

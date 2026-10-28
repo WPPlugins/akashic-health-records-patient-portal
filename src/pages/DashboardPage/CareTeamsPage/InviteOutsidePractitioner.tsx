@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Search } from "lucide-react";
 import { HttpError } from "../../../services/HttpService";
+import { mayHaveBeenWritten } from "../../../utils/fetchFailureMessage";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Label } from "../../../components/ui/label";
@@ -69,6 +70,10 @@ const refusalMessage = (err: unknown): string | undefined => {
   const message = (err.body as { message?: unknown } | undefined)?.message;
   return typeof message === "string" && message.trim().length > 0 ? message.trim() : undefined;
 };
+
+/** The practitioner already holds a live invitation to this team, which is resent from the pending list, not here. */
+const alreadyInvited = (err: unknown): boolean =>
+  err instanceof HttpError && err.status === 409 && (err.body as { code?: unknown } | undefined)?.code === "INVITE_OUTSTANDING";
 
 export const InviteOutsidePractitioner = ({
   teamId,
@@ -150,7 +155,15 @@ export const InviteOutsidePractitioner = ({
       //
       // SCOPED TO 422 ON PURPOSE. That status is the server's curated, user-safe refusal for this
       // call; any other status may carry internal detail, so those keep the generic text.
-      setError(refusalMessage(err) ?? "Could not send the invitation. Try again.");
+      // A lost answer may have come after the invitation was written, and repeating a live one is refused, so
+      // neither is told to try again here: the pending invitations say what happened, and resend lives there.
+      if (alreadyInvited(err)) {
+        setError("This practitioner already has an invitation to this team. You can send it again from the pending invitations.");
+      } else if (mayHaveBeenWritten(err)) {
+        setError("The invitation may already have been sent. Check the pending invitations before sending it again.");
+      } else {
+        setError(refusalMessage(err) ?? "Could not send the invitation. Try again.");
+      }
     } finally {
       setBusy(false);
     }

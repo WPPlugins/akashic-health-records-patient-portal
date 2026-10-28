@@ -59,6 +59,7 @@ export default function ReceptionistPatientSearchDialog({
   // Escape collapses the list first (the dialog leaves Escape to an expanded combobox); typing opens it again.
   const [collapsed, setCollapsed] = useState(false);
   const latest = useRef(0);
+  const searchInput = useRef<HTMLInputElement>(null);
 
   const query = term.trim();
 
@@ -127,7 +128,15 @@ export default function ReceptionistPatientSearchDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="ahr-psearch" showCloseButton={false}>
+      <DialogContent
+        className="ahr-psearch"
+        showCloseButton={false}
+        // The dialog opens straight into its search field.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          searchInput.current?.focus();
+        }}
+      >
         <DialogTitle className="ahr-psearch__title">Search patients</DialogTitle>
         {/* The title says it all; the description is for screen readers. */}
         <DialogDescription className="sr-only">
@@ -138,7 +147,7 @@ export default function ReceptionistPatientSearchDialog({
           <label className="ak-field ak-field-shell ahr-psearch__field">
             <Search aria-hidden="true" />
             <input
-              autoFocus
+              ref={searchInput}
               value={term}
               onChange={(event) => {
                 setTerm(event.target.value);

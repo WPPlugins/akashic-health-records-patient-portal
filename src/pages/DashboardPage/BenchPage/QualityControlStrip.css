@@ -50,7 +50,8 @@
 }
 
 #akashic-health-records-patient-portal-root .qc-row-main {
-    flex: 1;
+    /* On a narrow row the action wraps under the run facts rather than squeezing them. */
+    flex: 1 1 240px;
     min-width: 0;
 }
 

@@ -37,6 +37,8 @@ interface Props {
     saveLabel?: string;
     /** Why the last attempt did not file. Rendered here rather than behind the overlay. */
     error?: string;
+    /** An earlier filing still to be settled, shown under the error and before the fields. */
+    notice?: React.ReactNode;
     /** Who and which visit this files to. */
     subtitle?: string;
     /** What closing does and does not do. */
@@ -64,7 +66,7 @@ const BANDS: { band: RecordFormBand; heading: string }[] = [
 ];
 
 export const RecordItemOverlay: React.FC<Props> = ({
-    open, onClose, title, closeLabel = 'Close', fields, renderField, onSave, saving, held, saveLabel = 'Save to record', error, subtitle, footer,
+    open, onClose, title, closeLabel = 'Close', fields, renderField, onSave, saving, held, saveLabel = 'Save to record', error, notice, subtitle, footer,
 }) => {
     const missing = missingRequired(fields);
 
@@ -127,6 +129,7 @@ export const RecordItemOverlay: React.FC<Props> = ({
                             {error}
                         </p>
                     )}
+                    {notice && <div className="mt-3">{notice}</div>}
 
                     {BANDS.map(({ band, heading }) => {
                         const inBand = fieldsInBand(fields, band);

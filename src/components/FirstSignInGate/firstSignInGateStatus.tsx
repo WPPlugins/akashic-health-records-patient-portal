@@ -64,6 +64,13 @@ export const useFirstSignInGateStatus = (): FirstSignInGateStatus =>
     useContext(FirstSignInGateStatusContext)?.status ?? 'clear';
 
 /**
+ * The status only where a gate is actually mounted: undefined without a provider, so a surface that needs the
+ * real first-sign-in answer never reads the isolated default as "cleared".
+ */
+export const useMountedFirstSignInGateStatus = (): FirstSignInGateStatus | undefined =>
+    useContext(FirstSignInGateStatusContext)?.status;
+
+/**
  * The gate's own side of the channel. A no-op when no provider is mounted, so the gate's 16 existing tests
  * render it standalone unchanged.
  */

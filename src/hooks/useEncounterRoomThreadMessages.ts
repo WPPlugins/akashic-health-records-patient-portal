@@ -8,6 +8,8 @@ import { buildEncounterRoomThreadId } from "../utils/encounterRoomThread";
 import { onViewerChange, viewerEpoch } from "../utils/writeThroughHold";
 import { withinDeadline } from "../utils/withinDeadline";
 import { SaveRetiredError } from "../utils/saveOperation";
+import { createPoolPingReread } from "../utils/messaging/poolPingReread";
+import { newerEdition } from "../utils/messaging/messageEdition";
 
 /** A read of the room is given up after this long; the reader is then offered one explicit Try again. */
 export const ROOM_THREAD_READ_DEADLINE_MS = 15_000;
@@ -15,11 +17,17 @@ export const ROOM_THREAD_READ_DEADLINE_MS = 15_000;
 const sentTime = (c: Communication): number => (c.sent ? new Date(c.sent).getTime() : 0);
 const sortBySent = (list: Communication[]): Communication[] => [...list].sort((a, b) => sentTime(a) - sentTime(b));
 const upsert = (list: Communication[], next: Communication): Communication[] =>
-    sortBySent([...list.filter((m) => m.id !== next.id), next]);
+    sortBySent([...list.filter((m) => m.id !== next.id), newerEdition(list.find((m) => m.id === next.id), next)]);
 
 const isNotAParticipant = (failure: unknown): boolean => {
     const refusal = failure as { status?: number; body?: { code?: string } } | null;
     return refusal?.status === 403 && refusal.body?.code === "NOT_A_PARTICIPANT";
+};
+
+// The entitlement write has not caught up with the meeting yet - retryable, never a refusal.
+const isRoomPublicationPending = (failure: unknown): boolean => {
+    const refusal = failure as { status?: number; body?: { code?: string } } | null;
+    return refusal?.status === 503 && refusal.body?.code === "ROOM_PUBLICATION_PENDING";
 };
 
 // org-agnostic fanout (aws/sam/services/api/src/utils/messageFanout.ts): IDs only, never rendered from; the
@@ -30,8 +38,10 @@ interface ThreadUpdateNotice {
     operation: "created" | "updated";
 }
 
-type RoomState = { owner: string; messages: Communication[]; loading: boolean; error: string | null; refused: boolean };
-const fresh = (owner: string): RoomState => ({ owner, messages: [], loading: false, error: null, refused: false });
+// `decided` is set once a read for this opening has answered, whatever it said: from then the newest answer, not
+// the meeting's own pending hint, says what the room is.
+type RoomState = { owner: string; messages: Communication[]; loading: boolean; error: string | null; refused: boolean; pending: boolean; decided: boolean };
+const fresh = (owner: string): RoomState => ({ owner, messages: [], loading: false, error: null, refused: false, pending: false, decided: false });
 
 /**
  * One encounter room thread, read once this attendee is admitted (before that the server rightly refuses). What is
@@ -65,6 +75,9 @@ export const useEncounterRoomThreadMessages = (
     const [stateIn, setStateIn] = useState<RoomState>(() => fresh(owner));
     const state = stateIn.owner === owner ? stateIn : fresh(owner);
     const stateRef = useRef(state);
+    const readsStarted = useRef(0);
+    const readsDecided = useRef(0);
+
     stateRef.current = state;
     const publish = useCallback((at: string, change: (s: RoomState) => RoomState) => {
         setStateIn((prev) => change(prev.owner === at ? prev : fresh(at)));
@@ -82,10 +95,18 @@ export const useEncounterRoomThreadMessages = (
         if (!reading || !threadId) return;
         const silent = opts?.silent ?? false;
         const read = begin();
+        // An answer older than the one already shown only ends its own loading.
+        const order = ++readsStarted.current;
+        const newest = () => {
+            if (order < readsDecided.current) return false;
+            readsDecided.current = order;
+            return true;
+        };
+        const settleOnly = () => { if (!silent) publish(read.at, (s) => ({ ...s, loading: false })); };
         const controller = new AbortController();
         const owns = () => read.owns() && !controller.signal.aborted;
         const admit = () => { if (!owns()) throw new SaveRetiredError(); };
-        if (!silent) publish(read.at, (s) => ({ ...s, loading: true, error: null, refused: false }));
+        if (!silent) publish(read.at, (s) => ({ ...s, loading: true, error: null, refused: false, pending: false }));
         try {
             const bundle = await withinDeadline(
                 fetchCommunicationByThread(threadId, { admit, signal: controller.signal }),
@@ -93,17 +114,24 @@ export const useEncounterRoomThreadMessages = (
                 "visit messages",
             );
             if (!owns()) return;
+            if (!newest()) { settleOnly(); return; }
             const list = (bundle.entry || []).map((e) => e.resource).filter((r): r is Communication => !!r);
             // Merged, not replaced: a live message can land between subscribe and this answer.
             publish(read.at, (s) => ({
-                ...s, messages: list.reduce((merged, m) => upsert(merged, m), s.messages), loading: false, error: null, refused: false,
+                ...s, messages: list.reduce((merged, m) => upsert(merged, m), s.messages), loading: false, error: null, refused: false, pending: false, decided: true,
             }));
         } catch (failure) {
             if (!owns() || silent) return;
+            if (!newest()) { settleOnly(); return; }
             const refused = isNotAParticipant(failure);
+            const pending = !refused && isRoomPublicationPending(failure);
             publish(read.at, (s) => ({
-                ...s, loading: false, refused,
-                error: refused ? "You are not part of the conversation for this visit." : "The messages for this visit could not be loaded just now.",
+                ...s, loading: false, refused, pending, decided: true,
+                error: refused
+                    ? "You are not part of the conversation for this visit."
+                    : pending
+                        ? "The visit chat is still being set up."
+                        : "The messages for this visit could not be loaded just now.",
             }));
         } finally {
             controller.abort();
@@ -127,11 +155,25 @@ export const useEncounterRoomThreadMessages = (
                 ...s, messages: cloudEvent.type.endsWith(".deleted") ? s.messages.filter((m) => m.id !== payload.id) : upsert(s.messages, payload),
             }));
         };
+        // One read at a time; a notice heard during it reads once more after, so a newer update is never lost.
+        let inFlight = false;
+        let again = false;
+        const readNow = () => {
+            if (inFlight) { again = true; return; }
+            inFlight = true;
+            void refetch({ silent: true }).finally(() => {
+                inFlight = false;
+                if (again && currentOwner.current === at) { again = false; readNow(); }
+            });
+        };
+        // The search trails the write it was told about, so the room is read again across that window.
+        const reread = createPoolPingReread(readNow);
         const onThreadUpdated = (data: ThreadUpdateNotice) => {
             if (currentOwner.current !== at || data.threadId !== threadId) return;
-            // Same-org sends already land through the full-resource events; refetch only for an id not yet known.
-            if (stateRef.current.messages.some((m) => m.id === data.communicationId)) return;
-            void refetch({ silent: true });
+            // A created line already held came by its full-resource event; an update to a held line (a read receipt) did not.
+            if (data.operation !== "updated" && stateRef.current.messages.some((m) => m.id === data.communicationId)) return;
+            readNow();
+            reread.ping();
         };
         const channels = [
             "com.akashichealthrecords.fhir.communication.created",
@@ -143,6 +185,7 @@ export const useEncounterRoomThreadMessages = (
         return () => {
             channels.forEach((c) => unsubscribe(c, onEvent));
             unsubscribe("message.thread.updated", onThreadUpdated);
+            reread.cancel();
         };
     }, [owner, reading, threadId, subscribe, unsubscribe, getCommunicationThreadId, publish, refetch]);
 
@@ -151,7 +194,10 @@ export const useEncounterRoomThreadMessages = (
         loading: state.loading,
         error: state.error,
         refused: state.refused,
+        pending: state.pending,
+        decided: state.decided,
         waiting: Boolean(threadId) && !admitted,
+
         refetch,
         appendOptimistic,
         begin,

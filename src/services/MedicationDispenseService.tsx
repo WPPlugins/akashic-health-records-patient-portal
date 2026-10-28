@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -79,7 +80,7 @@ export const useMedicationDispenseService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchMedicationDispenses = useCallback(async (patient: Patient): Promise<Bundle<MedicationDispense>> => {
+    const fetchMedicationDispenses = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<MedicationDispense>> => {
         return overlayHeldBundle('MedicationDispense', await fetchAllPagesAsBundle<MedicationDispense>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -87,7 +88,7 @@ export const useMedicationDispenseService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<MedicationDispense>>(`${API_URL}/MedicationDispense?${params.toString()}`);
+            return get<Bundle<MedicationDispense>>(`${API_URL}/MedicationDispense?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<MedicationDispense>;
     }, [get]);
 
@@ -150,8 +151,8 @@ export const useMedicationDispenseService = () => {
         return get<MedicationDispense>(`${API_URL}/MedicationDispense/${id}`);
     }, [get, medicationDispensesList]);
 
-    const fetchMedicationDispenseHistory = useCallback(async (id: string): Promise<Bundle<MedicationDispense>> => {
-        return get<Bundle<MedicationDispense>>(`${API_URL}/MedicationDispense/${id}/_history`);
+    const fetchMedicationDispenseHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<MedicationDispense>> => {
+        return get<Bundle<MedicationDispense>>(`${API_URL}/MedicationDispense/${id}/_history`, options);
     }, [get]);
 
     const createMedicationDispense = useCallback(async (medicationDispense: MedicationDispense): Promise<MedicationDispense> => {

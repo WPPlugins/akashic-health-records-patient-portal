@@ -8,6 +8,7 @@ export interface ReferralRequestScope {
     admit: () => void;
     signal: AbortSignal;
     organizationId?: string;
+    onSend?: () => void;
 }
 
 /** Whether a dialog's opening still holds: false once it has retired, so a late answer shows and starts nothing. */

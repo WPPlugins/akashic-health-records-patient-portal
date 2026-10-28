@@ -79,6 +79,8 @@ export type QueueItem = Countable & {
  * "Soonest upcoming appointment" about a visit the patient had already arrived for.
  */
   dueLine?: string;
+  /** How far a grouped item has got, such as a packet: "1 of 3 submitted". */
+  progressLine?: string;
   /**
  * Where the row goes when it CANNOT be handled here. R5 (Spencer, 2026-08-14): *"they'd only have to
  * navigate off this page if they actually need the full page for that item."* So this is the exception,

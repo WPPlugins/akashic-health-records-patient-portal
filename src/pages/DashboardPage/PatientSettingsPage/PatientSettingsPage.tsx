@@ -16,6 +16,8 @@ import {
     PATIENT_SMS_NUMBER_EXTENSION_URL,
     carrierBlockScope,
     getAllCommPreferences,
+    hasCarrierRestriction,
+    readCommPreference,
     getEmailVerification,
     getSmsVerification,
     listEmailAddresses,
@@ -27,16 +29,16 @@ import {
     setEmailVerifiedLocally,
     setSmsNumber,
 } from '../../../config/communicationPreferences';
-import type { CommChannel, CommPreference } from '../../../config/communicationPreferences';
+import type { CommChannel, CommPreference, CommPreferenceInput } from '../../../config/communicationPreferences';
 import { CommunicationConsentDialog } from './CommunicationConsentDialog';
-import { relayServerFailure } from '../../../utils/fetchFailureMessage';
+import { relayServerFailure, ownFailureSentence } from '../../../utils/fetchFailureMessage';
 import { saveOverCurrent } from '../../../utils/saveOverCurrent';
 import { isRecordChanged, RECORD_CHANGED_MESSAGE, RELOAD_DISCARDS_MESSAGE } from '../../../utils/recordChanged';
 import { isSaveRetired, isSaveTimedOut, useSaveScope } from '../../../utils/saveOperation';
 import { emailSelectionOf, smsSelectionOf } from '../../../utils/contactSelectionOwned';
 import { describeServerRefusal } from '../../../utils/serverRefusalMessage';
 import { formatDate } from '../../../utils/dateUtils';
-import { getCognitoUsername } from '../../../utils/cognitoIdentity';
+import { getLoginEmail } from '../../../utils/cognitoIdentity';
 import { describeProxyCannotChangePreferences } from '../../../utils/proxyFormAuthority';
 import { olderThan } from '../../../utils/versionOrder';
 
@@ -138,7 +140,8 @@ const isCarrierBlockConflict = (err: unknown): boolean =>
 const carrierBlockedNotice = (disabledAt: string | undefined): string =>
     'Your mobile carrier is blocking text messages to this number' +
     (disabledAt ? `, as of ${formatDate(disabledAt)}` : '') +
-    ". This can't be turned back on here — text START from that phone to resume.";
+    ". This can't be turned back on here. Text START from that phone to ask your carrier to lift this sender's block. " +
+    'START does not record a new agreement. Texts resume only if your original agreement still applies.';
 
 // The SMS-LEG-ONLY counterpart. Shown ALONGSIDE a live checkbox, never in place of one.
 //
@@ -153,7 +156,7 @@ const carrierBlockedNotice = (disabledAt: string | undefined): string =>
 const smsLegBlockedNotice = (disabledAt: string | undefined): string =>
     'Your mobile carrier is blocking text messages to this number' +
     (disabledAt ? `, as of ${formatDate(disabledAt)}` : '') +
-    '. Text START from that phone to resume texts. Email is unaffected, and you can still turn this ' +
+    '. Text START from that phone to lift the carrier block; this does not record a new agreement. Email is unaffected, and you can still turn this ' +
     'setting off or on here at any time.';
 
 // ---------------------------------------------------------------------------
@@ -259,6 +262,12 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
     const [prefs, setPrefs] = useState<Partial<Record<CommChannel, CommPreference>>>(() =>
         patient ? getAllCommPreferences(patient) : {},
     );
+    const preferenceRevision = useRef(0);
+    const displayedPreferences = useRef(prefs);
+    const retiredSmsDecisions = useRef(new Set<string | null>());
+    const preferenceRecord = useRef(patient);
+    const preferencePending = useRef(false);
+    const preferenceDraft = useRef(false);
     const [dialogChannel, setDialogChannel] = useState<CommChannel | null>(null);
     const [savingChannel, setSavingChannel] = useState<CommChannel | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -342,46 +351,106 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
         );
     }
 
+    const installPreferences = (next: Partial<Record<CommChannel, CommPreference>>) => {
+        const preceding = displayedPreferences.current.sms?.decision?.id ?? null;
+        const incoming = next.sms?.decision?.id ?? null;
+        if (preceding !== incoming) retiredSmsDecisions.current.add(preceding);
+        displayedPreferences.current = next;
+        setPrefs(next);
+    };
+
+    const adoptPreferences = (fresh: Patient, revision: number, belongs: () => boolean) => {
+        if (!belongs() || preferencePending.current || preferenceDraft.current
+            || fresh.id !== patient.id || preferenceRevision.current !== revision) return;
+        const newest = [livePatient.current, preferenceRecord.current].reduce<Patient>(
+            (held, known) => known.id === held.id && olderThan(held, known) ? known : held,
+            fresh,
+        );
+        const next = getAllCommPreferences(newest);
+        if (retiredSmsDecisions.current.has(next.sms?.decision?.id ?? null)) return;
+        preferenceRecord.current = newest;
+        preferenceRevision.current += 1;
+        installPreferences(next);
+        return preferenceRevision.current;
+    };
+
     const save = async (channel: CommChannel, enabled: boolean) => {
         const meta = CHANNELS.find((c) => c.key === channel);
         if (!meta) return;
         // Part of this subject's page and this session: not sent, and not applied, once either has moved on.
         const operation = saveScope.start();
+        const revision = ++preferenceRevision.current;
+        preferencePending.current = true;
         setSavingChannel(channel);
         setError(null);
         try {
-            const preference: CommPreference = enabled
+            const preference: CommPreferenceInput = enabled
                 ? { enabled: true, disclaimerVersion: meta.disclaimer.version, agreedAt: new Date().toISOString() }
                 : { enabled: false };
+            if (enabled && channel === 'sms') preference.expectedDecisionId = prefs.sms?.decision?.id ?? null;
             const res = await operation.step(() => putPreference(channel, preference, operation.transport), true);
-            setPrefs(res.preferences);
+            if (preferenceRevision.current !== revision) return;
+            const raw = res?.preferences;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Could not save your preference. Please try again.');
+            const authoritative = readCommPreference(raw[channel], patient.id, channel);
+            const loaded = prefs[channel];
+            const retainsCarrier = authoritative && (!loaded?.carrierUnknown || authoritative.carrierUnknown === true)
+                && (loaded?.carrierBlocks ?? []).every(prior => authoritative.carrierBlocks?.some(block =>
+                    block.stop.handset === prior.stop.handset && block.stop.originator === prior.stop.originator
+                    && block.stop.stream === prior.stop.stream && Date.parse(block.stop.occurredAt) >= Date.parse(prior.stop.occurredAt)
+                    && (Date.parse(block.stop.occurredAt) > Date.parse(prior.stop.occurredAt) || block.stop.id === prior.stop.id)));
+            const invalidSmsAnswer = channel === 'sms' && (!authoritative || !retainsCarrier
+                || !authoritative.decision || authoritative.decision.enabled !== enabled
+                || (enabled && (!authoritative.decision.originalConsent
+                    || hasCarrierRestriction(setCommPreference(patient, channel, authoritative), channel))));
+            if (!authoritative || authoritative.enabled !== enabled || invalidSmsAnswer) {
+                throw new Error('Could not save your preference. Please try again.');
+            }
+            const next: Partial<Record<CommChannel, CommPreference>> = {};
+            for (const row of CHANNELS) {
+                if (raw[row.key] === undefined) continue;
+                const parsed = readCommPreference(raw[row.key], patient.id, row.key);
+                if (!parsed) throw new Error('Could not save your preference. Please try again.');
+                next[row.key] = parsed;
+            }
+            if (retiredSmsDecisions.current.has(next.sms?.decision?.id ?? null)) {
+                throw new Error('Could not save your preference. Please try again.');
+            }
+            installPreferences(next);
             // Keep the shared cached Patient (currentUser.fhir) in sync with the write. `prefs` is seeded from
             // the SUBJECT once, on mount - so without this, navigating away and back re-mounts the page and
             // re-seeds the toggles from the STALE pre-save Patient, showing the old state until a full reload
             // re-authenticates. setCommPreference mirrors the server's immutable merge byte-for-byte.
             setCurrentUser((prev) =>
-                isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === patient.id
-                    ? { ...prev, fhir: setCommPreference(prev.fhir as Patient, channel, preference) }
+                operation.belongs() && preferenceRevision.current === revision && isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === patient.id
+                    ? { ...prev, fhir: setCommPreference(prev.fhir as Patient, channel, authoritative) }
                     : prev,
             );
+            preferenceDraft.current = false;
             setDialogChannel(null);
         } catch (e) {
+            if (preferenceRevision.current !== revision) return;
             if (isSaveRetired(e)) return;
             if (isSaveTimedOut(e)) {
-                setError(e.message);
+                setError(ownFailureSentence(e));
             } else if (isCarrierBlockConflict(e)) {
                 setError(CARRIER_BLOCKED_SAVE_ERROR);
             } else {
                 setError(relayServerFailure(e, 'Could not save your preference. Please try again.'));
             }
         } finally {
-            if (operation.belongs()) setSavingChannel(null);
+            if (operation.belongs() && preferenceRevision.current === revision) {
+                preferencePending.current = false;
+                setSavingChannel(null);
+            }
         }
     };
 
     const onToggle = (channel: CommChannel, checked: boolean) => {
+        preferenceRevision.current += 1;
         if (checked) {
             // Turning ON requires consent first - open the disclaimer; the toggle stays off until they agree.
+            preferenceDraft.current = true;
             setDialogChannel(channel);
         } else {
             void save(channel, false);
@@ -429,8 +498,9 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
             ? { ...persistedEmailVerification, verified: true, verifiedAt: localEmailVerified.verifiedAt }
             : persistedEmailVerification;
 
-    const emailAddresses = listEmailChoices(patient);
-    const signInEmail = getCognitoUsername(patient)?.toLowerCase();
+    // The signed-in account's own email on its own record; the username tag can be the account UUID.
+    const signInEmail = ((isOwnRecord ? currentUser?.cognito?.email : undefined) || getLoginEmail(patient))?.toLowerCase();
+    const emailAddresses = listEmailChoices(patient, signInEmail);
     const isAddingNewEmail = emailSelection === ADD_NEW_EMAIL;
     const chosenEmail = normaliseEmail(isAddingNewEmail ? emailNewAddress : emailSelection);
     // Deliberately shallow: a serious address check belongs on the server (the request door runs
@@ -460,6 +530,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
     ) => {
         if (!patient?.id) return;
         const operation = saveScope.start();
+        const revision = preferenceRevision.current;
         setBusy(true);
         setError(null);
         try {
@@ -468,12 +539,16 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
             operation.admit();
             // A read can lag: the choice is never seeded from an older version than the page holds now, than the
             // opening it replaces, or than a proof read back.
-            reseed([livePatient.current, opening, readBack].reduce<Patient>(
+            const newest = [livePatient.current, opening, readBack, preferenceRecord.current].reduce<Patient>(
                 (newest, known) => (known && known.id === newest.id && olderThan(newest, known) ? known : newest),
                 fresh,
-            ));
+            );
+            reseed(newest);
+            const adoptedRevision = adoptPreferences(newest, revision, operation.belongs);
             setCurrentUser((prev) =>
-                isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === fresh.id && !olderThan(fresh, prev.fhir)
+                operation.belongs() && adoptedRevision !== undefined && preferenceRevision.current === adoptedRevision
+                    && !olderThan(fresh, preferenceRecord.current)
+                    && isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === fresh.id && !olderThan(fresh, prev.fhir)
                     ? { ...prev, fhir: fresh }
                     : prev,
             );
@@ -502,6 +577,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
     const saveSmsNumber = async () => {
         if (!patient?.id || !canSaveSmsNumber) return;
         const operation = saveScope.start();
+        const revision = preferenceRevision.current;
         setSmsSaving(true);
         setSmsError(null);
         try {
@@ -526,10 +602,13 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                 apply: (current) => setSmsNumber(current, chosen, { addToProfile: isAddingNew }),
                 write: (candidate, basedOn) => updatePatient(candidate, basedOn, operation.transport),
             });
+            const adoptedRevision = adoptPreferences(result, revision, operation.belongs);
             smsOpening.current = result;
             setCurrentUser((prev) =>
                 // An older answer (another save here landed after it) is not installed over a newer record.
-                isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === result.id && !olderThan(result, prev.fhir)
+                operation.belongs() && adoptedRevision !== undefined && preferenceRevision.current === adoptedRevision
+                    && !olderThan(result, preferenceRecord.current)
+                    && isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === result.id && !olderThan(result, prev.fhir)
                     ? { ...prev, fhir: result }
                     : prev,
             );
@@ -545,12 +624,12 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
         } catch (e) {
             if (isSaveRetired(e)) return;
             if (isSaveTimedOut(e)) {
-                setSmsError(e.message);
+                setSmsError(ownFailureSentence(e));
                 if (e.mayHaveSaved) setSmsStale(true);
                 return;
             }
             if (isRecordChanged(e)) {
-                setSmsError(e.message);
+                setSmsError(ownFailureSentence(e));
                 setSmsStale(true);
                 return;
             }
@@ -572,7 +651,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
             setSmsVerifyCode('');
         } catch (e) {
             if (isSaveRetired(e)) return;
-            setSmsVerifyError(isSaveTimedOut(e) ? e.message : describeSmsRequestError(e));
+            setSmsVerifyError(isSaveTimedOut(e) ? ownFailureSentence(e) : describeSmsRequestError(e));
         } finally {
             if (operation.belongs()) setSmsVerifying(false);
         }
@@ -581,6 +660,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
     const confirmSmsVerification = async () => {
         if (!smsVerifyPending || smsVerifyCode.trim().length === 0) return;
         const operation = saveScope.start();
+        const revision = preferenceRevision.current;
         setSmsVerifying(true);
         setSmsVerifyError(null);
         try {
@@ -599,9 +679,12 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                 setSmsVerifyError('The code was accepted, but the record could not be read again to show it. Reload the page to see it.');
                 return;
             }
+            const adoptedRevision = adoptPreferences(fresh, revision, operation.belongs);
             setReadBack(fresh);
             setCurrentUser((prev) =>
-                isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === fresh.id && !olderThan(fresh, prev.fhir)
+                operation.belongs() && adoptedRevision !== undefined && preferenceRevision.current === adoptedRevision
+                    && !olderThan(fresh, preferenceRecord.current)
+                    && isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === fresh.id && !olderThan(fresh, prev.fhir)
                     ? { ...prev, fhir: fresh }
                     : prev,
             );
@@ -614,7 +697,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
         } catch (e) {
             if (isSaveRetired(e)) return;
             if (isSaveTimedOut(e)) {
-                setSmsVerifyError(e.message);
+                setSmsVerifyError(ownFailureSentence(e));
                 return;
             }
             if (isNumberChanged(e)) {
@@ -638,6 +721,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
     const saveContactEmail = async () => {
         if (!patient?.id || !canSaveContactEmail) return;
         const operation = saveScope.start();
+        const revision = preferenceRevision.current;
         setEmailSaving(true);
         setEmailError(null);
         try {
@@ -659,10 +743,13 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                 apply: (current) => setContactEmail(current, chosenEmail, { addToProfile: true }),
                 write: (candidate, basedOn) => updatePatient(candidate, basedOn, operation.transport),
             });
+            const adoptedRevision = adoptPreferences(result, revision, operation.belongs);
             emailOpening.current = result;
             setCurrentUser((prev) =>
                 // An older answer (another save here landed after it) is not installed over a newer record.
-                isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === result.id && !olderThan(result, prev.fhir)
+                operation.belongs() && adoptedRevision !== undefined && preferenceRevision.current === adoptedRevision
+                    && !olderThan(result, preferenceRecord.current)
+                    && isOwnRecord && prev?.fhir?.resourceType === 'Patient' && prev.fhir.id === result.id && !olderThan(result, prev.fhir)
                     ? { ...prev, fhir: result }
                     : prev,
             );
@@ -678,12 +765,12 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
         } catch (e) {
             if (isSaveRetired(e)) return;
             if (isSaveTimedOut(e)) {
-                setEmailError(e.message);
+                setEmailError(ownFailureSentence(e));
                 if (e.mayHaveSaved) setEmailStale(true);
                 return;
             }
             if (isRecordChanged(e)) {
-                setEmailError(e.message);
+                setEmailError(ownFailureSentence(e));
                 setEmailStale(true);
                 return;
             }
@@ -706,7 +793,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
             setEmailVerifyCode('');
         } catch (e) {
             if (isSaveRetired(e)) return;
-            setEmailVerifyError(isSaveTimedOut(e) ? e.message : describeEmailError(e, 'Could not start verification. Please try again.'));
+            setEmailVerifyError(isSaveTimedOut(e) ? ownFailureSentence(e) : describeEmailError(e, 'Could not start verification. Please try again.'));
         } finally {
             if (operation.belongs()) setEmailVerifying(false);
         }
@@ -737,7 +824,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
         } catch (e) {
             if (isSaveRetired(e)) return;
             if (isSaveTimedOut(e)) {
-                setEmailVerifyError(e.message);
+                setEmailVerifyError(ownFailureSentence(e));
                 return;
             }
             if (isAddressChanged(e)) {
@@ -781,6 +868,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                     included, and `:disabled` styling follows - so a helper is never asked to accept a
                     channel's risk on the patient's behalf for a change the server refuses. */}
                 <fieldset disabled={Boolean(readOnlyReason)} className="contents">
+                <p>These communication preferences apply across all your practices.</p>
                 <ul className="patient-settings__prefs ak-card ak-card--panel">
                     {CHANNELS.map((c) => {
                         const pref = prefs[c.key];
@@ -804,7 +892,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                         // Hiding it there removes their only control to turn marketing OFF - at exactly
                         // the moment they have signalled they want less contact - and tells them to text
                         // START from a handset they may no longer own. See carrierBlockScope().
-                        const carrierStamped = pref?.disabledReason === 'carrierOptOut';
+                        const carrierStamped = hasCarrierRestriction(setCommPreference(patient, c.key, pref ?? { enabled: false }), c.key);
                         const carrierBlocked = carrierStamped && carrierBlockScope(c.key) === 'whole-channel';
                         const carrierBlockedSmsLegOnly = carrierStamped && carrierBlockScope(c.key) === 'sms-leg-only';
                         return (
@@ -836,6 +924,11 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                             <span className="patient-settings__name ak-card__title">{c.label}</span>
                                             <span className="patient-settings__desc ak-card__description">{c.description}</span>
                                             <p className="patient-settings__blocked">{carrierBlockedNotice(pref?.disabledAt)}</p>
+                                            <button type="button" className="btn btn-blue-ghost-sm"
+                                                disabled={savingChannel !== null || smsSaving || smsVerifying || emailSaving || emailVerifying}
+                                                onClick={() => void save(c.key, false)}>
+                                                Keep text messages off
+                                            </button>
                                         </div>
                                     ) : (
                                         <div className="patient-settings__text">
@@ -1279,7 +1372,10 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                     disclaimer={dialogMeta.disclaimer}
                     submitting={savingChannel === dialogMeta.key}
                     onAgree={() => void save(dialogMeta.key, true)}
-                    onClose={() => setDialogChannel(null)}
+                    onClose={() => {
+                        preferenceDraft.current = false;
+                        setDialogChannel(null);
+                    }}
                 />
             )}
         </div>

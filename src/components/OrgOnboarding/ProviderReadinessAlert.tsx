@@ -7,6 +7,9 @@ import { formatFhirHumanName } from '../../utils/fhirHumanName';
 
 export type ProviderReadinessAlertProps = {
   providers: ProviderReadiness[];
+  /** The services could not be verified, so some providers' readiness is not known: said once, with Retry. */
+  servicesUnverified?: boolean;
+  onRetry?: () => void;
 };
 
 // Copy comes from the shared module so the alert, the authoring consequence lines and the why-not panel all
@@ -23,14 +26,21 @@ const gapLabel = (provider: ProviderReadiness): string => {
   return 'Not bookable';
 };
 
-const ProviderReadinessAlert = ({ providers }: ProviderReadinessAlertProps) => {
+const ProviderReadinessAlert = ({ providers, servicesUnverified, onRetry }: ProviderReadinessAlertProps) => {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
 
-  if (providers.length === 0) return null;
+  if (providers.length === 0 && !servicesUnverified) return null;
 
   return (
     <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">
+      {servicesUnverified && (
+        <p className="flex items-center justify-between gap-2" role="status">
+          <span>We could not check this practice’s services, so whether some providers can take appointments is not known yet.</span>
+          {onRetry && <button type="button" className="btn btn-blue shrink-0" onClick={onRetry}>Retry</button>}
+        </p>
+      )}
+      {providers.length > 0 && (<>
       <button
         type="button"
         className="flex w-full items-center justify-between gap-2 text-left font-medium"
@@ -70,6 +80,7 @@ const ProviderReadinessAlert = ({ providers }: ProviderReadinessAlertProps) => {
           ))}
         </ul>
       )}
+      </>)}
     </div>
   );
 };

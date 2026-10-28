@@ -7,7 +7,7 @@ import {
     DialogTitle,
 } from '../components/ui/dialog';
 import { DismissibleAlert } from '../components/ui/dismissible-alert';
-import { describeWriteFailure } from '../utils/fetchFailureMessage';
+import { describeWriteFailure, ownFailureSentence } from '../utils/fetchFailureMessage';
 import { useForm, FormProvider } from 'react-hook-form';
 import { AllergyIntolerance } from 'fhir/r4';
 import {
@@ -192,8 +192,8 @@ export const AllergyIntoleranceModal: React.FC<AllergyIntoleranceModalProps> = (
                 return;
             }
             if (isSaveTimedOut(err)) {
-                setError(err.message);
-                onError?.(err.message);
+                setError(ownFailureSentence(err));
+                onError?.(ownFailureSentence(err));
                 return;
             }
             console.error(`Error ${isNew ? 'creating' : 'updating'} allergy/intolerance:`, err);

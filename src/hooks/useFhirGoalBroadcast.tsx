@@ -9,7 +9,7 @@ import {
 
 export const useFhirGoalBroadcast = () => {
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
-    const { goalsList, publishGoal } = useGoalServiceContext();
+    const { goalsList, publishGoal, readGoalForEvent } = useGoalServiceContext();
     const { patientState } = usePatientServiceContext();
     const { extractReferenceId } = useFhirServiceContext();
 
@@ -23,12 +23,10 @@ export const useFhirGoalBroadcast = () => {
             const eventType = cloudEvent.type;
             const patientId = extractReferenceId(goal.subject);
 
-            // Through the service's floor, as its search and save answers are: an older event never replaces a newer row.
-            if (patientState.id === patientId) {
-                if (eventType === 'com.akashichealthrecords.fhir.goal.created') publishGoal(goal, 'created');
-                else if (eventType === 'com.akashichealthrecords.fhir.goal.updated') publishGoal(goal, 'updated');
-                else if (eventType === 'com.akashichealthrecords.fhir.goal.deleted') publishGoal(goal, 'deleted');
-            }
+            if (patientState.id !== patientId || !goal.id) return;
+            // A deletion clears it at once; any other change is read again, since what an event carries is not shown.
+            if (eventType === 'com.akashichealthrecords.fhir.goal.deleted') publishGoal(goal, 'deleted');
+            else void readGoalForEvent(goal.id, cloudEvent);
         };
 
         subscribe('com.akashichealthrecords.fhir.goal.created', handleGoalEvent);
@@ -40,5 +38,5 @@ export const useFhirGoalBroadcast = () => {
             unsubscribe('com.akashichealthrecords.fhir.goal.updated', handleGoalEvent);
             unsubscribe('com.akashichealthrecords.fhir.goal.deleted', handleGoalEvent);
         };
-    }, [patientState, subscribe, unsubscribe, extractReferenceId, goalsList, publishGoal]);
+    }, [patientState, subscribe, unsubscribe, extractReferenceId, goalsList, publishGoal, readGoalForEvent]);
 };

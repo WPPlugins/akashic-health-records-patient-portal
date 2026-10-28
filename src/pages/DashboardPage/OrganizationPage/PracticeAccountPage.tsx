@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { ChevronRight, CreditCard, FileText, Share2, ShieldCheck, TriangleAlert, UsersRound, Wallet } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ChevronRight, CreditCard, FileText, Scale, Share2, ShieldCheck, TriangleAlert, UsersRound, Wallet } from "lucide-react";
 import { useAuthServiceContext } from "../../../services/AuthService";
 import { useStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
 import { useBillingContext } from "../../../services/BillingContext";
@@ -18,14 +18,17 @@ import { chargeDay } from "../../SubscriptionPage/chargeDate";
 import { formatDayMonthYear } from "../../../utils/dateUtils";
 import ContractorAccessSection from "./ContractorAccessSection";
 import AgencyAutopaySection, { autopayStatus } from "./AgencyAutopaySection";
-import { useContractorAutopayService, type AgencyAutopayArrangement } from "../../../services/ContractorAutopayService";
+import Part2DeclarationSection from "./Part2DeclarationSection";
+import { useContractorAutopayService, type AutopayPage } from "../../../services/ContractorAutopayService";
+import { isSaveRetired, useSaveScope } from "../../../utils/saveOperation";
+import { isAutopayOperationId, autopayHolder, readAutopayHold, writeAutopayHold, newAutopayOperationId } from "../../../utils/autopaySetup";
 import PracticeClosureStatus from "./PracticeClosure/PracticeClosureStatus";
 import { PRACTICE_CLOSURE_PATH } from "./PracticeClosure/closureText";
 import { isUnderClosure, usePracticeClosure } from "../../../services/PracticeClosureService";
 import { readOperatingScope } from "../../../utils/operatingScope";
 import "./PracticeAccountPage.css";
 
-type Panel = "agency" | "owner" | "autopay";
+type Panel = "agency" | "owner" | "autopay" | "part2";
 
 const formatMoney = (cents: number) =>
   new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(cents / 100);
@@ -60,7 +63,7 @@ const AccountRow = ({ icon: Icon, title, details, onOpen }: {
 // The owner banner is static; ownership that needs action keeps the owner notice at the top.
 const PracticeAccountPage = () => {
   const navigate = useNavigate();
-  const { currentOrganization, currentUser, USER_ROLES } = useAuthServiceContext();
+  const { currentOrganization, currentUser, USER_ROLES, actingAs, actingAsSessionRef } = useAuthServiceContext();
   const receivingOnly = readOperatingScope(currentOrganization) === "receiving";
   const { activeWorkspace, canManage } = useStaffPermissionServiceContext();
   const billing = useBillingContext();
@@ -80,7 +83,24 @@ const PracticeAccountPage = () => {
   const [baaRecord, setBaaRecord] = useState<BaaRecord | "checking" | undefined>("checking");
   const [contractors, setContractors] = useState<OrganizationContractorRow[] | "checking" | undefined>("checking");
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [arrangements, setArrangements] = useState<AgencyAutopayArrangement[] | "checking" | undefined>("checking");
+  // A billing warning may link straight to contractor access; it opens once, and only where that row is offered.
+  const [searchParams] = useSearchParams();
+  const askedForAgency = searchParams.get("panel") === "agency";
+  const openedFromLink = useRef(false);
+  useEffect(() => {
+    if (openedFromLink.current || !askedForAgency || !isAdminWorkspace) return;
+    openedFromLink.current = true;
+    setPanel("agency");
+  }, [askedForAgency, isAdminWorkspace]);
+  const autopayViewer = `${currentUser?.fhir?.resourceType}/${currentUser?.fhir?.id}|${actingAs?.relatedPersonId ?? ""}|${actingAsSessionRef?.current ?? ""}`;
+  const autopayOwner = JSON.stringify([currentOrganization?.id, autopayViewer, isAdminWorkspace, canManageOrganization]);
+  const autopayScope = useSaveScope(autopayOwner);
+  const [autopayRead, setAutopayRead] = useState<{ owner: string; page?: AutopayPage; checking: boolean }>({ owner: autopayOwner, checking: true });
+  const autopayPage = autopayRead.owner === autopayOwner ? autopayRead.page : undefined;
+  const arrangements = autopayRead.owner !== autopayOwner || autopayRead.checking ? "checking" : autopayPage?.arrangements;
+  const [autopayRefresh, setAutopayRefresh] = useState(0);
+  const [autopayReadingMore, setAutopayReadingMore] = useState(false);
+  const autopayCursors = useRef(new Set<string>());
   const { view: closure, reload: reloadClosure } = usePracticeClosure(currentOrganization?.id);
   const [closureNotice, setClosureNotice] = useState<{ organizationId?: string; text: string }>();
   const closureRead = typeof closure === "string" ? undefined : closure;
@@ -139,15 +159,49 @@ const PracticeAccountPage = () => {
   }, [isAdminWorkspace, listContractors, currentOrganization?.id, panel]);
 
   useEffect(() => {
-    if (!isAdminWorkspace) return;
-    let active = true;
-    listArrangements()
-      .then((rows) => active && setArrangements(rows))
-      .catch(() => active && setArrangements(undefined));
-    return () => {
-      active = false;
-    };
-  }, [isAdminWorkspace, listArrangements, currentOrganization?.id]);
+    const organizationId = currentOrganization?.id;
+    if (!isAdminWorkspace || !canManageOrganization || !organizationId) return;
+    const operation = autopayScope.start();
+    setAutopayRead({ owner: autopayOwner, checking: true });
+    setAutopayReadingMore(false);
+    autopayCursors.current.clear();
+    listArrangements({ ...operation.transport, organizationId })
+      .then((page) => { operation.admit(); if (page.nextCursor) autopayCursors.current.add(page.nextCursor); setAutopayRead({ owner: autopayOwner, page, checking: false }); })
+      .catch((failure) => { if (operation.belongs() && !isSaveRetired(failure)) setAutopayRead({ owner: autopayOwner, checking: false }); });
+    return () => operation.retire();
+  }, [autopayOwner, isAdminWorkspace, listArrangements, currentOrganization?.id, autopayRefresh, autopayScope]);
+
+  const readMoreAutopay = async () => {
+    const organizationId = currentOrganization?.id;
+    if (!isAdminWorkspace || !canManageOrganization || !organizationId || !autopayPage?.nextCursor || autopayReadingMore) return;
+    const operation = autopayScope.start();
+    const original = autopayPage;
+    setAutopayReadingMore(true);
+    try {
+      const next = await operation.step(() => listArrangements({ ...operation.transport, organizationId }, original.nextCursor));
+      operation.admit();
+      if ((next.nextCursor && autopayCursors.current.has(next.nextCursor)) || next.arrangements.some((row) => original.arrangements.some((prior) => prior.contractorId === row.contractorId && JSON.stringify(prior) !== JSON.stringify(row)))) throw new Error("The auto-pay list could not be completed.");
+      if (next.nextCursor) autopayCursors.current.add(next.nextCursor);
+      setAutopayRead({ owner: autopayOwner, checking: false, page: { ...next, arrangements: [...original.arrangements, ...next.arrangements.filter((row) => !original.arrangements.some((prior) => prior.contractorId === row.contractorId))] } });
+    } catch {
+      if (operation.belongs()) setAutopayRead({ owner: autopayOwner, checking: false, page: { ...original, complete: false } });
+    } finally { if (operation.belongs()) setAutopayReadingMore(false); operation.retire(); }
+  };
+
+  useEffect(() => {
+    if ((!isAdminWorkspace || !canManageOrganization) && panel === "autopay") setPanel(null);
+  }, [isAdminWorkspace, canManageOrganization, panel]);
+
+  useEffect(() => {
+    const returnedOperation = searchParams.get("autopayOperation");
+    const contractorId = searchParams.get("autopayContractor");
+    if (!isAdminWorkspace || !currentOrganization?.id || !isAutopayOperationId(returnedOperation) || !contractorId) return;
+    const row = autopayPage?.arrangements.find((entry) => entry.contractorId === contractorId && entry.setup?.operationId === returnedOperation);
+    if (!row) return;
+    const holder = autopayHolder(autopayViewer, currentOrganization.id, contractorId);
+    if (!readAutopayHold(holder)) writeAutopayHold(holder, { operationId: returnedOperation, opening: newAutopayOperationId(), attempt: newAutopayOperationId(), sent: true });
+    setPanel("autopay");
+  }, [searchParams, autopayViewer, currentOrganization?.id, isAdminWorkspace, autopayPage]);
 
   const ownerNeedsAttention = Boolean(
     ownerState && (ownerState.needsOwner || isViewer(ownerState.pendingTransferToPractitionerId)),
@@ -168,6 +222,8 @@ const PracticeAccountPage = () => {
       ? "Checking…"
       : baaRecord === undefined
         ? "BAA status unavailable."
+        : baaRecord.currentUnconfirmed
+          ? "Your signature is recorded; the agreement now in force could not be confirmed."
         : baaRecord.status === "active"
           ? `Signed${baaRecord.signedAt ? ` ${formatDayMonthYear(baaRecord.signedAt)}` : ""}${baaRecord.signedBy?.name ? ` by ${baaRecord.signedBy.name}${baaRecord.signedBy.title ? `, ${baaRecord.signedBy.title}` : ""}` : ""}.${baaAwaitingCountersign ? " A replacement is waiting for our counter-signature." : ""}`
           : baaAwaitingCountersign
@@ -276,10 +332,19 @@ const PracticeAccountPage = () => {
             onOpen={() => setPanel("autopay")}
           />
         )}
-        {isAdminWorkspace && arrangements === undefined && activeAgencies.length > 0 && (
-          <AccountRow icon={Wallet} title="Contractor auto-pay" details={["Contractor auto-pay could not be checked."]} />
+        {isAdminWorkspace && (arrangements === undefined || autopayPage?.complete === false) && (
+          <AccountRow icon={Wallet} title="Contractor auto-pay" details={["Contractor auto-pay could not be checked completely. Check the original setup before accepting again."]} onOpen={() => setPanel("autopay")} />
         )}
         <AccountRow icon={Share2} title="Practice owner" details={[ownerSummary]} onOpen={() => setPanel("owner")} />
+        {/* Admins only, as the route admits: the practice's own declaration, opened and read fresh each time. */}
+        {isAdminWorkspace && currentOrganization?.id && (
+          <AccountRow
+            icon={Scale}
+            title="Part 2 program status"
+            details={["Declare whether this practice runs a program covered by 42 CFR Part 2."]}
+            onOpen={() => setPanel("part2")}
+          />
+        )}
         {closureRead?.isOwner ? (
           <AccountRow
             icon={TriangleAlert}
@@ -306,20 +371,33 @@ const PracticeAccountPage = () => {
       <Sheet open={panel !== null} onOpenChange={(open) => !open && setPanel(null)}>
         <SheetContent className="ak-panel gap-0 sm:max-w-none">
           <SheetHeader className="ak-overlay__header">
-            <SheetTitle>{panel === "agency" ? "Contractor access" : panel === "autopay" ? "Contractor auto-pay" : "Practice owner"}</SheetTitle>
+            <SheetTitle>{panel === "agency" ? "Contractor access" : panel === "autopay" ? "Contractor auto-pay" : panel === "part2" ? "Part 2 program status" : "Practice owner"}</SheetTitle>
             <SheetDescription>
               {panel === "agency"
                 ? "Who from an outside contractor can manage this practice."
                 : panel === "autopay"
                   ? "What your contractor may charge for its services, and the card it uses."
+                  : panel === "part2"
+                  ? "Whether this practice's programs are covered by 42 CFR Part 2."
                   : "The one person nobody else can remove from this practice's account."}
             </SheetDescription>
           </SheetHeader>
           <div className="ak-overlay__body flex-1">
           {panel === "agency" && (
-            <ContractorAccessSection organizationId={currentOrganization?.id} viewerIsOwner={viewerIsOwner} onRowsRead={setContractors} />
+            <ContractorAccessSection key={`${currentOrganization?.id ?? ""}|${currentUser?.fhir?.resourceType}/${currentUser?.fhir?.id}`} organizationId={currentOrganization?.id} viewerIsOwner={viewerIsOwner} onRowsRead={setContractors} />
           )}
-          {panel === "autopay" && Array.isArray(arrangements) && <AgencyAutopaySection arrangements={arrangements} />}
+          {panel === "autopay" && isAdminWorkspace && currentOrganization?.id && (
+            <div className="flex flex-col gap-3">
+              {Array.isArray(arrangements) && <AgencyAutopaySection key={autopayOwner} arrangements={arrangements} organizationId={currentOrganization.id} viewerId={autopayViewer} canManage={isAdminWorkspace && canManageOrganization && Boolean(currentUser?.fhir?.id)} mayAccept={autopayPage?.complete === true} />}
+              {arrangements === "checking" && <p role="status">Checking contractor auto-pay…</p>}
+              {(arrangements === undefined || autopayPage?.complete === false) && <p role="status">Contractor auto-pay could not be checked completely.</p>}
+              {autopayPage?.nextCursor && <button type="button" disabled={autopayReadingMore} onClick={() => void readMoreAutopay()}>Check remaining setups</button>}
+              <button type="button" onClick={() => setAutopayRefresh((value) => value + 1)}>Check contractor auto-pay</button>
+            </div>
+          )}
+          {panel === "part2" && isAdminWorkspace && currentOrganization?.id && (
+            <Part2DeclarationSection key={currentOrganization.id} organizationId={currentOrganization.id} />
+          )}
           {panel === "owner" && (
             <OrganizationOwnerNotice
               organizationId={currentOrganization?.id}

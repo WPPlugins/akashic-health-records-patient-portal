@@ -23,6 +23,8 @@ import { statusLabel } from '../utils/fhirStatusVocabulary';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { trimmedOrUndefined } from '../utils/requiredText';
+import { HttpError } from './HttpService.tsx';
+import { officeClaimOf, type FirstOfficeAnswer } from '../utils/receivingOfficeHold';
 
 const API_URL = environment.fhirBaseApi;
 
@@ -128,6 +130,47 @@ export const useLocationService = () => {
 
         return bundle;
     }, [fetchLocations, unpackBundle, lastUpserted, shouldReload]);
+
+    // A receiving practice's first office, named by the operation: whatever the retry, tab or viewer, the server answers
+    // the one office at the practice's singleton id. A refusal says why; an unconfirmed answer is never "not made".
+    const createFirstOffice = useCallback(async (
+        location: Location,
+        options: { operationId: string; makePrimary: boolean; transport?: SaveTransport },
+    ): Promise<FirstOfficeAnswer> => {
+        try {
+            const answer = await post<{ state?: string; operationId?: string; location?: Location }>(`${API_URL}/Location`, location, {
+                headers: { 'X-Operation-Id': options.operationId, 'X-First-Office-Primary': String(options.makePrimary) },
+                ...options.transport,
+            });
+            options.transport?.admit();
+            setShouldReload(true);
+            if (answer?.state !== 'committed' || !answer.location) return { state: 'unconfirmed' };
+            return { state: 'committed', operationId: answer.operationId ?? options.operationId, location: answer.location,
+                primary: officeClaimOf(answer.location)?.primary ?? null };
+        } catch (error) {
+            if (!(error instanceof HttpError) || error.status !== 409) throw error;
+            const body = (error.body ?? {}) as { reason?: string; location?: Location };
+            if (body.reason === 'operation-mismatch' && body.location) return { state: 'mismatch', location: body.location };
+            return body.reason === 'office-archived' ? { state: 'archived' } : { state: 'held' };
+        }
+    }, [post]);
+
+    // Reads the practice's first office back by its singleton id. Not found means not found yet, never "not made".
+    const readFirstOffice = useCallback(async (transport?: SaveTransport): Promise<FirstOfficeAnswer> => {
+        try {
+            const answer = await get<{ state?: string; operationId?: string; primary?: unknown; location?: Location }>(
+                `${environment.orgAuthorizationApi}/practice-first-office`, { ...transport });
+            transport?.admit();
+            if (answer?.state === 'archived') return { state: 'archived' };
+            if (answer?.state !== 'committed' || !answer.location || !answer.operationId) return { state: 'unconfirmed' };
+            return { state: 'committed', operationId: answer.operationId, location: answer.location,
+                primary: officeClaimOf(answer.location)?.primary ?? null };
+        } catch (error) {
+            if (error instanceof HttpError && error.status === 404) return { state: 'none' };
+            if (error instanceof HttpError && error.status === 409) return { state: 'held' };
+            throw error;
+        }
+    }, [get]);
 
     // Every reader shares one cached list, so a saved change marks it stale: the next reader asks again
     // rather than offering the list from before the save.
@@ -362,6 +405,8 @@ export const useLocationService = () => {
         fetchLocation,
         fetchLocationsWithPolling,
         createLocation,
+        createFirstOffice,
+        readFirstOffice,
         updateLocation,
         deleteLocation,
         fetchHistory,

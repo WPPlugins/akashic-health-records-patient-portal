@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "../../../components/ui/empty-state";
 import { DocumentReference } from "fhir/r4";
 import { AppSpinner, FhirDocumentReferenceDisplay, FhirDocumentReference } from "../../../components";
@@ -36,7 +36,8 @@ import { useAuthServiceContext, useDocumentReferenceServiceContext, usePatientSe
 import { Organization, Practitioner } from "fhir/r4";
 import { toast } from "sonner";
 import { SAVED_WITHHELD_MESSAGE } from "../../../utils/documentListScope";
-import { describeWriteFailure } from "../../../utils/fetchFailureMessage";
+import { describeWriteFailure, isRetryableFailure } from "../../../utils/fetchFailureMessage";
+import { Alert, AlertDescription } from "../../../components/ui/alert";
 import { missingDocumentFile } from "../../../utils/documentNeedsFile";
 import { isStaffExperience } from "../../../utils/mountContext";
 import { DismissibleAlert } from "../../../components/ui/dismissible-alert";
@@ -44,6 +45,10 @@ import { useMyProxies } from "../../../hooks/useMyProxies";
 import { describeProxyCannotAddToRecord, mayCompleteFormsAsProxy, proxyStanding } from "../../../utils/proxyFormAuthority";
 import { practiceDocumentAddedBy, practiceDocumentAuthors } from "./practiceDocumentAuthor";
 import { isArchived } from '../../../utils/archivedResource';
+import { filingOwnerOf, useDocumentFiling, type FilingTarget } from '../../../services/DocumentFilingService';
+import { useSaveScope } from '../../../utils/saveOperation';
+import { OutstandingFilings } from './OutstandingFilings';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../contexts/RecordPracticeContext';
 
 // TWO READERS, ONE COMPONENT, AND THE COPY HAS TO KNOW WHICH IT IS TALKING TO.
 //
@@ -89,6 +94,16 @@ const ARCHIVE_UNCONFIRMED = 'Your access changed while this document was being a
 
 type WriteAdmission = { kind: 'go' } | { kind: 'refused'; message: string } | { kind: 'stale' };
 
+// What a failed Save says in the open sheet. Only a 4xx (refused or rejected) proves nothing was written; any other
+// failure, a 5xx with a body included, may follow a write that went through, so it says to check before saving again.
+type AddNotice = { kind: 'refused' | 'not-saved' | 'uncertain'; message: string };
+const ADD_UNCERTAIN = "This document may have been saved, but that could not be confirmed. Check the documents list before saving it again.";
+const addNoticeFor = (err: unknown): AddNotice => {
+  const status = (err as { status?: unknown } | null | undefined)?.status;
+  if (typeof status !== 'number' || status < 400 || status >= 500) return { kind: 'uncertain', message: ADD_UNCERTAIN };
+  return { kind: isRetryableFailure(err) ? 'not-saved' : 'refused', message: describeWriteFailure(err, 'Not saved') };
+};
+
 const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
   const { loading, error, refused, documentReferencesList, reloadAfterWrite } = useFhirDocumentReferences({ isRoot });
   // A save, review or archive that answers after this page was replaced, or the viewer changed, does nothing here.
@@ -99,6 +114,9 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
   const [editSessionId, setEditSessionId] = useState(0);
   const [selectedDocument, setSelectedDocument] = useState<DocumentReference | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState(false);
+  // The record's practice context: its own documents under a named practice; the empty state speaks for the whole record.
+  const practiceView = useRecordPracticeView(documentReferencesList, recordPracticeId);
+  useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedDocument(null); });
   const [editingDocument, setEditingDocument] = useState<DocumentReference | null>(null);
   const [openCreateSheet, setOpenCreateSheet] = useState(false);
   // The edit opening, and whether an archive confirmation, that were open when access was lowered under them.
@@ -108,7 +126,7 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
   // described as having stopped it.
   const archiveSentRef = useRef(false);
   const formMethods = useForm();
-  const { createDocumentReference, transformToFhirDocumentReference, archiveDocumentReference, updateDocumentReference } = useDocumentReferenceServiceContext();
+  const { createDocumentReference, transformToFhirDocumentReference, archiveDocumentReference, updateDocumentReference, filings } = useDocumentReferenceServiceContext();
   /*
    * THE DOCUMENT IS CAPTURED WHEN DELETE IS PRESSED, not read when Archive is confirmed.
    *
@@ -257,9 +275,22 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
     archiveSentRef.current = false;
   }, [archive.isOpen, documentPendingArchive]);
   const addOpeningRef = useRef(0);
+  // Staff file through one filing per Add opening: the practice's own document in the drawer, else the patient's.
+  const [addFilingOpening, setAddFilingOpening] = useState(0);
+  const addFilingTarget = useMemo((): FilingTarget | undefined => (readerIsPatientSide ? undefined
+    : isRoot ? { kind: 'create', purpose: 'practice-document' }
+    : patientState?.id ? { kind: 'create', purpose: 'document', patientId: patientState.id } : undefined), [readerIsPatientSide, isRoot, patientState?.id]);
+  const addFiling = useDocumentFiling(addFilingTarget, openCreateSheet ? addFilingOpening : -1, filings, filingOwnerOf({ currentUser, wpOrganization }));
+  const addOwner = filingOwnerOf({ currentUser, wpOrganization });
+  const addSaves = useSaveScope(`${addOwner.viewer}|${addOwner.practice}|${scopeKey}|${openCreateSheet}|${addFilingOpening}`);
   const createSheetOpenRef = useRef(openCreateSheet);
   createSheetOpenRef.current = openCreateSheet;
-  useEffect(() => { addOpeningRef.current += 1; }, [openCreateSheet]);
+  // The last Save's outcome in this opening, until the next try or close; set only through `sameAdd()`.
+  const [addNotice, setAddNotice] = useState<AddNotice | null>(null);
+  useEffect(() => {
+    addOpeningRef.current += 1;
+    setAddNotice(null);
+  }, [openCreateSheet]);
   // Losing the tier (or the context settling elsewhere) while a dialog or the Add sheet is open closes it, so it
   // never offers a write the server refuses.
   const closeArchive = archive.close;
@@ -326,6 +357,7 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
   const addDocument = () => {
     if (noStandingAdd) return;
     formMethods.reset({});
+    setAddFilingOpening((opening) => opening + 1);
     setOpenCreateSheet(true);
   };
 
@@ -387,6 +419,8 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
         )}
       </div>
 
+      {!refused && addFilingTarget && <OutstandingFilings refreshKey={openCreateSheet} onFiled={() => { void reloadAfterWrite(); }} />}
+
       {archiveNotice && (
         <DismissibleAlert status="warning" onDismiss={() => setArchiveNotice(null)}>
           {archiveNotice}
@@ -410,19 +444,27 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
             </SheetTitle>
           </SheetHeader>
           <div className="ak-overlay__body flex-1">
+            {addNotice && (
+              <Alert variant={addNotice.kind === 'uncertain' ? 'warning' : 'destructive'} className="mb-4" data-testid="document-add-notice">
+                <AlertDescription className="whitespace-pre-line">{addNotice.message}</AlertDescription>
+              </Alert>
+            )}
             <FormProvider {...formMethods}>
               <form id="document-form" onSubmit={formMethods.handleSubmit(async (data) => {
                 if (cannotAdd) return;
                 const opening = addOpeningRef.current;
                 const gen = scope.current.gen;
                 const alive = lifetime();
+                const operation = addSaves.start();
                 // One guard from the press to the last thing this save does: a reply for an earlier opening or
                 // context closes, resets and says nothing in the one now on screen.
-                const sameAdd = () => alive() && addOpeningRef.current === opening && createSheetOpenRef.current && scope.current.gen === gen;
+                const sameAdd = () => alive() && operation.belongs() && addOpeningRef.current === opening && createSheetOpenRef.current && scope.current.gen === gen;
+                setAddNotice(null);
                 const admission = await admitWriteRef.current(() => addOpeningRef.current === opening && createSheetOpenRef.current);
                 if (admission.kind === 'stale') return;
                 if (admission.kind === 'refused') {
                   toast.error(admission.message);
+                  if (sameAdd()) setAddNotice({ kind: 'refused', message: admission.message });
                   return;
                 }
                 if (proxyCannotAddRef.current) return;
@@ -438,7 +480,7 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
                   const fhirDoc: DocumentReference = isRoot
                     ? { ...transformed, status: "current", type: { text: data.title }, author: practiceDocumentAuthors(currentUser?.fhir as Practitioner | undefined, wpOrganization.current as Organization) }
                     : transformed;
-                  const created = await createDocumentReference(fhirDoc);
+                  const created = await operation.step(() => createDocumentReference(fhirDoc, { filingId: addFiling.filingId(), transport: operation.transport }), true);
                   if (!sameAdd()) return;
                   formMethods.reset();
                   setOpenCreateSheet(false);
@@ -454,6 +496,7 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
                   console.error('Error creating document reference', err);
                   if (!sameAdd()) return;
                   toast.error(describeWriteFailure(err, 'Unable to save the document'));
+                  setAddNotice(addNoticeFor(err));
                 }
               })}>
                 <FhirDocumentReference
@@ -463,6 +506,7 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
                   practice={isRoot}
                   titled
                   enableInlineActions
+                  filing={addFilingTarget ? addFiling : undefined}
                 />
               </form>
             </FormProvider>
@@ -521,7 +565,8 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
         <AppSpinner />
       ) : (
         <div className="space-y-2">
-          {documentReferencesList.map((doc: DocumentReference) => {
+          <RecordPracticeNote view={practiceView} />
+          {practiceView.shown.map((doc: DocumentReference) => {
             getStatusDisplay(doc);
             const docCategory = getDocumentCategory(doc);
             const authorInfo = getAuthorInfo(doc);
@@ -683,7 +728,12 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
             const gen = scope.current.gen;
             const updated = await updateDocumentReference({ ...selectedDocument, docStatus: 'final' });
             if (!alive() || scope.current.gen !== gen) return;
-            setSelectedDocument(updated);
+            setSelectedDocument(updated ?? null);
+            if (!updated) {
+              setShowDisplayModal(false);
+              toast.success(SAVED_WITHHELD_MESSAGE);
+              return;
+            }
             await reloadAfterWrite(updated?.id);
           } : undefined}
         />

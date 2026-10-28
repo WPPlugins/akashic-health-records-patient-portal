@@ -4,6 +4,7 @@ import { DoorOpen } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../../components/ui/dialog';
 import { useFhirLocations } from '../../../hooks/useFhirLocations';
 import { onlyRooms, onlySites, getRoomSiteId } from '../../../utils/roomLocation';
+import { EmptyState } from '../../../components/ui/empty-state';
 
 interface Props {
   open: boolean;
@@ -29,9 +30,7 @@ export const RoomPickerDialog: React.FC<Props> = ({ open, onOpenChange, patientN
           <DialogTitle>Room {patientName}</DialogTitle>
         </DialogHeader>
         {rooms.length === 0 ? (
-          <p className="text-sm text-ink-muted">
-            No rooms configured — set them up under Organization → Locations.
-          </p>
+          <EmptyState size="compact" title="No rooms configured — set them up under Organization → Locations." />
         ) : (
           <div className="space-y-1.5 max-h-80 overflow-y-auto">
             {rooms.map((room) => (

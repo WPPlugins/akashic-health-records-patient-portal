@@ -5,6 +5,19 @@ import {
     useFhirServiceContext,
     useWebSocketServiceContext
 } from '../services';
+import { environment } from '../environments/environment.ts';
+import { evidenceScope, observe, type ServiceObservation } from '../utils/booking/serviceCatalogueEvidence';
+
+// A change seen as it happened is what the service is now, until a later whole search agrees; it never ends an attempt.
+const recordEvidence = (service: HealthcareService, observation: ServiceObservation) => {
+    const practice = service?.providedBy?.reference?.split('/')[1];
+    if (!service?.id || !practice) return;
+    try {
+        observe(evidenceScope(practice, environment.fhirBaseApi), service.id, observation);
+    } catch (error) {
+        console.error('Service change could not be kept:', error);
+    }
+};
 
 export const useFhirHealthcareServiceBroadcast = () => {
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
@@ -15,6 +28,10 @@ export const useFhirHealthcareServiceBroadcast = () => {
         const handleHealthcareServiceEvent = (cloudEvent: any) => {
             const healthcareService: HealthcareService = cloudEvent.data;
             const eventType = cloudEvent.type;
+            if (eventType === 'com.akashichealthrecords.fhir.healthcareservice.deleted') recordEvidence(healthcareService, { kind: 'deleted' });
+            else if (eventType === 'com.akashichealthrecords.fhir.healthcareservice.created' || eventType === 'com.akashichealthrecords.fhir.healthcareservice.updated') {
+                recordEvidence(healthcareService, { kind: 'version', versionId: healthcareService?.meta?.versionId, active: healthcareService?.active !== false });
+            }
 
             switch (eventType) {
                 case 'com.akashichealthrecords.fhir.healthcareservice.created':

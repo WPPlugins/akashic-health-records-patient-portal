@@ -55,11 +55,14 @@ const SCHEDULE_SHAPED_BLOCKERS = [
     'NO_VIRTUAL_LOCATION_ON_BLOCK',
 ];
 
-export const bookableStepLabel = (booking: StaffReadiness['booking']): string => (
-    !booking.bookable && SCHEDULE_SHAPED_BLOCKERS.includes(booking.reason as string)
+export const bookableStepLabel = (booking: StaffReadiness['booking']): string => {
+    if (booking.bookable === 'unknown') {
+        return booking.state === 'checking' ? 'Checking whether this person can be booked' : 'Could not check services for booking';
+    }
+    return !booking.bookable && SCHEDULE_SHAPED_BLOCKERS.includes(booking.reason as string)
         ? 'a bookable schedule'
-        : STEP_LABEL.bookable
-);
+        : STEP_LABEL.bookable;
+};
 
 /** The vocabulary is whoever owns the cause. An employment cause is this module's; anything
  * schedule- or service-shaped belongs to the booking vocabulary, and asking for it here would be the
@@ -81,6 +84,7 @@ export const StaffReadinessSummary = ({ readiness, name, scheduleHidden = false,
     scheduleHidden?: boolean;
 }) => {
     const { done, total, complete, missing, booking } = readiness;
+    const bookingPending = (readiness.pending ?? []).includes('bookable');
 
     /*
  - TWO SEPARATE SUPPRESSIONS, and collapsing them into one gets a case wrong each way.
@@ -119,7 +123,10 @@ export const StaffReadinessSummary = ({ readiness, name, scheduleHidden = false,
                             .join(', ')}
                     </span>
                 )}
+                {bookingPending && <span className="text-muted-foreground">, booking not yet checked</span>}
             </p>
+
+            {bookingPending && <p className="text-xs text-muted-foreground" role="status">{bookableStepLabel(booking)}</p>}
 
             {/* 🚨 THE HIGHEST-VALUE LINE IN THE WORKSPACE. A practitioner with no schedule is invisible to
                 booking, and the only symptom anywhere else in the product is an empty calendar.

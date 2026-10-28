@@ -98,6 +98,31 @@ export const REFERRAL_CLOSURE_REASON_EXTENSION_URL =
 export const readOrderClosureReason = (order?: ServiceRequest): string | undefined =>
     (order?.extension ?? []).find((extension) => extension.url === REFERRAL_CLOSURE_REASON_EXTENSION_URL)?.valueCode;
 
+/**
+ * WHETHER A REFERRAL ROUTED TO A PRACTICE ON AKASHIC REACHED IT, as the order records it. The server writes
+ * `pending` with the order, then `delivered` or `failed` once delivery has run; an order never routed in-system
+ * carries none. A code this does not know is read as no outcome, never as one.
+ */
+export const REFERRAL_IN_SYSTEM_DELIVERY_EXTENSION_URL =
+    'https://akashichealthrecords.com/fhir/extensions/referral-in-system-delivery';
+
+export type ReferralDeliveryOutcome = 'pending' | 'delivered' | 'failed';
+
+/** The sender's words for each outcome, on the coordinator's Outbound row and the patient's chart alike. */
+export const REFERRAL_DELIVERY_LABELS: Record<ReferralDeliveryOutcome, string> = {
+    failed: 'Delivery failed',
+    pending: 'Delivery not confirmed',
+    delivered: 'Delivered',
+};
+
+export const readOrderInSystemDelivery = (order?: ServiceRequest): ReferralDeliveryOutcome | undefined => {
+    const code = (order?.extension ?? []).find(
+        (extension) => extension.url === REFERRAL_IN_SYSTEM_DELIVERY_EXTENSION_URL,
+    )?.valueCode;
+
+    return code === 'pending' || code === 'delivered' || code === 'failed' ? code : undefined;
+};
+
 export type ReferralDirection = 'outbound' | 'inbound';
 
 /**

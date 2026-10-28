@@ -106,7 +106,7 @@ const ClosureConfirmation = ({ surface }: { surface: Surface }) => {
     return (
       <div className="practice-closure">
         <PracticeClosureStatus
-          key={`${read.closure?.status}:${read.closure?.closedAt}`}
+          key={`${organizationId}:${read.closure?.status}:${read.closure?.closedAt}`}
           read={read}
           surface={surface}
           organizationId={organizationId ?? ""}

@@ -174,22 +174,11 @@ export const counterpartyReference = (
     return referenceId(sender) === viewerId ? recipient : sender;
 };
 
-/**
- * Does this thread earn a row in an inbox?
- *
- * THE RULE LIVES HERE BECAUSE IT USED TO LIVE IN TWO PLACES, and that is precisely why one defect
- * had two faces: the staff inbox and the patient inbox each carried their own copy of "only threads
- * with messages", so the front desk was invisible to the patient AND to the receptionist, and either
- * one could have been fixed alone and read as done.
- *
- * The message rule is KEPT for one-to-one conversations. A direct shell is minted the moment someone
- * opens a provider's chat, so dropping it outright leaves a dead row behind for every provider anyone
- * ever clicked. The office is exempt because it is created BEFORE its first message, by design.
- */
+// Listed office and visit rooms are usable before their first message; direct shells are not.
 export const threadBelongsInInbox = (
     request: CommunicationRequest,
     messageCount: number,
-): boolean => isPoolThreadRequest(request) || messageCount > 0;
+): boolean => isPoolThreadRequest(request) || isEncounterRoomThreadRequest(request) || messageCount > 0;
 
 /**
  * Stamp (or clear) the pool marker on a thread shell from the thread the server described.

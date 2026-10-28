@@ -13,10 +13,9 @@ import { Button } from "../../../components/ui/button.tsx";
 import { Label } from "../../../components/ui/label.tsx";
 import { Textarea } from "../../../components/ui/textarea.tsx";
 import { ReportAddenda } from "../../../components/LabReports/ReportAddenda.tsx";
-import { relayServerFailure } from "../../../utils/fetchFailureMessage";
+import { useDiagnosticPublicationOperation } from "../../../hooks/useDiagnosticPublicationOperation";
 import { useAddReportAddendum } from "../../../hooks/useAddReportAddendum.ts";
 import { useDiagnosticResult } from "../../../hooks/useDiagnosticResult.ts";
-import type { ReportAddendum } from "../../../utils/reportAddendum";
 import "./AddAddendumDialog.css";
 
 // SOMETHING SEEN AFTER THE REPORT WAS SIGNED.
@@ -34,6 +33,7 @@ import "./AddAddendumDialog.css";
 // somebody found the finding twice.
 
 interface Props {
+    withdrawn?: boolean;
     orderId?: string;
     test?: string;
     patient?: string;
@@ -41,35 +41,27 @@ interface Props {
     onAdded?: (version: number, returned?: { outcome: string; version: number; at?: string }) => void;
 }
 
-const AddAddendumDialog = ({ orderId, test, patient, onClose, onAdded }: Props) => {
+const AddAddendumDialog = ({ orderId, test, patient, onClose, onAdded, withdrawn }: Props) => {
     const addAddendum = useAddReportAddendum();
-    const { result } = useDiagnosticResult(orderId);
+    const { result, reload, loadMore, loading, error: readError } = useDiagnosticResult(orderId);
 
     const [text, setText] = useState("");
-    const [added, setAdded] = useState<ReportAddendum[]>();
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string>();
+    const [added, setAdded] = useState(false);
+    const operation = useDiagnosticPublicationOperation('addendum', orderId, patient, result, !withdrawn, addAddendum, (saved, closed) => {
+        setAdded(true);
+        if (saved.clinical?.addendumCount !== undefined) onAdded?.(saved.clinical.addendumCount,
+            saved.returned ? { ...saved.returned, version: saved.returned.version ?? saved.clinical.addendumCount } : undefined);
+        if (closed) { setText(''); reload(); }
+    });
+    const { busy, notice } = operation;
+    const error = notice ?? readError;
 
     if (!orderId) return null;
 
-    const shown = added ?? result?.addenda;
+    const shown = result?.addenda;
 
     const submit = async () => {
-        setBusy(true);
-        setError(undefined);
-        try {
-            const saved = await addAddendum(orderId, text);
-            // Kept open, showing what is now on the report. An addendum is not a form somebody
-            // submits and leaves; it is a thing they want to see landed beside the signed words.
-            setAdded(saved.addenda);
-            onAdded?.(saved.addenda?.length ?? 0, saved.returned);
-            setText("");
-        } catch (failure) {
-            console.error("Error adding an addendum:", failure);
-            setError(relayServerFailure(failure, "That could not be added. Nothing changed."));
-        } finally {
-            setBusy(false);
-        }
+        await operation.run({ text: text.trim() });
     };
 
     return (
@@ -104,19 +96,29 @@ const AddAddendumDialog = ({ orderId, test, patient, onClose, onAdded }: Props) 
                         id="addendum-text"
                         value={text}
                         rows={4}
-                        disabled={busy}
+                        disabled={busy || Boolean(operation.pending) || withdrawn}
                         placeholder="What was found or corrected after signing, and what it changes."
                         onChange={(event) => setText(event.target.value)}
                     />
                 </div>
 
                 <DialogFooter>
+                    {operation.earlier.map(status => <Button key={status.operationId} disabled={busy}
+                        onClick={() => void operation.run(undefined, status.operationId)}>
+                        Check earlier addendum{status.startedAt ? ` (${new Date(status.startedAt).toLocaleString()})` : ''}
+                    </Button>)}
+                    {result?.operations?.cursor ? <Button disabled={loading || busy} onClick={loadMore}>
+                        Read more saved actions
+                    </Button> : null}
+                    {operation.pending ? <Button disabled={busy} onClick={() => void operation.run()}>
+                        Check / continue this addendum
+                    </Button> : null}
                     <Button className="btn btn-red-ghost" disabled={busy} onClick={onClose}>
                         {added ? "Done" : "Cancel"}
                     </Button>
                     <Button
                         className="btn btn-blue"
-                        disabled={!text.trim() || busy}
+                        disabled={!text.trim() || busy || !operation.available || Boolean(operation.pending) || withdrawn}
                         onClick={() => void submit()}
                     >
                         {busy ? "Adding…" : "Add to the report"}

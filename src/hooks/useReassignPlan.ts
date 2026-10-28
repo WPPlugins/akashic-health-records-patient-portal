@@ -9,6 +9,9 @@ import {
     useScheduleServiceContext,
 } from '../services';
 import { useStaffBookabilityContext } from './useStaffBookabilityContext';
+import { environment } from '../environments/environment.ts';
+import { serviceCatalogueBasis } from '../utils/booking/serviceCatalogueBasis';
+import { evidenceFor, evidenceScope, type ScopeEvidence } from '../utils/booking/serviceCatalogueEvidence';
 import { reassignInputsFrom } from '../utils/booking/reassignContext';
 import { planReassign, type ReassignPlan } from '../utils/booking/reassignFeasibility';
 import { actorReferencesForStaff } from '../utils/staffAppointmentImpact';
@@ -81,10 +84,17 @@ export function useReassignPlan(affected: ReadonlyArray<Appointment>) {
                 .map((bundleEntry) => bundleEntry.resource as HealthcareService | undefined)
                 .filter((service): service is HealthcareService => Boolean(service));
 
-            const { accessors, matchContext } = reassignInputsFrom(
-                bookability,
-                catalog.length > 0 ? catalog : (healthcareServicesList ?? []),
-            );
+            // Only a verified catalogue plans anything: a deleted or unconfirmed service is never a place to move a visit.
+            const practiceId = wpOrganization.current?.id ?? '';
+            let evidence: ScopeEvidence | 'unavailable';
+            try { evidence = evidenceFor(evidenceScope(practiceId, environment.fhirBaseApi)); } catch { evidence = 'unavailable'; }
+            const basis = serviceCatalogueBasis({ practiceId, services: catalog, bundle: catalogBundle, failed: !catalogBundle, evidence });
+            if (basis.state !== 'complete') {
+                setState({ status: 'error', message: 'We could not verify the practice\'s services, so nothing was planned. Try again.' });
+                return;
+            }
+
+            const { accessors, matchContext } = reassignInputsFrom(bookability, basis.services);
 
             const plan = planReassign(affected, {
                 targetSchedules,

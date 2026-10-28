@@ -4,6 +4,7 @@ import type { Bundle, ServiceRequest } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import type { ReferralRequestScope } from '../utils/referralRequestScope';
+import { readReferralContacts } from '../utils/referralContactHistory';
 
 export type { ReferralRequestScope };
 import type { ReferralClosureReason } from '../utils/referralClosureReason';
@@ -68,6 +69,20 @@ export interface ReferralFaxReadField {
     unassigned?: true;
 }
 
+/** A prepared link to a received fax's original, as the server issued it for this opening. */
+export interface ReferralFaxOriginal {
+    url: string;
+    expiresIn: number;
+}
+
+/** The server answered, but not with a link this client can open; nothing is opened from it. */
+export class UnreadableFaxOriginalError extends Error {
+    constructor() {
+        super('The answer for the fax original could not be read.');
+        this.name = 'UnreadableFaxOriginalError';
+    }
+}
+
 export type ReferralFaxReadResult =
     | { state: 'reading' }
     | { state: 'failed'; message: string }
@@ -89,6 +104,8 @@ export interface ReferralConfirmedFaxDetails {
 export type ReferralContactMethod = 'in-system' | 'fax' | 'phone';
 
 export interface ReferralContactAttempt {
+    id?: string;
+    recordedBy?: string;
     method: ReferralContactMethod;
     /** Where it went - a fax number, a phone number, or the organization it reached in-system. */
     recipient?: string;
@@ -263,7 +280,7 @@ export interface PlaceReferralRequest {
 }
 
 const scoped = (scope?: ReferralRequestScope) =>
-    (scope ? { admit: scope.admit, signal: scope.signal, organizationId: scope.organizationId } : {});
+    (scope ? { admit: scope.admit, signal: scope.signal, organizationId: scope.organizationId, ...(scope.onSend ? { onSend: scope.onSend } : {}) } : {});
 
 export const useReferralWorkbenchService = () => {
     const { get, post, put } = useHttpService();
@@ -276,10 +293,19 @@ export const useReferralWorkbenchService = () => {
  * a patient who does not reach a specialist. The copy around this call has to carry that.
  */
     const recordContact = useCallback(
-        async (referralTaskId: string, attempt: ReferralContactAttempt, scope?: ReferralRequestScope): Promise<void> => {
-            await post(`${REFERRAL_API_URL}/referral/${referralTaskId}/contact`, attempt, scoped(scope));
+        async (referralTaskId: string, attempt: ReferralContactAttempt, scope?: ReferralRequestScope): Promise<ReferralContactAttempt[] | undefined> => {
+            const result = await post<{ attempts?: unknown }>(`${REFERRAL_API_URL}/referral/${referralTaskId}/contact`, attempt, scoped(scope));
+            return readReferralContacts(result?.attempts);
         },
         [post],
+    );
+
+    const readContactHistory = useCallback(
+        async (taskId: string, scope: ReferralRequestScope): Promise<ReferralContactAttempt[] | undefined> => {
+            const result = await get<ReferralQueueResponse>(`${REFERRAL_API_URL}/referral/queue`, scoped(scope));
+            const matches = result?.referrals?.filter(row => row.taskId === taskId);
+            return matches?.length === 1 ? readReferralContacts(matches[0].contacts) : undefined;
+        }, [get],
     );
 
     /**
@@ -470,6 +496,24 @@ export const useReferralWorkbenchService = () => {
                 scoped(scope),
             );
             return result ?? { state: 'reading' };
+        },
+        [post],
+    );
+
+    // The server checks the practice, the stored file and the exact version's scan, and audits the open before it
+    // issues a short-lived link. Only an https link of the expected shape is handed on.
+    const openReferralFaxOriginal = useCallback(
+        async (referralId: string, scope?: ReferralRequestScope): Promise<ReferralFaxOriginal> => {
+            const answer = await post<Partial<ReferralFaxOriginal> | undefined>(
+                `${environment.apiUrl}/referral/${encodeURIComponent(referralId)}/fax-document`,
+                { mode: 'preview' },
+                scoped(scope),
+            );
+            const { url, expiresIn } = answer ?? {};
+            if (typeof url !== 'string' || !url.startsWith('https://') || typeof expiresIn !== 'number' || !(expiresIn > 0)) {
+                throw new UnreadableFaxOriginalError();
+            }
+            return { url, expiresIn };
         },
         [post],
     );
@@ -713,6 +757,7 @@ export const useReferralWorkbenchService = () => {
 
     return {
         recordContact,
+        readContactHistory,
         mintClaimCode,
         redeemClaimCode,
         previewReferralPacket,
@@ -721,6 +766,7 @@ export const useReferralWorkbenchService = () => {
         findReferralPatientCandidates,
         linkReferralToPatient,
         readReferralFax,
+        openReferralFaxOriginal,
 closeReferral,
         markReferralAccepted,
         markReferralScheduled,

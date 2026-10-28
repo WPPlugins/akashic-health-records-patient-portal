@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ScribePresignRefusal, ScribePresignResult } from '../ScribeService';
+import type { RecordingUnsettled } from './recordingDisposition';
 import {
     CaptureState,
     DEFAULT_CAPTURE_GATE_OPTIONS,
@@ -62,7 +63,8 @@ export type RecorderError =
      */
     | 'consent-refused'
     | 'consent-unverifiable'
-    | 'ceiling-reached';
+    | 'ceiling-reached'
+    | 'visit-finishing';
 
 export interface ScribeRecorderOptions {
     /** Live FHIR Encounter.status. The gate refuses to capture unless this is `in-progress`. */
@@ -86,6 +88,10 @@ export interface ScribeRecorderOptions {
     getRemoteAudioStream?: () => MediaStream | null;
     /** Called once when a session reaches the hour of recorded audio; the caller stops and sends it. */
     onSessionCap?: () => void;
+    /** False while this visit is being finished: no new recording may begin under a Finish. */
+    mayStart?: () => boolean;
+    /** False once the owner's opening has ended (another viewer, practice or visit), before its cleanup has run. */
+    alive?: () => boolean;
 }
 
 /**
@@ -141,10 +147,13 @@ export interface ScribeRecorderApi {
  */
     discard: () => Promise<void>;
     /** A finished recording that did not reach the server, kept in memory for a resend or a discard. */
-    held: { canRetry: boolean } | null;
+    /** `mayHaveArrived`: an earlier send went unanswered, so discarding this copy cannot undo it. */
+    held: { canRetry: boolean; mayHaveArrived: boolean } | null;
     /** Send the held recording again, up to MAX_SEND_ATTEMPTS sends in all. */
     retry: () => Promise<ScribeStopOutcome>;
     discardHeld: () => void;
+    /** What this recorder is doing now, read from its live refs rather than from the last render. */
+    unsettled: () => RecordingUnsettled | null;
 }
 
 const LEVEL_SAMPLE_MS = 100;
@@ -152,8 +161,10 @@ const LEVEL_SAMPLE_MS = 100;
 /** Sends of one finished recording, the first included. */
 export const MAX_SEND_ATTEMPTS = 3;
 
-/** Refusals a resend can clear; the rest (no consent, the monthly limit) drop the audio. */
+/** Refusals a resend can clear; which refusals keep the audio is KEPT_REFUSALS. */
 const RESENDABLE_REFUSALS = new Set<ScribePresignRefusal>(['failed', 'consent-unverifiable']);
+// Refused for consent the audio is kept, unsendable until consent is recorded, so it is sent or discarded on purpose.
+const KEPT_REFUSALS = new Set<ScribePresignRefusal>([...RESENDABLE_REFUSALS, 'consent-not-recorded']);
 
 /** One session records at most an hour of audio; the server refuses a longer file before transcribing it. */
 export const SCRIBE_SESSION_CAP_MS = 60 * 60 * 1000;
@@ -232,6 +243,11 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
  * is released instead of recorded.
  */
     const lifetimeRef = useRef(0);
+    // Gone once unmounted or once its opening ended; captured per continuation so a later owner never counts.
+    const retiredSince = useCallback(() => {
+        const lifetime = lifetimeRef.current;
+        return () => abortedRef.current || lifetimeRef.current !== lifetime || optionsRef.current.alive?.() === false;
+    }, []);
 
     const stateRef = useRef(state);
     stateRef.current = state;
@@ -249,9 +265,12 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
     const chunksRef = useRef<Blob[]>([]);
     const sessionCapFiredRef = useRef(false);
     // One recording keeps one job across its sends, so a resend can never pay for a second transcription.
-    const heldRef = useRef<{ blob: Blob; attempts: number; jobId?: string } | null>(null);
+    const heldRef = useRef<{ blob: Blob; attempts: number; jobId?: string; mayHaveArrived: boolean } | null>(null);
     const sendingRef = useRef(false);
-    const [held, setHeld] = useState<{ canRetry: boolean } | null>(null);
+    // The start attempt under way, set before its first wait, so a Finish cannot slip in while the microphone is asked.
+    const startingRef = useRef(0);
+    const startAttemptRef = useRef(0);
+    const [held, setHeld] = useState<{ canRetry: boolean; mayHaveArrived: boolean } | null>(null);
     /**
  * The mixing bus. Every source connects HERE, and both the recorder and the VAD hang off it.
  *
@@ -340,9 +359,7 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
         dispatch({ type: 'ENCOUNTER_STATUS', status: options.encounterStatus ?? '', atMs: Date.now() });
     }, [options.encounterStatus, dispatch]);
 
-    const start = useCallback(async () => {
-        // A held recording is sent or discarded first, and nothing is recorded over a send in flight.
-        if (sendingRef.current || heldRef.current) return;
+    const begin = useCallback(async () => {
         setError(null);
         // The gate ignores every event once stopped, so each recording starts from a fresh one.
         setState(INITIAL_CAPTURE_STATE);
@@ -353,8 +370,7 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
             return;
         }
 
-        const lifetime = lifetimeRef.current;
-        const ownerGone = () => abortedRef.current || lifetimeRef.current !== lifetime;
+        const ownerGone = retiredSince();
 
         let stream: MediaStream;
         try {
@@ -371,6 +387,13 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
         // Granted after the owner went: the microphone is released, never recorded.
         if (ownerGone()) {
             stream.getTracks().forEach((track) => track.stop());
+            return;
+        }
+        // Granted after this visit's Finish was admitted: nothing is recorded under it.
+        if (optionsRef.current.mayStart?.() === false) {
+            stream.getTracks().forEach((track) => track.stop());
+            setAskingForMicrophone(false);
+            setError('visit-finishing');
             return;
         }
         setAskingForMicrophone(false);
@@ -441,7 +464,21 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
 
         // Seed the gate with the encounter status so it can refuse from the very first sample.
         dispatch({ type: 'ENCOUNTER_STATUS', status: optionsRef.current.encounterStatus ?? '', atMs: Date.now() });
-    }, [dispatch, attachRemoteAudio]);
+    }, [dispatch, attachRemoteAudio, retiredSince]);
+
+    const start = useCallback(async () => {
+        // A held recording is sent or discarded first, and nothing is recorded over a send in flight.
+        if (sendingRef.current || heldRef.current || startingRef.current) return;
+        if (optionsRef.current.alive?.() === false) return;
+        if (optionsRef.current.mayStart?.() === false) { setError('visit-finishing'); return; }
+        const attempt = ++startAttemptRef.current;
+        startingRef.current = attempt;
+        try {
+            await begin();
+        } finally {
+            if (startingRef.current === attempt) startingRef.current = 0;
+        }
+    }, [begin]);
 
     const hardPause = useCallback(() => dispatch({ type: 'HARD_PAUSE', atMs: Date.now() }), [dispatch]);
     const hardResume = useCallback(() => dispatch({ type: 'HARD_RESUME', atMs: Date.now() }), [dispatch]);
@@ -453,7 +490,7 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
  * recorded and held in memory, so a retry re-asks a question - it never re-records anything and never
  * asks the practitioner to do it again.
  */
-    const presignWithRetry = useCallback(async (jobId?: string): Promise<ScribePresignResult> => {
+    const presignWithRetry = useCallback(async (jobId: string | undefined, ownerGone: () => boolean): Promise<ScribePresignResult> => {
         let result = await optionsRef.current.presign(jobId);
 
         for (const delay of PRESIGN_RETRY_DELAYS_MS) {
@@ -464,34 +501,41 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
             // Only now does the UI say anything: on the FIRST attempt a refusal may well be final, and
             // "one moment" shown before we have any reason to expect a different answer is a guess.
             setAwaitingConsent(true);
-            if (abortedRef.current) return result;
+            if (ownerGone()) return result;
             await sleep(delay);
-            if (abortedRef.current) return result;
+            if (ownerGone()) return result;
             result = await optionsRef.current.presign(jobId);
         }
 
         return result;
     }, []);
 
-    const hold = useCallback((blob: Blob | null, attempts: number, jobId?: string) => {
-        heldRef.current = blob ? { blob, attempts, jobId } : null;
-        setHeld(blob ? { canRetry: attempts < MAX_SEND_ATTEMPTS } : null);
+    const hold = useCallback((blob: Blob | null, attempts: number, jobId?: string, unanswered = false) => {
+        // Once a send of this recording went unanswered, a copy of it may already be on the server.
+        const mayHaveArrived = unanswered || (blob !== null && heldRef.current?.blob === blob && heldRef.current.mayHaveArrived);
+        heldRef.current = blob ? { blob, attempts, jobId, mayHaveArrived } : null;
+        setHeld(blob ? { canRetry: attempts < MAX_SEND_ATTEMPTS, mayHaveArrived } : null);
     }, []);
 
     const send = useCallback(async (blob: Blob, attempts: number, knownJobId?: string): Promise<ScribeStopOutcome> => {
         let jobId = knownJobId;
+        const ownerGone = retiredSince();
         sendingRef.current = true;
         setError(null);
         setUploading(true);
         try {
-            const result = await presignWithRetry(jobId);
+            // Nothing is asked for an owner already gone, and nothing it is answered leaves for one.
+            if (ownerGone()) return 'not-sent';
+            const result = await presignWithRetry(jobId, ownerGone);
             if (!result.ok) {
                 setError(REFUSAL_ERRORS[result.reason]);
-                hold(RESENDABLE_REFUSALS.has(result.reason) ? blob : null, attempts, jobId);
+                hold(KEPT_REFUSALS.has(result.reason) ? blob : null, attempts, jobId);
                 return 'not-sent';
             }
 
             jobId = result.jobId ?? jobId;
+            // The owner went while the upload was authorised: nothing new leaves for a recording it released.
+            if (ownerGone()) return 'not-sent';
             const form = new FormData();
             // Policy fields must precede the file, or S3 rejects the POST.
             for (const [key, value] of Object.entries(result.post.fields)) form.append(key, value);
@@ -506,14 +550,14 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
             return 'uploaded';
         } catch {
             setError('upload-unconfirmed');
-            hold(blob, attempts, jobId);
+            hold(blob, attempts, jobId, true);
             return 'unconfirmed';
         } finally {
             sendingRef.current = false;
             setUploading(false);
             setAwaitingConsent(false);
         }
-    }, [presignWithRetry, hold]);
+    }, [presignWithRetry, hold, retiredSince]);
 
     /**
  * End the session. `upload: false` is DISCARD.
@@ -531,6 +575,7 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
  */
     const finaliseCapture = useCallback(async (upload: boolean): Promise<ScribeStopOutcome> => {
         const recorder = recorderRef.current;
+        const ownerGone = retiredSince();
         const stoppedAt = Date.now();
 
         // THE FINAL STATE IS COMPUTED HERE, NOT READ BACK FROM THE REF AFTER DISPATCHING.
@@ -556,6 +601,9 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
         teardown();
         chunksRef.current = [];
 
+        // Closed after the owner went: its teardown released the visit, and nothing is sent for it.
+        if (ownerGone()) return 'not-sent';
+
         // THE DISCARD BRANCH, AND IT IS DELIBERATELY BEFORE `presign()`. Nothing is minted, nothing is
         // POSTed, no job is started and no draft can exist - the recording ends where it was made.
         if (!upload) return 'not-sent';
@@ -565,7 +613,7 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
         if (blob.size === 0 || capturedDurationMs(finalState) < MIN_UPLOAD_MS) { setError('too-short'); return 'not-sent'; }
 
         return send(blob, 1);
-    }, [teardown, send]);
+    }, [teardown, send, retiredSince]);
 
     // A finish counts as sending from the moment it is pressed, so nothing starts while the tape closes.
     const finalise = useCallback(async (upload: boolean): Promise<ScribeStopOutcome> => {
@@ -588,6 +636,12 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
         return send(kept.blob, kept.attempts + 1, kept.jobId);
     }, [send]);
     const discardHeld = useCallback(() => { if (sendingRef.current) return; hold(null, 0); setError(null); }, [hold]);
+    const unsettled = useCallback((): RecordingUnsettled | null => {
+        if (sendingRef.current) return 'sending';
+        // A recorder still closing is still holding the visit's audio.
+        if (startingRef.current || recorderRef.current) return 'recording';
+        return heldRef.current ? 'held' : null;
+    }, []);
 
     return {
         phase: state.phase,
@@ -607,5 +661,6 @@ export function useScribeRecorder(options: ScribeRecorderOptions): ScribeRecorde
         held,
         retry,
         discardHeld,
+        unsettled,
     };
 }

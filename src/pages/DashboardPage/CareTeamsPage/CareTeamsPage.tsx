@@ -33,6 +33,9 @@ import { ConnectedShareAccessDialog } from "./ShareAccessDialog";
 import { MemberTeamDetail } from "./MemberTeamDetail";
 import { publishOpenTeam } from "./openTeamCrumb";
 import { useIsPhoneWidth } from "../../../hooks/useIsPhoneWidth";
+import { usePatientInbox } from "../../../components/PatientInbox/patientInboxContext";
+import { ROSTER_REREADS, ROSTER_REREAD_MS, TEAM_MEMBERSHIP_UPDATED } from "../../../components/PatientInbox/PatientInboxProvider";
+import { useOptionalWebSocketServiceContext } from "../../../services/WebSocketService";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { SANDBOX_TEAMS_UNAVAILABLE, useCollaborationAvailability } from "../../../utils/collaborationAvailability";
 import "./CareTeamsPage.css";
@@ -49,6 +52,7 @@ export const CareTeamsPage = () => {
   const invite = useSearchParams()[0].get("invite") ?? undefined;
   const inviteQuery = invite ? `?invite=${encodeURIComponent(invite)}` : "";
   const { listTeams, createTeam, memberAction } = useCollaborationTeamServiceContext();
+  const { noteTeam } = usePatientInbox();
   // Guarded on patientState so a false error never flashes before the patient context loads.
   const { patientState } = usePatientServiceContext();
   const { proxies } = useMyProxies();
@@ -104,21 +108,58 @@ export const CareTeamsPage = () => {
     }
   }, [patientState, listTeams, unavailable]);
 
-  // After a change inside the overlay: re-read without replacing the page with a spinner.
-  const refresh = useCallback(async () => {
+  // After a change inside the overlay: re-read without replacing the page with a spinner. Answers with what it
+  // listed, or nothing when a newer read replaced it or it failed.
+  const readAgain = useCallback(async (): Promise<TeamWithMembers[] | undefined> => {
     const mine = ++readSeq.current;
     setRosterCurrent(false);
     try {
       const listed = await listTeams();
-      if (mine !== readSeq.current) return;
+      if (mine !== readSeq.current) return undefined;
       setTeams(listed);
       setError(null);
       setRosterCurrent(true);
+      return listed;
     } catch {
-      if (mine !== readSeq.current) return;
+      if (mine !== readSeq.current) return undefined;
       setError("Failed to load your collaboration teams");
+      return undefined;
     }
   }, [listTeams]);
+  const refresh = useCallback(async () => { await readAgain(); }, [readAgain]);
+
+  // A roster changed elsewhere (another tab, another member): the server's notice names only the team, so the list is
+  // read again and an open team shows what it now holds. A list that trails the notice is read a couple more times.
+  const sockets = useOptionalWebSocketServiceContext();
+  const subscribe = sockets?.subscribe;
+  const unsubscribe = sockets?.unsubscribe;
+  const teamsRef = useRef(teams);
+  teamsRef.current = teams;
+  useEffect(() => {
+    if (!subscribe || !unsubscribe) return;
+    let stopped = false;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const rosterOf = (list: TeamWithMembers[] | undefined, id: string) =>
+      `${list?.find((team) => team.teamId === id)?.status ?? ""}#` + (list?.find((team) => team.teamId === id)?.members ?? [])
+        .map((member) => `${member.memberRef}:${member.state}:${member.invitationGeneration ?? ""}`).sort().join("|");
+    const onRoster = (data: { teamId?: string } | undefined) => {
+      const teamId = data?.teamId;
+      if (!teamId || !teamsRef.current.some((team) => team.teamId === teamId)) return;
+      const before = rosterOf(teamsRef.current, teamId);
+      const read = async (left: number) => {
+        const listed = await readAgain();
+        if (stopped || !listed || left === 0 || rosterOf(listed, teamId) !== before) return;
+        timers.push(setTimeout(() => void read(left - 1), ROSTER_REREAD_MS));
+      };
+      void read(ROSTER_REREADS);
+    };
+    subscribe(TEAM_MEMBERSHIP_UPDATED, onRoster);
+    return () => {
+      stopped = true;
+      timers.forEach(clearTimeout);
+      unsubscribe(TEAM_MEMBERSHIP_UPDATED, onRoster);
+    };
+  }, [subscribe, unsubscribe, readAgain]);
 
   useEffect(() => {
     load();
@@ -128,6 +169,13 @@ export const CareTeamsPage = () => {
     () => splitTeamsByOwner(teams, patientState?.id, proxies),
     [teams, patientState?.id, proxies],
   );
+
+  // Opening a team from the list reads the teams again, so it shows a change made since the list was read.
+  const lastOpened = useRef(teamId);
+  useEffect(() => {
+    if (teamId && teamId !== lastOpened.current) void refresh();
+    lastOpened.current = teamId;
+  }, [teamId, refresh]);
 
   const openOwn = teamId ? sides.mine.find((team) => team.teamId === teamId) : undefined;
   const openOther = teamId ? sides.others.find((other) => other.team.teamId === teamId) : undefined;
@@ -167,7 +215,8 @@ export const CareTeamsPage = () => {
     setCreating(true);
     setCreateError(null);
     try {
-      await createTeam(trimmed);
+      // Messages can open the new team before the list read carries it.
+      noteTeam(await createTeam(trimmed));
       setShowCreateDialog(false);
       await load();
     } catch (failure) {

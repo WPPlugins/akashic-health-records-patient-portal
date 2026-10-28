@@ -33,6 +33,7 @@ import { agreementPatientId, agreementSubject } from './agreementSubject';
 import { answerEligibilityOf } from '../../utils/proxyFormAuthority';
 import { isAgreementAuthorityLost, useProxyMayAnswerAgreements } from '../../hooks/useProxyMayAnswerAgreements';
 import { isSaveRetired } from '../../utils/saveOperation';
+import { practiceDecisionFollowUp, PRACTICE_TEAM_PENDING_COPY } from '../../utils/practiceDecisionFollowUp';
 import DeclineAgreementConfirmation, { type CancellableAppointment } from './DeclineAgreementConfirmation';
 import { DismissibleAlert } from '../ui/dismissible-alert';
 import { appointmentVersion } from '../../utils/appointmentVersion';
@@ -384,7 +385,8 @@ const OutstandingAgreements = () => {
             if (!operation.belongs()) return;
             // The server cancels the visits too, and its count and any unfinished cleanup are what is reported.
             const serverCancelled = answered?.appointmentsCancelled ?? 0;
-            const serverIncomplete = answered?.consequencesIncomplete !== undefined;
+            const serverFollowUp = practiceDecisionFollowUp(answered?.consequencesIncomplete);
+            const serverIncomplete = serverFollowUp.any;
 
             /**
              * THE ORDINARY CANCELLATION PATH, ONE APPOINTMENT AT A TIME, AND THE FAILURES ARE COUNTED.
@@ -452,15 +454,18 @@ const OutstandingAgreements = () => {
             const scheduleLine = scheduleLeftBehind
                 ? ' The practice\'s schedule may still show a cancelled time as booked; the practice can free it.'
                 : '';
-            const incompleteLine = serverIncomplete
+            const incompleteLine = serverFollowUp.appointments
                 ? ' Some appointments with this practice may still be booked - please check your appointments or contact the practice.'
                 : '';
             const settledCleanly = stranded === 0 && unconfirmed === 0 && !serverIncomplete;
             setDeclineNotice(settledCleanly
                 ? null
-                : `Your answer is recorded. ${stranded === 0 ? '' : `${stranded === 1
+                : ['Your answer is recorded.', stranded === 0 ? '' : `${stranded === 1
                     ? 'One appointment could not be cancelled'
-                    : `${stranded} appointments could not be cancelled`} - please contact the practice.`}${unconfirmedLine}${incompleteLine}${scheduleLine}`.trim());
+                    : `${stranded} appointments could not be cancelled`} - please contact the practice.`,
+                    unconfirmedLine.trim(), incompleteLine.trim(), serverFollowUp.teams ? PRACTICE_TEAM_PENDING_COPY : '',
+                    serverFollowUp.other ? 'Some follow-up could not yet be confirmed.' : '', scheduleLine.trim(),
+                ].filter(Boolean).join(' '));
 
             /**
              * THE REFUSAL ENDS THE SESSION, AND THE ORDER ABOVE IS WHAT MAKES THAT SAFE.

@@ -23,7 +23,7 @@ import ReleaseResultDialog from "../DiagnosticOrdersPage/ReleaseResultDialog.tsx
 import AddAddendumDialog from "../DiagnosticOrdersPage/AddAddendumDialog.tsx";
 import { ImagingGroup, SEP, bookedAt, elapsed, orderedMethod } from "../DiagnosticOrdersPage/ImagingWorklist.tsx";
 import { isDiagnosticOrderState } from "../../../utils/diagnosticOrderQueue.ts";
-import ReadRequests from "./ReadRequests.tsx";
+import ReadRequests, { type AnsweredAttempts } from "./ReadRequests.tsx";
 import "../BenchPage/BenchPage.css";
 import "../DiagnosticOrdersPage/ImagingWorklist.css";
 import "./ReadingPage.css";
@@ -82,6 +82,8 @@ const detail = (row: DiagnosticOrderQueueRow, now: number) => [
   row.question?.trim() || undefined,
   priorsText(row.priors),
   row.readFor ? "from " + (row.readFor.from ?? "another practice") : undefined,
+  // The sending practice's own number, beside this practice's accession: only when the queue carries one.
+  row.theirOrderNumber ? "Sender’s order " + row.theirOrderNumber : undefined,
   outsideReportDueFrom(row) ? "report due from " + outsideReportDueFrom(row) + ", not on Akashic" : undefined,
   row.performed?.at ? "performed " + bookedAt(row.performed.at, now) : undefined,
   row.orderedBy ? "ordered by " + row.orderedBy : undefined,
@@ -118,6 +120,8 @@ const ReadingPage = () => {
 
   const [view, setView] = useState<View>("unread");
   const [modality, setModality] = useState("");
+  // Read requests answered here, kept above the panel, which is redrawn whenever this list reloads.
+  const [answeredAttempts, setAnsweredAttempts] = useState<AnsweredAttempts>({});
   const [releasing, setReleasing] = useState<DiagnosticOrderQueueRow>();
   const [adding, setAdding] = useState<DiagnosticOrderQueueRow>();
   const now = Date.now();
@@ -151,7 +155,8 @@ const ReadingPage = () => {
   const open = (row: DiagnosticOrderQueueRow) => {
     if (actingAs) return;
     Promise.resolve(post(`${environment.fhirClinicalApi}/diagnostic-order/${row.orderId}/opened`, {}))
-      .catch((failure) => console.warn("Could not record that this study was opened:", failure));
+      // Recording the open is best effort; the result opens either way.
+      .catch(() => undefined);
     navigate(`/dashboard/diagnostic-orders/${row.orderId}/result`);
   };
 
@@ -220,7 +225,11 @@ const ReadingPage = () => {
       ) : (
         <>
           {mayReport ? (
-            <ReadRequests onAccepted={(readerOrderId) => void (readerOrderId ? waitForOrder(readerOrderId) : reload())} />
+            <ReadRequests
+              onAccepted={(readerOrderId) => void (readerOrderId ? waitForOrder(readerOrderId) : reload())}
+              answered={answeredAttempts}
+              onAnswered={(scopeKey, attempt) => setAnsweredAttempts((now) => ({ ...now, [scopeKey]: [...(now[scopeKey] ?? []), attempt] }))}
+            />
           ) : null}
 
           <div className="reading-bar">
@@ -261,6 +270,7 @@ const ReadingPage = () => {
       </div>
 
       <ReleaseResultDialog
+        withdrawn={!mayReport}
         signing
         orderId={releasing?.orderId}
         test={releasing?.test}
@@ -275,6 +285,7 @@ const ReadingPage = () => {
       />
 
       <AddAddendumDialog
+        withdrawn={!mayReport}
         orderId={adding?.orderId}
         test={adding?.test}
         patient={adding?.patientDisplay}

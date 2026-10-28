@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { claimReadBacks, holdWrite, isHeld, markSearchStarted, overlayHeldBundle, readBackSettled, refersToPatient, sameViewerSince, startSearch, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -74,7 +75,7 @@ export const useQuestionnaireResponseService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchQuestionnaireResponses = useCallback(async (patient: Patient, questionnaire?: Questionnaire, deliberate = false): Promise<Bundle<QuestionnaireResponse>> => {
+    const fetchQuestionnaireResponses = useCallback(async (patient: Patient, questionnaire?: Questionnaire, deliberate = false, options?: ReadOptions): Promise<Bundle<QuestionnaireResponse>> => {
         const started = startSearch();
         const searched = await fetchAllPagesAsBundle<QuestionnaireResponse>((pageParam) => {
             let params = new URLSearchParams();
@@ -89,7 +90,7 @@ export const useQuestionnaireResponseService = () => {
 
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<QuestionnaireResponse>>(`${API_URL}/QuestionnaireResponse?${params.toString()}`);
+            return get<Bundle<QuestionnaireResponse>>(`${API_URL}/QuestionnaireResponse?${params.toString()}`, options);
         });
         // A search started under an earlier viewer touches nothing of the next viewer's: no written id is taken as
         // read, none is claimed and no read by id starts. Its caller gets nothing.
@@ -166,8 +167,8 @@ export const useQuestionnaireResponseService = () => {
         return get<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse/${id}`);
     }, [get, questionnaireResponsesList]);
 
-    const fetchQuestionnaireResponseHistory = useCallback(async (id: string, count: number = 20): Promise<Bundle<QuestionnaireResponse>> => {
-        return get<Bundle<QuestionnaireResponse>>(`${API_URL}/QuestionnaireResponse/${id}/_history?_count=${count}`);
+    const fetchQuestionnaireResponseHistory = useCallback(async (id: string, count: number = 20, options?: ReadOptions): Promise<Bundle<QuestionnaireResponse>> => {
+        return get<Bundle<QuestionnaireResponse>>(`${API_URL}/QuestionnaireResponse/${id}/_history?_count=${count}`, options);
     }, [get]);
 
     const createQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse): Promise<QuestionnaireResponse> => {

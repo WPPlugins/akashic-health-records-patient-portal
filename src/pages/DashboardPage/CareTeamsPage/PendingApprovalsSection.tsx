@@ -25,7 +25,8 @@ export const RegistryIdentity = ({ member }: { member: TeamMembership }) =>
   member.nppesName || member.inviteNpi ? (
     <p className="ak-caption text-muted-foreground">
       NPI registry: {member.nppesName ?? "name not on file"}
-      {member.inviteNpi ? ` (NPI ${member.inviteNpi})` : ""}
+      {/* Joined so the number never splits from its label. */}
+      {member.inviteNpi ? ` (NPI ${member.inviteNpi})` : ""}
     </p>
   ) : null;
 
@@ -201,7 +202,7 @@ export const PendingApprovalsSection = ({ team, memberAction, onChanged, decisio
         <div className="space-y-1">
           <p className="text-sm text-destructive">{error.message}</p>
           {error.reread && (
-            <Button className="btn btn-sm" size="sm" variant="outline" onClick={() => { setError(null); void onChanged(); }}>
+            <Button className="btn btn-blue-ghost-sm" size="sm" variant="outline" onClick={() => { setError(null); void onChanged(); }}>
               Check again
             </Button>
           )}
@@ -232,6 +233,12 @@ export const PendingApprovalsSection = ({ team, memberAction, onChanged, decisio
                 organizationDisplays={member.organizationDisplays}
                 specialtyDisplays={member.specialtyDisplays}
               />
+              {/* No account yet, so no Approve; in the flexible identity column this keeps Deny reachable. */}
+              {member.memberClass === "external-practitioner" && (
+                <p className="ak-caption text-muted-foreground" data-testid="awaiting-account">
+                  You can approve them once they have created their Akashic account.
+                </p>
+              )}
             </div>
             {/* THE ONLY TWO BUTTONS ON THE PAGE THAT DECIDE SOMETHING, and neither was painted:
                 the portal's button reset zeroes a variant at id specificity, so admitting somebody
@@ -245,13 +252,7 @@ export const PendingApprovalsSection = ({ team, memberAction, onChanged, decisio
                 </p>
               ) : (
               <>
-              {/* An invitee with no account yet has nobody to name in the consent, so the dialog could
-                  only refuse. Say what is actually missing instead; Deny stays available. */}
-              {member.memberClass === "external-practitioner" ? (
-                <p className="ak-caption text-muted-foreground">
-                  You can approve them once they have created their Akashic account.
-                </p>
-              ) : (
+              {member.memberClass !== "external-practitioner" && (
                 <Button className="btn btn-green-sm" size="sm" disabled={busyKey !== null} onClick={() => onApprove(member)}>
                   <Check size={14} /> Approve
                 </Button>

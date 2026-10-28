@@ -10,6 +10,7 @@ import {
 import { useCapabilityServiceContext } from '../../services/CapabilityService';
 import { organizationIdsWithFrontDesk } from '../../utils/patientMessagingDirectory';
 import { mayOfferFrontDeskDoor } from '../../utils/messaging/frontDeskDoor';
+import { isSaveRetired } from '../../utils/saveOperation';
 
 /**
  * - **message the FRONT DESK about this patient**, from wherever the patient is already in hand.
@@ -114,6 +115,8 @@ export const MessageFrontDeskButton: React.FC<Props> = ({
                 state: { tab: 'colleagues', openRequestId: thread.request?.id },
             });
         } catch (error) {
+            // Retired with the patient or practice it was opened for: nowhere to go, and nothing failed here.
+            if (isSaveRetired(error)) return;
             // SAID OUT LOUD. A silent failure here is the exact defect was raised for on the
             // patient's side: a message that looks sent and never left the browser. The sender is about to
             // walk away believing the desk has been told.

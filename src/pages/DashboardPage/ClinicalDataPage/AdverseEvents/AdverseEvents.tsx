@@ -19,15 +19,21 @@ import {
 } from '../../../../hooks';
 import { useAuthServiceContext, useAdverseEventServiceContext } from '../../../../services';
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const AdverseEvents = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { getAdverseEventDisplay } = useAdverseEventServiceContext();
     const { loading, error, clearError, adverseEventsList, attempted } = useFhirAdverseEvents();
     const [selectedAdverseEvent, setSelectedAdverseEvent] = useState<AdverseEvent | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own adverse events under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(adverseEventsList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedAdverseEvent(null); });
 
     useFhirAdverseEventBroadcast();
     useFhirAdverseEventTargetedBroadcast({
@@ -68,7 +74,7 @@ const AdverseEvents = () => {
      * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
      * came back refused. A refusal that arrives after the typing has already spent the work.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'AdverseEvent',
         viewerIsStaff: Boolean(userRole)
             && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -139,9 +145,10 @@ const AdverseEvents = () => {
                     <AppSpinner />
                 ) : (
                     <ScrollableTab>
-                        {adverseEventsList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {adverseEventsList.map((adverseEvent: AdverseEvent) => {
+                                {practiceView.shown.map((adverseEvent: AdverseEvent) => {
                                     const displayTitle = getAdverseEventDisplay(adverseEvent);
                                     const { text: seriousnessText, color: seriousnessColor } = getSeriousnessDisplay(adverseEvent);
                                     const category = adverseEvent.category && adverseEvent.category.length > 0

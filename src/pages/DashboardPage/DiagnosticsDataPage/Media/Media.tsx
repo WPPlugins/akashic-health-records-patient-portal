@@ -15,6 +15,7 @@ import { formatFhirCodeableConcept } from '../../../../utils/fhirCodeableConcept
 import { formatDate } from '../../../../utils/dateUtils.ts';
 import { patientCacheGuard } from '../../../../utils/cacheOwner';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const MediaList = () => {
     const navigate = useNavigate();
@@ -36,6 +37,10 @@ const MediaList = () => {
     const mediaBundle = guard.bundle(cachedMediaBundle, null);
     const mediaList = guard.list(cachedMediaList);
     const loading = guard.loading(reading, failed);
+    // The record's practice context: its own media under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(mediaList, recordPracticeId);
+    // A media item opens on its own page, so nothing on this list is left open to close.
+    useRetireOnPracticeChange(() => undefined);
 
     const loadData = useCallback(async () => {
         if (!patientState) {
@@ -157,9 +162,10 @@ const MediaList = () => {
                     <AppSpinner />
                 ) : (
                     <>
-                        {mediaList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {mediaList.map((media: Media) => {
+                                {practiceView.shown.map((media: Media) => {
                                     const mediaType = getMediaTypeDisplay(media);
                                     const { text: statusText, color: statusColor } = getStatusDisplay(media);
                                     const dimensions = getMediaDimensions(media);

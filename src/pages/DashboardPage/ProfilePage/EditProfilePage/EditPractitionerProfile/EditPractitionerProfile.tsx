@@ -26,10 +26,10 @@ import { executeReassign } from '../../../../../utils/booking/executeReassign';
 import { REASSIGN_BLOCKER_TEXT } from '../../../../../utils/booking/reassignFeasibility';
 import { useScheduleServiceContext } from '../../../../../services';
 import { formatFhirHumanName } from '../../../../../utils/fhirHumanName.tsx';
-import { getCognitoUsername } from '../../../../../utils/cognitoIdentity.ts';
+import { getLoginEmail } from '../../../../../utils/cognitoIdentity.ts';
 import { holdsClinicalRole } from '../../../../../utils/staffRoleCatalog';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../../../../components/ui/dialog';
-import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
+import { describeWriteFailure, ownFailureSentence } from '../../../../../utils/fetchFailureMessage';
 import { isSaveRetired, isSaveTimedOut, useSaveScope } from '../../../../../utils/saveOperation';
 import {
     appointmentsChangedMessage,
@@ -110,7 +110,8 @@ const EditPractitionerProfile: React.FC<EditPractitionerProfileProps> = ({ pract
     // change the Cognito login, so an editable field would be a lie about how to sign in.
     const isSelf = currentUser?.fhir?.id === practitioner.id;
     const canSeeLoginEmail = isSelf || canManage('staff');
-    const loginEmail = getCognitoUsername(practitioner);
+    // The username tag can be the account UUID; the staff member's own claim is their address.
+    const loginEmail = (isSelf ? currentUser?.cognito?.email : undefined) || getLoginEmail(practitioner);
 
     const spacerMargin = '24px';
 
@@ -348,7 +349,7 @@ const EditPractitionerProfile: React.FC<EditPractitionerProfileProps> = ({ pract
             const changed = appointmentsChangedMessage(err, 'nothing was deactivated');
             const scheduleLines = [...new Set(appointmentFollowUpLines(unfinished.flat()))];
             setError([
-                changed ?? (isSaveTimedOut(err) ? err.message : describeWriteFailure(err, `Failed to update staff activation status`)),
+                changed ?? (isSaveTimedOut(err) ? ownFailureSentence(err) : describeWriteFailure(err, `Failed to update staff activation status`)),
                 ...scheduleLines,
             ].join(' '));
         } finally {

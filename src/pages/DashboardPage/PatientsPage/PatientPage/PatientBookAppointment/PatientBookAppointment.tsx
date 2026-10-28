@@ -41,14 +41,15 @@ import {
 import {
   useFhirAppointments,
   useFhirLocations,
-  useFhirHealthcareServices,
   useFhirPractitionerRoleBroadcast,
   useFhirPractitioners,
   useFhirScheduleBroadcast,
   useFhirSchedules,
   useRouteAuthorization,
 } from "../../../../../hooks";
+import { useServiceCatalogueBasis } from "../../../../../hooks/useServiceCatalogueBasis";
 import { useAwayBookingCatalog } from "../../../../../hooks/useAwayBookingCatalog";
+import { useKeyedRead } from "../../../../../hooks/useKeyedRead";
 import { formatFhirHumanName } from "../../../../../utils/fhirHumanName.tsx";
 import {
   getCampaignCtaAttribution,
@@ -114,7 +115,9 @@ import {
 } from "../../../../../utils/booking/bookablePractitioners";
 import { selfBookingGuardText } from "../../../../../utils/booking/selfBookingGuardMessage";
 import { canBeBookedAsClinician } from "../../../../../utils/booking/clinicianSeatGate";
+import { useSeatStanding } from '../../../../../utils/seatStanding';
 import { schedulePractitionerName } from "../../../../../utils/booking/schedulePractitionerName";
+import { schedulePractitionerId } from "../../../../../utils/booking/schedulePractitioner";
 import { matchSchedules, evaluateScheduleMatch, offeredServices, type MatchContext } from "../../../../../utils/booking/matchSchedules";
 import { softConstraints } from "../../../../../utils/booking/softConstraints";
 import { deadEndText } from "../../../../../utils/booking/explainDeadEnd";
@@ -144,14 +147,26 @@ import { isOrgWideRole } from "../../../../../utils/locationAssignments";
 import {
   intervalEndDate,
   resolveBookingTimeZone,
+  viewerTimeZone,
 } from "../../../../../utils/practiceTimezone";
+import { slotReadWindow } from "../../../../../utils/booking/slotReadWindow";
 import { heldRangesOnDate, pickedTimeInstant } from "../../../../../utils/booking/patientPickedTime";
+import { heldAsBusy, nextSendStanding, pickedTimeStanding, readBusyTimes, type SendStanding } from "../../../../../utils/booking/busyTimes";
+import { returnLostPickToTimeChoice } from "../../../../../utils/booking/lostPick";
+import { withSelectedServiceRef } from "../../../../../utils/booking/selectedServiceRef";
 import { visitZoneLabel } from "../../../../../utils/booking/visitZoneLabel";
 import { asDenial, readAppointmentGuardOutcome, readSlotReservationCode } from "../../../../../utils/booking/appointmentGuardOutcome";
 import { HttpError } from "../../../../../services/HttpService.tsx";
 import { bookingFailure, bookingRefusal } from "./bookingFailure";
 import { StepRefusal } from "./StepRefusal";
 import { STEP_NAMES, useStepFocus } from "./useStepFocus";
+import {
+  CheckingYourBooking,
+  isBookingRetired,
+  isBookingUnconfirmed,
+  useBookingOperation,
+} from "../../../../../components/booking/CheckingYourBooking";
+import type { BookingOperationEntry } from "../../../../../utils/booking/bookingOperation";
 import { isNewPatientConsultationType } from "../../../../../config/newPatientExam";
 import { reviewServiceLabel } from "../../../../../utils/booking/reviewServiceLabel";
 import { withAppointmentLength } from "../../../../../utils/appointmentLength";
@@ -385,6 +400,7 @@ const PatientBookAppointment = ({
     schedulesList: sharedSchedulesList,
     getScheduleAvailabilityEvents,
     fetchSlots,
+    fetchHeldTimes,
     createSlot,
     transformToFhirSlot,
   } = useScheduleServiceContext();
@@ -395,9 +411,14 @@ const PatientBookAppointment = ({
   // "All locations" (an empty PractitionerRole.location), which otherwise contributes no options.
   const { locationsList: sharedLocationsList } = useFhirLocations({ autoLoad: !awayOrganization });
   const locationsList = away ? away.locations : sharedLocationsList;
-  const { healthcareServicesList: sharedServicesList, loading: sharedServicesLoading } = useFhirHealthcareServices({ autoLoad: !awayOrganization });
-  const healthcareServicesList = away ? away.healthcareServices : sharedServicesList;
-  const healthcareServicesLoading = away ? away.loading : sharedServicesLoading;
+  // Only services a whole current catalogue verifies are offered: the away practice's own basis, or the portal's.
+  // A practice whose services cannot be verified offers none and says so; it is never read as offering nothing.
+  const primaryServicesBasis = useServiceCatalogueBasis();
+  const servicesBasis = away ? away.servicesBasis : primaryServicesBasis;
+  const retryServices = away ? away.retryServices : primaryServicesBasis.retry;
+  const healthcareServicesList = servicesBasis.services;
+  const healthcareServicesLoading = servicesBasis.state === 'checking';
+  const servicesUnverified = servicesBasis.state !== 'complete';
   const {
     filterAndUnpackBundle,
     extractReferenceType,
@@ -413,6 +434,18 @@ const PatientBookAppointment = ({
     setAppointmentsList,
     getActiveFutureAppointmentForPractitioner: activeFutureFromCache,
   } = useAppointmentServiceContext();
+  // The booking's operation outlives this dialog: a lost answer is checked here, not booked again.
+  const booking = useBookingOperation({
+    opening: "patient-booking",
+    practice: bookingOrg?.id,
+    patient: patientState?.id,
+  });
+  booking.onBooked((appointment) => {
+    const pending = appointment.status === "proposed" || appointment.status === "pending";
+    onSuccess?.(pending
+      ? "Your appointment has been submitted and is pending confirmation by the practice."
+      : "Appointment created successfully.", appointment);
+  });
   const awayAppointments = away?.appointments;
   const refreshAwayAppointments = away?.refreshAppointments;
   const getActiveFutureAppointmentForPractitioner = useCallback(
@@ -423,12 +456,11 @@ const PatientBookAppointment = ({
   // Reason-for-visit -> suggested service ("Find my service") and -> ranked practitioners.
   // Both fail open to [] on any error, so they can only ever degrade to the existing manual pickers
   // below, never block booking.
-  const { matchService, matchPractitioner } = useBookingMatchService();
+  const { matchService, matchPractitioner, matchingAvailable = true } = useBookingMatchService();
 
   // const navigate = useNavigate();
 
   // State management
-  const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   // const [success, setSuccessState] = useState<string | undefined>();
   // const [error, setError] = useState<string | undefined>();
@@ -444,7 +476,6 @@ const PatientBookAppointment = ({
   const [availabilityEvents, setAvailabilityEvents] = useState<
     TaggedAvailabilityWindow[]
   >([]);
-  const [slots, setSlots] = useState<Slot[]>([]);
   const [reviewStep, setReviewStep] = useState(1); // 1: selection, 2: review, 3: confirmation
   const stepBodyRef = useStepFocus(reviewStep);
 
@@ -888,46 +919,39 @@ const PatientBookAppointment = ({
   // Load busy Slots for the selected date across every block that owns that date (see getSchedulesForDate),
   // merging them - under the non-overlapping-block invariant the merged busy ranges are correct (an AM
   // site's busy slot only overlaps AM-available grid times, and vice versa).
-  const loadSlots = useCallback(
-    async (date?: string) => {
-      if (!date) return;
-      const schedulesForDate = getSchedulesForDate(date);
-      if (schedulesForDate.length === 0) {
-        setSlots([]);
-        return;
-      }
-
-      setLoading(true);
+  // Each block's busy Slots and the practitioner's held time anywhere, read together and keyed on the blocks, the
+  // date, the patient's clock and the practice: an answer for an earlier choice is never this one's, and a failed
+  // read offers nothing. A refresh reads the same key again.
+  const [busyAttempt, setBusyAttempt] = useState(0);
+  const busySchedules = useMemo(
+    () => (watchDate ? getSchedulesForDate(watchDate) : []),
+    [watchDate, getSchedulesForDate],
+  );
+  const busyKey = watchDate && selectedSchedule && busySchedules.length > 0
+    ? `${busySchedules.map((schedule) => schedule.id).join(",")}|${watchDate}|${viewerTimeZone()}|${orgOverride ?? ""}`
+    : undefined;
+  const readBusy = useCallback(
+    async (key: string) => {
+      // The patient's list draws the date on their own clock, and heldRangesOnDate reads the holds on it, so
+      // the read is that local day: a UTC day ended at 7 PM in Chicago and dropped the evening's holds.
+      const [, date, clock] = key.split("|");
+      const { start, end } = slotReadWindow(date, [clock]);
       try {
-        const startDate = new Date(date);
-        const endDate = new Date(date);
-        endDate.setDate(endDate.getDate() + 1);
-
-        const bundles = await Promise.all(
-          schedulesForDate.map((scheduleForDate) =>
-            fetchSlots(
-              scheduleForDate,
-              startDate.toISOString(),
-              endDate.toISOString(),
-              orgOverride,
-            ),
-          ),
-        );
-        const loadedSlots: Slot[] = bundles.flatMap(
-          (bundle) => filterAndUnpackBundle(bundle, "Slot") as Slot[],
-        );
-        setSlots(loadedSlots);
+        return await readBusyTimes(busySchedules, start, end, {
+          fetchSlots, fetchHeldTimes, unpack: (bundle) => filterAndUnpackBundle(bundle, "Slot") as Slot[],
+        }, orgOverride);
       } catch (error) {
         console.error("Failed to load slots:", error);
-        toast.error("Could not load slots. Try again.", {
-          position: "top-right",
-        });
-      } finally {
-        setLoading(false);
+        throw error;
       }
     },
-    [getSchedulesForDate, fetchSlots, filterAndUnpackBundle],
+    [busySchedules, fetchSlots, fetchHeldTimes, filterAndUnpackBundle, orgOverride],
   );
+  const busyRead = useKeyedRead(busyKey, readBusy, busyAttempt);
+  const slots = useMemo(() => (busyRead.status === "ready" ? busyRead.value.slots : []), [busyRead]);
+  const heldTimes = useMemo(() => (busyRead.status === "ready" ? busyRead.value.held : []), [busyRead]);
+  const loading = busyRead.status === "pending";
+  const loadSlots = useCallback((_date?: string) => setBusyAttempt((attempt) => attempt + 1), []);
 
   // Handle schedule change (practitioner selection). `options.silent` skips the `flowAnswers.practitioner`
   // write - used only by the single-remaining-practitioner auto-select effect below, so an auto-locked step
@@ -1067,7 +1091,6 @@ const PatientBookAppointment = ({
     const union = buildUnionAvailability(perBlock);
     setAvailabilityEvents(union.events);
     resolveBlockForSlotRef.current = union.resolveBlockForSlot;
-    setSlots([]);
 
     // The self-booking guard must check EVERY location's role, not just the representative one, so an
     // existing appointment booked at another site is still caught. (findActiveFutureAppointmentForPractitioner
@@ -1206,12 +1229,6 @@ const PatientBookAppointment = ({
     loadSlots,
   ]);
 
-  // Load slots when date changes
-  useEffect(() => {
-    if (watchDate && selectedSchedule) {
-      loadSlots(watchDate);
-    }
-  }, [watchDate, selectedSchedule, loadSlots]);
 
   // Sync selectedDate with watchDate
   useEffect(() => {
@@ -1231,10 +1248,11 @@ const PatientBookAppointment = ({
   // so a longer appointment (e.g. 60 min booked at 9:00) blocks every grid start it overlaps (9:15/9:30/9:45),
   // not just 9:00.
   const getBusyRangesForDate = useMemo(() => {
-    if (!watchDate || slots.length === 0) return [] as { startMin: number; endMin: number }[];
-    // On the patient's clock and the patient's day, the same as the list they are checked against.
-    return heldRangesOnDate(slots, watchDate);
-  }, [slots, watchDate]);
+    if (!watchDate) return [] as { startMin: number; endMin: number }[];
+    // On the patient's clock and the patient's day, the same as the list they are checked against. The
+    // practitioner's held time anywhere counts as busy beside this practice's own Slots.
+    return heldRangesOnDate([...slots, ...heldAsBusy(heldTimes)], watchDate);
+  }, [slots, heldTimes, watchDate]);
 
   // Site labels in the date/time picker ( §3.3.1) are only meaningful when the patient chose "Any
   // location" AND the practitioner's union of blocks actually spans more than one distinct site - a
@@ -1347,6 +1365,8 @@ const PatientBookAppointment = ({
 
   const availableTimeOptions = useMemo(() => {
     if (!selectedDate) return [];
+    // Nothing is offered until the busy times are known: pending or failed is not free.
+    if (busyRead.status !== "ready") return [];
     const dateStr = formatDateOnly(selectedDate);
     const to12h = (t: string) => {
       const [h, m] = t.split(":").map(Number);
@@ -1438,12 +1458,39 @@ const PatientBookAppointment = ({
     return options;
   }, [
     selectedDate,
+    busyRead.status,
     getBusyRangesForDate,
     availabilityEvents,
     appointmentDurationMinutes,
     isMultiSiteAnyLocation,
     schedulesList,
   ]);
+
+  // A picked time is actionable only while the current read is ready and still offers it. A newer read that no
+  // longer offers it retires the pick; a failed read retires the plan reviewed from it. Never during or after the send.
+  const pickStanding = pickedTimeStanding(busyRead.status, watchStartTime, availableTimeOptions.map((option) => option.value));
+  const pickedTimeIsOffered = pickStanding === "actionable";
+  // The read and pick as the page stands now, for a Confirm already past its awaits. A new object on every change of
+  // read, standing or pick, so a Confirm holding the old one is retired even when the same day and time come back.
+  const busyEpoch = `${busyKey ?? ""}|${busyAttempt}`;
+  const sendStandingRef = useRef<SendStanding>({ epoch: busyEpoch, standing: pickStanding, picked: watchStartTime });
+  sendStandingRef.current = nextSendStanding(sendStandingRef.current, { epoch: busyEpoch, standing: pickStanding, picked: watchStartTime });
+  // The one way a pick is let go: the time, its end and the flow's time answer, keeping the date it was on.
+  const clearPickedTime = useCallback(() => {
+    setValue("startTime", "", { shouldValidate: true });
+    setValue("endTime", "", { shouldValidate: true });
+    setFlowAnswers((prev) => {
+      const next = { ...prev };
+      delete next.time;
+      return next;
+    });
+  }, [setValue]);
+  useEffect(() => {
+    if (submitting || reviewStep === 3 || (pickStanding !== "retire-pick" && pickStanding !== "retire-plan")) return;
+    if (pickStanding === "retire-pick") clearPickedTime();
+    setFormDataForSubmission(null);
+    setReviewStep(1);
+  }, [pickStanding, submitting, reviewStep, clearPickedTime]);
 
   const livePractitioners = useMemo(
     () => practitionersList.map((item) => item.practitioner),
@@ -1463,6 +1510,7 @@ const PatientBookAppointment = ({
     return undefined;
   }, [extractReferenceId, extractReferenceType, practitionersList]);
 
+  const seatStanding = useSeatStanding();
   const bookableSchedules = useMemo(
     () =>
       schedulesList.filter((s) => {
@@ -1475,9 +1523,9 @@ const PatientBookAppointment = ({
         // AND EXCLUDE ANYBODY WITHOUT A CLINICIAN SEAT - the same gate the front desk now applies, from
         // the same helper. The per-service self-booking flag decides which SERVICES a patient may book
         // and never which PEOPLE can perform them, so this hole was patient-facing too.
-        return canBeBookedAsClinician(s, role);
+        return canBeBookedAsClinician(s, role, seatStanding);
       }),
-    [schedulesList, getScheduleRole],
+    [schedulesList, getScheduleRole, seatStanding],
   );
 
   // The self-bookable services offered by a schedule's practitioner, read from the practitioner's
@@ -1491,8 +1539,8 @@ const PatientBookAppointment = ({
   // differently from what this screen offers a patient.
   const getScheduleSelfBookableServices = useCallback(
     (schedule: Schedule): { id: string; display: string }[] =>
-      resolveScheduleSelfBookableServices(schedule, getScheduleRole(schedule), serviceById),
-    [getScheduleRole, serviceById],
+      servicesUnverified ? [] : resolveScheduleSelfBookableServices(schedule, getScheduleRole(schedule), serviceById, { catalogueComplete: true }),
+    [getScheduleRole, serviceById, servicesUnverified],
   );
 
   // Location a schedule is for: the Schedule's own Location actor (new model), falling back to the role's
@@ -1550,10 +1598,8 @@ const PatientBookAppointment = ({
           .map((ref) => ref.reference?.split("/").pop())
           .filter((id): id is string => Boolean(id));
       },
-      practitionerId: (s) =>
-        s.actor
-          ?.find((ref: Reference) => extractReferenceType(ref) === "Practitioner")
-          ?.reference?.split("/").pop(),
+      // Its Practitioner actor, else its role's practitioner: a schedule naming only the role is still that clinician's.
+      practitionerId: (s) => schedulePractitionerId(s, getScheduleRole(s)),
       allowsNewPatientGeneralExam: (s) => Boolean(getScheduleBookingFlags(s).allowNewPatientGeneralExam),
     },
   }), [
@@ -1766,9 +1812,7 @@ const PatientBookAppointment = ({
     });
     return offerablePractitionerSchedules(
       matching,
-      (schedule) => schedule.actor
-        ?.find((ref: Reference) => extractReferenceType(ref) === "Practitioner")
-        ?.reference?.split("/").pop(),
+      (schedule) => schedulePractitionerId(schedule, getScheduleRole(schedule)),
       (practitionerId) => schedulesMatching({
         service: selectedServiceFilter,
         location: selectedLocationFilter,
@@ -1781,6 +1825,7 @@ const PatientBookAppointment = ({
     selectedLocationFilter,
     extractReferenceType,
     blockWindowsFor,
+    getScheduleRole,
   ]);
 
   /**
@@ -1799,9 +1844,7 @@ const PatientBookAppointment = ({
     const seen = new Set<string>();
 
     for (const schedule of practitionerOptions) {
-      const candidateId = schedule.actor
-        ?.find((ref: Reference) => extractReferenceType(ref) === "Practitioner")
-        ?.reference?.split("/").pop();
+      const candidateId = schedulePractitionerId(schedule, getScheduleRole(schedule));
 
       if (!candidateId || candidateId === practitioner?.id || seen.has(candidateId)) continue;
       if (getActiveFutureAppointmentForPractitioner(candidateId, [], undefined, chosenServiceCap.limit, chosenServiceCap.codingKey)) continue;
@@ -1813,6 +1856,7 @@ const PatientBookAppointment = ({
   }, [
     practitionerOptions,
     extractReferenceType,
+    getScheduleRole,
     practitioner?.id,
     getActiveFutureAppointmentForPractitioner,
   ]);
@@ -1829,7 +1873,7 @@ const PatientBookAppointment = ({
           location: locationSiteOptions,
           practitioner: practitionerOptions.map((s) => ({
             id: s.id as string,
-            display: schedulePractitionerName(s, livePractitioners, "Unknown Practitioner"),
+            display: schedulePractitionerName(s, livePractitioners, "Unknown Practitioner", getScheduleRole(s)),
           })),
         },
         servicePinnedTo: pinnedConsultation
@@ -1846,6 +1890,7 @@ const PatientBookAppointment = ({
       derivedPatientType,
       pinnedConsultation,
       extractReferenceType,
+      getScheduleRole,
     ],
   );
 
@@ -1876,7 +1921,6 @@ const PatientBookAppointment = ({
     setSelectedDate(null);
     setAvailabilityEvents([]);
     resolveBlockForSlotRef.current = null;
-    setSlots([]);
     setValue("practitionerId", "", { shouldValidate: true });
     setValue("date", "", { shouldValidate: true });
     setValue("startTime", "", { shouldValidate: true });
@@ -2151,7 +2195,7 @@ const PatientBookAppointment = ({
       return {
         practitionerRoleId: role?.id,
         // Same source the manual practitioner <Select> renders.
-        display: schedulePractitionerName(schedule, livePractitioners, "Unknown Practitioner"),
+        display: schedulePractitionerName(schedule, livePractitioners, "Unknown Practitioner", getScheduleRole(schedule)),
         specialty: role?.specialty,
         locationRefs: getScheduleLocationRefs(schedule, role),
       };
@@ -2289,16 +2333,14 @@ const PatientBookAppointment = ({
 
     for (const schedule of practitionerOptions) {
       const roleId = getScheduleRole(schedule)?.id;
-      const candidateId = schedule.actor
-        ?.find((ref: Reference) => extractReferenceType(ref) === "Practitioner")
-        ?.reference?.split("/").pop();
+      const candidateId = schedulePractitionerId(schedule, getScheduleRole(schedule));
 
       if (!roleId || !candidateId) continue;
       if (getActiveFutureAppointmentForPractitioner(candidateId, [], undefined, chosenServiceCap.limit, chosenServiceCap.codingKey)) refused.add(roleId);
     }
 
     return refused;
-  }, [practitionerOptions, extractReferenceType, getActiveFutureAppointmentForPractitioner]);
+  }, [practitionerOptions, extractReferenceType, getScheduleRole, getActiveFutureAppointmentForPractitioner]);
 
   // Map raw rankings -> display recommendations (, Step 3). PURE + location-dependent: recomputes
   // on a location toggle WITHOUT a refetch, so crossLocation stays accurate as the patient changes the
@@ -2502,7 +2544,7 @@ const PatientBookAppointment = ({
         actor: createReferenceObject(
           "PractitionerRole",
           resolvedPractitionerRoleId,
-          getPractitionerRolePrimaryDisplay(practitionerRole),
+          getPractitionerRolePrimaryDisplay(practitionerRole ?? undefined),
         ),
         status: "accepted",
         required: "required",
@@ -2616,7 +2658,7 @@ const PatientBookAppointment = ({
     // third: it is the last fallback for `specialty` when neither the form nor the role states one, and
     // the last fallback for the reason's WORDS when the patient typed none. It is deliberately not the
     // reason's coding any more - see the note on reasonCode below for why, and for the consumers.
-    const selectedServiceCoding = getPractitionerRolePrimaryCoding(practitionerRole);
+    const selectedServiceCoding = getPractitionerRolePrimaryCoding(practitionerRole ?? undefined);
 
     // specialty: an explicit form value wins; otherwise the role's own specialty, then the org-role.
     if (data.specialty && data.specialty.length > 0) {
@@ -2684,11 +2726,16 @@ const PatientBookAppointment = ({
     // be allowed to override a record we hold. The migrating-practice case it existed for is answered
     // instead by the front desk being outside this gate entirely, so a practice can always book anyone.
 
-    return payload;
+    // The one catalogue service the patient chose travels with its coding, so the server can tell it from a namesake.
+    return block?.serviceRef?.id ? withSelectedServiceRef(payload, block.serviceRef.id) : payload;
   };
 
   // Validate and move to review. A stale local conflict is refreshed before blocking.
   const handleReview = async () => {
+    if (!pickedTimeIsOffered) {
+      toast.error("That time is no longer available. Please pick another time.", { position: "top-right" });
+      return;
+    }
     if (activePractitionerAppointment) {
       try {
         const latestConflict = await refreshSelfBookingConflict();
@@ -2717,6 +2764,14 @@ const PatientBookAppointment = ({
 
   // Handle actual appointment creation - called only on Confirm Booking
   const handleCreateAppointment = async () => {
+    // The send itself is fenced: only a time the current read still offers is booked, checked again before the write.
+    const startedFrom = sendStandingRef.current;
+    if (!pickedTimeIsOffered) {
+      toast.error("That time is no longer available. Please pick another time.", { position: "top-right" });
+      setFormDataForSubmission(null);
+      setReviewStep(1);
+      return;
+    }
     if (
       !formDataForSubmission ||
       !selectedSchedule ||
@@ -2760,6 +2815,7 @@ const PatientBookAppointment = ({
     // setSuccessState(undefined);
     // toast.error(undefined);
 
+    let begun: BookingOperationEntry | undefined;
     try {
       // Take the patient's clinical-authorization answer BEFORE anything is created. This resolves
       // when the org is already authorized, or when their agreement reached the server. It REJECTS when
@@ -2830,6 +2886,22 @@ const PatientBookAppointment = ({
           ? schedulesList.find((s) => s.id === submissionBlock.scheduleId)
           : undefined) ?? selectedSchedule;
 
+      // Kept before the Slot or the booking is sent; an earlier booking still unknown is checked instead.
+      const operation = await booking.begin();
+      begun = operation;
+
+      // The first write, after the last wait. The read this Confirm started from must still be current and still
+      // offer its pick; a refusal here leaves the begun operation unsent, and the finally closes it.
+      const now = sendStandingRef.current;
+      if (now !== startedFrom || now.standing !== "actionable" || now.picked !== formDataForSubmission.startTime) {
+        toast.error("The available times changed while you were confirming. Check the time and confirm again.", { position: "top-right" });
+        if (now.standing !== "actionable" || now.picked !== formDataForSubmission.startTime) {
+          setFormDataForSubmission(null);
+          setReviewStep(1);
+        }
+        return;
+      }
+
       // Create slot first
       const newSlot: Slot = await createSlot(
         transformToFhirSlot(slotData, slotSchedule),
@@ -2854,12 +2926,17 @@ const PatientBookAppointment = ({
         // the patient's OWN self-booking path only (this component, not ReceptionistBookAppointment.tsx,
         // which staff use and which is not touched by this change) - so a staff member's session never
         // carries a patient's stashed token along.
-        const createdAppointment = await createAppointment(
+        const cta = getCampaignCtaAttribution();
+        const sent = await booking.send(operation, (operationId) => createAppointment(
           appointmentPayload,
-          getCampaignCtaAttribution(),
+          cta,
           undefined,
           orgOverride,
-        );
+          operationId,
+        ));
+        // Settled for a view no longer shown: it is not announced, attributed or confirmed here.
+        if (sent.kind === "retired") return;
+        const createdAppointment = sent.appointment;
         // Consume-once: clear the stashed token only NOW, after the booking POST has actually
         // succeeded - never earlier. A failed booking below (caught in the inner catch) leaves the
         // token in place so the patient's retry still attributes; clearing it here means it cannot
@@ -2924,6 +3001,8 @@ const PatientBookAppointment = ({
         setReviewStep(3);
 
       } catch (appointmentError: unknown) {
+        // Not known to be made or refused: the check stands in for the steps, and no time is re-offered.
+        if (isBookingUnconfirmed(appointmentError) || isBookingRetired(appointmentError)) return;
         console.error("Appointment creation error:", appointmentError);
         // No slot rollback here: Appointment/post.ts frees the orphaned slot itself
         // (releaseOrphanedBookingSlots). The client DELETE was removed with the
@@ -2989,9 +3068,17 @@ const PatientBookAppointment = ({
         if (readSlotReservationCode(
           appointmentError instanceof HttpError ? appointmentError.body : undefined,
         )) {
-          toast.error(asDenial(errorMessage), { position: "top-right" });
-          setStepOneRefusal(asDenial(errorMessage));
-          setReviewStep(1);
+          // The lost time is let go and the day read again, so the time just taken is gone and another can be picked.
+          returnLostPickToTimeChoice(asDenial(errorMessage), {
+            clearPick: clearPickedTime,
+            forgetPlan: () => setFormDataForSubmission(null),
+            showRefusal: (message) => {
+              toast.error(message, { position: "top-right" });
+              setStepOneRefusal(message);
+            },
+            rereadTimes: () => loadSlots(watchDate),
+            toTimeChoice: () => setReviewStep(1),
+          });
           return;
         }
 
@@ -3010,11 +3097,13 @@ const PatientBookAppointment = ({
         throw appointmentError;
       }
     } catch (err: unknown) {
+      if (isBookingUnconfirmed(err) || isBookingRetired(err)) return;
       console.error("Error creating appointment:", err);
       toast.error(bookingFailure(err), { position: "top-right" });
       // Stay on review step so user can try again
       setReviewStep(2);
     } finally {
+      await booking.abandonIfUnsent(begun);
       setSubmitting(false);
     }
   };
@@ -3096,6 +3185,14 @@ const PatientBookAppointment = ({
   if (isTimeWindowRequest) {
     return (
       <PatientTimeWindowRequest onSuccess={onSuccess} onClose={onClose} bookingOrganization={awayOrganization} />
+    );
+  }
+
+  if (booking.recovery) {
+    return (
+      <div className="py-2" data-booking-state="checking">
+        <CheckingYourBooking control={booking} onDone={onClose} />
+      </div>
     );
   }
 
@@ -3211,7 +3308,14 @@ const PatientBookAppointment = ({
                   that changes under the patient's hand either way.
 
                   This does NOT skip the reason step: once the gate clears, it renders as normal. */}
-              {bookingDataPending ? (
+              {servicesUnverified ? (
+                <div className="ak-notice flex-wrap" role="status" data-testid="services-unverified">
+                  {servicesBasis.state === 'checking' ? 'Checking available services' : 'Available services could not be verified.'}
+                  {servicesBasis.state === 'unavailable' && (
+                    <button type="button" className="btn btn-blue ml-2" onClick={() => void retryServices()}>Retry</button>
+                  )}
+                </div>
+              ) : bookingDataPending ? (
                 <div className="space-y-3 py-2">
                   <Skeleton className="h-12 w-full rounded" />
                   <Skeleton className="h-12 w-full rounded" />
@@ -3288,16 +3392,18 @@ const PatientBookAppointment = ({
                         const trimmed = watch("reasonForVisit")?.trim();
                         if (!trimmed) return;
                         setFlowAnswers((prev) => ({ ...prev, reason: trimmed }));
-                        if (flowState.serviceAssistRequired) void runSuggest();
+                        if (!matchingAvailable) setShowAllServices(true);
+                        else if (flowState.serviceAssistRequired) void runSuggest();
                       }}
                     >
                       {suggestLoading
                         ? "Finding..."
-                        : flowState.serviceAssistRequired
+                        : flowState.serviceAssistRequired && matchingAvailable
                           ? "Find my service"
                           : "Continue"}
                     </button>
                   </div>
+                  {!matchingAvailable && <p className="mt-2 text-sm text-secondary">Choose a service yourself in this demo; automated service matching is unavailable.</p>}
                 </div>
               )}
               {/* Step 2: Service — "Find my service" is a REQUIRED step (the patient clicks it to advance)
@@ -3581,7 +3687,7 @@ const PatientBookAppointment = ({
                         <SelectLabel>Available Practitioners</SelectLabel>
                         {practitionerOptions.length > 0 ? (
                           practitionerOptions.map((schedule) => {
-                            const displayName = schedulePractitionerName(schedule, livePractitioners);
+                            const displayName = schedulePractitionerName(schedule, livePractitioners, undefined, getScheduleRole(schedule));
                             const subtitle =
                               schedule.specialty?.[0]?.text ||
                               schedule.specialty?.[0]?.coding?.[0]?.display ||
@@ -3837,6 +3943,13 @@ const PatientBookAppointment = ({
                     )}
                     {loading ? (
                       <Skeleton className="h-12 w-full rounded" />
+                    ) : busyRead.status === "failed" ? (
+                      <div className="ak-notice ak-notice--error" role="alert" data-testid="booking-times-failed">
+                        <p>Available times could not be loaded for this date. Nothing is offered until the booked times are known.</p>
+                        <button type="button" className="btn btn-blue-ghost" onClick={() => setBusyAttempt((attempt) => attempt + 1)}>
+                          Try again
+                        </button>
+                      </div>
                     ) : availableTimeOptions.length === 0 ? (
                       <p className="text-sm text-muted-foreground py-2">
                         No open times for this date. Please try another date.
@@ -4050,6 +4163,7 @@ const PatientBookAppointment = ({
                     offersNothingOnline ||
                     !isValid ||
                     loading ||
+                    !pickedTimeIsOffered ||
                     submitting ||
                     checkingSelfBookingGuard ||
                     Boolean(activePractitionerAppointment) ||
@@ -4099,6 +4213,7 @@ const PatientBookAppointment = ({
                   disabled={
                     submitting ||
                     !formDataForSubmission ||
+                    !pickedTimeIsOffered ||
                     checkingSelfBookingGuard ||
                     Boolean(activePractitionerAppointment) ||
                     // Without the location's clock there is no such time to book.

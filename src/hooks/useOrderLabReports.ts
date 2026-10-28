@@ -28,7 +28,7 @@ export interface OrderResultDetail {
   reports: Attachment[];
   /** What was added after the report was signed, in the order it was written. */
   addenda: ReportAddendum[];
-  /** The signed words themselves; absent while the report is a draft, which never reaches the chart. */
+  /** Who signed the report and when, with its words when it has any; absent while it is not yet signed. */
   signed?: SignedReport;
   /** The imaging studies the report names, as ImagingStudy ids. */
   studies?: string[];
@@ -78,7 +78,7 @@ export interface SignedReport {
 const readSigned = (report: DiagnosticReport): SignedReport | undefined => {
   if (!isSignedReport(report)) return undefined;
   const { findings, impression } = readReportText(report);
-  if (!findings && !impression) return undefined;
+  // Who signed and when, with or without words: a returned lab is often its values alone, and is still signed.
   return { findings, impression, by: readerOf(report.resultsInterpreter?.[0]), at: report.issued };
 };
 

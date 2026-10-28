@@ -21,6 +21,7 @@ import { RecordEditedMarker } from "../FieldHistory/RecordEditedMarker";
 import { Field } from "../FieldHistory/Field";
 import { FieldGroup } from "../FieldHistory/FieldLayout";
 import { StatusBadge } from "../ui/status";
+import { medicationNameOf } from "../../utils/medicationName";
 
 interface FhirMedicationRequestDisplayProps {
   medicationRequest: MedicationRequest;
@@ -103,10 +104,8 @@ export const FhirMedicationRequestDisplay: React.FC<
           </SheetHeader>
           <SheetBody className="ak-overlay__body space-y-3 overflow-y-auto thin-scrollbar max-h-[calc(100vh-100px)] md:max-h-[calc(100vh-180px)] lg:max-h-[calc(100vh-60px)] py-1">
             <div className="space-y-1">
-              <p className="font-bold text-lg">
-                {medicationRequest?.medicationCodeableConcept?.text
-                  ? medicationRequest.medicationCodeableConcept.text
-                  : "No name provided"}
+              <p className="font-bold text-lg break-words">
+                {medicationNameOf(medicationRequest) ?? "No name provided"}
               </p>
             </div>
             <Tabs defaultValue="overview">

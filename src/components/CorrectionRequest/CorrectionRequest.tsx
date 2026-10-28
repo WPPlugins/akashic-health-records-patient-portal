@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Label } from "../ui/label";
 import { Textarea } from "../ui/textarea";
+import EarlierSendCheck from "../messages/EarlierSendCheck";
+import type { ScopedSendRecovery } from "../../hooks/useScopedSendRecovery";
 
 /** Sends the patient's note as a correction request; `recipient` names who it went to. */
 export type SendCorrectionRequest = (note: string) => Promise<{ ok: boolean; recipient?: string }>;
@@ -61,7 +63,9 @@ export const CorrectionRequestComposer: React.FC<{
     onSend: SendCorrectionRequest;
     error?: string;
     idPrefix: string;
-}> = ({ request, onSend, error, idPrefix }) => {
+    /** An earlier request to this author not yet confirmed: Check it before another is sent. */
+    earlier?: ScopedSendRecovery;
+}> = ({ request, onSend, error, idPrefix, earlier }) => {
     const [note, setNote] = useState("");
     const [sending, setSending] = useState(false);
     // The opening whose own send failed; the reason is shown there and nowhere else.
@@ -91,7 +95,7 @@ export const CorrectionRequestComposer: React.FC<{
     const reason = failedIn === request.opening ? error : undefined;
     const trimmed = note.trim();
     const send = async () => {
-        if (!trimmed || inFlight.current) return;
+        if (!trimmed || inFlight.current || earlier?.waits) return;
         const owner = request.opening;
         inFlight.current = true;
         setSending(true);
@@ -119,9 +123,10 @@ export const CorrectionRequestComposer: React.FC<{
                 disabled={sending}
                 onChange={(event) => setNote(event.target.value)}
             />
+            {earlier && <EarlierSendCheck recovery={earlier} />}
             {reason && <p className="text-sm text-secondary">{reason}</p>}
             <div className="flex gap-2">
-                <button type="button" className={`btn btn-blue${sending ? " btn-busy" : ""}`} disabled={!trimmed || sending} onClick={() => void send()}>
+                <button type="button" className={`btn btn-blue${sending ? " btn-busy" : ""}`} disabled={!trimmed || sending || earlier?.waits} onClick={() => void send()}>
                     Send request
                 </button>
                 <button type="button" className="btn btn-blue-ghost" disabled={sending} onClick={request.cancel}>

@@ -26,6 +26,7 @@ import { relatedPersonOption } from "../../../utils/relatedPersonOption";
 import {
   usePractitionerServiceContext,
   HttpError,
+  buildReferralAuthorization,
 } from "../../../services";
 import { Badge } from "../../../components/ui/badge";
 import type {
@@ -37,6 +38,7 @@ import type {
   ExternalInviteRequest,
 } from "../../../services";
 import { InviteOutsidePractitioner } from "./InviteOutsidePractitioner";
+import { ReferralAuthorizationDialog } from "./ReferralAuthorizationDialog";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName.tsx";
 
 // "outside" ( S1a/S1b) covers a practitioner who is not in the patient's own directory -
@@ -188,6 +190,8 @@ export const InviteMemberDialog = ({
   // terms would record an agreement to text the patient never saw.
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  // The practitioner the server said needs the patient's permission before this invite can be sent.
+  const [agreementFor, setAgreementFor] = useState<string | null>(null);
 
   // Lazy-load related persons only once the dialog is open and that tab is (or becomes) active.
   useEffect(() => {
@@ -286,6 +290,7 @@ export const InviteMemberDialog = ({
     setPrefill(undefined);
     setSelectedPractitionerId("");
     setSelectedRelatedPersonId("");
+    setAgreementFor(null);
     setError(null);
   };
 
@@ -301,19 +306,18 @@ export const InviteMemberDialog = ({
       ? Boolean(selectedPractitionerId)
       : Boolean(selectedRelatedPersonId);
 
-  const handleInvite = async () => {
+  const handleInvite = async (authorization?: ReferralAuthorizationRequest) => {
     if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
     try {
       if (mode === "practitioner") {
-        // No authorization rides along, because none was taken and inventing one would be worse
-        // than sending nothing: a captured authorization is evidence the patient was shown something,
-        // and there is no longer anything to show. The server accepts one if an older client still
-        // sends it, and requires it from neither.
+        // Sent bare first: only the server can tell whether the patient's care already covers this
+        // practitioner. When it does not, it answers 428 and the patient is asked before a resend.
         await inviteMember(teamId, {
           memberRef: `Practitioner/${selectedPractitionerId}`,
           memberClass: "practitioner",
+          ...(authorization ? { authorization } : {}),
         });
       } else {
         await inviteMember(teamId, {
@@ -324,6 +328,12 @@ export const InviteMemberDialog = ({
       handleOpenChange(false);
       await onInvited();
     } catch (err) {
+      if (mode === "practitioner" && !authorization && err instanceof HttpError && err.status === 428
+        && (err.body as { code?: string } | undefined)?.code === "PATIENT_AUTHORIZATION_REQUIRED") {
+        setAgreementFor(selectedPractitionerId);
+        return;
+      }
+      setAgreementFor(null);
       if (err instanceof HttpError && err.status === 409) {
         setError(
           mode === "practitioner"
@@ -519,6 +529,15 @@ export const InviteMemberDialog = ({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ReferralAuthorizationDialog
+        open={open && agreementFor !== null && agreementFor === selectedPractitionerId}
+        subject={practitionerCandidates.find((candidate) => candidate.id === agreementFor)?.label}
+        busy={submitting}
+        agreeLabel="Agree and send invite"
+        onAgree={() => void handleInvite(buildReferralAuthorization())}
+        onCancel={() => setAgreementFor(null)}
+      />
     </>
   );
 };

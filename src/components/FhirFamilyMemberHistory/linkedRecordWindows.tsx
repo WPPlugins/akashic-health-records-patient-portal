@@ -22,8 +22,8 @@ export const LinkedRecordView: React.FC<{ record: FhirResource; onClose: () => v
             // The observation display is a sheet body, so it needs a host sheet.
             return (
                 <Sheet open={true} onOpenChange={(open) => { if (!open) onClose(); }}>
-                    <SheetContent className="sm:max-w-[700px] sm:min-w-[700px] w-4/4">
-                        <FhirObservationDisplay observation={record as Observation} isOpen={true} onClose={onClose}/>
+                    <SheetContent className="ak-panel gap-0 sm:max-w-[700px] sm:min-w-[700px]">
+                        <FhirObservationDisplay observation={record as Observation} isOpen={true} onClose={onClose} showReportedSource/>
                     </SheetContent>
                 </Sheet>
             );

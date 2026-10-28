@@ -1,5 +1,5 @@
 import type { Extension, Patient } from 'fhir/r4';
-import { getCognitoUsername } from '../utils/cognitoIdentity';
+import { getLoginEmail } from '../utils/cognitoIdentity';
 
 // Patient communication preferences (email/SMS/appointment-reminder consent), stored as a FHIR extension on the
 // Patient. Byte-identical URL + shape to the infra utils/communicationPreferences.ts. A channel is a sub-extension
@@ -46,12 +46,49 @@ export function carrierBlockScope(channel: CommChannel): CarrierBlockScope {
     return channel === 'promotional' ? 'sms-leg-only' : 'whole-channel';
 }
 
+export interface OriginalCommunicationConsent {
+    id: string;
+    versionId: string;
+    disclaimerVersion: string;
+    agreedAt: string;
+}
+export interface CommDecision {
+    version: 1;
+    id: string;
+    patientId: string;
+    channel: CommChannel;
+    enabled: boolean;
+    originalConsent?: OriginalCommunicationConsent;
+}
+export interface CarrierObservation {
+    id: string;
+    occurredAt: string;
+    handset: string;
+    originator: string;
+    stream: 'transactional' | 'promotional';
+}
+export interface CarrierBlock {
+    stop: CarrierObservation;
+    decisionId?: string;
+    clearedBy?: { id: string; occurredAt: string };
+}
+export interface CommPreferenceInput {
+    enabled: boolean;
+    disclaimerVersion?: string;
+    agreedAt?: string;
+    expectedDecisionId?: string | null;
+}
+
 export interface CommPreference {
     enabled: boolean;
     disclaimerVersion?: string;
     agreedAt?: string;
     disabledReason?: CommDisabledReason;
     disabledAt?: string;
+    decision?: CommDecision;
+    carrierBlocks?: CarrierBlock[];
+    carrierUnknown?: boolean;
+    carrierConsentPending?: { id: string; decisionTime: string };
 }
 
 // DRAFT disclaimer copy - final wording requires a compliance sign-off before prod. The stored
@@ -113,8 +150,68 @@ export const CHANNELS: CommChannelMeta[] = [
 const findContainer = (patient: Patient): Extension | undefined =>
     patient.extension?.find((e) => e.url === PATIENT_COMM_PREF_EXTENSION_URL);
 
-const parseChannelExtension = (channelExt: Extension): CommPreference => {
+const boundedText = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256 && value.trim() === value;
+const validTime = (value: unknown): value is string => boundedText(value) && Number.isFinite(Date.parse(value));
+const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const originalConsent = (value: unknown): value is OriginalCommunicationConsent => object(value)
+    && boundedText(value.id) && boundedText(value.versionId) && boundedText(value.disclaimerVersion) && validTime(value.agreedAt);
+const validDecision = (value: unknown, patientId: string | undefined, channel: CommChannel): value is CommDecision => object(value)
+    && value.version === 1 && boundedText(value.id) && value.patientId === patientId && boundedText(value.patientId)
+    && value.channel === channel && typeof value.enabled === 'boolean'
+    && (value.originalConsent === undefined || originalConsent(value.originalConsent));
+const observation = (value: unknown): value is CarrierObservation => object(value) && boundedText(value.id)
+    && validTime(value.occurredAt) && boundedText(value.handset) && boundedText(value.originator)
+    && /^\+1\d{10}$/.test(value.handset) && /^\+1\d{10}$/.test(value.originator)
+    && (value.stream === 'transactional' || value.stream === 'promotional');
+const validBlocks = (value: unknown): value is CarrierBlock[] => Array.isArray(value) && value.every((block: unknown) => object(block)
+    && observation(block.stop) && (block.decisionId === undefined || boundedText(block.decisionId))
+    && (block.clearedBy === undefined || (object(block.clearedBy) && boundedText(block.clearedBy.id) && validTime(block.clearedBy.occurredAt)
+        && Date.parse(block.clearedBy.occurredAt) >= Date.parse(block.stop.occurredAt))));
+
+export function readCommPreference(value: unknown, patientId: string | undefined, channel: CommChannel): CommPreference | undefined {
+    if (!object(value) || typeof value.enabled !== 'boolean') return undefined;
+    if (value.disclaimerVersion !== undefined && !boundedText(value.disclaimerVersion)) return undefined;
+    if (value.agreedAt !== undefined && !validTime(value.agreedAt)) return undefined;
+    if (value.disabledReason !== undefined && value.disabledReason !== 'carrierOptOut') return undefined;
+    if (value.disabledAt !== undefined && !validTime(value.disabledAt)) return undefined;
+    const pref: CommPreference = { enabled: value.enabled };
+    if (typeof value.disclaimerVersion === 'string') pref.disclaimerVersion = value.disclaimerVersion;
+    if (typeof value.agreedAt === 'string') pref.agreedAt = value.agreedAt;
+    if (value.disabledReason === 'carrierOptOut') pref.disabledReason = value.disabledReason;
+    if (typeof value.disabledAt === 'string') pref.disabledAt = value.disabledAt;
+    if (validDecision(value.decision, patientId, channel)) pref.decision = value.decision;
+    if (validBlocks(value.carrierBlocks)) pref.carrierBlocks = value.carrierBlocks;
+    if (object(value.carrierConsentPending) && boundedText(value.carrierConsentPending.id)
+        && validTime(value.carrierConsentPending.decisionTime)) {
+        pref.carrierConsentPending = { id: value.carrierConsentPending.id, decisionTime: value.carrierConsentPending.decisionTime };
+    } else if (value.carrierConsentPending !== undefined) {
+        pref.carrierUnknown = true;
+    }
+    if (value.carrierUnknown === true || (value.carrierBlocks !== undefined && !validBlocks(value.carrierBlocks))
+        || (value.carrierUnknown !== undefined && typeof value.carrierUnknown !== 'boolean')
+        || (pref.disabledReason === 'carrierOptOut' && !pref.carrierBlocks?.length)) pref.carrierUnknown = true;
+    return pref;
+}
+
+const parseJson = (value: string | undefined): unknown => {
+    if (value === undefined) return undefined;
+    try { return JSON.parse(value); } catch { return null; }
+};
+
+const parseChannelExtension = (channelExt: Extension, patientId?: string, ambiguousContainer = false): CommPreference => {
     const children = channelExt.extension ?? [];
+    const enabled = children.filter(c => c.url === 'enabled');
+    const ambiguous = ambiguousContainer || enabled.length !== 1 || typeof enabled[0]?.valueBoolean !== 'boolean'
+        || ['disclaimerVersion', 'agreedAt', 'decision', 'carrierBlocks', 'carrierUnknown', 'carrierConsentPending', 'disabledReason', 'disabledAt']
+            .some(url => children.filter(c => c.url === url).length > 1)
+        || children.some(c => c.url === 'disclaimerVersion' && typeof c.valueString !== 'string')
+        || children.some(c => c.url === 'agreedAt' && !validTime(c.valueDateTime));
+    const jsonChild = (url: string): unknown => {
+        const matching = children.filter(c => c.url === url);
+        return matching.length === 0 ? undefined : matching.length === 1 ? parseJson(matching[0]?.valueString) ?? null : null;
+    };
+    const unknown = children.filter(c => c.url === 'carrierUnknown');
+    const unknownValue = unknown[0]?.valueBoolean;
     const pref: CommPreference = { enabled: children.find((c) => c.url === 'enabled')?.valueBoolean ?? false };
     const version = children.find((c) => c.url === 'disclaimerVersion')?.valueString;
     const agreedAt = children.find((c) => c.url === 'agreedAt')?.valueDateTime;
@@ -124,20 +221,30 @@ const parseChannelExtension = (channelExt: Extension): CommPreference => {
     if (agreedAt !== undefined) pref.agreedAt = agreedAt;
     if (disabledReason !== undefined) pref.disabledReason = disabledReason;
     if (disabledAt !== undefined) pref.disabledAt = disabledAt;
-    return pref;
+    const parsed = readCommPreference({ ...pref,
+        decision: jsonChild('decision'), carrierBlocks: jsonChild('carrierBlocks'),
+        carrierUnknown: unknown.length === 0 ? undefined : typeof unknownValue === 'boolean' ? unknownValue : null,
+        carrierConsentPending: jsonChild('carrierConsentPending'),
+    }, patientId, channelExt.url as CommChannel) ?? { enabled: false, carrierUnknown: true };
+    if (ambiguous) {
+        parsed.enabled = false;
+        parsed.carrierUnknown = true;
+        delete parsed.decision;
+    }
+    return parsed;
 };
 
 export function getCommPreference(patient: Patient, channel: CommChannel): CommPreference | undefined {
-    const channelExt = findContainer(patient)?.extension?.find((e) => e.url === channel);
-    return channelExt ? parseChannelExtension(channelExt) : undefined;
+    const containers = patient.extension?.filter(e => e.url === PATIENT_COMM_PREF_EXTENSION_URL) ?? [];
+    const channels = containers.flatMap(e => e.extension ?? []).filter(e => e.url === channel);
+    return channels[0] ? parseChannelExtension(channels[0], patient.id, containers.length !== 1 || channels.length !== 1) : undefined;
 }
 
 export function getAllCommPreferences(patient: Patient): Partial<Record<CommChannel, CommPreference>> {
     const result: Partial<Record<CommChannel, CommPreference>> = {};
-    for (const channelExt of findContainer(patient)?.extension ?? []) {
-        if ((COMM_CHANNELS as string[]).includes(channelExt.url ?? '')) {
-            result[channelExt.url as CommChannel] = parseChannelExtension(channelExt);
-        }
+    for (const channel of COMM_CHANNELS) {
+        const preference = getCommPreference(patient, channel);
+        if (preference) result[channel] = preference;
     }
     return result;
 }
@@ -161,6 +268,7 @@ export function getAllCommPreferences(patient: Patient): Partial<Record<CommChan
  */
 export function isSmsDeliveryConsented(patient: Patient): boolean {
     return getCommPreference(patient, 'sms')?.enabled === true
+        && !hasCarrierRestriction(patient, 'sms')
         && getCommPreference(patient, 'appointmentReminders')?.enabled === true;
 }
 
@@ -170,6 +278,10 @@ const buildChannelExtension = (channel: CommChannel, pref: CommPreference): Exte
     if (pref.agreedAt !== undefined) children.push({ url: 'agreedAt', valueDateTime: pref.agreedAt });
     if (pref.disabledReason !== undefined) children.push({ url: 'disabledReason', valueString: pref.disabledReason });
     if (pref.disabledAt !== undefined) children.push({ url: 'disabledAt', valueDateTime: pref.disabledAt });
+    if (pref.decision !== undefined) children.push({ url: 'decision', valueString: JSON.stringify(pref.decision) });
+    if (pref.carrierBlocks !== undefined) children.push({ url: 'carrierBlocks', valueString: JSON.stringify(pref.carrierBlocks) });
+    if (pref.carrierUnknown !== undefined) children.push({ url: 'carrierUnknown', valueBoolean: pref.carrierUnknown });
+    if (pref.carrierConsentPending !== undefined) children.push({ url: 'carrierConsentPending', valueString: JSON.stringify(pref.carrierConsentPending) });
     return { url: channel, extension: children };
 };
 
@@ -315,10 +427,11 @@ export function listEmailAddresses(patient: Patient): string[] {
 
 /**
  * The addresses the notices picker offers: the sign-in email first, then the record's own. A fresh
- * account's sign-in email is not on telecom yet; saving any choice adds it there.
+ * account's sign-in email is not on telecom yet; saving any choice adds it there. The caller passes the
+ * signed-in account's email on its own record; otherwise the tag counts only when it is an address.
  */
-export function listEmailChoices(patient: Patient): string[] {
-    const signIn = normaliseEmail(getCognitoUsername(patient));
+export function listEmailChoices(patient: Patient, signInEmail: string | undefined = getLoginEmail(patient)): string[] {
+    const signIn = normaliseEmail(signInEmail);
     return [...new Set([...(signIn ? [signIn] : []), ...listEmailAddresses(patient)])];
 }
 
@@ -455,4 +568,16 @@ export function setSmsVerifiedLocally(patient: Patient, digits: string, verified
             };
         }),
     };
+}
+
+export function hasCarrierRestriction(patient: Patient, channel: CommChannel): boolean {
+    const pref = getCommPreference(patient, channel);
+    if (pref?.carrierUnknown || pref?.carrierConsentPending) return true;
+    const active = pref?.carrierBlocks?.filter((block) => !block.clearedBy) ?? [];
+    if (!active.length) return false;
+    const stored = getSmsVerification(patient)?.digits;
+    const selected = stored && listMobileNumbers(patient).includes(stored) ? stored : undefined;
+    if (!selected) return true;
+    const e164 = selected.length === 10 ? `1${selected}` : selected;
+    return active.some((block) => block.stop.handset.replace(/\D/g, '') === e164);
 }

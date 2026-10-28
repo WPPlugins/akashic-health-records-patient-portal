@@ -73,6 +73,8 @@ export * from './StaffPermissionService.tsx';
 export * from './CoverageService.tsx';
 export * from './OrgNoteService.tsx';
 export * from './InvoiceService.tsx';
+// ImagingUploadService has its own OwnedRequest; its callers import that one from the module itself.
+export type { OwnedRequest } from './InvoiceService.tsx';
 export * from './PaymentService.tsx';
 export * from './ChargeItemDefinitionService.tsx';
 export * from './CollaborationTeamService.tsx';

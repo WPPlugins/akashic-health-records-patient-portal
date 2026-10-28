@@ -1,11 +1,14 @@
 import { relayServerFailure } from '../../../../../utils/fetchFailureMessage';
 import { asDenial } from '../../../../../utils/booking/appointmentGuardOutcome';
+import { BookingStorageUnavailableError } from '../../../../../utils/booking/bookingOperation';
 
 const FALLBACK = "We couldn't book this appointment. Please try again.";
 
 // What a patient reads when a booking failed for a reason the form did not expect. Only an answer from
 // the server can carry a sentence written for people; anything else says the booking did not go through.
 export const bookingFailure = (error: unknown): string => {
+    // Nothing was sent: the device could not keep the booking, and the sentence says what to change.
+    if (error instanceof BookingStorageUnavailableError) return error.message;
     const answered = typeof (error as { status?: unknown } | null)?.status === 'number';
     return answered ? relayServerFailure(error, FALLBACK) : FALLBACK;
 };

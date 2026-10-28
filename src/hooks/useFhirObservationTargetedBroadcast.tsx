@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Observation } from 'fhir/r4';
-import { usePatientServiceContext, useWebSocketServiceContext } from '../services';
+import { useObservationServiceContext, usePatientServiceContext, useWebSocketServiceContext } from '../services';
+import { useNoticeFence } from './useNoticeFence';
 
 interface UseObservationWebSocketOptions {
     observation?: Observation;
@@ -19,6 +20,9 @@ export const useFhirObservationTargetedBroadcast = ({
                                                     }: UseObservationWebSocketOptions) => {
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
     const { patientState } = usePatientServiceContext();
+    const { fetchObservation } = useObservationServiceContext();
+    // Closing, opening another result or another patient ends this opening: a reread begun before answers nobody.
+    const fence = useNoticeFence(`${patientState?.id}|${observationId || observation?.id}|${isOpen}`);
 
     useEffect(() => {
         if (!patientState || !observation || !isOpen) {
@@ -30,6 +34,21 @@ export const useFhirObservationTargetedBroadcast = ({
             const eventType = cloudEvent.type;
 
             const targetId = observationId || observation.id;
+
+            // A notice names the result and nothing of it: the gated GET says what it is now, or that it is not shown.
+            const stands = observationPayload.id === targetId ? fence.claim(targetId as string) : () => false;
+            if (observationPayload.id === targetId && cloudEvent.data?.invalidated === true) {
+                if (eventType === 'com.akashichealthrecords.fhir.observation.deleted') {
+                    onDelete();
+                    return;
+                }
+                if (eventType === 'com.akashichealthrecords.fhir.observation.updated') {
+                    fetchObservation(targetId as string, true)
+                        .then((fresh) => { if (stands()) onUpdate(fresh); })
+                        .catch(() => { if (stands()) onDelete(); });
+                }
+                return;
+            }
 
             if (observationPayload.id === targetId) {
                 switch (eventType) {
@@ -50,5 +69,5 @@ export const useFhirObservationTargetedBroadcast = ({
             unsubscribe('com.akashichealthrecords.fhir.observation.updated', handleObservationEvent);
             unsubscribe('com.akashichealthrecords.fhir.observation.deleted', handleObservationEvent);
         };
-    }, [patientState, observation, observationId, isOpen, onUpdate, onDelete, subscribe, unsubscribe]);
+    }, [patientState, observation, observationId, isOpen, onUpdate, onDelete, subscribe, unsubscribe, fetchObservation, fence]);
 };

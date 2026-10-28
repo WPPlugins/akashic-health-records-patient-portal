@@ -4,7 +4,7 @@
 // owns no fetch/query logic of its own: filters + validation + the browser-download step only. The
 // actual GET + blob fetch lives in Task 9's BillingExportService (useBillingExportServiceContext),
 // mounted by Task 11. Radix ui/* + Tailwind + lucide only - no @wordpress/components.
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { Practitioner } from 'fhir/r4';
 import { Download, Loader2 } from 'lucide-react';
 import { Input } from '../../../components/ui/input';
@@ -24,6 +24,9 @@ import { formatFhirHumanName } from '../../../utils/fhirHumanName.tsx';
 import { downloadBlob } from '../../../utils/downloadBlob';
 import { appointmentTypes } from '../../../config/appointmentTypes';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
+import { useAuthServiceContext } from '../../../services/AuthService.tsx';
+import { authSessionId } from '../../../services/authStorage';
+import { SaveRetiredError, isSaveRetired, isSaveTimedOut, useSaveScope, type SaveOperation } from '../../../utils/saveOperation';
 import './BillingExportPage.css';
 
 // Sentinel for the encounter-type Select's "no filter" state. Radix forbids an empty-string
@@ -33,6 +36,7 @@ import './BillingExportPage.css';
 const ALL_ENCOUNTER_TYPES = 'all';
 
 const BillingExportPage = () => {
+    const { currentUser, wpOrganization, actingAsSessionRef } = useAuthServiceContext();
     const { practitionersList } = useFhirPractitioners();
     const { downloadBillingExport } = useBillingExportServiceContext();
 
@@ -53,6 +57,20 @@ const BillingExportPage = () => {
     const [downloadingCsv, setDownloadingCsv] = useState(false);
     const [downloadingJson, setDownloadingJson] = useState(false);
     const [error, setError] = useState<string>();
+
+    const pending = useRef<SaveOperation>();
+    const organizationId = wpOrganization.current?.id;
+    const sessionId = authSessionId();
+    const owner = JSON.stringify([
+        currentUser?.cognito?.sub, currentUser?.fhir?.resourceType, currentUser?.fhir?.id,
+        organizationId, sessionId, actingAsSessionRef.current, from, to, provider, encounterType,
+    ]);
+    const downloads = useSaveScope(owner, () => {
+        pending.current = undefined;
+        setDownloadingCsv(false);
+        setDownloadingJson(false);
+        setError(undefined);
+    });
 
     // Provider options - a local filter over the already-loaded org roster (useFhirPractitioners
     // autoloads on mount), mirroring AppointmentsPage's practitioner SearchSelect: only populated once
@@ -92,24 +110,45 @@ const BillingExportPage = () => {
     const canDownload = bothDatesSet && !rangeInvalid && !busy;
 
     const handleDownload = async (format: 'csv' | 'json') => {
-        if (!canDownload) return;
+        if (!canDownload || pending.current) return;
+        const operation = downloads.start();
+        pending.current = operation;
+        const practice = organizationId;
+        const session = sessionId;
+        const viewerGeneration = actingAsSessionRef.current;
+        const admit = () => {
+            if (wpOrganization.current?.id !== practice || authSessionId() !== session
+                || actingAsSessionRef.current !== viewerGeneration || pending.current !== operation) {
+                operation.retire();
+                throw new SaveRetiredError();
+            }
+            operation.admit();
+        };
         const setDownloading = format === 'csv' ? setDownloadingCsv : setDownloadingJson;
         setDownloading(true);
         setError(undefined);
         try {
-            const result = await downloadBillingExport({
+            const result = await operation.step(() => downloadBillingExport({
                 start: from,
                 end: to,
                 provider: provider || undefined,
                 encounterType: encounterType === ALL_ENCOUNTER_TYPES ? undefined : encounterType,
                 format,
-            });
+            }, { admit, signal: operation.transport.signal, organizationId: practice }));
+            admit();
             downloadBlob(result.blob, result.filename);
         } catch (err) {
-            console.error(`Error downloading billing export (${format}):`, err);
-            setError(relayServerFailure(err, 'Failed to download the export. Please try again.'));
+            if (!operation.belongs() || pending.current !== operation || isSaveRetired(err)) return;
+            try { admit(); } catch (retired) { if (isSaveRetired(retired)) return; }
+            setError(isSaveTimedOut(err)
+                ? 'The billing export took too long. Please try again.'
+                : relayServerFailure(err, 'Failed to download the export. Please try again.'));
         } finally {
-            setDownloading(false);
+            if (operation.belongs() && pending.current === operation) {
+                pending.current = undefined;
+                setDownloading(false);
+            }
+            operation.retire();
         }
     };
 
@@ -124,8 +163,8 @@ const BillingExportPage = () => {
                 <div className="ak-card__header border-b">
                     <h2 className="ak-section-title">Billing export</h2>
                     <p className="ak-card__description max-w-md">
-                        Exports completed visits and charges in the range for your biller. No claims are
-                        generated.
+                        Exports visits that were attended, documented or charged, with their charges, in the
+                        selected range for your biller. Each visit keeps its own status. No claims are generated.
                     </p>
                 </div>
                 {error && (

@@ -1,9 +1,10 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isRecordChanged } from '../../../utils/recordChanged';
 import { ENDED_ENCOUNTER_STATUSES, moveEncounter, OPEN_ENCOUNTER_STATUSES, VISIT_CHANGED_MESSAGE, type EncounterChange } from '../../../utils/encounterChange';
 import { useNavigate } from 'react-router-dom';
 import type { Encounter, Organization } from 'fhir/r4';
-import { useEncounterServiceContext } from '../../../services/EncounterService';
+import { SETTLEMENT_PENDING_MESSAGE, useEncounterServiceContext } from '../../../services/EncounterService';
+import { toast } from 'sonner';
 import { useAuthServiceContext } from '../../../services/AuthService';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 import { onlyVirtual, roomPhysicalType } from '../../../utils/roomLocation';
@@ -19,6 +20,14 @@ import { RECORDS_INSTRUMENT } from '../../../config/consentInstruments.ts';
 import { useOptionalVideoServiceContext } from '../../../services/VideoService';
 import { isSaveRetired, outcomeUnknown, useSaveScope, TIMED_OUT_MAY_HAVE_SAVED, type SaveOperation, type SaveTransport } from '../../../utils/saveOperation';
 import { encounterContext } from '../../../services/video/videoContract';
+import { HttpError } from '../../../services/HttpService';
+import { prepareVisitLine } from '../../../utils/prepareVisit';
+import { knownVisitRecords, rememberVisitRecords } from '../../../utils/knownVisitRecords';
+import { startInView, type AnchorView } from '../../../hooks/anchorView/anchorView';
+import { settleVisitStartOperation, visitStartOperation, VisitStartScopeUnconfirmedError, type VisitStartCustody, type VisitStartScope } from '../../../utils/visitStartOperation';
+import {
+  admitFinish, finishBlockedMessage, isFinishRefusal, recordingTarget, unsettledRecording, type FinishAdmission,
+} from '../../../services/scribe/recordingDisposition';
 
 const US_CORE_ENCOUNTER = 'http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter';
 // (the local AMB constant moved to utils/encounterClass.ts as AMBULATORY_ENCOUNTER_CLASS, alongside the
@@ -34,6 +43,13 @@ const DEFAULT_ENCOUNTER_TYPE = [
 // in-progress/onleave are already open; planned/arrived/triaged are pre-visit and get transitioned to in-progress.
 const REUSABLE_ENCOUNTER_STATUSES = ['planned', 'arrived', 'triaged', 'in-progress', 'onleave'];
 
+/** Why a new visit was not created: its start could not be kept safely enough to resend as the same start. */
+export const VISIT_START_NOT_KEPT = 'This visit was not started: this browser could not keep track of the start, so trying again could '
+  + 'create a second visit. Allow this site to store data, then try again.';
+export const VISIT_START_UNREADABLE = 'This visit was not started: an earlier start of it in this tab could not be read. '
+  + 'Refresh the board to find that visit before starting another.';
+export const VISIT_START_SCOPE_UNCONFIRMED = 'The original visit start cannot be confirmed here. It is kept for assistance.';
+
 export const UNCONFIRMED_VISIT_RETRY = 'Starting this visit may already have been saved, though it is not showing yet.'
   + ' Start it again anyway? Choose Cancel to wait a moment and try again.';
 
@@ -45,11 +61,13 @@ interface EncounterActionsOptions {
  */
   onChanged?: (writtenEncounter?: Encounter) => void;
   onEnter: (encounter: Encounter, item: QueueItem) => void;
+  /** The original view the panel showed before Start, when one opened for this visit. */
+  view?: AnchorView;
 }
 
-export const useEncounterActions = ({ onChanged, onEnter }: EncounterActionsOptions) => {
+export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActionsOptions) => {
   const navigate = useNavigate();
-  const { createEncounter, changeEncounter, fetchEncounters } = useEncounterServiceContext();
+  const { createEncounter, prepareVisit, changeEncounter, fetchEncounters, readVisitStartScope } = useEncounterServiceContext();
   const { currentUser, wpOrganization } = useAuthServiceContext();
   // / Slice A - used only to EXPLAIN a start failure, never to pre-gate the click. The server
   // is the authority on whether the write is allowed; this is presentation.
@@ -104,13 +122,16 @@ export const useEncounterActions = ({ onChanged, onEnter }: EncounterActionsOpti
           startedEncounter = existing;
         } else {
           // Made on the visit as stored, so what it gained since the board read it (a room, a diagnosis) stays.
+          // Inside an original view the start first freezes what was shown, then names it under its own operation.
+          const named = await operation.step(() => startInView(view, existingId, undefined, operation.transport.signal));
           const started = await operation.step(() => changeEncounter(existingId, moveEncounter(
             ['planned', 'arrived', 'triaged', 'onleave'], 'in-progress',
             (current) => ({ period: { ...current.period, start: current.period?.start ?? new Date().toISOString() } }),
-          ), { transport: operation.transport }), true);
+          ), { transport: operation.transport, ...named }), true);
           enterEncounter(started, item);
           startedEncounter = started;
         }
+        // Another visit found under the row says nothing of whether a held create landed, so that create stays held.
         return;
       }
       const org = wpOrganization.current as Organization | null;
@@ -136,15 +157,45 @@ export const useEncounterActions = ({ onChanged, onEnter }: EncounterActionsOpti
         ...(practitionerId && { participant: [{ individual: { reference: `Practitioner/${practitionerId}`, ...(practitionerName && { display: practitionerName }) } }] }),
         ...(item.appointment?.reasonCode?.length ? { reasonCode: item.appointment.reasonCode } : {}),
       };
+      // A new visit is created only under an operation this tab holds for the signed-in account, so a resend after a lost
+      // answer or a reload is the same visit; it is let go only when that create is confirmed.
+      const account = currentUser?.cognito?.sub;
+      const startScope: VisitStartScope | undefined = account
+        ? { viewerId: account, practiceId: org?.id ?? '', patientId: item.patientId, rowKey: item.key }
+        : undefined;
+      if (!startScope) {
+        if (operation.belongs()) window.alert(VISIT_START_NOT_KEPT);
+        return;
+      }
+      let custody: VisitStartCustody;
+      try {
+        const runtimeScope = await operation.step(() => readVisitStartScope(item.patientId, operation.transport));
+        operation.admit();
+        custody = visitStartOperation(startScope, runtimeScope);
+      } catch (error) {
+        if (!isSaveRetired(error) && operation.belongs()) window.alert(VISIT_START_SCOPE_UNCONFIRMED);
+        return;
+      }
+      if (custody.state !== 'held') {
+        if (operation.belongs()) window.alert(custody.reason === 'unreadable' ? VISIT_START_UNREADABLE
+          : custody.reason === 'not-kept' ? VISIT_START_NOT_KEPT : VISIT_START_SCOPE_UNCONFIRMED);
+        return;
+      }
       if (!mayCreateFor(item)) return;
       creating = true;
-      const created = await operation.step(() => createEncounter(encounter, operation.transport), true);
+      const created = await operation.step(() => createEncounter(encounter, operation.transport, custody.operationId, custody.runtimeScope), true);
+      operation.admit();
       unconfirmedStarts.current.delete(item.key);
+      settleVisitStartOperation(startScope, custody.operationId, custody.runtimeScope);
       enterEncounter(created, item);
       startedEncounter = created;
     } catch (err) {
       if (creating && (outcomeUnknown(err) || isSaveRetired(err))) unconfirmedStarts.current.add(item.key);
       if (isSaveRetired(err) || !operation.belongs()) return;
+      if (err instanceof VisitStartScopeUnconfirmedError) {
+        window.alert(VISIT_START_SCOPE_UNCONFIRMED);
+        return;
+      }
       console.error('Failed to start encounter', err);
       if (outcomeUnknown(err)) {
         window.alert(TIMED_OUT_MAY_HAVE_SAVED);
@@ -181,7 +232,7 @@ export const useEncounterActions = ({ onChanged, onEnter }: EncounterActionsOpti
         onChanged?.(startedEncounter);
       }
     }
-  }, [findExistingEncounter, enterEncounter, changeEncounter, wpOrganization, currentUser, createEncounter, onChanged, locationsList, getStatus, scope]);
+  }, [findExistingEncounter, enterEncounter, changeEncounter, wpOrganization, currentUser, createEncounter, onChanged, locationsList, getStatus, scope, view]);
 
   const isVideoVisit = useCallback((item: QueueItem): boolean => (
     item.encounter
@@ -189,9 +240,8 @@ export const useEncounterActions = ({ onChanged, onEnter }: EncounterActionsOpti
       : encounterIsVirtual({ class: encounterClassForAppointment(item.appointment, onlyVirtual(locationsList)[0]?.id) })
   ), [locationsList]);
 
-  // Opens a video visit's workspace without starting it: the server starts it once clinician and
-  // patient are both present in the video. A checked-in encounter is reused as it is.
-  const prepareVideo = useCallback(async (item: QueueItem) => {
+  // A video visit with no appointment has no booking to prove: its record is found or created as before.
+  const prepareUnbooked = useCallback(async (item: QueueItem) => {
     const operation = scope.start();
     setBusyKey(item.key);
     let prepared: Encounter | undefined;
@@ -238,6 +288,69 @@ export const useEncounterActions = ({ onChanged, onEnter }: EncounterActionsOpti
     }
   }, [findExistingEncounter, enterEncounter, wpOrganization, currentUser, createEncounter, onChanged, scope]);
 
+  const prepareAgain = useRef<(item: QueueItem, options?: { adopt?: boolean }) => Promise<void>>(async () => undefined);
+
+  // Opens a video visit's workspace without starting it: the server starts it once clinician and patient are both
+  // present in the video. The server proves the record belongs to the booking that is open now, and the workspace opens
+  // only with the record it returns: a row's cached record is never entered without that answer. Every other answer is
+  // said and enters nothing; trying again, or using an earlier preparation for this booking, is the person's choice.
+  const prepareVideo = useCallback(async (item: QueueItem, options?: { adopt?: boolean }) => {
+    if (!item.appointment?.id) return prepareUnbooked(item);
+    // The row's own record, and any an earlier answer named, are sent so the server reads them by id: a search that
+    // misses one cannot let the visit be prepared beside it. The row's record is never entered without the answer.
+    const visit = { patientId: item.patientId, appointmentId: item.appointment.id };
+    rememberVisitRecords(visit, [item.encounter?.id]);
+    const operation = scope.start();
+    setBusyKey(item.key);
+    let prepared: Encounter | undefined;
+    let line: ReturnType<typeof prepareVisitLine> | undefined;
+    try {
+      const org = wpOrganization.current as Organization | null;
+      const practitionerId = currentUser?.fhir?.id;
+      const practitionerName = currentUser?.fhir?.resourceType === 'Practitioner'
+        ? formatFhirHumanName(currentUser.fhir.name) : undefined;
+      const answer = await operation.step(() => prepareVisit({
+        resourceType: 'Encounter',
+        meta: { profile: [US_CORE_ENCOUNTER] },
+        status: 'planned',
+        class: VIRTUAL_ENCOUNTER_CLASS,
+        type: DEFAULT_ENCOUNTER_TYPE,
+        subject: { reference: `Patient/${item.patientId}`, ...(item.patientName && { display: item.patientName }) },
+        appointment: [{ reference: `Appointment/${item.appointment!.id}` }],
+        ...(org?.id && { serviceProvider: { reference: `Organization/${org.id}`, ...(org.name && { display: org.name }) } }),
+        ...(practitionerId && { participant: [{ individual: { reference: `Practitioner/${practitionerId}`, ...(practitionerName && { display: practitionerName }) } }] }),
+        ...(item.appointment?.reasonCode?.length ? { reasonCode: item.appointment.reasonCode } : {}),
+      }, { adoptUnproved: options?.adopt, knownRecords: knownVisitRecords(visit), transport: operation.transport }), true);
+      if (answer.result === 'entered') {
+        // The record the server proved is known now, as surely as one a refusal names: later saves of the visit name it.
+        rememberVisitRecords(visit, [answer.encounter.id]);
+        enterEncounter(answer.encounter, item);
+        prepared = answer.encounter;
+        return;
+      }
+      if (answer.result === 'generation-unproved' && answer.record) rememberVisitRecords(visit, [answer.record]);
+      line = prepareVisitLine(answer);
+    } catch (err) {
+      if (isSaveRetired(err) || !operation.belongs()) return;
+      console.error('Failed to prepare the video visit', err);
+      // Only a refusal the server gave proves nothing was written; anything else may have been.
+      const refused = err instanceof HttpError && err.status >= 400 && err.status < 500;
+      line = refused ? { message: 'Could not open the video visit. Please try again.' } : prepareVisitLine({ result: 'write-unknown' });
+    } finally {
+      if (operation.belongs()) {
+        setBusyKey(undefined);
+        onChanged?.(prepared);
+      }
+    }
+    if (!line || !operation.belongs()) return;
+    if (!line.next) {
+      window.alert(line.message);
+      return;
+    }
+    if (window.confirm(line.message)) await prepareAgain.current(item, { adopt: line.next === 'adopt' });
+  }, [prepareUnbooked, enterEncounter, wpOrganization, currentUser, prepareVisit, onChanged, scope]);
+  useEffect(() => { prepareAgain.current = prepareVideo; }, [prepareVideo]);
+
   const resume = useCallback((item: QueueItem) => {
     if (item.encounter?.id) enterEncounter(item.encounter, item);
   }, [enterEncounter]);
@@ -279,13 +392,19 @@ export const useEncounterActions = ({ onChanged, onEnter }: EncounterActionsOpti
   }, [enterEncounter, navigate]);
 
   // A status-only decision, made on the visit as stored rather than the row's copy (see EncounterChange).
-  const decideAs = useCallback(async (operation: SaveOperation, item: QueueItem, change: EncounterChange) => {
+  // A Finish asks to hear when its appointment is left to the server; only its own operation may say so.
+  const decideAs = useCallback(async (operation: SaveOperation, item: QueueItem, change: EncounterChange, finishing = false) => {
     const id = item.encounter?.id;
     if (!id || !operation.belongs()) return;
     setBusyKey(item.key);
     let writtenEncounter: Encounter | undefined;
+    let settlementPending = false;
     try {
-      writtenEncounter = await operation.step(() => changeEncounter(id, change, { transport: operation.transport }), true);
+      writtenEncounter = await operation.step(() => changeEncounter(id, change, {
+        transport: operation.transport,
+        ...(finishing ? { onSettlementPending: () => { settlementPending = true; } } : {}),
+      }), true);
+      if (settlementPending && operation.belongs()) toast.info(SETTLEMENT_PENDING_MESSAGE);
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to update the encounter', err);
@@ -348,7 +467,12 @@ export const useEncounterActions = ({ onChanged, onEnter }: EncounterActionsOpti
   // encounter unfinished.
   const [confirmingFinish, setConfirmingFinish] = useState<QueueItem | undefined>(undefined);
   const [endingCall, setEndingCall] = useState(false);
-  const endAndFinish = useCallback(async (item: QueueItem) => {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const endThenFinish = useCallback(async (item: QueueItem, admission: FinishAdmission) => {
     const operation = scope.start();
     const context = item.encounter?.id ? encounterContext(item.encounter.id) : undefined;
     if (video && context) {
@@ -367,12 +491,31 @@ export const useEncounterActions = ({ onChanged, onEnter }: EncounterActionsOpti
         }
       }
     }
+    if (!admission.holds()) return;
     await decideAs(operation, item, moveEncounter(
       OPEN_ENCOUNTER_STATUSES, 'finished',
       (current) => ({ period: { ...current.period, end: new Date().toISOString() } }),
-    ));
+    ), true);
   }, [video, decideAs, scope]);
+  // Held from before the call ends to after the visit is written; a recording anywhere for this visit refuses it.
+  const endAndFinish = useCallback(async (item: QueueItem) => {
+    const admission = admitFinish(recordingTarget(item.patientId, item.encounter?.id), () => mountedRef.current);
+    if (isFinishRefusal(admission)) {
+      setConfirmingFinish(undefined);
+      const said = finishBlockedMessage(admission.blocked);
+      if (said) window.alert(said);
+      return;
+    }
+    try {
+      await endThenFinish(item, admission);
+    } finally {
+      admission.release();
+    }
+  }, [endThenFinish]);
   const finish = useCallback(async (item: QueueItem) => {
+    // Refused before the live-call question: nothing is confirmed while a recording is undecided.
+    const unsettled = unsettledRecording(recordingTarget(item.patientId, item.encounter?.id));
+    if (unsettled) { window.alert(finishBlockedMessage(unsettled)); return; }
     const context = item.encounter?.id ? encounterContext(item.encounter.id) : undefined;
     if (video && context && video.call.phase !== 'idle' && video.call.context === context) {
       setConfirmingFinish(item);

@@ -2,6 +2,15 @@ import { useCallback } from 'react';
 import { useHttpService } from './HttpService.tsx';
 import { environment } from '../environments/environment.ts';
 import type { AgreementBlock } from '../components/FirstSignInGate/agreementCopy.ts';
+import type { SaveTransport } from '../utils/saveOperation.ts';
+import type { MsaPreview, MsaSummary } from '../utils/msaAgreement.ts';
+import { isMsaPreview, isMsaRequest, msaObject, msaPreviewMatches } from '../utils/msaRecovery';
+import {
+    classifyTransferResponse,
+    type BaaUploadReference,
+    type PendingDraftRef,
+    type TransferResult,
+} from '../utils/baaUploadAttempt.ts';
 
 /**
  * The organization BAA Akashic has published and holds in force. Once there is one, it is the text the
@@ -26,6 +35,8 @@ export interface BaaRecord {
         signedAt: string;
         signedBy: { name: string; title: string; orgName: string };
         documentKey: string;
+        /** The upload attempt that admitted this draft; absent on drafts from before attempts were recorded. */
+        uploadAttemptId?: string;
         /**
          * A link to the document the practice actually sent.
          *
@@ -51,6 +62,82 @@ export interface BaaRecord {
     document?: PublishedBaaDocument | null;
     /** The version the agreement in force was signed at; absent for one signed on the template. */
     documentVersion?: string;
+    /** The admission count a new upload names; null when it could not be read, so no upload is started. */
+    pendingGeneration?: number | null;
+    /** Present when the awaiting-review read failed: unknown, not "nothing awaiting review". */
+    pendingRead?: 'failed';
+    msa?: MsaSummary;
+    /** This practice's own signature, as its receipt recorded it, kept beside what was observed now. */
+    ownReceipt?: { status: 'active'; signedAt: string; documentKey: string };
+    /** The receipt is known but the agreement now in force could not be read: it is not shown as in force. */
+    currentUnconfirmed?: true;
+}
+
+export interface AcceptMsaRequest {
+    operationId: string;
+    signerName: string;
+    signerTitle: string;
+    documentVersion: string;
+    editionHash: string;
+    signDate: string;
+    factsDigest: string;
+    signingAttestation: BaaSigningAttestation;
+}
+
+export interface MsaAcceptance {
+    agreement: 'msa';
+    state: 'accepted';
+    replay: boolean;
+    operationId: string;
+    version: string;
+    editionHash: string;
+    acceptedAt: string;
+    documentKey: string;
+}
+
+export interface MsaOperationRead {
+    state: 'accepted' | 'admitted' | 'conflict' | 'absent';
+    operationId: string;
+    version?: string;
+    acceptedAt?: string;
+    documentKey?: string;
+    actor?: { userId: string; practitionerId: string };
+    actorMayResume: boolean;
+    actorIsOriginal: boolean;
+    frozen?: { request: AcceptMsaRequest; preview: MsaPreview | null };
+}
+
+const msaDate = (value: unknown): value is string => typeof value === 'string'
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+
+export const isMsaAcceptance = (value: unknown, request: AcceptMsaRequest, organizationId: string): value is MsaAcceptance =>
+    msaObject(value) && value.agreement === 'msa' && value.state === 'accepted' && typeof value.replay === 'boolean'
+    && value.operationId === request.operationId && value.version === request.documentVersion
+    && value.editionHash === request.editionHash && msaDate(value.acceptedAt)
+    && value.documentKey === `baa/msa/${organizationId}/${request.operationId}.pdf`;
+
+export const isMsaOperationRead = (value: unknown, operationId: string, organizationId: string): value is MsaOperationRead => {
+    if (!msaObject(value) || value.operationId !== operationId || typeof value.actorMayResume !== 'boolean'
+        || typeof value.actorIsOriginal !== 'boolean') return false;
+    if (value.state === 'absent') return value.actorMayResume === false && value.actorIsOriginal === false;
+    if (!['admitted', 'conflict', 'accepted'].includes(String(value.state)) || typeof value.version !== 'string' || !value.version
+        || !msaDate(value.acceptedAt) || !msaObject(value.actor) || typeof value.actor.userId !== 'string' || !value.actor.userId
+        || typeof value.actor.practitionerId !== 'string' || !value.actor.practitionerId) return false;
+    if (value.state === 'accepted' && value.documentKey !== `baa/msa/${organizationId}/${operationId}.pdf`) return false;
+    if (!value.actorMayResume) return true;
+    if (!value.actorIsOriginal || value.state !== 'admitted' || !msaObject(value.frozen) || !isMsaRequest(value.frozen.request)
+        || value.frozen.request.operationId !== operationId || value.frozen.request.documentVersion !== value.version) return false;
+    return value.frozen.preview === null || (isMsaPreview(value.frozen.preview) && msaPreviewMatches(value.frozen.preview, value.frozen.request));
+};
+
+/** What the upload route answers about an attempt. A URL comes only while the attempt owns its pending draft. */
+export interface BaaUploadAnswer {
+    outcome: 'admitted' | 'withdrawn' | 'replaced' | 'executed' | 'retired' | 'not-admitted';
+    documentKey?: string;
+    signedAt?: string;
+    uploadUrl?: string;
+    replay?: boolean;
+    notice?: 'unconfirmed';
 }
 
 /**
@@ -101,6 +188,7 @@ export interface SignBaaRequest {
 export interface UploadBaaRequest extends SignBaaRequest {
     fileName: string;
     signingAttestation: BaaSigningAttestation;
+    fileSha256: string;
 }
 
 const BAA_BASE = `${environment.fhirBaseApi}/Organization/baa`;
@@ -150,42 +238,95 @@ export const useBAAService = () => {
      * now the agreement in force). Callers must not collapse them -- a practice told the first would
      * conclude the withdrawal worked.
      */
-    const withdrawPendingBaa = useCallback(async (): Promise<void> => {
-        await post(`${BAA_BASE}/withdraw`, {});
+    const withdrawPendingBaa = useCallback(async (draft: PendingDraftRef, transport?: SaveTransport): Promise<void> => {
+        await post(`${BAA_BASE}/withdraw`, { draft }, transport ? { admit: transport.admit, signal: transport.signal } : {});
     }, [post]);
 
-    const getBaa = useCallback(async (): Promise<BaaRecord> => {
-        return get<BaaRecord>(BAA_BASE);
+    /** Fences an attempt whose admission is unknown so it can never land; refused if it already has standing. */
+    const retireUploadAttempt = useCallback(async (reference: BaaUploadReference, transport?: SaveTransport): Promise<void> => {
+        const { attemptId, inputsDigest, admissionGeneration, expectedDraft } = reference;
+        await post(`${BAA_BASE}/withdraw`, { retireAttempt: { attemptId, inputsDigest, admissionGeneration, expectedDraft } },
+            transport ? { admit: transport.admit, signal: transport.signal } : {});
+    }, [post]);
+
+    const getBaa = useCallback(async (transport?: SaveTransport & { organizationId?: string }): Promise<BaaRecord> => {
+        return get<BaaRecord>(BAA_BASE, transport ? { admit: transport.admit, signal: transport.signal, organizationId: transport.organizationId } : {});
     }, [get]);
 
+    /**
+     * Sent for the practice the signature was started for (`organizationId`), and admitted again after the token
+     * and proof waits, so a practice switch while it waits retires it rather than signing for the new practice.
+     */
     const signBaa = useCallback(async (
         body: SignBaaRequest,
+        { transport, organizationId }: { transport?: SaveTransport; organizationId?: string } = {},
     ): Promise<{ status: 'active'; signedAt: string; documentKey: string }> => {
         return post<{ status: 'active'; signedAt: string; documentKey: string }>(
             `${BAA_BASE}/sign`,
             body,
+            {
+                ...(transport ? { admit: transport.admit, signal: transport.signal, onSend: transport.onSend } : {}),
+                ...(organizationId ? { organizationId } : {}),
+            },
         );
     }, [post]);
+
+    /** An attempt's first send, carrying its original reference; the server binds the inputs to it. */
+    // The MSA rides the BAA sign route under its own discriminator; it never signs, uploads or changes a BAA.
+    const acceptMsa = useCallback(async (body: AcceptMsaRequest, transport: SaveTransport, organizationId: string): Promise<MsaAcceptance> => {
+        const answer = await post<unknown>(`${BAA_BASE}/sign`, { agreement: 'msa', ...body },
+            { admit: transport.admit, signal: transport.signal, organizationId });
+        if (!isMsaAcceptance(answer, body, organizationId)) throw new Error('The acceptance answer could not be confirmed.');
+        return answer;
+    }, [post]);
+
+    const getMsaOperation = useCallback(async (operationId: string, transport: SaveTransport, organizationId: string): Promise<MsaOperationRead> => {
+        const answer = await get<unknown>(`${BAA_BASE}?msaOperation=${encodeURIComponent(operationId)}`,
+            { admit: transport.admit, signal: transport.signal, organizationId });
+        if (!msaObject(answer) || answer.agreement !== 'msa' || !isMsaOperationRead(answer.operation, operationId, organizationId)) {
+            throw new Error('The acceptance could not be read.');
+        }
+        return answer.operation;
+    }, [get]);
 
     const requestUpload = useCallback(async (
         body: UploadBaaRequest,
-    ): Promise<{ uploadUrl: string; documentKey: string }> => {
-        return post<{ uploadUrl: string; documentKey: string }>(
-            `${BAA_BASE}/upload`,
-            body,
-        );
+        reference: BaaUploadReference,
+        transport?: SaveTransport,
+    ): Promise<BaaUploadAnswer> => {
+        const { attemptId, inputsDigest, admissionGeneration, expectedDraft } = reference;
+        return post<BaaUploadAnswer>(`${BAA_BASE}/upload`,
+            { ...body, mode: 'admit', attemptId, inputsDigest, admissionGeneration, expectedDraft },
+            transport ? { admit: transport.admit, signal: transport.signal } : {});
     }, [post]);
 
-    const uploadToS3 = useCallback(async (uploadUrl: string, file: File): Promise<void> => {
-        const response = await fetch(uploadUrl, {
-            method: 'PUT',
-            body: file,
-            headers: { 'Content-Type': 'application/pdf' },
-        });
-        if (!response.ok) {
-            throw new Error(`Upload failed: ${response.status} ${response.statusText}`);
+    /** What became of an attempt. Read-only: the same original reference, never today's status. */
+    const recoverUpload = useCallback(async (reference: BaaUploadReference, transport?: SaveTransport): Promise<BaaUploadAnswer> => {
+        const { attemptId, inputsDigest, admissionGeneration, expectedDraft } = reference;
+        return post<BaaUploadAnswer>(`${BAA_BASE}/upload`,
+            { mode: 'recover', attemptId, inputsDigest, admissionGeneration, expectedDraft },
+            transport ? { admit: transport.admit, signal: transport.signal } : {});
+    }, [post]);
+
+    /**
+     * Sends the file and says what is known: stored, refused by storage before anything was kept, or
+     * unknown (no answer, or one that does not prove nothing was stored).
+     */
+    const uploadToS3 = useCallback(async (uploadUrl: string, file: File, checksum: string, transport?: SaveTransport): Promise<TransferResult> => {
+        transport?.admit();
+        let response: Response;
+        try {
+            response = await fetch(uploadUrl, {
+                method: 'PUT',
+                body: file,
+                headers: { 'Content-Type': 'application/pdf', 'x-amz-checksum-sha256': checksum },
+                signal: transport?.signal,
+            });
+        } catch {
+            return 'unknown';
         }
+        return classifyTransferResponse(response);
     }, []);
 
-    return { getBaa, getBaaHistory, withdrawPendingBaa, signBaa, requestUpload, uploadToS3 };
+    return { getBaa, getBaaHistory, withdrawPendingBaa, retireUploadAttempt, signBaa, acceptMsa, getMsaOperation, requestUpload, recoverUpload, uploadToS3 };
 };

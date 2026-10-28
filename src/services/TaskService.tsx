@@ -1,12 +1,12 @@
-import type { SaveTransport } from '../utils/saveOperation';
-import { holdWrite, overlayHeldBundle, startWrite, writtenSince } from '../utils/writeThroughHold';
+import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
+import { isSaveRetired, type SaveTransport } from '../utils/saveOperation';
+import { compareVersions, holdWrite, isWithheldReceipt, overlayHeldBundle, sameViewerSince, startWrite, writtenSince } from '../utils/writeThroughHold';
 import { ifMatch } from '../utils/recordChanged';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
     Appointment,
     Attachment,
     Bundle,
-    DocumentReference,
     Encounter,
     Observation,
     Organization,
@@ -20,6 +20,7 @@ import {
 import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { useHttpService } from './HttpService.tsx';
+import { useOptionalAuthServiceContext } from './AuthService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
@@ -34,14 +35,30 @@ const READING_CHANGED_BY_CARE_TEAM = 'Your care team has changed this reading, s
 import { everyStepTicked, withTickedStep } from '../utils/taskChecklist';
 import { completedWithMessage } from '../utils/taskCompletionMessage';
 import {
+    ANSWER_ALREADY_SENT,
+    answerRefusalCode,
+    type AnswerScope,
     buildRequestedDocument,
-    closedDocumentRequestTask,
-    documentRequestSearch,
+    forgetPendingAnswer,
     isDocumentRequestTask,
+    isFiledAnswer,
+    keepPendingAnswer,
+    promotePendingAnswer,
+    newSendMark,
+    pendingAnswerMark,
+    pendingAnswerFor,
+    refusalSavedAnswer,
+    refusedBeforeSending,
+    SAVED_NOT_SETTLED,
+    SAVED_PRIVATE,
+    SEND_UNCONFIRMED,
+    settledRequestOf,
+    unsettledAnswerText,
     withDocumentRequestExtension,
 } from '../utils/documentRequestTask';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
+import { mayMissRecentWrite } from '../utils/recentWritesUnresolved';
 import { customTaskCodeText } from '../utils/customTaskEdit';
 
 const API_URL = environment.fhirBaseApi;
@@ -51,6 +68,8 @@ const API_URL = environment.fhirBaseApi;
 const OBSERVATION_API_URL = environment.fhirClinicalApi;
 // A DocumentReference lives on the foundation API, which is neither of the two above.
 const DOCUMENT_API_URL = environment.fhirFoundationApi;
+// Settling a request against its filed answer is served by the org-authorization stack.
+const SETTLE_API_URL = environment.orgAuthorizationApi;
 
 
 export const AKASHIC_TASK_TYPE_SYSTEM = 'https://akashichealthrecords.com/fhir/CodeSystem/task-type';
@@ -62,6 +81,74 @@ export const AKASHIC_CUSTOM_TASK_CODE = 'custom';
 export const AKASHIC_QUESTIONNAIRE_TASK_CODE = 'questionnaire';
 export const PATIENT_UNABLE_TO_COMPLETE_CODE = 'patient-unable-to-complete';
 export const STAFF_WITHDRAWN_CODE = 'staff-withdrawn';
+/** Names the withdrawal that cancelled a Task, so its own outcome can be told from anyone else's. */
+export const TASK_WITHDRAWAL_OPERATION_URL = 'https://akashichealthrecords.com/fhir/StructureDefinition/task-withdrawal-operation';
+
+/** One confirmed withdrawal: its frozen reason, operation and version, and the write order of the viewer it began under. */
+export type WithdrawalAttempt = Readonly<{
+    task: Task;
+    taskId: string;
+    reason: string;
+    operation: string;
+    expectedVersion: string;
+    startedIn: number;
+    /** The acting-as session it began in; switching away and back is a new session, never this one. */
+    actingAsSession: number;
+}>;
+
+/** What became of a withdrawal, from its own answer or its exact-id readback. */
+export type WithdrawalOutcome =
+    | { kind: 'confirmed'; task: Task }
+    | { kind: 'refused'; error: unknown }
+    | { kind: 'cancelled-other'; task: Task }
+    | { kind: 'outstanding-same-version' }
+    | { kind: 'changed'; status: string; task: Task }
+    | { kind: 'unreadable' }
+    | { kind: 'retired' };
+
+/** A withdrawal whose outcome is still unknown, kept for its Task so a reopened form checks it instead of sending anew. */
+export type UnresolvedWithdrawal = Readonly<{ attempt: WithdrawalAttempt; standing: 'sending' | 'outstanding-same-version' | 'unreadable' }>;
+
+/** The viewer a withdrawal began under is gone; nothing more is sent or read for it. */
+export class WithdrawalRetired extends Error {
+    constructor() {
+        super('The withdrawal belongs to a viewer who has gone.');
+        this.name = 'WithdrawalRetired';
+    }
+}
+
+export class WithdrawalVersionMissing extends Error {
+    constructor() {
+        super('This task could not be checked. Reload it and try again.');
+        this.name = 'WithdrawalVersionMissing';
+    }
+}
+
+const CHANGED_WITHDRAWAL_CODES: readonly string[] = ['TASK_VERSION_CHANGED', 'TASK_CHANGED_WHILE_SAVING', 'TASK_NOT_OUTSTANDING'];
+
+const withdrawalOperationOf = (task: Task): string | undefined =>
+    task.statusReason?.extension?.find((extension) => extension.url === TASK_WITHDRAWAL_OPERATION_URL)?.valueString;
+
+// A Task this attempt can classify and order: its own id, a status and a version. Anything less is not shown.
+const usableWithdrawalTask = (read: unknown, taskId: string): read is Task =>
+    (read as Task | null)?.resourceType === 'Task'
+    && (read as Task).id === taskId
+    && typeof (read as Task).status === 'string'
+    && typeof (read as Task).meta?.versionId === 'string';
+
+const confirmsWithdrawal = (answer: unknown, attempt: WithdrawalAttempt): answer is Task =>
+    usableWithdrawalTask(answer, attempt.taskId)
+    && answer.status === 'cancelled'
+    && withdrawalOperationOf(answer) === attempt.operation;
+
+/** A refusal made before any write, a refusal saying the Task changed, or an answer that proves nothing. */
+const classifyWithdrawalFailure = (error: unknown): 'refused' | 'changed' | 'unknown' => {
+    const status = (error as { status?: unknown } | null)?.status;
+    const code = (error as { body?: { code?: unknown } } | null)?.body?.code;
+    if (typeof code === 'string' && CHANGED_WITHDRAWAL_CODES.includes(code)) return 'changed';
+    if (code === 'TASK_VERSION_REQUIRED') return 'refused';
+    return status === 400 || status === 403 || status === 404 || status === 409 ? 'refused' : 'unknown';
+};
 
 export type AkashicTaskKind = 'custom' | 'questionnaire' | 'legacy';
 export type CustomTaskDueMode =
@@ -289,11 +376,21 @@ const recurrenceFrequencyLabels: Record<CustomTaskRecurrenceFrequency, string> =
 export const DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT = 'your next appointment \u2014 not scheduled yet';
 
 /**
- * "Due by: your next appointment", for a task that carries a due date but whose visit this reader cannot
- * see - a helper reads none of the patient's visits. The date says one is booked, so the row must not
- * claim it is unscheduled; the dated heading above it already says when.
+ * "Due by: your next appointment", for a task whose visit this reader cannot see and cannot show is
+ * missing: it carries a due date, which says one is booked, or the visit list cannot prove none is.
  */
 export const DUE_BY_NEXT_APPOINTMENT = 'your next appointment';
+
+
+/**
+ * An open task owed by the next visit that no visit this reader can see answers yet. A task with no due
+ * extension is in this mode by default, so it has a deadline even though it names no date.
+ */
+export const awaitsUnresolvedNextAppointment = (task: Task, resolvedAppointment?: Appointment): boolean =>
+    !isClosedTask(task) &&
+    !resolvedAppointment &&
+    !task.restriction?.period?.end &&
+    getCustomTaskDueMode(task) === 'next-appointment';
 
 /**
  * WHAT THE APPOINTMENT IS TO THIS PATIENT RIGHT NOW - never how the code chose it.
@@ -337,7 +434,8 @@ export const getAppointmentDueLabel = (
 export const getCustomTaskDueDisplay = (
     task: Task,
     resolvedAppointment?: Appointment,
-    now: number = Date.now()
+    now: number = Date.now(),
+    noneBookedIsKnown: boolean = true
 ): string => {
     const dueMode = getCustomTaskDueMode(task);
     const dueDate = resolvedAppointment?.start || task.restriction?.period?.end;
@@ -363,7 +461,7 @@ export const getCustomTaskDueDisplay = (
             : 'Due by: your appointment';
     };
 
-    if (dueMode === 'next-appointment' && !resolvedAppointment && task.restriction?.period?.end) {
+    if (dueMode === 'next-appointment' && !resolvedAppointment && (task.restriction?.period?.end || !noneBookedIsKnown || !followsSoonestUpcomingAppointment(task))) {
         return 'Due by: ' + DUE_BY_NEXT_APPOINTMENT;
     }
 
@@ -586,6 +684,17 @@ const findAppointmentMatchingTaskDueDate = (
  * "soonest upcoming appointment" tasks that were created before an
  * appointment existed and legacy appointment tasks that only retained a due date.
  */
+/**
+ * Whether a task with no visit of its own is matched to the soonest upcoming one. Only then does finding
+ * none mean none is booked; a task naming a visit, or a legacy task, was never looked up that way.
+ */
+export const followsSoonestUpcomingAppointment = (task: Task): boolean => {
+    if (getTaskAppointmentId(task)) return false;
+    const kind = getAkashicTaskKind(task);
+    return (kind === 'custom' && getCustomTaskDueMode(task) === 'next-appointment') ||
+        (kind === 'questionnaire' && getTaskDueTimestamp(task) === undefined);
+};
+
 export const resolveTaskAppointment = (
     task: Task,
     appointments: Appointment[],
@@ -613,12 +722,8 @@ export const resolveTaskAppointment = (
         return dueDateAppointment;
     }
 
-    const followsSoonestUpcomingAppointment =
-        dueMode === 'next-appointment' ||
-        (kind === 'questionnaire' && getTaskDueTimestamp(task) === undefined);
-
     if (
-        !followsSoonestUpcomingAppointment ||
+        !followsSoonestUpcomingAppointment(task) ||
         !ACTIVE_TASK_STATUSES.has(task.status)
     ) {
         return undefined;
@@ -770,7 +875,7 @@ export const useTaskService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchTasks = useCallback(async (patient: Patient, transport?: SaveTransport): Promise<Bundle<Task>> => {
+    const fetchTasks = useCallback(async (patient: Patient, transport?: SaveTransport, options?: ReadOptions): Promise<Bundle<Task>> => {
         const bundle = await fetchAllPagesAsBundle<Task>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -779,7 +884,7 @@ export const useTaskService = () => {
             // params.append('status:not', 'completed');
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Task>>(`${API_URL}/Task?${params.toString()}`, { ...transport });
+            return get<Bundle<Task>>(`${API_URL}/Task?${params.toString()}`, withRead({ ...transport }, options));
         });
 
         /*
@@ -806,7 +911,9 @@ export const useTaskService = () => {
 
         // cacheOwner.isFor is the load-bearing clause: a fresh bundle belonging to the PREVIOUS
         // patient satisfies every other condition here and would be returned as a hit.
-        if (!forceReload && !shouldReload && !writtenSince('Task', lastFetchTimeRef.current) && tasksBundleRef.current && cacheFresh && cacheOwner.isCurrentFor(patient.id)) {
+        // A list the API said may be missing a recent change is asked again rather than served as the answer.
+        if (!forceReload && !shouldReload && !writtenSince('Task', lastFetchTimeRef.current) && tasksBundleRef.current && cacheFresh && cacheOwner.isCurrentFor(patient.id)
+            && !mayMissRecentWrite(tasksBundleRef.current)) {
             return tasksBundleRef.current;
         }
 
@@ -835,12 +942,13 @@ export const useTaskService = () => {
         try {
             bundle = await fetchTasks(patient);
         } catch (failure) {
-            setTasksFailedFor(patient.id);
+            // A retired read's failure is not the current list's.
+            if (cacheOwner.publishes(operation)) setTasksFailedFor(patient.id);
             throw failure;
         }
-        setTasksFailedFor(undefined);
         // The bundle already carries this viewer's held writes (fetchTasks), so it is published as it is.
         if (!cacheOwner.publishes(operation)) return cacheOwner.answerFor(operation, bundle);
+        setTasksFailedFor(undefined);
         setTasksBundle(bundle);
         setTasksList(unpackBundle(bundle).filter((r) => !isArchived(r)));
         setLastUpserted(null);
@@ -855,8 +963,8 @@ export const useTaskService = () => {
         // dependency. It is still SET by a write, because it is what the write has to say.
     }, [fetchTasks, unpackBundle, extractReferenceId, shouldReload]);
 
-    const fetchTask = useCallback(async (id: string): Promise<Task> => {
-        const cachedTask = cacheOwner.isCurrent(cacheOwner.claimed) ? tasksList.find(task => task.id === id) : undefined;
+    const fetchTask = useCallback(async (id: string, options?: { fresh?: boolean }): Promise<Task> => {
+        const cachedTask = !options?.fresh && cacheOwner.isCurrent(cacheOwner.claimed) ? tasksList.find(task => task.id === id) : undefined;
         if (cachedTask) {
             return cachedTask;
         }
@@ -864,8 +972,8 @@ export const useTaskService = () => {
         return get<Task>(`${API_URL}/Task/${id}`);
     }, [get, tasksList]);
 
-    const fetchTaskHistory = useCallback(async (id: string): Promise<Bundle<Task>> => {
-        return get<Bundle<Task>>(`${API_URL}/Task/${id}/_history`);
+    const fetchTaskHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Task>> => {
+        return get<Bundle<Task>>(`${API_URL}/Task/${id}/_history`, options);
     }, [get]);
 
     const createTask = useCallback(async (task: Task, transport?: SaveTransport): Promise<Task> => {
@@ -910,21 +1018,8 @@ export const useTaskService = () => {
         return createdTask;
     }, [post, extractReferenceId]);
 
-    const updateTask = useCallback(async (task: Task, transport?: SaveTransport): Promise<Task> => {
-        const taskId = task.id;
-
-        if (!taskId) {
-            throw new Error('Cannot update Task without an id.');
-        }
-
-        const startedIn = startWrite();
-        const responseTask = await put<Task>(`${API_URL}/Task/${taskId}`, task, { ...transport });
-
-        const updatedTask: Task =
-            responseTask?.resourceType === 'Task' && responseTask.id
-                ? responseTask
-                : task;
-        // A save that answered with no resource is held as what was sent.
+    // What a stored task change does to this viewer: held over lagging searches and shown in place in the lists.
+    const showTaskWrite = useCallback((updatedTask: Task, taskId: string, startedIn: number) => {
         holdWrite(updatedTask, Date.now(), startedIn);
 
         setTasksList(prev =>
@@ -947,11 +1042,77 @@ export const useTaskService = () => {
 
         setLastUpserted(updatedTask.id || taskId);
         setShouldReload(false);
+    }, []);
+
+    const updateTask = useCallback(async (task: Task, transport?: Partial<SaveTransport> & { headers?: Record<string, string> }): Promise<Task> => {
+        const taskId = task.id;
+
+        if (!taskId) {
+            throw new Error('Cannot update Task without an id.');
+        }
+
+        const startedIn = startWrite();
+        const responseTask = await put<Task>(`${API_URL}/Task/${taskId}`, task, { ...transport });
+
+        const updatedTask: Task =
+            responseTask?.resourceType === 'Task' && responseTask.id
+                ? responseTask
+                : task;
+        // A save that answered with no resource is held as what was sent.
+        showTaskWrite(updatedTask, taskId, startedIn);
 
         return updatedTask;
-    }, [put]);
+    }, [put, showTaskWrite]);
 
-    const deleteTask = useCallback(async (task: Task): Promise<Task> => {
+    /**
+     * Closes a document request against the answer the server holds for it, for a sender who may not read that answer
+     * back. Undefined only when the server proves nothing is filed for it, so a file can be chosen and sent.
+     */
+    const settleDocumentRequestTask = useCallback(async (
+        task: Task,
+        options?: { transport?: Partial<SaveTransport>; scope?: AnswerScope; held?: string },
+    ): Promise<Task | undefined> => {
+        const taskId = task.id;
+        if (!taskId) throw new Error('Cannot settle a request without an id.');
+        const startedIn = startWrite();
+        // Only the send held when this check began is settled by its answer; one kept since stays held.
+        const held = options?.held ?? pendingAnswerMark(options?.scope);
+        let answer: unknown;
+        try {
+            answer = await put<unknown>(`${SETTLE_API_URL}/Task/${taskId}/settle-answer`, {}, { ...options?.transport });
+        } catch (error) {
+            if (answerRefusalCode(error) === 'NO_SAVED_ANSWER') {
+                forgetPendingAnswer(options?.scope, held);
+                return undefined;
+            }
+            throw error;
+        }
+        const settled = settledRequestOf(answer, task);
+        if (!settled) throw new Error(SAVED_NOT_SETTLED);
+        forgetPendingAnswer(options?.scope, held);
+        options?.transport?.admit?.();
+        showTaskWrite(settled, taskId, startedIn);
+        return settled;
+    }, [put, showTaskWrite]);
+
+    // A confirmed save whose request is not closed yet: closed now, or said plainly to still need checking.
+    const settleSavedAnswer = useCallback(async (
+        task: Task,
+        options?: { transport?: Partial<SaveTransport>; scope?: AnswerScope; held?: string },
+    ): Promise<Task> => {
+        let settled: Task | undefined;
+        try {
+            settled = await settleDocumentRequestTask(task, options);
+        } catch (error) {
+            if (isSaveRetired(error)) throw error;
+            throw new Error(unsettledAnswerText(error));
+        }
+        if (!settled) throw new Error(SAVED_NOT_SETTLED);
+        return settled;
+    }, [settleDocumentRequestTask]);
+
+    
+const deleteTask = useCallback(async (task: Task): Promise<Task> => {
         const deletedTask = await del<Task>(`${API_URL}/Task/${task.id}`);
 
         setTasksList(prev =>
@@ -1247,29 +1408,30 @@ export const useTaskService = () => {
     }, [get, put, updateTask, extractReferenceId]);
 
     /**
-     * A REQUESTED FILE, FILED AND THEN TICKED OFF - IN THAT ORDER.
+     * A REQUESTED FILE, FILED BY THE SERVER AND THEN SETTLED - IN THAT ORDER.
      *
-     * The document goes first because the two failures are not symmetric. Closing the task and
-     * then failing to write the document leaves the practice looking at a completed request with
-     * no letter and nothing saying why, which reads as success. The reverse leaves the request
-     * open, the patient sends again, and the document that re-writes replaces the first - which
-     * is only true because its id is derived from the task.
-     *
-     * THE FOUNDATION HOST, NOT THIS FILE'S `API_URL`. Tasks live on the base API and
-     * DocumentReferences on the foundation one, and getting that wrong reports as a CORS failure
-     * rather than as a missing route - the same trap the measurement write above documents.
-     *
-     * THE SUBJECT GOES IN THE QUERY because this is a PUT to an id the client chose, so it
-     * CREATES the document. The authorizer runs before any handler and never sees a body, so on
-     * a resource that does not exist yet the query string is the only place it can read whose
-     * record this is.
+     * The answer is one POST carrying the request version the sender opened. The server reserves one answer per
+     * request, files it, and closes the request against what it filed, so a retry lands on the same answer and the
+     * client never names the document on the Task. A readable answer and a receipt for one this viewer may not read
+     * back settle the same way. DocumentReferences live on the foundation API, not this file's `API_URL`.
      */
     const completeDocumentRequestTask = useCallback(async (
         task: Task,
         attachment: Attachment,
+        options?: { onSaved?: (message: string) => void; transport?: Partial<SaveTransport>; scope?: AnswerScope },
     ): Promise<Task> => {
         if (!isCustomTask(task)) {
             throw new Error('Only Custom Tasks can be completed with this action.');
+        }
+        const transport = options?.transport;
+        const scope = options?.scope;
+        const settle = { transport, scope };
+
+        // A send this viewer already made for this request is settled, never resent; only the server's proof that
+        // nothing is filed lets a new file go.
+        if (pendingAnswerFor(scope)) {
+            const settled = await settleDocumentRequestTask(task, settle);
+            if (settled) return settled;
         }
 
         const document = buildRequestedDocument(task, attachment, {
@@ -1277,52 +1439,51 @@ export const useTaskService = () => {
             appointmentReference: getTaskAppointmentReference(task),
         });
 
-        const extracted = extractReferenceId(document.subject);
-        const subject = Array.isArray(extracted) ? extracted[0] : extracted;
-
-        /*
-         * FIND FIRST, THEN CREATE OR REPLACE - because a retry must not leave two letters.
-         *
-         * The first build wrote this as a PUT to a client-chosen id, copying the measurement path
-         * where that creates an Observation. `PUT /R4/DocumentReference` is UPDATE-ONLY: its handler
-         * reads the existing resource first, so the very first send 404d. Measured in the product on
-         * 2026-09-07, and no test caught it because they all assert the shape of these writes rather
-         * than whether the routes accept them.
-         *
-         * The search is by the TASK the document points back at, which is the identity that was
-         * always there in `context.related`. `subject` rides along because the server refuses a
-         * DocumentReference search naming no patient, and that refusal is what keeps one patient out
-         * of another's documents.
-         */
-        // SEARCH-BOUNDED: asks for ONE and takes the first, so the result provably cannot exceed a
-        // page. At most one document answers a task - the search carries `_count=1` and the whole
-        // point of it is to find that one document so a retry replaces it rather than adding a
-        // second. Paging here would be paging a set that must never have a second member.
-        const existing = await get<Bundle<DocumentReference>>(
-            `${DOCUMENT_API_URL}/DocumentReference?${documentRequestSearch(task, subject ?? '').toString()}`,
-        );
-        const existingId = existing.entry?.find((entry) => entry.resource?.id)?.resource?.id;
-
-        const filed = existingId
-            ? await put<DocumentReference>(
-                `${DOCUMENT_API_URL}/DocumentReference/${existingId}`,
-                { ...document, id: existingId },
-            )
-            : await post<DocumentReference>(`${DOCUMENT_API_URL}/DocumentReference`, document);
-
-        const documentId = filed?.id ?? existingId;
-
-        if (!documentId) {
-            // REFUSED RATHER THAN CLOSED. Without an id there is nothing for the task's output to
-            // point at, and a completed request whose output names no document is the failure this
-            // whole ordering exists to prevent - it reads as success.
-            throw new Error('The document was not filed, so the request stays open.');
+        const send = newSendMark();
+        let sent = false;
+        let filed: unknown;
+        try {
+            filed = await post<unknown>(`${DOCUMENT_API_URL}/DocumentReference`, document, {
+                ...transport,
+                // Kept before the request leaves, so a lost answer still reads as a send to check.
+                onSend: () => {
+                    transport?.onSend?.();
+                    sent = true;
+                    keepPendingAnswer(scope, 'unknown', send);
+                },
+            });
+        } catch (error) {
+            if (isSaveRetired(error)) throw error;
+            // A late answer moves only this send's own hold; a newer send's, or one already settled, is left as it is.
+            if (answerRefusalCode(error) === 'ANSWER_ALREADY_SAVED') {
+                promotePendingAnswer(scope, send);
+                transport?.admit?.();
+                options?.onSaved?.(ANSWER_ALREADY_SENT);
+                return settleSavedAnswer(task, { ...settle, held: 'saved:' + send });
+            }
+            if (!sent) throw error;
+            if (refusalSavedAnswer(error)) {
+                promotePendingAnswer(scope, send);
+                throw new Error(unsettledAnswerText(error));
+            }
+            if (refusedBeforeSending(error)) {
+                forgetPendingAnswer(scope, 'unknown:' + send);
+                throw error;
+            }
+            throw new Error(SEND_UNCONFIRMED);
         }
 
-        return updateTask(closedDocumentRequestTask(task, documentId));
-    }, [get, post, put, updateTask, extractReferenceId]);
+        const withheld = isWithheldReceipt(filed);
+        // An empty or unrelated answer is no proof of filing: the send is checked, not repeated.
+        if (!withheld && !isFiledAnswer(filed, task)) throw new Error(SEND_UNCONFIRMED);
+        promotePendingAnswer(scope, send);
+        transport?.admit?.();
+        if (withheld) options?.onSaved?.(SAVED_PRIVATE);
+        return settleSavedAnswer(task, { ...settle, held: 'saved:' + send });
+    }, [post, settleDocumentRequestTask, settleSavedAnswer]);
 
-    const markCustomTaskUnable = useCallback(async (task: Task, explanation: string): Promise<Task> => {
+    
+const markCustomTaskUnable = useCallback(async (task: Task, explanation: string): Promise<Task> => {
         if (!isCustomTask(task)) {
             throw new Error('Only Custom Tasks can be marked unable to complete with this action.');
         }
@@ -1352,15 +1513,122 @@ export const useTaskService = () => {
     // Staff withdraw (cancel) a task the patient no longer needs to act on - e.g. a form assigned
     // by mistake. Kind-agnostic (custom or questionnaire). Sets status 'cancelled'; the patient
     // sees it labeled "Withdrawn". A reason is required and stored on statusReason.
-    const withdrawTask = useCallback(async (task: Task, reason: string): Promise<Task> => {
+    // Operations with a send whose outcome was never proved: a later refusal of the same operation does not settle them.
+    const uncertainWithdrawalsRef = useRef(new Set<string>());
+    // The unknown attempt per Task, so closing the form never loses it; only an outcome that settles it removes it.
+    const unresolvedWithdrawalsRef = useRef(new Map<string, UnresolvedWithdrawal>());
+    const actingAsSessionRef = useOptionalAuthServiceContext()?.actingAsSessionRef;
+    const actingAsSession = useCallback((): number => actingAsSessionRef?.current ?? 0, [actingAsSessionRef]);
+
+    // An attempt is live while its viewer is unchanged and the acting-as session it began in is still the current one.
+    const withdrawalLive = useCallback((attempt: WithdrawalAttempt): boolean =>
+        sameViewerSince(attempt.startedIn) && actingAsSession() === attempt.actingAsSession, [actingAsSession]);
+
+    // Every send and read of an attempt is admitted again at the send itself, so a retired attempt never leaves.
+    const admittedFor = useCallback((attempt: WithdrawalAttempt) => (): void => {
+        if (!withdrawalLive(attempt)) throw new WithdrawalRetired();
+    }, [withdrawalLive]);
+
+    // Only a live attempt holding its Task's slot sets or settles it: a late answer of a retired or earlier attempt
+    // neither replaces a successor nor brings a settled attempt back.
+    const recordWithdrawal = useCallback((attempt: WithdrawalAttempt, outcome: WithdrawalOutcome): WithdrawalOutcome => {
+        const unresolved = unresolvedWithdrawalsRef.current;
+        if (!withdrawalLive(attempt) || unresolved.get(attempt.taskId)?.attempt !== attempt) return outcome;
+        if (outcome.kind === 'outstanding-same-version' || outcome.kind === 'unreadable') {
+            unresolved.set(attempt.taskId, Object.freeze({ attempt, standing: outcome.kind }));
+        } else if (outcome.kind !== 'retired') {
+            unresolved.delete(attempt.taskId);
+        }
+        return outcome;
+    }, [withdrawalLive]);
+
+    // A live attempt takes its Task's slot only when no other live attempt holds it; that one stays authoritative.
+    const admitWithdrawal = useCallback((attempt: WithdrawalAttempt): boolean => {
+        const held = unresolvedWithdrawalsRef.current.get(attempt.taskId);
+        if (!withdrawalLive(attempt) || (held && held.attempt !== attempt && withdrawalLive(held.attempt))) return false;
+        unresolvedWithdrawalsRef.current.set(attempt.taskId, Object.freeze({ attempt, standing: 'sending' }));
+        return true;
+    }, [withdrawalLive]);
+
+    const unresolvedWithdrawal = useCallback((taskId: string): UnresolvedWithdrawal | undefined => {
+        const unresolved = unresolvedWithdrawalsRef.current.get(taskId);
+        return unresolved && withdrawalLive(unresolved.attempt) ? unresolved : undefined;
+    }, [withdrawalLive]);
+
+    // Shows a withdrawal's proved Task only to the viewer it began under, and never over a newer version. Each holder
+    // checks again when its update is evaluated; lastUpserted and reload are left to their own writers.
+    const publishWithdrawal = useCallback((read: Task, attempt: WithdrawalAttempt): void => {
+        const { taskId, startedIn } = attempt;
+        if (!withdrawalLive(attempt) || !usableWithdrawalTask(read, taskId)) return;
+        const newer = (existing?: Task) => existing !== undefined && compareVersions(existing, read) === 1;
+
+        holdWrite(read, Date.now(), startedIn);
+        setTasksList(prev => (!withdrawalLive(attempt)
+            ? prev
+            : prev.map(existing => (existing.id === taskId && !newer(existing) ? read : existing))));
+        setTasksBundle(prev => (!withdrawalLive(attempt) || !prev?.entry
+            ? prev
+            : {
+                ...prev,
+                entry: prev.entry.map(entry => (entry.resource?.id === taskId && !newer(entry.resource) ? { ...entry, resource: read } : entry)),
+            }));
+    }, [withdrawalLive]);
+
+    // Staff withdraw (cancel) a task the patient no longer needs to act on - e.g. a form assigned by mistake. The
+    // reason, operation and the version the person saw are fixed here, once, for every send and check of this attempt.
+    const beginWithdrawal = useCallback((task: Task, reason: string): WithdrawalAttempt => {
         const trimmedReason = reason.trim();
 
         if (!trimmedReason) {
             throw new Error('Please provide a reason for withdrawing this task.');
         }
+        if (!task.id || !task.meta?.versionId) {
+            throw new WithdrawalVersionMissing();
+        }
 
-        return updateTask({
-            ...task,
+        return Object.freeze({
+            task,
+            taskId: task.id,
+            reason: trimmedReason,
+            operation: crypto.randomUUID(),
+            expectedVersion: task.meta.versionId,
+            startedIn: startWrite(),
+            actingAsSession: actingAsSession(),
+        });
+    }, [actingAsSession]);
+
+    // The one exact-id read of a withdrawal: it says what is stored now, and only its own marker proves this attempt.
+    const readBack = useCallback(async (attempt: WithdrawalAttempt): Promise<WithdrawalOutcome> => {
+        let read: unknown;
+        try {
+            read = await get<Task>(`${API_URL}/Task/${attempt.taskId}`, { admit: admittedFor(attempt) });
+        } catch (error) {
+            return error instanceof WithdrawalRetired ? { kind: 'retired' } : { kind: 'unreadable' };
+        }
+        if (!usableWithdrawalTask(read, attempt.taskId)) {
+            return { kind: 'unreadable' };
+        }
+
+        publishWithdrawal(read, attempt);
+        if (read.status === 'cancelled') {
+            if (withdrawalOperationOf(read) !== attempt.operation) return { kind: 'cancelled-other', task: read };
+            uncertainWithdrawalsRef.current.delete(attempt.operation);
+            return { kind: 'confirmed', task: read };
+        }
+        if (isOutstandingTask(read) && read.meta?.versionId === attempt.expectedVersion) {
+            return { kind: 'outstanding-same-version' };
+        }
+        return { kind: 'changed', status: read.status, task: read };
+    }, [admittedFor, get, publishWithdrawal]);
+
+    const readBackWithdrawal = useCallback(async (attempt: WithdrawalAttempt): Promise<WithdrawalOutcome> =>
+        recordWithdrawal(attempt, await readBack(attempt)), [readBack, recordWithdrawal]);
+
+    // Sends this attempt once, conditioned on the version the person saw. Only a matched answer confirms it; anything
+    // else is read back here, by the service, so the outcome is settled even after the form that asked has gone.
+    const sendWithdrawal = useCallback(async (attempt: WithdrawalAttempt): Promise<WithdrawalOutcome> => {
+        const body: Task = {
+            ...attempt.task,
             status: 'cancelled',
             statusReason: {
                 coding: [
@@ -1370,10 +1638,48 @@ export const useTaskService = () => {
                         display: 'Withdrawn by staff'
                     }
                 ],
-                text: trimmedReason
+                text: attempt.reason,
+                extension: [{ url: TASK_WITHDRAWAL_OPERATION_URL, valueString: attempt.operation }],
             }
-        });
-    }, [updateTask]);
+        };
+
+        // Another live attempt of this Task is still unknown: it is checked, never answered by a second send.
+        if (!admitWithdrawal(attempt)) return { kind: 'retired' };
+        let answer: unknown;
+        let sent = false;
+        try {
+            answer = await put<Task>(`${API_URL}/Task/${attempt.taskId}`, body, {
+                headers: ifMatch(attempt.expectedVersion),
+                admit: admittedFor(attempt),
+                onSend: () => { sent = true; },
+            });
+        } catch (error) {
+            if (error instanceof WithdrawalRetired) {
+                if (sent) uncertainWithdrawalsRef.current.add(attempt.operation);
+                return { kind: 'retired' };
+            }
+            const failure = classifyWithdrawalFailure(error);
+            if (failure === 'refused' && !uncertainWithdrawalsRef.current.has(attempt.operation)) {
+                return recordWithdrawal(attempt, { kind: 'refused', error });
+            }
+            if (failure === 'unknown') uncertainWithdrawalsRef.current.add(attempt.operation);
+            return readBackWithdrawal(attempt);
+        }
+
+        if (confirmsWithdrawal(answer, attempt)) {
+            uncertainWithdrawalsRef.current.delete(attempt.operation);
+            publishWithdrawal(answer, attempt);
+            return recordWithdrawal(attempt, { kind: 'confirmed', task: answer });
+        }
+        uncertainWithdrawalsRef.current.add(attempt.operation);
+        return readBackWithdrawal(attempt);
+    }, [admitWithdrawal, admittedFor, put, publishWithdrawal, readBackWithdrawal, recordWithdrawal]);
+
+    const withdrawTask = useCallback(async (task: Task, reason: string): Promise<Task> => {
+        const outcome = await sendWithdrawal(beginWithdrawal(task, reason));
+        if (outcome.kind === 'confirmed') return outcome.task;
+        throw outcome.kind === 'refused' ? outcome.error : new Error('The withdrawal could not be confirmed.');
+    }, [beginWithdrawal, sendWithdrawal]);
 
     const transformToFhirTask = useCallback((item: any, patient?: Patient, practitioner?: Practitioner, encounterState?: Encounter, organization?: Organization): Task => {
         const {
@@ -1549,8 +1855,14 @@ export const useTaskService = () => {
         tickChecklistStep,
         completeMeasurementTask,
         completeDocumentRequestTask,
+        settleDocumentRequestTask,
         markCustomTaskUnable,
         withdrawTask,
+        beginWithdrawal,
+        sendWithdrawal,
+        readBackWithdrawal,
+        unresolvedWithdrawal,
+        withdrawalLive,
 
         transformToFhirTask,
         transformFromFhirTask,

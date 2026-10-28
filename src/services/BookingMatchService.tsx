@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useContext } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { useAuthServiceContext } from './AuthService.tsx';
@@ -6,6 +6,7 @@ import { useOptionalBillingContext } from './BillingContext.tsx';
 import type { ApiServiceSuggestion } from '../utils/booking/matchServiceSuggestions';
 import type { ApiPractitionerRanking } from '../utils/booking/matchPractitionerSuggestions';
 import type { BookingIntentConflict, BookingIntentSelection } from '../utils/booking/bookingIntentConflict';
+import { DemoVisitRoleContext } from '../pages/Demo/DemoRoleSwitch';
 
 /** One question whose answer shortens a service list too long to choose from. Never blocking. */
 export interface ServiceClarifyingQuestion {
@@ -28,6 +29,7 @@ interface ServiceMatchResponse {
 const API_URL = environment.fhirBaseApi;
 
 export const useBookingMatchService = () => {
+  const matchingAvailable = useContext(DemoVisitRoleContext) === undefined;
   const { post } = useHttpService();
   // The intent check is a model call, so only a practice with AI Notes makes it; unknown is not entitled.
   const aiNotesEnabled = useOptionalBillingContext()?.entitlements?.aiNotesEnabled === true;
@@ -49,6 +51,7 @@ export const useBookingMatchService = () => {
     question?: ServiceClarifyingQuestion;
     matchedCount: number;
   }> => {
+    if (!matchingAvailable) return { suggestions: [], matchedCount: 0 };
     try {
       const result = await post<ApiServiceSuggestion[] | ServiceMatchResponse>(
         `${API_URL}/booking/match-service`,
@@ -70,9 +73,10 @@ export const useBookingMatchService = () => {
     } catch {
       return { suggestions: [], matchedCount: 0 }; // client fail-open - falls back to the manual picker
     }
-  }, [post, wpOrganization]);
+  }, [post, wpOrganization, matchingAvailable]);
 
   const matchPractitioner = useCallback(async (reasonText: string, serviceId: string, organizationId?: string): Promise<ApiPractitionerRanking[]> => {
+    if (!matchingAvailable) return [];
     try {
       const result = await post<ApiPractitionerRanking[]>(`${API_URL}/booking/match-practitioner`, {
         organizationId: organizationId ?? wpOrganization.current?.id ?? '',
@@ -83,7 +87,7 @@ export const useBookingMatchService = () => {
     } catch {
       return []; // client fail-open - UI falls back to the manual practitioner picker
     }
-  }, [post, wpOrganization]);
+  }, [post, wpOrganization, matchingAvailable]);
 
   /**
  * Does the appointment about to be booked contradict what the person asked for in their own words?
@@ -104,7 +108,7 @@ export const useBookingMatchService = () => {
     reasonText: string,
     selection: BookingIntentSelection,
   ): Promise<BookingIntentConflict | undefined> => {
-    if (!reasonText.trim() || !aiNotesEnabled) return undefined;
+    if (!reasonText.trim() || !aiNotesEnabled || !matchingAvailable) return undefined;
     try {
       const result = await post<Partial<BookingIntentConflict>>(`${API_URL}/booking/check-intent`, {
         reasonText,
@@ -118,7 +122,7 @@ export const useBookingMatchService = () => {
     } catch {
       return undefined; // client fail-open - say nothing rather than block the booking
     }
-  }, [post, aiNotesEnabled]);
+  }, [post, aiNotesEnabled, matchingAvailable]);
 
-  return { matchService, matchPractitioner, checkIntent };
+  return { matchService, matchPractitioner, checkIntent, matchingAvailable };
 };

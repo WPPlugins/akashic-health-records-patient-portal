@@ -310,7 +310,7 @@ export const FhirNutritionOrder: React.FC<FhirNutritionOrderProps> = ({ elevated
                                     <>
                                         <InputControl
                                                       {...field}
-                                                      label="Date and time the nutrition order was requested *"
+                                                      label="When the nutrition order was requested *"
                                                       type="datetime-local"/>
 
                                         {fieldState.error && (

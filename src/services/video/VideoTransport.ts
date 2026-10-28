@@ -10,6 +10,11 @@ import type {
     VideoSessionRecord,
 } from './videoContract';
 
+/** `admit` runs again immediately before the request is sent, after every token wait, and throws to keep it unsent. */
+export interface LeaveOptions {
+    admit?: () => void;
+}
+
 /** CONTROL PLANE = OPTION A (Spencer, 2026-08-01): HTTP in, WebSocket out. Every method here is an
  * authenticated HTTP call on the broker; the routes and response shapes are transcribed from the
  * server design doc §3.1. There is deliberately no `send()` - the socket is inbound-only, so a new
@@ -26,7 +31,7 @@ export interface VideoTransport {
  * participant-departing path uses. The returned `status` is the point: `'active'` means others are
  * still in the room and the meeting lives on; `'ended'` means you were the last one out and the
  * SERVER did the `DeleteMeeting` for you. Leaving is never the caller's decision to end. */
-    leaveSession(sessionId: string): Promise<SessionStatusResult>;
+    leaveSession(sessionId: string, options?: LeaveOptions): Promise<SessionStatusResult>;
 
     /** `POST /R4/video-session/{id}/end` - HOST ONLY (server design §3.1: `allowedRoles` is
  * `PRACTITIONERS`, and the handler additionally checks the caller IS the host). Always does a Chime
@@ -68,6 +73,10 @@ export interface VideoTransport {
  * refuses "not this patient's team" byte-identically to "no such team" - so a rejection here is
  * deliberately uninformative about which it was. Do not try to distinguish them client-side. */
     inviteTeam(sessionId: string, teamId: string): Promise<InviteTeamResult>;
+
+    /** The discovery repair: completes only the invitations this call already made, to their frozen
+ * recipients. It names no team and selects none. */
+    repairDiscovery(sessionId: string): Promise<InviteTeamResult>;
 
     /** `GET /R4/video-session` (the COLLECTION route) - meetings this caller may join right now.
  *

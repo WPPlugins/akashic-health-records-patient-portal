@@ -36,7 +36,9 @@ import {
   practiceStatusRead,
   type SetupFacts,
 } from "../../../utils/practiceSetupSteps";
-import { withOperatingScope } from "../../../utils/operatingScope";
+import { msaSetupFact } from "../../../utils/msaAgreement";
+import { observedBaaActive } from "./BaaPage/baaSignOutcome";
+import { olderThan } from "../../../utils/versionOrder";
 
 type OrganizationEditorState =
   | {
@@ -107,6 +109,8 @@ const OrganizationPage = () => {
   // "checking" until the read answers; undefined when it failed.
   const [owner, setOwner] = useState<OwnerState | "checking" | undefined>("checking");
   const [ownerReads, setOwnerReads] = useState(0);
+  // Bumped after the owner accepts the MSA, so the agreement status and the setup steps read it again.
+  const [agreementReads, setAgreementReads] = useState(0);
   useEffect(() => {
     if (!isOverviewRoute || !wpOrganization.current?.id) return;
     let active = true;
@@ -197,7 +201,7 @@ const OrganizationPage = () => {
       })
       .catch(() => setBaaRecord(undefined))
       .finally(() => setBaaChecked(true));
-  }, [canManageBaa, getBaa, isOverviewRoute, ownerReads]);
+  }, [canManageBaa, getBaa, isOverviewRoute, ownerReads, agreementReads]);
 
 
 
@@ -216,13 +220,14 @@ const OrganizationPage = () => {
       : billing.entitlementsUnavailable ? undefined : Boolean(billing.subscriptionPayer),
     ownerAssigned: owner === "checking" ? "checking" : owner ? !owner.needsOwner : undefined,
     baaActive: canManageBaa
-      ? baaChecked ? (baaRecord ? baaRecord.status === "active" : undefined) : "checking"
+      ? baaChecked ? observedBaaActive(baaRecord) : "checking"
       : viewerIsOwner === undefined && owner === "checking" ? "checking" : undefined,
     primaryLocationReady: locationsError
       ? undefined
       : locationsBundle ? hasPrimaryLocation(displayOrg, locationsList) : "checking",
     contactReady: hasPracticeContact(displayOrg),
     servicesReviewed: hasReviewedServices(displayOrg),
+    ...(canManageBaa ? { msaAccepted: baaChecked ? (baaRecord ? msaSetupFact(baaRecord.msa) : undefined) : "checking" as const } : {}),
   };
   const primaryLocation = findPrimaryLocation(displayOrg, locationsList);
   // The owner gate's refusal reaches the lists as a bare 403; only the exempt owner read says why.
@@ -302,8 +307,9 @@ const OrganizationPage = () => {
         baaReadable={canManageBaa}
         setupFacts={setupFacts}
         onBaaSigned={setBaaRecord}
+        onMsaAccepted={() => setAgreementReads((n) => n + 1)}
         onOwnerChanged={rereadAfterOwnerChange}
-        onOperatingScopeChanged={(scope) => setDisplayOrg((org) => (org ? withOperatingScope(org, scope) : org))}
+        onOperatingScopeChanged={(saved) => setDisplayOrg((org) => (org && org.id === saved.id && !olderThan(saved, org) ? saved : org))}
         addressClaimed={addressClaimed}
         onAddressClaimed={() => setAddressClaimed(true)}
         statusRead={statusRead}

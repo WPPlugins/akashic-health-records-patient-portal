@@ -11,14 +11,15 @@ import { ScribeDraftPanel } from './ScribeDraftPanel';
 import { ScribeConsentControl } from './ScribeConsentControl';
 import { ScribeRecorderPanel } from './ScribeRecorderPanel';
 import { useScribeRecordingSession } from '../../../services/scribe/ScribeRecordingOwner';
-import { useOptionalScribeService } from '../../../services/ScribeService';
+import { useOptionalScribeService, type DraftResolution } from '../../../services/ScribeService';
 import { useOptionalBillingContext } from '../../../services/BillingContext';
+import { useOptionalAuthServiceContext } from '../../../services/AuthService';
 import { useNoteRecordProposals, type AlreadyFiled } from './useNoteRecordProposals';
 import { useFiledToEncounter } from './useFiledToEncounter';
 import { RECORD_ACTIONS } from '../../../utils/recordActions';
 import type { RecordProposal } from '../../../utils/recordProposals';
 import { describeWhereAddedItemsGo } from '../../../utils/describeFilingTarget';
-import { RecordProposals } from './RecordProposals';
+import { AddAnythingElse, RecordProposals } from './RecordProposals';
 import { FileProposedItem } from './FileProposedItem';
 import { AddSomethingElse } from './AddSomethingElse';
 import { CheckTheNote } from './CheckTheNote';
@@ -29,6 +30,9 @@ const SAVE_LABEL: Record<NoteSaveStatus, React.ReactNode> = {
   saved: <span className="inline-flex items-center gap-1 font-medium text-sage-ink"><Check className="w-3 h-3" />Note saved to record</span>,
   unsaved: <span className="inline-flex items-center gap-1 text-ink-muted"><PencilLine className="w-3 h-3" />Draft · not in the patient's record</span>,
   error: <span className="inline-flex items-center gap-1 text-destructive"><TriangleAlert className="w-3 h-3" />The note was not saved to the patient's record. Your text is still here.</span>,
+  // Neither is offered again: the saved note is reviewed first, and the text and its draft stay as they are.
+  conflict: <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />The note in the record changed elsewhere, so your text was not saved. Your text is still here.</span>,
+  unconfirmed: <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />Whether the note reached the record could not be confirmed. Your text is still here; review the saved note before saving again.</span>,
   // An untouched note is still a draft, and the deck says so before anything is typed.
   idle: <span className="inline-flex items-center gap-1 text-ink-muted"><PencilLine className="w-3 h-3" />Draft · not in the patient's record</span>,
 };
@@ -58,11 +62,30 @@ const DRAFT_LABEL: Record<NoteDraftStatus, React.ReactNode> = {
 
 interface Props { patient?: Patient; encounter?: Encounter; }
 
+/** A user-paced retry, bounded: past this the draft is left to its retention rather than asked about again. */
+const DRAFT_CLEANUP_ATTEMPTS = 3;
+type OwedCleanup = { jobId: string; working: boolean; attempts: number; why: 'unconfirmed' | 'already-saved' };
+
 export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
+  // WHERE AN OPENED ITEM BELONGS. This editor is not remounted when the practice, patient or visit changes, so an
+  // item is held with the place it was opened in and is open only while that place holds: a form opened for one is
+  // never shown, or filed, as another's.
+  const auth = useOptionalAuthServiceContext();
+  const practiceId = auth?.currentOrganization?.id;
+  const openedIn = `${practiceId ?? ''}|${patient?.id ?? ''}|${encounter?.id ?? ''}`;
+  // A draft cleanup belongs to the viewer too. Each opening, and leaving, moves the number, so a late answer from
+  // an earlier opening is ignored even after a return to the same visit.
+  const cleanupScope = `${auth?.currentUser?.fhir?.id ?? ''}|${openedIn}`;
+  const openingRef = useRef(0);
+  useLayoutEffect(() => {
+    openingRef.current += 1;
+    return () => { openingRef.current += 1; };
+  }, [cleanupScope]);
+
   const {
-    text, onChange, status, saveToRecord, mergeDraft, loaded, loadFailed, retryLoad,
-    draftStatus, conflictingServerText,
-  } = useEncounterClinicalNote(patient, encounter);
+    text, onChange, status, saveToRecord, mergeDraft, appendDraft, committedHolds, loaded, loadFailed, retryLoad,
+    draftStatus, conflictingServerText, reviewSaved, reviewing, savedText,
+  } = useEncounterClinicalNote(patient, encounter, cleanupScope);
   // The OPTIONAL accessor, deliberately. This is the primary surface a clinician writes a note on;
   // the scribe is a paid add-on layered onto it, and an add-on must never be able to take down note
   // writing. Absent no panel, no resolve, and a one-time console error - see useOptionalScribeService.
@@ -87,26 +110,45 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
   // editor: absent its provider there is simply no shortcut group.
   const frequent = useFrequentRecordItems();
 
+
   // The one item being added, if any. Held here rather than inside the list because the overlay that
   // files it reaches nine resource services, and mounting it only while an item is open keeps those out
   // of the note editor's own dependencies.
-  const [addingId, setAddingId] = useState<string | undefined>();
+  const [addingId, setAddingId] = useState<{ id: string; openedIn: string } | undefined>();
   // An item picked from the search rather than offered by the note. It is a proposal like any other -
   // the same overlay, the same required rule, the same write - it simply has nothing prefilled.
-  const [chosen, setChosen] = useState<RecordProposal | undefined>();
+  const [chosen, setChosen] = useState<{ proposal: RecordProposal; openedIn: string } | undefined>();
+  // A DEPARTURE RETIRES WHAT WAS OPEN. Hiding an opening while elsewhere is not enough: coming back to the same
+  // practice, patient and visit would match it again and revive the old form. So leaving retires both selections, in
+  // the render that sees the change, and returning asks for a new choice.
+  const [openingsFor, setOpeningsFor] = useState(openedIn);
+  if (openingsFor !== openedIn) {
+    setOpeningsFor(openedIn);
+    setChosen(undefined);
+    setAddingId(undefined);
+  }
   // Filed and offering suggestions: the note compacts to leave them room.
   const filed = status === 'saved' && recordProposals.attempted;
 
-  const adding = chosen
-    ?? recordProposals.proposals.find((entry) => entry.proposal.id === addingId)?.proposal;
+  const chosenHere = chosen?.openedIn === openedIn ? chosen.proposal : undefined;
+  const addingIdHere = addingId?.openedIn === openedIn ? addingId.id : undefined;
+  const adding = chosenHere
+    ?? recordProposals.proposals.find((entry) => entry.proposal.id === addingIdHere)?.proposal;
 
   // S6. The scribe draft is scaffolding: it is deleted once its content has actually reached
-  // the chart, and NOT before. `usedDraft` records that this note's text came (partly) from one, so a
-  // practitioner who never touched the draft does not silently destroy it by saving a note they typed.
-  const usedDraft = useRef(false);
-  const [draftResolved, setDraftResolved] = useState(false);
+  // the chart, and NOT before. `acceptedDraft` is the recording this note's text came (partly) from, by
+  // its job: a practitioner who never touched a draft does not destroy one by saving a note they typed,
+  // and cleanup names that recording, never a newer one now at the same visit.
+  const acceptedDraft = useRef<{ jobId: string; body?: string; opening: number } | null>(null);
+  // A draft not added because the saved note may already hold an edited copy. Its cleanup stays unconfirmed.
+  const [heldDraft, setHeldDraft] = useState<{ jobId: string; text: string } | null>(null);
+  const [resolvedJobId, setResolvedJobId] = useState<string | null>(null);
+  // The panel closes only when the recording it shows is the one resolved.
+  const [panelJobId, setPanelJobId] = useState<string | null>(null);
+  // Kept apart from the note's save status: a saved note stays saved whatever its cleanup does.
+  const [owedCleanup, setOwedCleanup] = useState<OwedCleanup | null>(null);
   // The draft was already in the note - a reopened visit - rather than just added to it.
-  const [draftRestored, setDraftRestored] = useState(false);
+  const [draftRestored, setDraftRestored] = useState<boolean | 'held'>(false);
   // Owned here rather than fetched twice: the consent control does the lookup and the recorder reads its
   // answer, so the two can never disagree on screen.
   const [recordingPermitted, setRecordingPermitted] = useState(false);
@@ -124,26 +166,31 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
   // E2 - the draft arrives on its own, so the arrival and the merge are two separate moments.
   // The merge must wait for the committed note to load (see `loaded` on the hook), and a draft can easily
   // land first: it is fetched by a sibling panel on its own schedule.
-  const [arrivedDraft, setArrivedDraft] = useState<{ jobId: string; text: string } | null>(null);
+  const [arrivedDraft, setArrivedDraft] = useState<{ jobId: string; text: string; createdAtMs?: number; opening: number } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const caretRef = useRef<{ start: number; end: number; scrollTop: number } | null>(null);
 
   useEffect(() => {
-    usedDraft.current = false;
-    setDraftResolved(false);
+    acceptedDraft.current = null;
+    setResolvedJobId(null);
+    setPanelJobId(null);
+    setOwedCleanup(null);
+    setHeldDraft(null);
     setDraftRestored(false);
     setArrivedDraft(null);
     // Cleared with the rest: a pending recording belongs to the encounter it was made in, and carrying it
     // across would promise the NEXT patient's note a draft that is being written for the previous one.
     setRecordingSentAt(null);
-  }, [patientId, encounterId]);
+  }, [cleanupScope]);
 
-  const onDraftReady = useCallback((jobId: string, draftText: string) => {
-    setArrivedDraft({ jobId, text: draftText });
+  const onDraftReady = useCallback((jobId: string, draftText: string, createdAtMs?: number) => {
+    setArrivedDraft({ jobId, text: draftText, createdAtMs, opening: openingRef.current });
+    setPanelJobId(jobId);
   }, []);
 
   useEffect(() => {
     if (!arrivedDraft || !loaded) return;
+    if (arrivedDraft.opening !== openingRef.current) { setArrivedDraft(null); return; }
 
     /*
  THE CARET IS SAVED BEFORE THE MERGE, NOT AFTER. The draft lands 60-90 seconds after Finish, so
@@ -158,17 +205,24 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
       caretRef.current = { start: el.selectionStart, end: el.selectionEnd, scrollTop: el.scrollTop };
     }
 
-    const merged = mergeDraft(arrivedDraft.jobId, arrivedDraft.text);
+    const merged = mergeDraft(arrivedDraft.jobId, arrivedDraft.text, arrivedDraft.createdAtMs);
     // Nothing moved nothing to restore. Leaving a stale snapshot here would make the NEXT text change
     // yank the caret to a position from minutes ago.
-    if (!merged) caretRef.current = null;
-    // Records that this note's text came (partly) from a draft, which is what later permits resolving it
-    // on a successful save. Only on a real merge: a draft that was already present must not re-arm it.
-    if (merged) usedDraft.current = true;
-    setDraftRestored(!merged);
+    if (merged !== 'appended') caretRef.current = null;
+    // A draft already in the note counts too: a reopened visit must still clean it up.
+    if (merged === 'appended' || merged === 'present') {
+      acceptedDraft.current = { jobId: arrivedDraft.jobId, body: arrivedDraft.text, opening: arrivedDraft.opening };
+    }
+    if (merged === 'held') setHeldDraft({ jobId: arrivedDraft.jobId, text: arrivedDraft.text });
+    // Reopened with this draft already in the saved note: the earlier cleanup did not land, so offer it.
+    if (merged === 'present' && committedHolds(arrivedDraft.jobId, arrivedDraft.text)) {
+      const jobId = arrivedDraft.jobId;
+      setOwedCleanup((owed) => owed ?? { jobId, working: false, attempts: 0, why: 'already-saved' });
+    }
+    setDraftRestored(merged === 'held' ? 'held' : merged !== 'appended');
 
     setArrivedDraft(null);
-  }, [arrivedDraft, loaded, mergeDraft]);
+  }, [arrivedDraft, loaded, mergeDraft, committedHolds]);
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -179,12 +233,47 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
     el.scrollTop = saved.scrollTop;
   }, [text]);
 
-  const insertFromDraft = useCallback((next: string) => {
-    usedDraft.current = true;
+  const insertFromDraft = useCallback((next: string, jobId: string) => {
+    if (acceptedDraft.current?.jobId !== jobId) acceptedDraft.current = { jobId, opening: openingRef.current };
     onChange(next);
   }, [onChange]);
 
+  const addHeldDraft = useCallback(() => {
+    if (!heldDraft) return;
+    appendDraft(heldDraft.jobId, heldDraft.text.trim());
+    acceptedDraft.current = { jobId: heldDraft.jobId, body: heldDraft.text, opening: openingRef.current };
+    setHeldDraft(null);
+    setDraftRestored(false);
+  }, [heldDraft, appendDraft]);
+
+  // A newer draft that arrived meanwhile keeps its panel and its pending state.
+  const resolveAccepted = useCallback(async (jobId: string, opening: number, why: OwedCleanup['why']) => {
+    if (!scribe || !patientId || !encounterId) return;
+    setOwedCleanup((owed) => ({ jobId, working: true, why, attempts: (owed?.jobId === jobId ? owed.attempts : 0) + 1 }));
+    let result: DraftResolution;
+    try {
+      result = await scribe.resolveDraft(patientId, encounterId, jobId, 'accepted');
+    } catch (error) {
+      // Non-fatal by design: the note IS in the record. The draft stays until a retry or its retention TTL.
+      console.error('Failed to resolve the scribe draft after saving the note', error);
+      result = 'unconfirmed';
+    }
+    if (openingRef.current !== opening) return;
+    if (result === 'unconfirmed') {
+      setOwedCleanup((owed) => (owed?.jobId === jobId ? { ...owed, working: false, why: 'unconfirmed' } : owed));
+      return;
+    }
+    setOwedCleanup((owed) => (owed?.jobId === jobId ? null : owed));
+    if (acceptedDraft.current?.jobId === jobId) acceptedDraft.current = null;
+    if (result === 'superseded') return;
+    setResolvedJobId(jobId);
+    scribe.notifyDraftsChanged?.();
+  }, [scribe, patientId, encounterId]);
+
   const save = useCallback(async () => {
+    // Frozen before the save: committing can clear the merged marker, and a newer recording can arrive while it waits.
+    const opening = openingRef.current;
+    const accepted = acceptedDraft.current;
     const saved = await saveToRecord();
 
     // ONLY ON A CONFIRMED SAVE, for the same reason the scribe resolve below is: offering to add items
@@ -200,17 +289,9 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
     // ONLY ON A CONFIRMED SAVE. The audio is already deleted by the time a draft exists, so resolving
     // one after a failed save would destroy the generated note with nothing left to retry from. This is
     // the single ordering constraint the whole draft lifecycle rests on.
-    if (!saved || !usedDraft.current || !scribe || !patientId || !encounterId) return;
-
-    try {
-      await scribe.resolveDraft(patientId, encounterId, 'accepted');
-      setDraftResolved(true);
-    } catch (error) {
-      // Non-fatal by design: the note IS in the record, which is what the practitioner cares about. An
-      // undeleted draft is swept by its retention TTL, so the failure costs a stale panel, not data.
-      console.error('Failed to resolve the scribe draft after saving the note', error);
-    }
-  }, [saveToRecord, scribe, patientId, encounterId, text, recordProposals, aiNotesEnabled]);
+    if (!saved || !accepted || accepted.opening !== opening || !scribe || openingRef.current !== opening) return;
+    await resolveAccepted(accepted.jobId, opening, 'unconfirmed');
+  }, [saveToRecord, scribe, text, recordProposals, aiNotesEnabled, committedHolds, resolveAccepted]);
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -236,8 +317,9 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
           onRecordingSent={() => setRecordingSentAt(Date.now())}
         />
       )}
-      {scribe && !draftResolved && (
+      {scribe && !(resolvedJobId && resolvedJobId === panelJobId) && (
         <ScribeDraftPanel
+          key={cleanupScope}
           patientId={patientId}
           encounterId={encounterId}
           noteText={text}
@@ -257,12 +339,56 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
         ⛔ Still nothing is merged — splicing two prose drafts fabricates a note nobody wrote, even when
         both halves came from the same person — so both are shown and the human decides.
       */}
+      {scribe && heldDraft && (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-ink-muted">
+          <span className="flex-1">
+            This recording's draft was not added again: the note was saved after it was made and may already include it.
+            Its removal is unconfirmed.
+          </span>
+          <button type="button" className="btn btn-blue-ghost" onClick={addHeldDraft}>Add it to the note</button>
+        </div>
+      )}
+      {scribe && owedCleanup && !owedCleanup.working && (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-ink-muted">
+          <span className="flex-1">
+            {owedCleanup.why === 'already-saved'
+              ? 'This recorded draft is already in the saved note.'
+              : 'The note is saved. Its recorded draft was not confirmed removed.'}
+            {owedCleanup.attempts >= DRAFT_CLEANUP_ATTEMPTS && ' It is kept until its retention period ends.'}
+          </span>
+          {owedCleanup.attempts < DRAFT_CLEANUP_ATTEMPTS && (
+            <button
+              type="button"
+              className="btn btn-blue-ghost"
+              onClick={() => void resolveAccepted(owedCleanup.jobId, openingRef.current, owedCleanup.why)}
+            >
+              Remove the draft
+            </button>
+          )}
+        </div>
+      )}
       {loadFailed && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-red-soft px-3 py-2 text-sm text-destructive">
           <TriangleAlert className="w-4 h-4" />
           <span className="flex-1">This visit's saved note could not be loaded, so it cannot be edited or saved yet.</span>
           <button type="button" className="btn btn-blue-ghost" onClick={retryLoad}>Try again</button>
         </div>
+      )}
+      {(status === 'conflict' || status === 'unconfirmed') && reviewSaved && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-red-soft px-3 py-2 text-sm text-destructive">
+          <TriangleAlert className="w-4 h-4" />
+          <span className="flex-1">Review the note as it is saved now. Your text stays here, and saving after the review replaces the saved note with it.</span>
+          <button type="button" className="btn btn-blue-ghost" onClick={() => void reviewSaved()} disabled={reviewing}>
+            {reviewing ? 'Reading…' : 'Review the saved note'}
+          </button>
+        </div>
+      )}
+      {savedText !== undefined && (
+        <details className="rounded-lg border border-border bg-blue-soft px-3 py-2 text-sm text-ink" open>
+          <summary className="cursor-pointer font-medium">The note as it is saved now</summary>
+          <pre className="whitespace-pre-wrap mt-2 max-h-48 overflow-y-auto text-xs">{savedText}</pre>
+          <p className="mt-1 text-xs text-ink-muted">This is how the record stands now; it does not say which save wrote it.</p>
+        </details>
       )}
       {conflictingServerText !== undefined && (
         <details className="rounded-lg border border-border bg-red-soft px-3 py-2 text-sm text-ink">
@@ -371,15 +497,31 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
           // Add OPENS the item; it does not decide it. The decision is recorded once the write has
           // actually landed, because a decision cannot be taken back and a failed write would otherwise
           // leave the item reading as filed.
-          onAdd={setAddingId}
+          onAdd={(id) => setAddingId({ id, openedIn })}
           onDecline={recordProposals.decline}
-          addSomethingElse={(
-            <AddSomethingElse
-              mostAdded={frequent.mostAdded}
-              onChoose={(kind, prefilled) => {
-                const picked = Object.values(prefilled)[0] as { display?: string } | undefined;
+          // READ AT RENDER, not held in state. The wording turns over at midnight - "this visit -
+          // today" becomes yesterday's - and a clinician writing up late is exactly who is on screen
+          // when it does.
+          filedTo={describeWhereAddedItemsGo(encounter, new Date())}
+        />
+      )}
 
-                setChosen({
+      {/*
+        MANUAL ENTRY, ONCE, WITH OR WITHOUT A ROUND. Remembered items and the by-kind forms are the clinician's own
+        entry, not something the note was read for, so they open from an empty or unchanged note with no model
+        call, after a reload too, and stay the one disclosure beside a round's suggestions. Keyed by where it was
+        opened, so another practice, patient or visit starts it closed.
+      */}
+      {!loadFailed && (
+        <AddAnythingElse key={openedIn}>
+          <AddSomethingElse
+            mostAdded={frequent.mostAdded}
+            onChoose={(kind, prefilled) => {
+              const picked = Object.values(prefilled)[0] as { display?: string } | undefined;
+
+              setChosen({
+                openedIn,
+                proposal: {
                   id: `chosen-${kind}`,
                   kind,
                   title: picked?.display
@@ -387,15 +529,11 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
                     ?? kind,
                   reason: 'added by hand',
                   prefilled,
-                });
-              }}
-            />
-          )}
-          // READ AT RENDER, not held in state. The wording turns over at midnight - "this visit -
-          // today" becomes yesterday's - and a clinician writing up late is exactly who is on screen
-          // when it does.
-          filedTo={describeWhereAddedItemsGo(encounter, new Date())}
-        />
+                },
+              });
+            }}
+          />
+        </AddAnythingElse>
       )}
 
       {adding && (
@@ -407,7 +545,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
             // An item picked from the search was never offered on the note's own round, so it is not
             // recorded as a decision there - but it counts towards what this clinician adds most just
             // as much as one the note proposed.
-            if (!chosen) recordProposals.add(id);
+            if (!chosenHere) recordProposals.add(id);
             frequent.recordFiled(adding.kind, values);
           }}
           onClose={() => { setAddingId(undefined); setChosen(undefined); }}

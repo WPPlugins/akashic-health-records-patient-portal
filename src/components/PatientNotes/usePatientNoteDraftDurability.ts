@@ -1,204 +1,184 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-// From the MODULE rather than the services barrel, matching how `EncounterNotesContext` reaches its own
-// draft service. A component test that stubs the barrel would otherwise have to know about a dependency
-// it never uses, and the failure it produces names the mock rather than the component.
-import { useOptionalPatientNoteDraftService } from '../../services/PatientNoteDraftService';
-import type { PatientNoteDraft } from './patientNoteDraftStore';
-import { EMPTY_DRAFT } from './patientNoteDraftStore';
-import { createDraftSaveQueue, type DraftSaveQueue, type DraftSaveState } from './patientNoteDraftSaveQueue';
+import { useEffect, useRef, useState } from 'react';
+import { useOptionalPatientNoteDraftService, type PatientNoteDraftApi, type PatientNoteDraftToken, type PatientNoteDraftTransport } from '../../services/PatientNoteDraftService';
+import { EMPTY_DRAFT, type PatientNoteDraft } from './patientNoteDraftStore';
+import { createDraftSaveQueue, type DraftSaveQueue } from './patientNoteDraftSaveQueue';
+import { startSaveOperation, type SaveOperation } from '../../utils/saveOperation';
+import { onViewerChange, viewerEpoch } from '../../utils/writeThroughHold';
 
-// What makes a private note survive a refresh, a crash and a different workstation.
-//
-// THE IN-MEMORY STORE STAYS AND IS NOT REPLACED. It is synchronous and it solves the remount case
-// completely - the floating pane pops out, docks back and minimises mid-visit, and the text has to be
-// there on the very next frame. This adds the DURABLE layer behind it; it does not become the source of
-// truth for what is on screen.
-//
-// THREE HONEST OUTCOMES, matching the clinical note one tab across. An autosave makes somebody stop
-// thinking about saving, so a failure they are not told about is worse than no autosave at all - they
-// have been taught to trust it.
-
-export type PrivateNoteDraftStatus =
-    | 'idle'
-    | 'loading'
-    | 'draft-saving'
-    | 'draft-saved'
-    | 'draft-failed'
-    | 'draft-conflict';
-
-/** How long after the last keystroke the draft is written. */
-const AUTOSAVE_DEBOUNCE_MS = 1_500;
-
-/**
- * What the note SAYS, as one comparable string.
- *
- * The caller builds a fresh draft object on every render, and every save's own status change is a render,
- * so keying the autosave on the object re-armed it after each save: about fifteen identical PUTs in thirty
- * seconds on staging with nobody typing. Only a change in this string may send a save.
- */
-const draftKey = (draft: PatientNoteDraft): string => JSON.stringify([
-    draft.newBody,
-    draft.newVisibility.mode,
-    draft.newVisibility.categoryLabels,
-    draft.editingId ?? null,
-    draft.editBody,
-    draft.editVisibility.mode,
-    draft.editVisibility.categoryLabels,
-]);
-
-/** The queue reports what happened; this is what the panel calls it. */
-const STATUS_FOR: Record<DraftSaveState, PrivateNoteDraftStatus> = {
-    saving: 'draft-saving',
-    saved: 'draft-saved',
-    conflict: 'draft-conflict',
-    failed: 'draft-failed',
-};
-
+export type PrivateNoteDraftStatus = 'idle' | 'loading' | 'draft-saving' | 'draft-saved' | 'draft-failed' | 'draft-conflict';
+export interface PatientNoteDraftScope {
+    key: string;
+    organizationId?: string;
+    applicable: boolean;
+    admit: () => void;
+}
+export interface FrozenDraftCleanup extends PatientNoteDraftToken { revision: string; }
+export type FrozenDraftResult =
+    | { state: 'acknowledged'; cleanup: FrozenDraftCleanup; revision: string }
+    | { state: 'unavailable' | 'conflict' | 'not-applicable' };
+export type SubmittedDraftCleanupResult = 'removed' | 'already-absent' | 'preserved' | 'conflict' | 'unknown';
 export interface PatientNoteDraftDurability {
     status: PrivateNoteDraftStatus;
-    /** The draft the server held when this patient was opened, if any. */
     restored?: PatientNoteDraft;
-    /** Call once a note has been POSTED, so the draft stops existing. */
+    freezeSubmitted: (snapshot: PatientNoteDraft) => Promise<FrozenDraftResult>;
+    cleanupSubmitted: (token: FrozenDraftCleanup) => Promise<SubmittedDraftCleanupResult>;
+    isSubmittedCurrent: (token: FrozenDraftCleanup) => boolean;
+    resume: () => void;
+    /** An unkeyed cleanup is refused; callers must freeze the submitted revision. */
     discard: () => Promise<void>;
 }
-
-/**
- * Keep the server copy of this patient's private-note draft in step with what is being typed.
- *
- * DEGRADES TO EXACTLY THE OLD BEHAVIOUR WITHOUT A PROVIDER. `PatientNotes` mounts on surfaces that are
- * not always wrapped, and the alternative - throwing - would take note writing down entirely to add
- * durability to it.
- */
-export const usePatientNoteDraftDurability = (
-    patientId: string,
-    draft: PatientNoteDraft,
-): PatientNoteDraftDurability => {
+const draftKey = (draft: PatientNoteDraft): string => JSON.stringify([
+    draft.newBody, draft.newVisibility.mode, draft.newVisibility.categoryLabels,
+    draft.editingId ?? null, draft.editBody, draft.editVisibility.mode, draft.editVisibility.categoryLabels,
+]);
+const copy = (draft: PatientNoteDraft): PatientNoteDraft => ({ ...draft,
+    newVisibility: { ...draft.newVisibility, categoryLabels: [...draft.newVisibility.categoryLabels] },
+    editVisibility: { ...draft.editVisibility, categoryLabels: [...draft.editVisibility.categoryLabels] },
+});
+const validToken = (value: { incarnation?: string; version?: number }): value is PatientNoteDraftToken =>
+    typeof value.incarnation === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.incarnation)
+    && Number.isSafeInteger(value.version) && Number(value.version) > 0;
+interface Lifetime {
+    key: string; epoch: number; live: boolean; id: string; revision: number; content: string;
+    ready: boolean; readFailed: boolean; paused: boolean; loadedAbsent: boolean; acknowledged?: { key: string; token: PatientNoteDraftToken };
+    queue: DraftSaveQueue<PatientNoteDraft>; operations: Set<SaveOperation>;
+    patientId: string; service?: PatientNoteDraftApi; scope?: PatientNoteDraftScope;
+}
+const retire = (life: Lifetime) => {
+    life.live = false;
+    life.queue.reset();
+    life.operations.forEach(operation => operation.retire());
+    life.operations.clear();
+};
+export const usePatientNoteDraftDurability = (patientId: string, draft: PatientNoteDraft, scope?: PatientNoteDraftScope): PatientNoteDraftDurability => {
     const service = useOptionalPatientNoteDraftService();
-
     const [status, setStatus] = useState<PrivateNoteDraftStatus>('idle');
-    const [restored, setRestored] = useState<PatientNoteDraft | undefined>();
-
-    // Read through refs by the queue, which outlives any one render. Reaching for the props directly
-    // would freeze the queue on whichever service and patient existed when it was built.
-    const serviceRef = useRef(service);
-    const patientRef = useRef(patientId);
-    serviceRef.current = service;
-    patientRef.current = patientId;
-
-    /**
-     * THE ORDERING RULE LIVES OUTSIDE REACT, in `patientNoteDraftSaveQueue`.
-     *
-     * WITHOUT IT THE FEATURE STOPPED AFTER ITS FIRST SAVE, and it was found in the product rather than
-     * in a test. Two debounces elapsing while the first request is still in flight both read the version
-     * before either reply lands, so both send the SAME one. The server correctly refuses the second as a
-     * conflict, the autosave stops, and the practitioner is told the note was changed in another window -
-     * in a single window, with no other window in existence.
-     *
-     * Measured: two PUTs, both version 0, the second 409. Everything typed after that point was never
-     * sent, and the one instruction on screen was to copy the text out. The version guard was doing its
-     * job; what was racing it was us.
-     *
-     * A ref, and built once, because the timer reads it - rebuilding it per render would forget the
-     * version mid-typing.
-     */
-    const queueRef = useRef<DraftSaveQueue<PatientNoteDraft>>();
-    if (!queueRef.current) {
-        queueRef.current = createDraftSaveQueue<PatientNoteDraft>({
-            save: (draft, version) => serviceRef.current
-                ? serviceRef.current.savePatientNoteDraft({ patientId: patientRef.current, draft, version })
-                : Promise.resolve({ status: 'failed' as const }),
-            onState: (state) => setStatus(STATUS_FOR[state]),
+    const [restored, setRestored] = useState<{ owner: Lifetime; draft: PatientNoteDraft }>();
+    const [resumeGeneration, setResumeGeneration] = useState(0);
+    const key = `${scope?.key ?? 'private-note'}|${patientId}`;
+    const current = useRef<Lifetime>();
+    const belongs = (life: Lifetime) => {
+        if (!life.live || current.current !== life || life.epoch !== viewerEpoch()) return false;
+        try { life.scope?.admit(); return true; } catch { return false; }
+    };
+    const transport = (life: Lifetime): { operation: SaveOperation; transport: PatientNoteDraftTransport } => {
+        const operation = startSaveOperation(() => belongs(life));
+        life.operations.add(operation);
+        return { operation, transport: { ...operation.transport, organizationId: life.scope?.organizationId,
+            admit: () => { life.scope?.admit(); operation.admit(); },
+        } };
+    };
+    const prior = current.current;
+    if (!prior || prior.key !== key || prior.epoch !== viewerEpoch()
+        || prior.service?.savePatientNoteDraft !== service?.savePatientNoteDraft) {
+        if (prior) retire(prior);
+        const life = { key, epoch: viewerEpoch(), live: true, id: crypto.randomUUID(), revision: 0, content: draftKey(draft),
+            ready: false, readFailed: false, paused: false, loadedAbsent: false, operations: new Set<SaveOperation>(), patientId, service, scope } as Lifetime;
+        life.queue = createDraftSaveQueue<PatientNoteDraft>({
+            save: async (snapshot, version, incarnation) => {
+                if (!belongs(life) || !life.service) return { status: 'failed' };
+                const request = transport(life);
+                try {
+                    const answer = await request.operation.step(() => life.service!.savePatientNoteDraft({ patientId: life.patientId, draft: snapshot, version, ...(incarnation ? { incarnation } : {}) }, request.transport));
+                    request.transport.admit();
+                    if (answer.status === 'saved' && validToken(answer)) life.acknowledged = { key: draftKey(snapshot), token: { incarnation: answer.incarnation, version: answer.version } };
+                    return answer.status === 'saved' && !validToken(answer) ? { status: 'failed' } : answer;
+                } catch { return { status: 'failed' }; }
+                finally { request.operation.retire(); life.operations.delete(request.operation); }
+            },
+            onState: state => {
+                if (!belongs(life)) return;
+                setStatus(state === 'saving' ? 'draft-saving' : state === 'saved' ? 'draft-saved' : state === 'conflict' ? 'draft-conflict' : 'draft-failed');
+            },
         });
+        current.current = life;
     }
-    const queue = queueRef.current;
-
-    // The content last handed to the queue, or restored from the server. Equal content is not sent again.
-    const sentKeyRef = useRef<string | undefined>();
-    const draftRef = useRef(draft);
-    draftRef.current = draft;
-    const key = draftKey(draft);
-
+    const life = current.current!;
+    const content = draftKey(draft);
+    if (life.content !== content) { life.content = content; life.revision += 1; }
+    const sentKey = useRef<{ life: Lifetime; key: string }>();
     useEffect(() => {
-        if (!service || !patientId) return;
-
-        let live = true;
-        // Switching patients clears an owed re-save with it - see the queue's own `reset`.
-        queue.reset();
-        sentKeyRef.current = undefined;
+        if (current.current === life && life.epoch === viewerEpoch()) life.live = true;
         setRestored(undefined);
+        if (!life.service || !patientId || life.scope?.applicable === false) { life.ready = true; setStatus('idle'); return; }
         setStatus('loading');
-
-        void service.getPatientNoteDraft(patientId)
-            .then((found) => {
-                if (!live) return;
-
-                if (found) {
-                    queue.reset(found.version);
-                    sentKeyRef.current = draftKey(found.draft ?? EMPTY_DRAFT);
-                    // Offered to the caller rather than applied here. Whether a stored draft should
-                    // replace what is already on screen is the caller's decision - it may hold text this
-                    // has never seen, typed since the mount.
-                    setRestored(found.draft ?? EMPTY_DRAFT);
-                }
-                setStatus('idle');
-            })
-            .catch((error) => {
-                if (!live) return;
-                // Not `draft-failed`: nothing has failed to SAVE. The editor works, and the first
-                // autosave will report honestly if the server is genuinely unreachable.
-                console.error('Could not read the stored private note draft', error);
-                setStatus('idle');
-            });
-
-        return () => { live = false; };
-    }, [service, patientId, queue]);
-
-    const isEmpty = draft.newBody.trim() === '' && draft.editBody.trim() === '';
-
+        const request = transport(life);
+        void request.operation.step(() => life.service!.getPatientNoteDraft(life.patientId, request.transport)).then(found => {
+            request.transport.admit();
+            if (found) {
+                if (!validToken(found)) throw new Error('Draft identity missing');
+                life.queue.reset(found.version, found.incarnation);
+                const restoredDraft = found.draft ?? EMPTY_DRAFT;
+                sentKey.current = { life, key: draftKey(restoredDraft) };
+                life.acknowledged = { key: draftKey(restoredDraft), token: { incarnation: found.incarnation, version: found.version } };
+                setRestored({ owner: life, draft: copy(restoredDraft) });
+            } else life.loadedAbsent = true;
+            life.ready = true; setStatus('idle'); setResumeGeneration(value => value + 1);
+        }).catch(() => {
+            if (request.operation.belongs()) { life.ready = false; life.readFailed = true; setStatus('draft-failed'); }
+        }).finally(() => { request.operation.retire(); life.operations.delete(request.operation); });
+        return () => retire(life);
+    }, [life]);
+    useEffect(() => onViewerChange(() => { if (current.current) retire(current.current); }), []);
     useEffect(() => {
-        if (!service || !patientId || queue.stopped) return;
-        // NOTHING IS WRITTEN FOR AN EMPTY DRAFT. Otherwise merely opening a chart would create a row for
-        // every patient a practitioner looks at, and the unfinished-note reminder would then chase notes
-        // nobody ever wrote.
-        if (isEmpty && queue.version === 0) return;
-
-        // THE HOOK DECIDES WHEN TO ASK; THE QUEUE DECIDES WHEN TO SEND. An edit made while a save is on
-        // the wire is held by the queue and goes out against the version that save returns, so there is
-        // no re-trigger to arrange from here.
+        if (!life.service || !life.ready || !belongs(life) || life.paused || life.scope?.applicable === false || life.queue.stopped) return;
+        const isEmpty = draft.newBody.trim() === '' && draft.editBody.trim() === '';
+        if (isEmpty && life.queue.version === 0) return;
+        if (sentKey.current?.life === life && sentKey.current.key === content) return;
+        const snapshot = copy(draft);
         const timer = setTimeout(() => {
-            if (key === sentKeyRef.current) return;
-            sentKeyRef.current = key;
-            queue.save(draftRef.current);
-        }, AUTOSAVE_DEBOUNCE_MS);
-
+            if (!belongs(life) || life.paused) return;
+            sentKey.current = { life, key: content };
+            life.queue.save(snapshot);
+        }, 1_500);
         return () => clearTimeout(timer);
-    }, [service, patientId, key, isEmpty, queue]);
-
-    /**
-     * Remove the stored draft, once the note has actually been posted.
-     *
-     * THE VERSION IS RESET TOO. Without that the next thing typed would autosave against a version the
-     * server no longer has, which its guard correctly reads as a conflict - and the practitioner would be
-     * told another window had got there first immediately after successfully posting.
-     */
-    const discard = useCallback(async () => {
-        if (!service || !patientId) return;
-
+    }, [life, content, resumeGeneration]);
+    const revision = (owner: Lifetime) => `${owner.id}:${owner.revision}`;
+    const freezeSubmitted = async (snapshot: PatientNoteDraft): Promise<FrozenDraftResult> => {
+        if (life.scope?.applicable === false) return { state: 'not-applicable' };
+        if (!belongs(life) || !life.service || !life.ready) return { state: 'unavailable' };
+        const frozenKey = draftKey(snapshot);
+        if (frozenKey !== life.content) return { state: 'unavailable' };
+        life.paused = true;
+        const localRevision = revision(life);
+        const outcome = await life.queue.flush(copy(snapshot));
+        if (!belongs(life)) return { state: 'unavailable' };
+        if (outcome.status !== 'saved') return { state: outcome.status === 'conflict' ? 'conflict' : 'unavailable' };
+        const acknowledged = life.acknowledged;
+        if (!acknowledged || acknowledged.key !== frozenKey || revision(life) !== localRevision) return { state: 'unavailable' };
+        sentKey.current = { life, key: frozenKey };
+        return { state: 'acknowledged', revision: localRevision, cleanup: { ...acknowledged.token, revision: localRevision } };
+    };
+    const cleanupSubmitted = async (token: FrozenDraftCleanup): Promise<SubmittedDraftCleanupResult> => {
+        if (!belongs(life) || !life.service || !life.ready || life.scope?.applicable === false || !validToken(token)) return 'unknown';
+        if (token.revision.startsWith(`${life.id}:`) && revision(life) !== token.revision) return 'conflict';
+        const matchesAcknowledged = life.acknowledged?.key === life.content
+            && life.acknowledged.token.incarnation === token.incarnation && life.acknowledged.token.version === token.version;
+        if (!token.revision.startsWith(`${life.id}:`) && !matchesAcknowledged && !life.loadedAbsent) return 'conflict';
+        const cleanupRevision = revision(life);
+        const request = transport(life);
         try {
-            await service.deletePatientNoteDraft(patientId);
-        } catch (error) {
-            // The note IS posted; this is cleanup. A failure here leaves a stale draft to be overwritten
-            // rather than losing anything, so it must not surface as an error over a successful post.
-            console.error('Could not clear the stored private note draft', error);
-        }
-
-        // A re-save owed against the draft that was just posted and deleted must not fire - it would
-        // recreate the row for a note already in the record, which the unfinished-note reminder would
-        // then chase forever. `reset` drops it along with the version.
-        queue.reset();
-        sentKeyRef.current = undefined;
-        setStatus('idle');
-    }, [service, patientId, queue]);
-
-    return { status, ...(restored ? { restored } : {}), discard };
+            const answer = await request.operation.step(() => life.service!.deletePatientNoteDraft(life.patientId, token, request.transport));
+            request.transport.admit();
+            if (revision(life) === cleanupRevision && (cleanupRevision === token.revision || matchesAcknowledged)
+                && ['removed', 'already-absent', 'preserved'].includes(answer.status)) {
+                if (answer.status === 'preserved') {
+                    life.queue.reset(answer.current.version, answer.current.incarnation);
+                    life.acknowledged = { key: draftKey(answer.current.draft), token: { incarnation: answer.current.incarnation, version: answer.current.version } };
+                    sentKey.current = { life, key: life.acknowledged.key };
+                } else {
+                    life.queue.reset(); life.acknowledged = undefined; sentKey.current = undefined;
+                }
+                life.paused = true;
+            }
+            return answer.status;
+        } catch { return 'unknown'; }
+        finally { request.operation.retire(); life.operations.delete(request.operation); }
+    };
+    return {
+        status: life.readFailed ? 'draft-failed' : life.ready ? status : 'loading', ...(restored?.owner === life ? { restored: restored.draft } : {}), freezeSubmitted, cleanupSubmitted,
+        isSubmittedCurrent: token => belongs(life) && revision(life) === token.revision,
+        resume: () => { if (belongs(life)) { life.paused = false; setResumeGeneration(value => value + 1); } },
+        discard: async () => { throw new Error('Freeze the submitted draft before cleanup'); },
+    };
 };

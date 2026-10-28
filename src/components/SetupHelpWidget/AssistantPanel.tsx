@@ -71,11 +71,20 @@ export interface AssistantPanelProps {
   workspaceLabel?: string;
   /** Held by the mount so the conversation outlives a closed panel; alone, the panel keeps its own. */
   store?: AssistantConversation;
+  /** A page's help request and prefill reference; consumed once and never over an open draft. */
+  ticketRequest?: { reference: string; opening: string };
+  /** The viewer and practice the request was made for; a reference filled in for one is dropped when it changes. */
+  requestOwner?: string;
+  /** Reports a filled form or preserved draft so the mount stops holding the request. */
+  onTicketRequestTaken?: (outcome: "filled" | "existing-draft", opening: string) => void;
 }
 
 export const AssistantPanel = ({
   onSubmitTicket,
   store,
+  ticketRequest,
+  requestOwner,
+  onTicketRequestTaken,
   workspaceLabel = isPatientExperience() ? "the patient portal" : "this workspace",
 }: AssistantPanelProps = {}) => {
   const { ask } = useAssistantService();
@@ -99,6 +108,28 @@ export const AssistantPanel = ({
   const { turns, draft, asking, showingTicket } = conversation;
   const setDraft = (value: string) => update(() => ({ draft: value }));
   const setShowingTicket = (value: boolean) => update(() => ({ showingTicket: value }));
+
+  // An open draft may hold unsent words, so a request never replaces it; either outcome consumes the request.
+  const [recovery, setRecovery] = useState<{ reference: string; owner?: string } | undefined>();
+  const recoveryReference = recovery?.reference;
+  const requestedOpening = ticketRequest?.opening;
+  useEffect(() => {
+    if (!ticketRequest) return;
+    const filled = !showingTicket;
+    if (filled) {
+      setRecovery({ reference: ticketRequest.reference, owner: requestOwner });
+      setShowingTicket(true);
+    }
+    onTicketRequestTaken?.(filled ? "filled" : "existing-draft", ticketRequest.opening);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one take per opening, read as it arrives
+  }, [requestedOpening]);
+  // A filled-in reference belongs to the viewer and practice it was asked for: on a change it goes, with its form.
+  useEffect(() => {
+    if (!recovery || recovery.owner === requestOwner) return;
+    setRecovery(undefined);
+    setShowingTicket(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on a change of owner only
+  }, [requestOwner]);
 
   const { currentOrganization } = useAuthServiceContext();
   const practiceName = currentOrganization?.name?.trim() ?? "";
@@ -161,7 +192,10 @@ export const AssistantPanel = ({
        is what keeps one component from ever holding both. The question the assistant just failed to
        answer is the one support needs, so neither form makes the reader retype it. */
     const ticketProps = {
-      onBack: () => setShowingTicket(false),
+      onBack: () => {
+        setRecovery(undefined);
+        setShowingTicket(false);
+      },
       workspace: workspaceLabel,
       route: location.pathname + location.hash,
       lastQuestion: turns[turns.length - 1]?.question,
@@ -170,7 +204,7 @@ export const AssistantPanel = ({
     return isPatientExperience() ? (
       <PatientSupportTicketForm {...ticketProps} />
     ) : (
-      <SupportTicketForm {...ticketProps} />
+      <SupportTicketForm {...ticketProps} recoveryReference={recoveryReference} />
     );
   }
 
@@ -254,10 +288,10 @@ export const AssistantPanel = ({
         </div>
         <button
           type="button"
-          className="btn btn-blue-ghost ahr-assistant-contact"
+          className="ak-link ahr-assistant-contact"
           onClick={() => (onSubmitTicket ? onSubmitTicket() : setShowingTicket(true))}
         >
-          Contact Akashic support
+          Submit a Support Ticket
         </button>
       </form>
     </div>

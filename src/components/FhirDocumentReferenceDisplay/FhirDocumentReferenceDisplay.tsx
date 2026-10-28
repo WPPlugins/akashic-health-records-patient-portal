@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Attachment, DocumentReference } from 'fhir/r4';
+import React, { useEffect, useRef, useState } from 'react';
+import { Attachment, DocumentReference, Reference } from 'fhir/r4';
 import { usePhotoUploadService } from '../../services/PhotoUploadService';
 import { HttpError } from '../../services/HttpService';
 import { FhirCodeableConceptDisplay } from '../../utils/fhirCodeableConcept';
@@ -19,10 +19,12 @@ import { FieldHistoryProvider, FieldHistoryScope } from '../FieldHistory/FieldHi
 import { ShowFieldHistoryToggle } from '../FieldHistory/ShowFieldHistoryToggle';
 import { RecordEditedMarker } from '../FieldHistory/RecordEditedMarker';
 import { FieldGroup, Section } from '../FieldHistory/FieldLayout';
-import { patientConceptWords, patientRecordStatus, patientReviewStatus } from './patientDocumentWords';
+import { patientConceptWords, patientFileType, patientRecordStatus, patientReferenceWords, patientReviewStatus } from './patientDocumentWords';
 import { ArchivedNotice } from '../ArchivedNotice/ArchivedNotice';
 import { isArchived } from '../../utils/archivedResource';
 import { PRE_SCAN_FILE_WORDS, SCAN_HOLD_WORDS, scanHoldOf, type ScanHold } from '../../utils/uploadScanHold';
+import { isSaveRetired, useSaveScope } from '../../utils/saveOperation';
+import { viewerEpoch, writeThroughViewer } from '../../utils/writeThroughHold';
 
 /**
  * AN ATTACHMENT HELD AS AN OBJECT KEY IS NOT A LINK, and this used to render it as one.
@@ -38,31 +40,46 @@ import { PRE_SCAN_FILE_WORDS, SCAN_HOLD_WORDS, scanHoldOf, type ScanHold } from 
  * presigning a key we do not own is not a thing to attempt. A failure to presign says so rather than
  * offering a control that cannot work.
  */
-export const StoredAttachmentActions: React.FC<{ attachment: Attachment }> = ({ attachment }) => {
+// `carrier` names the record holding the file, which the server then reads by its id rather than waiting for a search.
+// Each link or notice belongs to the viewer, key and carrier it was answered for, in this mounted opening: once any of
+// them moves on, the old request is cancelled and nothing it answers is shown or opened. The viewer epoch is part of it,
+// so a viewer who leaves and comes back is a new owner, never the old one again.
+export const StoredAttachmentActions: React.FC<{ attachment: Attachment; carrier?: string }> = ({ attachment, carrier }) => {
     const { getPresignedDownloadUrl } = usePhotoUploadService();
-    const [href, setHref] = useState<string | undefined>();
-    const [failed, setFailed] = useState<'refused' | 'failed' | ScanHold | undefined>();
-
     const key = attachment.url;
+    const ownerNow = () => [viewerEpoch(), writeThroughViewer() ?? '', key ?? '', carrier ?? ''].join('|');
+    const owner = ownerNow();
+    const onScreen = useRef(owner);
+    onScreen.current = owner;
+    const [answer, setAnswer] = useState<{ owner: string; href?: string; failed?: 'refused' | 'failed' | ScanHold }>();
+    // Drawn again on every retirement, so a viewer who changed with nothing yet answered is read afresh.
+    const [, redraw] = useState(0);
+    const lives = useSaveScope(owner, () => {
+        setAnswer(undefined);
+        redraw((n) => n + 1);
+    });
+    const href = answer?.owner === owner ? answer.href : undefined;
+    const failed = answer?.owner === owner ? answer.failed : undefined;
 
     useEffect(() => {
         if (!key) return;
-
-        let live = true;
-        setFailed(undefined);
-        getPresignedDownloadUrl(key)
-            .then((url) => { if (live) setHref(url); })
+        const life = lives.start();
+        getPresignedDownloadUrl(key, life.transport, carrier)
+            .then((url) => {
+                life.admit();
+                setAnswer({ owner, href: url });
+            })
             // A REFUSAL IS NOT A FAILURE. "Try again later" on a 403 sends a reader back to the same
             // button for the rest of the afternoon; the file is not theirs to open and no amount of
             // waiting changes that. Measured reading a patient's insurance card from the staff portal.
             .catch((error: unknown) => {
-                if (!live) return;
+                if (isSaveRetired(error) || !life.belongs()) return;
                 const status = error instanceof HttpError ? error.status : undefined;
-                setFailed(scanHoldOf(error) ?? (status === 403 || status === 404 ? 'refused' : 'failed'));
+                setAnswer({ owner, failed: scanHoldOf(error) ?? (status === 403 || status === 404 ? 'refused' : 'failed') });
             });
-
-        return () => { live = false; };
-    }, [key]);
+        return () => life.retire();
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- a new owner is a new read; the scope retires the old one
+    }, [owner]);
 
     if (failed) {
         return (
@@ -74,8 +91,13 @@ export const StoredAttachmentActions: React.FC<{ attachment: Attachment }> = ({ 
         );
     }
 
+    // A link opens only while its owner is still the one on screen, checked again at the click itself.
+    const open = () => {
+        if (href && onScreen.current === owner && ownerNow() === owner) window.open(href, '_blank');
+    };
+
     return (
-        <Button variant="outline" size="sm" disabled={!href} onClick={() => href && window.open(href, '_blank')}>
+        <Button variant="outline" size="sm" disabled={!href} onClick={open}>
             <ExternalLink className="mr-2 h-4 w-4" />
             {href ? 'Open' : 'Opening...'}
         </Button>
@@ -105,6 +127,13 @@ interface FhirDocumentReferenceDisplayProps {
     /** A patient or their helper is reading, so coded fields are named in plain words. */
     forPatient?: boolean;
 }
+
+// The records a document links to, as a patient reads them: one line each, in plain words, never an id.
+const PatientReferences = ({ references }: { references?: Reference[] }) => (
+    <div className="flex flex-col gap-1">
+        {(references ?? []).map((reference, index) => <span key={index}>{patientReferenceWords(reference)}</span>)}
+    </div>
+);
 
 export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplayProps> = ({
       documentReference,
@@ -168,7 +197,7 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                                                         </p>
                                                         <div className="mt-1">
                                                             <p className="text-sm text-muted-foreground">
-                                                                {content.attachment.contentType || 'Unknown type'}
+                                                                {forPatient ? patientFileType(content.attachment.contentType) : content.attachment.contentType || 'Unknown type'}
                                                                 {content.attachment.size ? ` • ${formatFileSize(content.attachment.size)}` : null}
                                                             </p>
                                                         </div>
@@ -187,7 +216,8 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                                                 link to a file elsewhere, were never scanned and stay closed. */}
                                             {content.attachment.url && !/^[a-z][a-z0-9+.-]*:/i.test(content.attachment.url) ? (
                                                 <div className="mt-3">
-                                                    <StoredAttachmentActions attachment={content.attachment} />
+                                                    <StoredAttachmentActions attachment={content.attachment}
+                                                        carrier={documentReference.id ? `DocumentReference/${documentReference.id}` : undefined} />
                                                 </div>
                                             ) : (content.attachment.data || content.attachment.url) ? (
                                                 <p role="note" className="mt-3 text-sm text-muted-foreground">{PRE_SCAN_FILE_WORDS}</p>
@@ -233,13 +263,19 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                 {documentReference.relatesTo.map((relatesTo, index) => (
                     <Card key={index}>
                         <CardHeader>
-                            <h5 className="text-sm font-semibold">Related Document {index + 1}</h5>
+                            <h5 className="text-sm font-semibold">
+                                {forPatient
+                                    ? (documentReference.relatesTo!.length > 1 ? `Related document ${index + 1}` : 'Related document')
+                                    : `Related Document ${index + 1}`}
+                            </h5>
                         </CardHeader>
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('Relationship Type', <FhirCodeDisplay code={relatesTo.code} />)}
-                                    {renderField('Target of the relationship', <FhirReferenceDisplay references={relatesTo.target} />)}
+                                    {renderField(forPatient ? 'How it relates' : 'Relationship Type', <FhirCodeDisplay code={relatesTo.code} />)}
+                                    {forPatient
+                                        ? renderField('Document', <PatientReferences references={[relatesTo.target]} />)
+                                        : renderField('Target of the relationship', <FhirReferenceDisplay references={relatesTo.target} />)}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -252,7 +288,20 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
     // No reader is shown the credentials placeholder for a coded field nobody filled in.
     const notRecorded = forPatient ? 'Not recorded' : '-';
 
+    // Callers keep this display mounted closed, often with no document selected yet.
     if (!isOpen) return null;
+
+    // What a patient or helper reads about where a document came from: only what it records, in plain words. An
+    // empty field is left out rather than named, since its technical name ("Main clinical acts documented",
+    // "Kind of facility where patient was seen") is all it would say. Staff keep every field and its technical label.
+    const context = documentReference.context;
+    const hasRefs = (references?: unknown[]) => (references?.length ?? 0) > 0;
+    const eventWords = patientConceptWords(context?.event);
+    const facilityWords = patientConceptWords(context?.facilityType ? [context.facilityType] : undefined);
+    const specialtyWords = patientConceptWords(context?.practiceSetting ? [context.practiceSetting] : undefined);
+    const hasPeriod = Boolean(context?.period?.start || context?.period?.end);
+    const hasAbout = hasRefs(documentReference.author) || hasRefs(context?.encounter) || hasRefs(context?.related)
+        || Boolean(eventWords || facilityWords || specialtyWords) || hasPeriod;
 
     return (
         <Dialog
@@ -344,10 +393,33 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                                 : renderField('Document security-tags', <FhirCodeableConceptDisplay code={documentReference.securityLabel} multiple={true} emptyText="-" />)}
                         </FieldGroup>
 
-                        <Section title="Content">
+                        <Section title={forPatient ? 'Files' : 'Content'}>
                             {renderContent()}
                         </Section>
 
+                        {forPatient ? (
+                            <>
+                                {hasAbout && (
+                                    <Section title="About this document">
+                                        <FieldGroup>
+                                            {hasRefs(documentReference.author) && renderField('Created by', <PatientReferences references={documentReference.author} />)}
+                                            {hasRefs(context?.encounter) && renderField('Visits', <PatientReferences references={context?.encounter} />)}
+                                            {hasRefs(context?.related) && renderField('Related to', <PatientReferences references={context?.related} />)}
+                                            {eventWords && renderField('What it records', eventWords)}
+                                            {facilityWords && renderField('Where it was created', facilityWords, 'context.facilityType.coding[0].display')}
+                                            {specialtyWords && renderField('Specialty', specialtyWords, 'context.practiceSetting.coding[0].display')}
+                                            {hasPeriod && renderField('Dates of care', <FhirPeriodDisplay period={context?.period} />)}
+                                        </FieldGroup>
+                                    </Section>
+                                )}
+                                {hasRefs(documentReference.relatesTo) && (
+                                    <Section title="Related documents">
+                                        {renderRelatesTo()}
+                                    </Section>
+                                )}
+                            </>
+                        ) : (
+                        <>
                         <Section title="Authors">
                             <FieldGroup>
                                 {renderField('Who and/or what authored the document', <FhirReferenceDisplay references={documentReference.author} />)}
@@ -371,6 +443,8 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                                 {renderField('Time of service that is being documented', <FhirPeriodDisplay period={documentReference.context?.period} />)}
                             </FieldGroup>
                         </Section>
+                        </>
+                        )}
                     </FieldHistoryScope>
                 </FieldHistoryProvider>
             </DialogContent>

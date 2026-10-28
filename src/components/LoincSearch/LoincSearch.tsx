@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { SearchControl } from "../ui/search-control";
 import { Spinner } from "../ui/spinner";
 import { Item, ItemGroup } from "../ui/item-group";
@@ -9,6 +9,7 @@ import { Text } from '../ui/text';
 import { Modal } from '../ui/wp-modal-shim';
 import { debounce } from 'lodash';
 import { ExtendedQuestionnaireItem, useQuestionnaireServiceContext, useValueSetServiceContext } from '../../services';
+import type { LoincCatalogueQuestion } from '../../services/ValueSetService';
 import { v4 as uuidv4 } from 'uuid';
 import { Coding, Questionnaire } from 'fhir/r4';
 import { FormProvider, useForm } from 'react-hook-form';
@@ -27,17 +28,26 @@ interface LoincItem {
     code: string;
     text?: string;
     display?: string;
-    datatype?: string;
-    answerList?: any[];
-    units?: any[];
+    datatype?: string | null;
+    answerList?: LoincCatalogueQuestion['answers'];
+    units?: LoincCatalogueQuestion['units'];
 }
+
+// Searching, a whole answer, and a read that failed are three different things to say; a failure is never "no results".
+type SearchStatus = 'idle' | 'searching' | 'found' | 'unavailable';
+const MIN_TERM = 2;
 
 const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onSelectItem, reviewPanels = false }) => {
     const navigate = useNavigate();
     const [searchTerm, setSearchTerm] = useState('');
     const [results, setResults] = useState<LoincItem[]>([]);
-    const [isLoading, setIsLoading] = useState(false);
+    const [status, setStatus] = useState<SearchStatus>('idle');
     const [loadingPreview, setLoadingPreview] = useState<Record<number, boolean>>({});
+    const [previewFailed, setPreviewFailed] = useState<Record<number, boolean>>({});
+    // Each search and each preview takes a number; an answer that is no longer the latest is dropped.
+    const searchSeq = useRef(0);
+    const previewSeq = useRef(0);
+    const mounted = useRef(true);
     const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
     const { searchQuestions, searchQuestionnaires, getLoincPanel, fetchFromLoinc } = useValueSetServiceContext();
     const {
@@ -54,67 +64,53 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
 
     const { reset, getValues } = methods;
 
-    const debouncedSearch = useCallback(
-        debounce(async (term: string) => {
-            if (!term.trim()) {
-                setResults([]);
-                return;
-            }
+    const runSearch = async (term: string) => {
+        const seq = ++searchSeq.current;
+        previewSeq.current += 1;
+        setStatus('searching');
+        try {
+            const found: LoincItem[] = type === 'question'
+                ? (await searchQuestions(term)).map((question) => ({
+                    code: question.code,
+                    text: question.text,
+                    datatype: question.datatype,
+                    answerList: question.answers,
+                    units: question.units,
+                }))
+                : (await searchQuestionnaires(term)).map(({ code, display }) => ({ code, display, text: display }));
+            if (seq !== searchSeq.current || !mounted.current) return;
+            setResults(found);
+            setPreviewFailed({});
+            setStatus('found');
+        } catch (error) {
+            if (seq !== searchSeq.current || !mounted.current) return;
+            console.error('LOINC catalogue search failed:', error);
+            setResults([]);
+            setStatus('unavailable');
+        }
+    };
 
-            setIsLoading(true);
-            try {
-                let response;
-                if (type === 'questionnaire') {
-                    response = await searchQuestionnaires(term);
-                } else {
-                    response = await searchQuestions(term, type === 'panel' ? 'panel' : 'question');
-                }
-
-                let mappedResults: LoincItem[] = [];
-
-                if (type === 'questionnaire') {
-                    mappedResults = (response[3] || []).map(([code, display]: [string, string]) => ({ code, display }));
-                } else {
-                    if (Array.isArray(response)) {
-                        const loincNums: string[] = response[1] || [];
-                        const extraFields: any = response[2] || {};
-                        const descriptions: string[][] = response[3] || [];
-
-                        loincNums.forEach((loincNum, index) => {
-                            const answers = extraFields.answers ? extraFields.answers[index] : null;
-                            const units = extraFields.units ? extraFields.units[index] : null;
-                            const datatype = extraFields.datatype ? extraFields.datatype[index] : null;
-                            const text = descriptions[index] ? descriptions[index][0] : '';
-
-                            mappedResults.push({
-                                code: loincNum,
-                                text,
-                                datatype: datatype || null,
-                                answerList: answers || null,
-                                units: units || null
-                            });
-                        });
-                    }
-                }
-
-                setResults(mappedResults);
-            } catch (error) {
-                console.error('Error searching:', error);
-                setResults([]);
-            } finally {
-                setIsLoading(false);
-            }
-        }, 300),
-        [type, searchQuestions, searchQuestionnaires]
-    );
+    const latestSearch = useRef(runSearch);
+    latestSearch.current = runSearch;
+    const debouncedSearch = useMemo(() => debounce((term: string) => latestSearch.current(term), 300), []);
 
     const handleSearchChange = (value: string) => {
         setSearchTerm(value);
-        if (value.trim()) {
+        searchSeq.current += 1;
+        previewSeq.current += 1;
+        setResults([]);
+        if (value.trim().length >= MIN_TERM) {
+            setStatus('searching');
             debouncedSearch(value);
         } else {
-            setResults([]);
+            debouncedSearch.cancel();
+            setStatus('idle');
         }
+    };
+
+    const retrySearch = () => {
+        debouncedSearch.cancel();
+        void runSearch(searchTerm);
     };
 
     const preview = async (event: React.MouseEvent, index: number, code: string) => {
@@ -127,17 +123,25 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
         }
     };
 
-    const handleQuestionnairePreview = async (index: number, code: string) => {
+    // A preview opens only if it is still the latest one asked for, and a failed one says so on its row.
+    const loadPreview = async <T,>(index: number, read: () => Promise<T>): Promise<T | undefined> => {
+        const seq = ++previewSeq.current;
         setLoadingPreview(prev => ({ ...prev, [index]: true }));
-        let questionnaire;
-
+        setPreviewFailed(prev => ({ ...prev, [index]: false }));
         try {
-            questionnaire = await fetchFromLoinc(code);
+            const value = await read();
+            return seq === previewSeq.current && mounted.current ? value : undefined;
         } catch (error: any) {
             console.error(error);
+            if (seq === previewSeq.current && mounted.current) setPreviewFailed(prev => ({ ...prev, [index]: true }));
+            return undefined;
         } finally {
-            setLoadingPreview(prev => ({ ...prev, [index]: false }));
+            if (mounted.current) setLoadingPreview(prev => ({ ...prev, [index]: false }));
         }
+    };
+
+    const handleQuestionnairePreview = async (index: number, code: string) => {
+        let questionnaire = await loadPreview(index, () => fetchFromLoinc(code));
 
         if (!questionnaire) {
             return;
@@ -155,23 +159,13 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
     };
 
     const handlePanelPreview = async (index: number, code: string) => {
-        setLoadingPreview(prev => ({ ...prev, [index]: true }));
-        let panel;
-        let loincPanel;
-
-        try {
-            loincPanel = await getLoincPanel(code);
-        } catch (error: any) {
-            console.error(error);
-        } finally {
-            setLoadingPreview(prev => ({ ...prev, [index]: false }));
-        }
+        const loincPanel = await loadPreview(index, () => getLoincPanel(code));
 
         if (!loincPanel) {
             return;
         }
 
-        panel = convertFromLFormsToPanel(loincPanel);
+        const panel = convertFromLFormsToPanel(loincPanel);
         panel.item?.forEach((item) => {
             item.code?.forEach((code: Coding) => {
                 if (!code.system) {
@@ -227,17 +221,16 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
             type: getLoincFhirType(datatype || '', units)
         };
 
+        // Already in LOINC sequence order from the catalogue route.
         if (answerList && answerList.length > 0) {
-            item.answerOption = answerList
-                .sort((a, b) => a.SequenceNo - b.SequenceNo)
-                .map(answer => ({
-                    value: {
-                        code: answer.AnswerStringID,
-                        system: 'http://loinc.org',
-                        display: answer.DisplayText,
-                        score: answer.Score
-                    }
-                }));
+            item.answerOption = answerList.map(answer => ({
+                value: {
+                    code: answer.code ?? undefined,
+                    system: 'http://loinc.org',
+                    display: answer.display,
+                    ...(answer.score != null ? { score: answer.score } : {})
+                }
+            }));
         }
 
         if (units && units.length > 0 && ['quantity', 'integer', 'decimal'].includes(item.type)) {
@@ -278,7 +271,9 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
     };
 
     useEffect(() => {
+        mounted.current = true;
         return () => {
+            mounted.current = false;
             debouncedSearch.cancel();
         };
     }, [debouncedSearch]);
@@ -294,8 +289,13 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                                    placeholder="Search"/>
                 </CardHeader>
                 <CardBody style={{ maxHeight: 'calc(100% - 73px)', overflowY: 'auto' }}>
-                    {searchTerm.trim() ? (
-                        isLoading ? (
+                    {status === 'unavailable' ? (
+                        <Flex direction="column" justify="center" align="center" gap={2} style={{ padding: '16px 0' }} role="alert">
+                            <Text>The LOINC catalogue could not be reached, so nothing was found or added. Your form is unchanged.</Text>
+                            <button type="button" className="btn btn-blue-ghost" onClick={retrySearch}>Search again</button>
+                        </Flex>
+                    ) : searchTerm.trim().length >= MIN_TERM ? (
+                        status !== 'found' ? (
                             <Flex justify="center" style={{ margin: 16 }}>
                                 <Spinner/>
                             </Flex>
@@ -311,6 +311,9 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                                                     </Truncate>
                                                 </FlexBlock>
                                                 <FlexItem>
+                                                    {previewFailed[index] && (
+                                                        <Text variant="muted" role="alert">Preview could not be loaded. Try again.</Text>
+                                                    )}
                                                     {type !== 'question' ? (
                                                         <button
                                                             type="button"
@@ -342,7 +345,9 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                         )
                     ) : (
                         <Flex justify="center" align="center" style={{ padding: '16px 0' }}>
-                            <Text variant="muted">Type a keyword in the search bar above to find {label}.</Text>
+                            <Text variant="muted">
+                                {searchTerm.trim() ? 'Type at least two characters to search.' : <>Type a keyword in the search bar above to find {label}.</>}
+                            </Text>
                         </Flex>
                     )}
                 </CardBody>

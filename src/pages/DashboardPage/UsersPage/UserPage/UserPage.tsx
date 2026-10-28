@@ -15,11 +15,13 @@ import { useEffect, useState } from 'react';
 import { AppHeader, AppSpinner } from '../../../../components';
 import { useFhirPractitioners, useFhirSchedules } from '../../../../hooks';
 import { useStaffReadiness } from '../../../../hooks/useStaffReadiness';
+import { useServiceCatalogueBasis } from '../../../../hooks/useServiceCatalogueBasis';
 import { StaffReadinessSummary } from '../../../../components/staff/StaffReadinessSummary';
 import { holdsClinicalRole } from '../../../../utils/staffRoleCatalog';
 import { missingProfileItems, staffProfileStatus } from '../../../../utils/staffProfileCompleteness';
 import { holdsClinicianSeat } from '../../../../utils/clinicianEnabled';
 import { ClinicianSeatStatus, GIVE_CLINICIAN_SEAT_STATE } from '../../../../components/ClinicianSeat/ClinicianSeatStatus';
+import { effectiveSeat, useSeatStanding } from '../../../../utils/seatStanding';
 
 const UserPage = () => {
     const { practitionerId } = useParams<{ practitionerId: string }>();
@@ -41,14 +43,23 @@ const UserPage = () => {
     // Only a provider has anything patients could book, so only a provider gets the Patient Booking tab.
     const isProvider = holdsClinicalRole(practitionerState?.roles);
     const canManageStaffProfiles = canManage('staff');
-    const seated = holdsClinicianSeat(practitionerState?.roles);
+    // The stored flag says what is configured; the practice's current standing says whether it is in use. Until the
+    // person in view is the one in the route and the standing belongs to this owner, nothing is claimed.
+    const seatStanding = useSeatStanding();
+    const selected = Boolean(practitionerId) && practitionerState?.practitioner?.id === practitionerId;
+    const seat = selected ? effectiveSeat(holdsClinicianSeat(practitionerState?.roles), practitionerId, seatStanding) : 'checking';
+    const mayChooseSeats = canManageStaffProfiles && canManage('clinicians') && organizationSetupComplete;
     // The Workspaces tab owns the grant, its price confirmation and the checkout; this only takes the
     // admin there with the seat already asked for.
-    const giveClinicianSeat = canManageStaffProfiles && canManage('clinicians') && organizationSetupComplete
+    const giveClinicianSeat = mayChooseSeats
         ? () => navigate('workspaces', {
             relative: 'route',
             state: { ...(routeState ?? {}), ...GIVE_CLINICIAN_SEAT_STATE },
         })
+        : undefined;
+    // A kept seat is moved with the free-seat choice on the Workspaces tab, never by buying or re-ticking the flag.
+    const chooseFreeSeat = mayChooseSeats
+        ? () => navigate('workspaces', { relative: 'route', state: routeState ?? undefined })
         : undefined;
     // - what this person has not supplied yet. Booleans in, labels out; no value is ever read.
     const missingProfile = missingProfileItems(practitionerState?.profileCompleteness, { isProvider });
@@ -62,7 +73,8 @@ const UserPage = () => {
     // reader gets a 200 with only their OWN blocks, so "no schedule" would be a claim about permission
     // wearing the clothes of a claim about this person.
     const { schedulesList, restricted: scheduleHidden } = useFhirSchedules();
-    const readiness = useStaffReadiness({ entry: practitionerState, schedulesList });
+    const serviceBasis = useServiceCatalogueBasis();
+    const readiness = useStaffReadiness({ entry: practitionerState, schedulesList, serviceBasis });
 
     useFhirPractitioners();
     // Access is governed by the route guards in staffRecordRoutes.tsx: staff:view opens this page and its
@@ -217,7 +229,7 @@ const UserPage = () => {
 
             {isProvider && canManageStaffProfiles && practitionerState?.practitioner && (
                 <>
-                    <ClinicianSeatStatus seated={seated} onGive={giveClinicianSeat}/>
+                    <ClinicianSeatStatus seat={seat} onGive={giveClinicianSeat} onChooseFreeSeat={chooseFreeSeat}/>
                     <Spacer margin="12px"/>
                 </>
             )}

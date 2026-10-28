@@ -58,6 +58,14 @@
   flex: none;
 }
 
+/* Why Message is not offered: the chart band's note, under the patient's name. */
+#akashic-health-records-patient-portal-root .ahr-qv .ahr-qv__note {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
 #akashic-health-records-patient-portal-root .ahr-qv .ahr-qv__state {
   display: flex;
   align-items: center;

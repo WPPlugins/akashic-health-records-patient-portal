@@ -54,15 +54,17 @@ const snapshot = (draft: PatientNoteDraft): PatientNoteDraft => ({
   editVisibility: { ...draft.editVisibility, categoryLabels: [...draft.editVisibility.categoryLabels] },
 });
 
-export function readDraft(patientId: string): PatientNoteDraft | undefined {
-  const found = drafts.get(patientId);
+const ownerKey = (patientId: string, owner?: string) => JSON.stringify([owner ?? 'legacy', patientId]);
+
+export function readDraft(patientId: string, owner?: string): PatientNoteDraft | undefined {
+  const found = drafts.get(ownerKey(patientId, owner));
   return found ? snapshot(found) : undefined;
 }
 
-export function writeDraft(patientId: string, draft: PatientNoteDraft): void {
-  drafts.set(patientId, snapshot(draft));
+export function writeDraft(patientId: string, draft: PatientNoteDraft, owner?: string): void {
+  drafts.set(ownerKey(patientId, owner), snapshot(draft));
 }
 
-export function clearDraft(patientId: string): void {
-  drafts.delete(patientId);
+export function clearDraft(patientId: string, owner?: string): void {
+  drafts.delete(ownerKey(patientId, owner));
 }

@@ -53,6 +53,10 @@ export const captureNotificationLink = (
     return true;
 };
 
+/** The route state a destination opens with: a record update opens on the practice it came from. */
+export const destinationState = (destination: NotificationDestination, organization?: { id: string }) =>
+    destination.kind === 'record' && organization?.id ? { recordPractice: organization.id } : undefined;
+
 /** The portal route a destination opens. */
 export const destinationPath = (destination: NotificationDestination): string => {
     switch (destination.kind) {

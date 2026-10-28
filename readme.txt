@@ -2,8 +2,8 @@
 Contributors: codemonkeys
 Tags: patient portal, appointment booking, ehr, telehealth, hipaa
 Requires at least: 6.6
-Tested up to: 7.2
-Stable tag: 1.0
+Tested up to: 7.1.4
+Stable tag: 1.1
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -34,8 +34,13 @@ This plugin communicates with the hosted Akashic service when you set up a pract
   * [AWS Service Terms](https://aws.amazon.com/service-terms/)
   * [AWS Privacy Notice](https://aws.amazon.com/privacy/)
 
-* **AWS Textract (upcoming OCR workflows)**: When available, referral fax and medical record OCR will send uploaded documents to AWS Textract to extract text for staff review.
+* **AWS Textract**: Referral fax and medical record OCR sends received documents to AWS Textract to extract text for staff review.
   * [AWS Textract](https://aws.amazon.com/textract/)
+  * [AWS Service Terms](https://aws.amazon.com/service-terms/)
+  * [AWS Privacy Notice](https://aws.amazon.com/privacy/)
+
+* **Amazon Bedrock**: The hosted OCR workflows send extracted document text to Amazon Bedrock to suggest fields for staff review. Staff check suggestions against the original before accepting them.
+  * [Amazon Bedrock](https://aws.amazon.com/bedrock/)
   * [AWS Service Terms](https://aws.amazon.com/service-terms/)
   * [AWS Privacy Notice](https://aws.amazon.com/privacy/)
 
@@ -80,13 +85,13 @@ Collect intake questionnaires, medical history, and patient agreements through y
 
 Manage staff access by role, practice locations, services, tasks, and clinical workflows. Use invoices and patient payments when your practice has a payment gateway configured. Practices can start with the free clinician seat and add optional paid capacity.
 
-= Upcoming: medical records requests, fax OCR, and record import =
+= Medical records requests, fax OCR, and record review =
 
-The Records workspace being completed brings incoming and outgoing medical records requests together with patient matching, packet preparation, review, approval, and delivery. Planned packet choices include records related to the sending practice or all records permitted for that disclosure.
+The Records workspace brings incoming and outgoing medical records requests together with patient matching, packet preparation, review, approval, and delivery. Staff access and release options depend on their permissions and the permitted disclosure.
 
-Fax OCR is being completed for both referral faxes and received medical records. It will extract text into drafts for staff review, with uncertain information left for staff to resolve. Structured record import will let authorized staff review proposed data before filing it into the patient's record; OCR suggestions do not become confirmed clinical data automatically.
+Fax OCR reads referral faxes and received medical records into suggestions for staff review. Staff can check the original document, review uncertain information, and confirm what to use. Supported structured record imports also let authorized staff review proposed data before filing it into the patient's record. OCR suggestions do not become confirmed clinical data automatically.
 
-These workflows are upcoming and are not yet available in the published 1.0 package. External SMART on FHIR connections are separate planned follow-up work.
+These review workflows are included in version 1.1 and use the hosted Akashic service. Fax sending and receiving require the practice's fax configuration. Connections to outside EHRs are separate and depend on the supported source and enabled service configuration.
 
 == Installation ==
 
@@ -119,7 +124,7 @@ No. Health records and uploaded files are handled by the hosted Akashic service.
 
 = Can I connect this to my existing EHR system? =
 
-Akashic uses FHIR R4 internally. External SMART on FHIR connections are planned follow-up work and are not included in version 1.0.
+Akashic uses FHIR R4 internally. Connections to outside EHRs require a supported source and enabled service configuration; installing this plugin does not itself establish a connection. Contact Akashic to confirm availability for your EHR and whether you need an individual records connection or a practice import.
 
 = What types of healthcare providers can use this plugin? =
 
@@ -135,6 +140,16 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 
 == Changelog ==
 
+= 1.1 =
+* Medical records request, fax OCR, and import-review workspaces, with staff review before filing suggested data.
+* A visit started from a chart keeps the view the clinician opened, and the visit panel shows that original view.
+* Clearer messages when Akashic declines a request.
+* Consistent page titles and buttons in the staff portal.
+* Your profile shows the email address you sign in with, not an internal account id.
+* The portal stops asking who is online when the practice refuses it for your sign-in.
+* When an insurance coverage save is refused, the portal says why and keeps what you entered.
+* Agreements you already accepted are read once when you return, not again.
+
 = 1.0 =
 * First public MVP release.
 * Patient and staff portals for WordPress.
@@ -142,6 +157,9 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 * Family and caregiver access with sharing permissions.
 
 == Upgrade Notice ==
+
+= 1.1 =
+Back up your website, then replace the 1.0 plugin using WordPress's upload-and-replace flow.
 
 = 1.0 =
 First public MVP release. Requires an Akashic account and an HTTPS website.

@@ -59,7 +59,7 @@ export interface TenantAnswer {
      * Still `unknown` - the mode was not read - but a Try again would fail the same way forever.
      */
     noAccess?: boolean;
-    /** Refused, and the token no longer names this practice: signing in again cannot help. */
+    /** Refused, and the token names no current role at this practice: signing in again cannot help. */
     accessEnded?: boolean;
 }
 

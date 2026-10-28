@@ -29,7 +29,7 @@ interface FieldRowProps {
  */
 function FieldRow({ label, value, path }: FieldRowProps) {
     const scope = useFieldHistoryScope();
-    const { isActive, getFieldHistory } = useFieldHistory();
+    const { isActive, getFieldHistory, attributionFor } = useFieldHistory();
     const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
     // Safe even with no `FieldHistoryProvider`/`FieldHistoryScope` above this row: both hooks
@@ -69,6 +69,7 @@ function FieldRow({ label, value, path }: FieldRowProps) {
                     timeline={timeline}
                     open={isHistoryOpen}
                     onClose={() => setIsHistoryOpen(false)}
+                    attribution={scope?.id ? attributionFor(scope.resourceType, scope.id) : undefined}
                 />
             )}
         </div>

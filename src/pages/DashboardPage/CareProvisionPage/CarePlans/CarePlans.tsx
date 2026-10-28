@@ -18,12 +18,14 @@ import { carePlanName } from "../../../../utils/carePlanName";
 import { Sheet, SheetContent } from "../../../../components/ui/sheet";
 import { Button } from "../../../../components/ui/button";
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 
 const CarePlans = () => {
   const navigate = useNavigate();
   const [building, setBuilding] = useState(false);
   const { patientState } = usePatientServiceContext();
   const { userRole, USER_ROLES, currentOrganization, practitionerRoles } = useAuthServiceContext();
+  const seatStanding = useSeatStanding();
   const viewerIsPatient = useViewerIsPatient();
   const { loading, error, carePlansList } = useFhirCarePlans();
   const [selectedCarePlan, setSelectedCarePlan] = useState<CarePlan | null>(
@@ -87,7 +89,7 @@ const CarePlans = () => {
    * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
    * came back refused. A refusal that arrives after the typing has already spent the work.
    */
-  const seat = mayEditRecord({
+  const seat = mayEditRecord({ seatStanding,
       resourceType: 'CarePlan',
       viewerIsStaff: Boolean(userRole)
           && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),

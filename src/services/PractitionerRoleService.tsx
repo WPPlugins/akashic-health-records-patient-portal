@@ -12,7 +12,7 @@ import {
 } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
-import { useHttpService } from './HttpService.tsx';
+import { HttpError, useHttpService } from './HttpService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useAuthServiceContext } from './AuthService.tsx';
 import {
@@ -36,6 +36,11 @@ import {
     getWorkspaceFromFormValue,
 } from '../utils/staffRoleCatalog.ts';
 import { deriveAutoSpecialtyCodings } from '../utils/deriveAutoSpecialty.ts';
+import { hasProtectedAdminIntent, isProtectedNonclinicalRole, clinicianSeatCreateResult, clinicianSeatCheckResult, ClinicianSeatResultUnconfirmed, isClinicianSeatOperationId,
+    type ClinicianSeatCreateExpected, type KeyedClinicianSeatCreateResult, type ClinicianSeatCheckResult } from '../utils/clinicianSeatCreate';
+import type { SaveTransport } from '../utils/saveOperation';
+import { holdWrite, startWrite } from '../utils/writeThroughHold';
+import { isClinicianEnabled } from '../utils/clinicianEnabled';
 
 const API_URL = environment.fhirIdentityApi;
 
@@ -64,10 +69,15 @@ const specialtyKey = (concept: CodeableConcept): string => {
     return `${coding?.system ?? ''}|${coding?.code ?? ''}`;
 };
 
-interface ExtendedPractitionerRole {
+export interface ExtendedPractitionerRole {
     practitioner: Practitioner;
     practitionerRole: PractitionerRole;
     userGroup: string;
+}
+
+export interface ClinicianRoleCreateOptions extends ClinicianSeatCreateExpected {
+    mode: 'check' | 'resume';
+    transport: SaveTransport;
 }
 
 interface PractitionerRoleDisplayOptions {
@@ -89,11 +99,76 @@ export const usePractitionerRoleService = () => {
         transformToTelecom,
         transformFromTelecom
     } = useFhirServiceContext();
-    const { get, post, put, delete: del } = useHttpService();
+    const { get, post, put, delete: del, fetchWithAuth, handleErrorResponse } = useHttpService();
 
-    const createPractitionerRole = useCallback(async (extendedPractitionerRole: ExtendedPractitionerRole): Promise<PractitionerRole> => {
-        return post<PractitionerRole>(`${API_URL}/PractitionerRole`, extendedPractitionerRole);
+    const handleSeatErrorResponse = useCallback(async (response: Response, transport: SaveTransport): Promise<void> => {
+        transport.admit();
+        if (response.status !== 402) return handleErrorResponse(response);
+        let body: unknown;
+        try { body = await response.json(); }
+        catch { transport.admit(); }
+        transport.admit();
+        throw new HttpError(402, 'Clinician capacity needs checkout. Check this staff role operation before continuing.', body,
+            response.headers.get('x-amzn-errortype') ?? undefined);
+    }, [handleErrorResponse]);
+
+    const createPractitionerRole = useCallback(async (extendedPractitionerRole: ExtendedPractitionerRole, transport?: SaveTransport): Promise<PractitionerRole> => {
+        const value = await post<unknown>(`${API_URL}/PractitionerRole`, extendedPractitionerRole, transport);
+        transport?.admit();
+        return clinicianSeatCreateResult(value).role;
     }, [post]);
+
+    const createClinicianPractitionerRole = useCallback(async (
+        command: ExtendedPractitionerRole, options: ClinicianRoleCreateOptions,
+    ): Promise<KeyedClinicianSeatCreateResult> => {
+        try {
+            command = JSON.parse(JSON.stringify(command));
+            options = { ...options, transport: { ...options.transport } };
+        } catch { throw new ClinicianSeatResultUnconfirmed(); }
+        options.transport.admit();
+        const purpose = isClinicianEnabled(command.practitionerRole) ? 'clinical' : 'nonclinical';
+        if (!isClinicianSeatOperationId(options.operationId) || !['check', 'resume'].includes(options.mode)
+            || options.purpose !== undefined && options.purpose !== purpose
+            || purpose === 'nonclinical' && !isProtectedNonclinicalRole(command.practitionerRole, command.userGroup)
+            || command.practitioner.id !== options.practitionerId
+            || command.practitionerRole.practitioner?.reference !== `Practitioner/${options.practitionerId}`
+            || command.practitionerRole.organization?.reference !== `Organization/${options.organizationId}`) throw new ClinicianSeatResultUnconfirmed();
+        const started = startWrite();
+        const response = await fetchWithAuth(`${API_URL}/PractitionerRole?seatOperation=${options.mode}`, {
+            ...options.transport, organizationId: options.organizationId, method: 'POST', body: JSON.stringify(command),
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Operation-Id': options.operationId },
+        });
+        try { await handleSeatErrorResponse(response, options.transport); }
+        catch (error) { options.transport.admit(); throw error; }
+        let value: unknown;
+        try { value = await response.json(); }
+        catch { options.transport.admit(); throw new ClinicianSeatResultUnconfirmed(); }
+        options.transport.admit();
+        const result = clinicianSeatCreateResult(value, { ...options, purpose, nonclinicalGroup: command.userGroup,
+            nonclinicalAdmin: hasProtectedAdminIntent(command.practitionerRole, command.userGroup),
+            nonclinicalWorkspaces: getPractitionerRoleWorkspaces(command.practitionerRole, command.userGroup) });
+        options.transport.admit();
+        if (options.mode === 'resume' && result.role) holdWrite(result.role, Date.now(), started);
+        return result;
+    }, [fetchWithAuth, handleSeatErrorResponse]);
+
+    const checkClinicianSeat = useCallback(async (
+        roleId: string, options: Pick<ClinicianSeatCreateExpected, 'organizationId' | 'practitionerId'> & { transport: SaveTransport },
+    ): Promise<ClinicianSeatCheckResult> => {
+        options.transport.admit();
+        if (!/^[A-Za-z0-9.-]{1,64}$/.test(roleId)) throw new ClinicianSeatResultUnconfirmed();
+        const response = await fetchWithAuth(`${API_URL}/PractitionerRole/${roleId}/seat/check`, {
+            ...options.transport, organizationId: options.organizationId, method: 'POST', body: '{}',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        });
+        try { await handleSeatErrorResponse(response, options.transport); }
+        catch (error) { options.transport.admit(); throw error; }
+        let value: unknown;
+        try { value = await response.json(); }
+        catch { options.transport.admit(); throw new ClinicianSeatResultUnconfirmed(); }
+        options.transport.admit();
+        return clinicianSeatCheckResult(value, { ...options, roleId });
+    }, [fetchWithAuth, handleSeatErrorResponse]);
 
     const readPractitionerRole = useCallback(async (id: string): Promise<PractitionerRole> =>
         get<PractitionerRole>(`${API_URL}/PractitionerRole/${id}`), [get]);
@@ -101,11 +176,36 @@ export const usePractitionerRoleService = () => {
     /** `expectIncludedSeat`: the screen showed this seat as the free included one; the server refuses if it no longer is. */
     const updatePractitionerRole = useCallback(async (
         practitionerRole: PractitionerRole,
-        options: { expectIncludedSeat?: boolean } = {},
+        options: { expectIncludedSeat?: boolean; expectedVersion?: string; organizationId?: string; transport?: SaveTransport } = {},
     ): Promise<PractitionerRole> => {
+        options.transport?.admit();
+        if (options.expectedVersion !== undefined && !/^[A-Za-z0-9.-]{1,64}$/.test(options.expectedVersion)) throw new ClinicianSeatResultUnconfirmed();
         const query = options.expectIncludedSeat ? '?expectSeat=included' : '';
-        return put<PractitionerRole>(`${API_URL}/PractitionerRole/${practitionerRole.id}${query}`, practitionerRole);
-    }, [put]);
+        const url = `${API_URL}/PractitionerRole/${practitionerRole.id}${query}`;
+        if (!options.expectedVersion) return put<PractitionerRole>(url, practitionerRole, {
+            ...options.transport, ...(options.organizationId ? { organizationId: options.organizationId } : {}),
+        });
+        const body = JSON.parse(JSON.stringify(practitionerRole)) as PractitionerRole;
+        const practitionerId = /^Practitioner\/([A-Za-z0-9.-]{1,64})$/.exec(body.practitioner?.reference ?? '')?.[1];
+        const organizationId = options.organizationId;
+        const transport = options.transport;
+        if (!transport || !practitionerId || !organizationId || !body.id
+            || body.organization?.reference !== `Organization/${organizationId}`) throw new ClinicianSeatResultUnconfirmed();
+        const standing = isClinicianEnabled(body) && body.active !== false ? 'enabled' : 'disabled';
+        const started = startWrite();
+        const response = await fetchWithAuth(url, { ...transport, organizationId, method: 'PUT', body: JSON.stringify(body),
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'If-Match': `W/"${options.expectedVersion}"` } });
+        try { await handleSeatErrorResponse(response, transport); }
+        catch (error) { transport.admit(); throw error; }
+        let value: unknown;
+        try { value = await response.json(); }
+        catch { transport.admit(); throw new ClinicianSeatResultUnconfirmed(); }
+        transport.admit();
+        const result = clinicianSeatCheckResult({ standing, role: value }, { roleId: body.id, organizationId, practitionerId });
+        if (!result.role) throw new ClinicianSeatResultUnconfirmed();
+        transport.admit(); holdWrite(result.role, Date.now(), started);
+        return result.role;
+    }, [put, fetchWithAuth, handleSeatErrorResponse]);
 
     const deletePractitionerRole = useCallback(async (practitionerRole: PractitionerRole): Promise<PractitionerRole> => {
         return del<PractitionerRole>(`${API_URL}/PractitionerRole/${practitionerRole.id}`);
@@ -416,6 +516,8 @@ export const usePractitionerRoleService = () => {
 
     return {
         createPractitionerRole,
+        createClinicianPractitionerRole,
+        checkClinicianSeat,
         updatePractitionerRole,
         readPractitionerRole,
         deletePractitionerRole,

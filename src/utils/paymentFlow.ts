@@ -3,32 +3,9 @@
 // services barrel, and so the checkout/return logic is verifiable in isolation.
 import { formatMoney, parseDollarsToCents } from './money';
 
-// The server surfaces four distinct failure codes from POST /payment/checkout; the UI reacts to each
-// differently (pay-at-desk vs. a soft error), so we classify rather than showing one generic wall.
-export type CheckoutFailureReason =
-    | 'no_payment_gateway' // 409 - org has not connected a processor fall back to pay-at-desk
-    | 'invoice_not_payable' // 409 - invoice is not in an `issued` state
-    | 'invalid_redirect_url' // 400 - successUrl/cancelUrl host failed the server's allow-list check
-    | 'payments_unavailable' // 409 - the practice's processor account cannot take payments now
-    | 'payment_in_progress' // 409 - another checkout already holds this balance until it completes or expires
-    | 'not_permitted' // 403 forbidden - this person may not pay this invoice online; a retry is refused the same way
-    | 'error'; // anything else (5xx / network / unexpected)
-
-// HttpService (services/HttpService.tsx) swallows the JSON error body into the thrown Error's message,
-// prefixed "Request failed: ", so we can only match on the server's error-code SUBSTRING, not a parsed
-// field. Match order is irrelevant (the codes are mutually exclusive), but keep no_payment_gateway first
-// since it is the common, expected branch. A refusal needs both the 403 and the server's `forbidden` code: a
-// signed-out 401 or a 403 for a missing practice is not this person being refused payment.
-export const classifyCheckoutError = (status: number, message: string): CheckoutFailureReason => {
-    const m = message ?? '';
-    if (m.includes('no_payment_gateway')) return 'no_payment_gateway';
-    if (m.includes('invoice_not_payable')) return 'invoice_not_payable';
-    if (m.includes('invalid_redirect_url')) return 'invalid_redirect_url';
-    if (m.includes('payments_unavailable')) return 'payments_unavailable';
-    if (m.includes('payment_in_progress')) return 'payment_in_progress';
-    if (status === 403 && m.includes('forbidden')) return 'not_permitted';
-    return 'error';
-};
+// Checkout result classification and the request-body shape now live in invoiceCheckoutAttempt.ts,
+// which also owns the durable pending-operation store; this file keeps only the React-free helpers
+// that do not depend on the typed endpoint result (URL building, session-id parsing, partial-amount UX).
 
 // Build the same-origin portal URLs handed to the checkout endpoint as successUrl/cancelUrl.
 //
@@ -65,31 +42,6 @@ export const stripPaymentReturnParams = (href: string): string => {
     out = out.replace(/([?&])&+/g, '$1'); // collapse "?&""?" and "&&""&"
     out = out.replace(/[?&]$/g, ''); // drop a now-empty trailing "?" or "&"
     return out;
-};
-
-// POST /payment/checkout request body (Task 9 - partial pay). `amountCents` is OMITTED (not sent as
-// `undefined`) when not provided, matching the server contract: absent -> charge the full remaining
-// balance; present -> a specific amount, which the server re-validates (<= remaining, and a partial
-// amount < remaining requires the invoice's allowPartialPay) - the client never assumes its own check
-// was the real gate.
-export type CheckoutRequestBody = {
-    invoiceId: string;
-    successUrl: string;
-    cancelUrl: string;
-    amountCents?: number;
-};
-
-export const buildCheckoutRequestBody = (
-    invoiceId: string,
-    successUrl: string,
-    cancelUrl: string,
-    amountCents?: number,
-): CheckoutRequestBody => {
-    const body: CheckoutRequestBody = { invoiceId, successUrl, cancelUrl };
-    if (amountCents !== undefined) {
-        body.amountCents = amountCents;
-    }
-    return body;
 };
 
 // Client-side validation for the patient portal's "Pay a different amount" input (Task 9). This is UX

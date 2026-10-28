@@ -16,8 +16,11 @@ interface Props {
     filedTo: string;
     onAdd: (id: string) => void;
     onDecline: (id: string) => void;
-    /** The search for whatever the note did not describe, shown inside the closing disclosure. */
-    addSomethingElse: React.ReactNode;
+    /**
+     * The search for whatever the note did not describe, shown inside the closing disclosure. The note editor draws
+     * that disclosure itself, beside this card, so it is there before any round; left out, this card draws none.
+     */
+    addSomethingElse?: React.ReactNode;
     /** The round could not read the note; its empty list is unknown. */
     failed?: boolean;
     onRetry?: () => void;
@@ -25,13 +28,30 @@ interface Props {
 
 const kindLabel = (kind: string) => RECORD_ACTIONS.find((action) => action.kind === kind)?.label;
 
+/**
+ * "Add anything else to the patient's record?" - the closing disclosure holding manual entry. Its search mounts only
+ * once asked for, so its lookups never load behind a closed line.
+ */
+export const AddAnythingElse: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+    const [searchOpen, setSearchOpen] = useState(false);
+    return (
+        <details
+            className="rounded-md border border-border"
+            onToggle={(event) => setSearchOpen(event.currentTarget.open)}
+        >
+            <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium">
+                Add anything else to the patient&rsquo;s record?
+            </summary>
+            {searchOpen && <div className="px-3 pb-3">{children}</div>}
+        </details>
+    );
+};
+
 export const RecordProposals: React.FC<Props> = ({
     proposals, filedTo, onAdd, onDecline, addSomethingElse, failed = false, onRetry,
 }) => {
     // A declined item leaves without a trace; added ones stay, marked, in the order the note gave them.
     const shown = proposals.filter((state) => state.decision !== 'declined');
-    // The search mounts only once asked for, so its lookups never load behind a closed line.
-    const [searchOpen, setSearchOpen] = useState(false);
 
     return (
         <section className="space-y-3">
@@ -94,15 +114,7 @@ export const RecordProposals: React.FC<Props> = ({
                 />
             )}
 
-            <details
-                className="rounded-md border border-border"
-                onToggle={(event) => setSearchOpen(event.currentTarget.open)}
-            >
-                <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium">
-                    Add anything else to the patient&rsquo;s record?
-                </summary>
-                {searchOpen && <div className="px-3 pb-3">{addSomethingElse}</div>}
-            </details>
+            {addSomethingElse !== undefined && <AddAnythingElse>{addSomethingElse}</AddAnythingElse>}
         </section>
     );
 };

@@ -177,7 +177,7 @@ const EarlierVersions = ({ report }: { report: DiagnosticReport }) => {
     ) : !versions ? (
         <Skeleton className="h-[60px] w-full rounded-none" />
     ) : versions.length === 0 ? (
-        <p className="ahr-rs-said">There is no earlier version to show.</p>
+        <EmptyState size="compact" title="There is no earlier version to show." />
     ) : (
         <>
             <SectionHeading>Earlier versions</SectionHeading>

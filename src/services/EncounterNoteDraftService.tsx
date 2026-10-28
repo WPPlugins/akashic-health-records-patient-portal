@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, ReactNode } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService, HttpError } from './HttpService.tsx';
+import type { SaveTransport } from '../utils/saveOperation';
 
 /**
  * E3 - the client half of the encounter note autosave.
@@ -76,7 +77,8 @@ export interface EncounterNoteDraftApi {
         mergedDraftJobId?: string;
     }) => Promise<NoteDraftSaveOutcome>;
     /** Only after a CONFIRMED commit - there is nothing behind a clinician's own writing to restore it from. */
-    deleteNoteDraft: (patientId: string, encounterId: string) => Promise<void>;
+    /** `transport`: the note save this cleanup follows, so a cleanup it no longer owns is never sent. */
+    deleteNoteDraft: (patientId: string, encounterId: string, transport?: SaveTransport) => Promise<void>;
     /**
      * Which of MY notes are unfinished.
      *
@@ -177,10 +179,11 @@ export const EncounterNoteDraftProvider = ({ children }: { children: ReactNode }
         }
     }, [get]);
 
-    const deleteNoteDraft = useCallback(async (patientId: string, encounterId: string): Promise<void> => {
+    const deleteNoteDraft = useCallback(async (patientId: string, encounterId: string, transport?: SaveTransport): Promise<void> => {
         await del(
             `${API_URL}/encounter-note-draft?patient=${encodeURIComponent(patientId)}`
             + `&encounter=${encodeURIComponent(encounterId)}`,
+            { ...transport },
         );
     }, [del]);
 

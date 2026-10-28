@@ -1,5 +1,8 @@
 import { createContext, useContext, ReactNode, useState, useCallback, useEffect, useRef } from 'react';
-import { holdWrite, overlayHeldBundle, startWrite, writtenSince } from '../utils/writeThroughHold';
+import { holdDelete, holdWrite, overlayHeldBundle, startWrite, writtenSince } from '../utils/writeThroughHold';
+import {
+    beginDeleteAttempt, beginRead, endDeletedAttempt, endUnsentAttempt, evidenceFor, evidenceScope, settleAbsentFromExact,
+} from '../utils/booking/serviceCatalogueEvidence';
 import { useCacheOwner } from '../utils/cacheOwner';
 import {
     Attachment,
@@ -51,6 +54,9 @@ export const useHealthcareServiceService = () => {
     const [healthcareServicesBundle, setHealthcareServicesBundle] = useState<Bundle<HealthcareService> | null>(null);
     const healthcareServicesBundleRef = useRef<Bundle<HealthcareService> | null>(null);
     const lastFetchTime = useRef<number>(0);
+    // The practice this owner last read for, and this owner's own opening, which an exact read must still be in.
+    const lastPractice = useRef<string | undefined>(undefined);
+    const opening = useRef({});
     const cacheOwner = useCacheOwner('HealthcareService', () => {
         setLastUpserted(null);
         setHealthcareServicesBundle(null);
@@ -64,6 +70,7 @@ export const useHealthcareServiceService = () => {
 
     // The practice is also the request's organization header: the server scopes this read to the header, not the query.
     const fetchHealthcareServices = useCallback(async (organization: Organization, scopeToOrganization = false): Promise<Bundle<HealthcareService>> => {
+        if (!scopeToOrganization) lastPractice.current = organization.id;
         const bundle = await fetchAllPagesAsBundle<HealthcareService>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -169,10 +176,56 @@ export const useHealthcareServiceService = () => {
         return healthcareService;
     }, [put]);
 
+    // Each attempt is written down before it may leave, and ends only on its own answer: success or absence, or a
+    // refusal before it was sent. Any other failure leaves it owed, since the server deletes before it can still fail.
     const deleteHealthcareService = useCallback(async (healthcareService: HealthcareService): Promise<HealthcareService> => {
-
-        return del<HealthcareService>(`${API_URL}/HealthcareService/${healthcareService.id}`);
+        const id = healthcareService.id as string;
+        const practice = healthcareService.providedBy?.reference?.split('/')[1] ?? lastPractice.current ?? '';
+        const scope = evidenceScope(practice, API_URL);
+        const attempt = beginDeleteAttempt(scope, id);
+        let sent = false;
+        const gone = () => {
+            endDeletedAttempt(scope, id, attempt);
+            holdDelete({ resourceType: 'HealthcareService', id });
+            setShouldReload(true);
+        };
+        try {
+            const result = await del<HealthcareService>(`${API_URL}/HealthcareService/${id}`, { onSend: () => { sent = true; } });
+            gone();
+            return result;
+        } catch (error) {
+            const status = (error as { status?: unknown } | null)?.status;
+            if (status === 404 || status === 410) gone();
+            else if (!sent) endUnsentAttempt(scope, id, attempt);
+            throw error;
+        }
     }, [del]);
+
+    // Check: an exact read. Absence is known deletion now, settled only within the read's own life and revision; a
+    // present answer settles nothing, and no attempt is ever ended here.
+    const checkHealthcareService = useCallback(async (id: string, practiceId?: string): Promise<'present' | 'absent'> => {
+        const practice = practiceId ?? healthcareServicesList.find((each) => each.id === id)?.providedBy?.reference?.split('/')[1] ?? lastPractice.current ?? '';
+        const read = beginRead(evidenceScope(practice, API_URL), opening.current);
+        try {
+            await get<HealthcareService>(`${API_URL}/HealthcareService/${id}`);
+            return 'present';
+        } catch (error) {
+            const status = (error as { status?: unknown } | null)?.status;
+            if (status !== 404 && status !== 410) throw error;
+            settleAbsentFromExact(read, opening.current, id);
+            return 'absent';
+        }
+    }, [get, healthcareServicesList]);
+
+    // Whether a delete sent from this tab is still owed an answer; evidence that cannot be read counts as owed.
+    const isDeleteUnconfirmed = useCallback((service: HealthcareService): boolean => {
+        const practice = service.providedBy?.reference?.split('/')[1] ?? lastPractice.current ?? '';
+        try {
+            return (evidenceFor(evidenceScope(practice, API_URL)).services[service.id as string]?.attempts.length ?? 0) > 0;
+        } catch {
+            return true;
+        }
+    }, []);
 
     const transformToFhirHealthcareService = useCallback((item: any, photo: Attachment | undefined, organization?: Organization): HealthcareService => {
         const {
@@ -341,6 +394,8 @@ export const useHealthcareServiceService = () => {
         updateHealthcareService,
         saveServicePrice,
         deleteHealthcareService,
+        checkHealthcareService,
+        isDeleteUnconfirmed,
 
         transformToFhirHealthcareService,
         transformFromFhirHealthcareService,

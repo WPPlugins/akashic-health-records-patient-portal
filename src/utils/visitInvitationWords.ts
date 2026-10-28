@@ -18,6 +18,100 @@ export const visitTitle = (visit: Pick<VisitInviteeProjection, 'team' | 'teamUnr
 export const holdIsConfirmed = (reservation: VisitReservation | undefined): boolean =>
     reservation?.state === 'reserved' || reservation?.state === 'not-applicable';
 
+// A visit that is over, by the appointment's own status: there is nothing left to answer on it. Only these; an unknown or
+// missing status is not taken to mean over.
+const OVER = new Set(['cancelled', 'noshow', 'entered-in-error', 'fulfilled']);
+
+export const visitIsOver = (appointmentStatus: string | undefined): boolean => OVER.has(appointmentStatus ?? '');
+
+// A visit's place in time, from its own scheduled start and end, never from a guess. An invalid or missing timestamp is
+// not evidence of anything: it neither closes an answer nor ends a visit.
+const instant = (iso: string | undefined): number | undefined => {
+    if (!iso) return undefined;
+    const at = Date.parse(iso);
+    return Number.isFinite(at) ? at : undefined;
+};
+
+/**
+ * - `upcoming`: before its start; it can be accepted.
+ * - `begun`: from its start, before its end. The server accepts no answer from its start on, so Accept is closed; a
+ *   decline, which only gives time back, is still taken.
+ * - `ended`: its scheduled end has passed (its start, when it has no end). Read-only history. This is the clock, not
+ *   the visit's clinical state: a booked visit stays booked.
+ * - `unknown`: no valid start. Nothing is decided from it.
+ */
+export type VisitTimePhase = 'upcoming' | 'begun' | 'ended' | 'unknown';
+
+export const visitTimePhase = (visit: { start?: string; end?: string }, now: number): VisitTimePhase => {
+    const start = instant(visit.start);
+    // Only a visit with no end falls back to its start. An end that is present but unreadable ends nothing.
+    const endsAt = visit.end ? instant(visit.end) : start;
+    if (endsAt !== undefined && now >= endsAt) return 'ended';
+    if (start === undefined) return 'unknown';
+    return now >= start ? 'begun' : 'upcoming';
+};
+
+/** Accept is closed once the visit has begun: the server refuses an accept from the start on. */
+export const acceptIsClosed = (visit: { start?: string; end?: string }, now: number): boolean => {
+    const phase = visitTimePhase(visit, now);
+    return phase === 'begun' || phase === 'ended';
+};
+
+/** The next moment a visit's phase changes, so an open page moves on without a reload. */
+export const nextVisitBoundary = (visit: { start?: string; end?: string }, now: number): number | undefined => {
+    const start = instant(visit.start);
+    const endsAt = visit.end ? instant(visit.end) : start;
+    return [start, endsAt].filter((at): at is number => at !== undefined && at > now).sort((a, b) => a - b)[0];
+};
+
+export const VISIT_TIME_PASSED = "This visit's scheduled time has passed.";
+export const VISIT_ACCEPT_CLOSED = 'This visit has begun, so it can no longer be accepted.';
+
+/** "Oct 14, 2026, 4:45 PM to 5:15 PM CDT (30 min)": the interval, its time zone, and its length where both ends are known. */
+export const visitWhen = (visit: { start?: string; end?: string }, timeZone?: string): string | undefined => {
+    const start = instant(visit.start);
+    if (start === undefined) return undefined;
+    const zone = timeZone ? { timeZone } : {};
+    const end = instant(visit.end);
+    const day: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', ...zone };
+    if (end === undefined || end <= start) return new Date(start).toLocaleString(undefined, { ...day, timeZoneName: 'short' });
+    const from = new Date(start).toLocaleString(undefined, day);
+    const to = new Date(end).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short', ...zone });
+    const minutes = Math.round((end - start) / 60000);
+    const hours = Math.floor(minutes / 60);
+    const length = hours > 0 ? `${hours} hr${minutes % 60 ? ` ${minutes % 60} min` : ''}` : `${minutes} min`;
+    return `${from} to ${to} (${length})`;
+};
+
+/** What a person asked to join a visit that is over is told instead of being offered an answer. */
+/**
+ * A visit its organizers can only look back on: over by its own status, or past its scheduled end. Its invitations are
+ * history, so nothing on them is offered to change. An unknown status or an unreadable time is not taken for either.
+ */
+export const visitIsHistory = (visit: { appointmentStatus?: string; start?: string; end?: string }, now: number): boolean =>
+    visitIsOver(visit.appointmentStatus) || visitTimePhase(visit, now) === 'ended';
+
+/** What an organizer is told about a visit that is history, by its own status. */
+export const historySentence = (appointmentStatus: string | undefined): string =>
+    appointmentStatus === 'cancelled' ? 'This visit was cancelled. Its invitations are kept as they were.'
+        : appointmentStatus === 'entered-in-error' ? 'This visit was recorded in error. Its invitations are kept as they were.'
+            : appointmentStatus === 'noshow' ? 'This visit did not take place. Its invitations are kept as they were.'
+                : appointmentStatus === 'fulfilled' ? 'This visit has taken place. Its invitations are kept as they were.'
+                    : `${VISIT_TIME_PASSED} Its invitations ended with it and are kept as they were.`;
+
+/** Beside a saved answer, what became of the visit by its own status; nothing for a status that is not final. */
+export const answeredVisitStatus = (appointmentStatus: string | undefined): string | undefined =>
+    appointmentStatus === 'cancelled' ? 'This visit was cancelled.'
+        : appointmentStatus === 'entered-in-error' ? 'This visit was recorded in error.'
+            : appointmentStatus === 'noshow' ? 'This visit did not take place.'
+                : appointmentStatus === 'fulfilled' ? 'This visit has taken place.'
+                    : undefined;
+
+export const overSentence = (appointmentStatus: string | undefined): string =>
+    appointmentStatus === 'cancelled' ? 'This visit was cancelled, so there is nothing to answer.'
+        : appointmentStatus === 'fulfilled' ? 'This visit has already taken place, so there is nothing to answer.'
+            : 'This visit is no longer going ahead, so there is nothing to answer.';
+
 /** An accept that still needs the person: the time is not held, or nobody has said that it is. */
 export const acceptIsUnfinished = (visit: { response?: string; reservation?: VisitReservation }): boolean =>
     visit.response === 'accepted' && !holdIsConfirmed(visit.reservation);

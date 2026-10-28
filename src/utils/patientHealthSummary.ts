@@ -5,7 +5,10 @@ import type {
     Immunization,
     ImmunizationRecommendation,
     MedicationRequest,
+    MedicationStatement,
 } from "fhir/r4";
+import { medicationNameOf } from "./medicationName";
+import { requestMeaning, statementMeaning, statementSource } from "./medicationMeaning";
 
 /**
  * WHAT IS TRUE NOW - the `Now` lens, and the state half of the approved record (, step 5).
@@ -136,28 +139,41 @@ export const conditionRows = (conditions: readonly Condition[]): SummaryRow[] =>
         });
 
 /**
- * WHAT THEY ARE TAKING NOW.
+ * CURRENT PRESCRIPTIONS AND REPORTED USE, each saying which it is.
  *
- * `status: active` IS THE WHOLE FILTER, and it is not a formality. A prescription that was stopped,
- * cancelled or superseded still sits in the record forever; printed under *Taking now* it tells a
- * clinician the patient is on a drug they were taken off, which is the single most consequential wrong
- * sentence this screen could produce.
- * And `draft` is excluded too - an order nobody has issued is not a medicine anybody is taking.
+ * Only what the shared classifier calls current: an active formal order is a recorded prescription, an active
+ * statement is reported use. A proposal, a plan, an unknown status or a stopped one is not printed here as now;
+ * it stays in the full medication views with its own words. A prescription is never said to be taken.
  */
-export const medicationRows = (requests: readonly MedicationRequest[]): SummaryRow[] =>
-    requests
-        .filter((request) => request.status === "active")
-        .map((request) => ({
-            id: request.id ?? "",
-            title: textOf(request.medicationCodeableConcept) ?? "Medicine",
-            detail:
-                [
-                    request.dosageInstruction?.[0]?.text?.trim(),
-                    request.requester?.display?.trim(),
-                ]
-                    .filter(Boolean)
-                    .join(" · ") || undefined,
-        }));
+export const medicationRows = (
+    requests: readonly MedicationRequest[],
+    statements: readonly MedicationStatement[] = [],
+): SummaryRow[] => [
+    ...requests
+        .filter((request) => requestMeaning(request).group === "current")
+        .map((request, index) => ({
+            id: request.id ? `MedicationRequest/${request.id}` : `MedicationRequest#unidentified-${index}`,
+            title: medicationNameOf(request) ?? "Medicine",
+            detail: ["Prescription", request.dosageInstruction?.[0]?.text?.trim(), request.requester?.display?.trim()]
+                .filter(Boolean)
+                .join(" · "),
+        })),
+    ...statements
+        .filter((statement) => statementMeaning(statement).group === "current")
+        .map((statement, index) => {
+            const source = statementSource(statement);
+            const who = source.who === "patient"
+                ? "reported by the patient"
+                : source.who === "unknown"
+                    ? "source not recorded"
+                    : `reported by ${source.name || (source.who === "helper" ? "someone caring for them" : "a clinician")}`;
+            return {
+                id: statement.id ? `MedicationStatement/${statement.id}` : `MedicationStatement#unidentified-${index}`,
+                title: medicationNameOf(statement) ?? "Medicine",
+                detail: ["Reported use", statement.dosage?.[0]?.text?.trim(), who].filter(Boolean).join(" · "),
+            };
+        }),
+];
 
 /**
  * VACCINATIONS.
@@ -199,6 +215,14 @@ export const deviceRows = (devices: readonly Device[]): SummaryRow[] =>
             };
         });
 
+/** What a medicines section says while either family is still from before a reauthorization; undefined when fresh. */
+export const medicinesNotCurrent = (freshness: string | undefined): string | undefined =>
+    freshness === "updating"
+        ? "Medicines are being read again after reauthorization, so this section may not be current."
+        : freshness === "not-updated"
+            ? "Medicines could not be read again after reauthorization, so this section may not be current."
+            : undefined;
+
 export interface SummarySection {
     key: string;
     /** "Allergies" - the mono section heading. */
@@ -214,6 +238,8 @@ export interface SummarySection {
     due?: string;
     /** Rows that open onto something get the chevron treatment; the rest are plain statements. */
     opens?: boolean;
+    /** What an empty, fully read section says, when "None recorded" would claim more than the section asks. */
+    emptyTitle?: string;
 }
 
 /**
@@ -255,6 +281,8 @@ export const healthSummary = (input: {
     allergies: readonly AllergyIntolerance[];
     conditions: readonly Condition[];
     medications: readonly MedicationRequest[];
+    /** Reported use: read alongside the prescriptions, since either alone is not the medicines section. */
+    medicationStatements: readonly MedicationStatement[];
     immunizations: readonly Immunization[];
     recommendations?: readonly ImmunizationRecommendation[];
     /**
@@ -267,7 +295,12 @@ export const healthSummary = (input: {
 }): SummarySection[] => [
     { key: "allergies", label: "Allergies", rows: allergyRows(input.allergies) },
     { key: "conditions", label: "Conditions", rows: conditionRows(input.conditions), opens: true },
-    { key: "medications", label: "Taking now", rows: medicationRows(input.medications) },
+    {
+        key: "medications",
+        label: "Current prescriptions and reported use",
+        rows: medicationRows(input.medications, input.medicationStatements),
+        emptyTitle: "No current prescriptions or reported use found",
+    },
     {
         key: "immunizations",
         label: "Vaccinations",

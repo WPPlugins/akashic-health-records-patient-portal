@@ -104,24 +104,28 @@ export const usePhotoUploadService = () => {
         // WHOSE RECORD, WITHOUT NAMING THEM. Some kinds resolve the patient from an order server-side,
         // because the screen that files against it deliberately has no patient id to give.
         orderId?: string,
-        transport?: SaveTransport,
-    ): Promise<{ uploadUrl: string; key: string }> => {
-        return post<{ uploadUrl: string; key: string }>(`${UPLOADS_API}/uploads/presign`, {
+        transport?: Partial<SaveTransport>,
+        // The document request this file answers: the upload is then issued for that request alone.
+        taskId?: string,
+    ): Promise<{ uploadUrl: string; key: string; headers?: Record<string, string> }> => {
+        return post<{ uploadUrl: string; key: string; headers?: Record<string, string> }>(`${UPLOADS_API}/uploads/presign`, {
             type,
             contentType,
             filename,
             ...(patientId ? { patientId } : {}),
             ...(orderId ? { orderId } : {}),
+            ...(taskId ? { taskId } : {}),
         }, { ...transport });
     }, [post]);
 
     // `transport`: the save this upload belongs to - it is not sent once that save has moved on, and is cancelled with it.
-    const uploadToS3 = useCallback(async (uploadUrl: string, file: File, transport?: SaveTransport): Promise<void> => {
-        transport?.admit();
+    // `signedHeaders`: what the upload URL was signed with; sent exactly, or the store refuses the upload.
+    const uploadToS3 = useCallback(async (uploadUrl: string, file: File, transport?: Partial<SaveTransport>, signedHeaders?: Record<string, string>): Promise<void> => {
+        transport?.admit?.();
         const response = await fetch(uploadUrl, {
             method: 'PUT',
             body: file,
-            headers: { 'Content-Type': file.type },
+            headers: { ...signedHeaders, 'Content-Type': file.type },
             signal: transport?.signal,
         });
         if (!response.ok) {
@@ -189,20 +193,23 @@ export const usePhotoUploadService = () => {
     const uploadDocument = useCallback(async (
         file: File,
         patientId?: string,
-        options: { uploadType?: string; orderId?: string } = {},
+        options: { uploadType?: string; orderId?: string; transport?: Partial<SaveTransport>; taskId?: string } = {},
     ): Promise<{ key: string }> => {
-        const { uploadUrl, key } = await getPresignedUploadUrl(
+        const { uploadUrl, key, headers } = await getPresignedUploadUrl(
             options.uploadType ?? 'document',
             file.type,
             file.name,
             patientId,
             options.orderId,
+            options.transport,
+            options.taskId,
         );
 
-        await uploadToS3(uploadUrl, file);
+        await uploadToS3(uploadUrl, file, options.transport, headers);
+        options.transport?.admit?.();
 
         return { key };
     }, [getPresignedUploadUrl, uploadToS3]);
 
-    return { uploadPhoto, uploadPatientPhoto, uploadDocument, getPresignedDownloadUrl };
+    return { uploadPhoto, uploadPatientPhoto, uploadDocument, getPresignedDownloadUrl, uploadSigned: uploadToS3 };
 };

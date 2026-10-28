@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Attachment, Organization, Task } from 'fhir/r4';
 import { InputControl } from "../ui/input-control";
 import { DismissibleAlert } from '../ui/dismissible-alert';
 import { formatDateForDisplay } from '../../lib/utils.ts';
 import {
+    DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT,
     getCustomTaskDueDisplay,
     getCustomTaskDueMode,
     getTaskAppointmentReference,
@@ -11,12 +12,24 @@ import {
     resolveTaskAppointment,
     useTaskServiceContext
 } from '../../services/TaskService.tsx';
+import { toast } from 'sonner';
 import { operationStatusToast } from '../OperationStatusToast/OperationStatusToast.tsx';
 import { useFhirAppointments } from '../../hooks';
+import { useOptionalAuthServiceContext } from '../../services/AuthService.tsx';
+import { readsForAnother, visitListProvesNoneBooked } from '../../utils/visitListProvesNoneBooked';
 import TaskWithdrawAction from '../TaskWithdrawAction/TaskWithdrawAction.tsx';
 import { relayServerFailure } from '../../utils/fetchFailureMessage';
 import { getTaskMeasurement } from '../../utils/measurementTask';
-import { getTaskDocumentRequest } from '../../utils/documentRequestTask';
+import {
+    answerScopeFor,
+    getTaskDocumentRequest,
+    KEPT_ANSWER_LABEL,
+    NOTHING_SAVED_YET,
+    pendingAnswerFor,
+    SAVED_NOT_SETTLED,
+    SEND_UNCONFIRMED,
+} from '../../utils/documentRequestTask';
+import { onViewerChange, viewerEpoch, writeThroughViewer } from '../../utils/writeThroughHold';
 import { getTaskCarePlanId, getTaskCarePlanReference } from '../../utils/planItem';
 import { patientCompletionMessage } from '../../utils/taskCompletionMessage';
 import { formatDateTime } from '../../utils/dateUtils';
@@ -86,21 +99,50 @@ export const CustomTaskDetails = ({
         tickChecklistStep,
         completeMeasurementTask,
         completeDocumentRequestTask,
+        settleDocumentRequestTask,
         markCustomTaskUnable
     } = useTaskServiceContext();
-    const { appointmentsList } = useFhirAppointments();
+    const appointmentRead = useFhirAppointments();
+    const { appointmentsList } = appointmentRead;
     const resolvedAppointment = resolveTaskAppointment(task, appointmentsList);
+    // With no auth to say who is reading, an empty visit list proves nothing.
+    const auth = useOptionalAuthServiceContext();
+    const noneBookedIsKnown = visitListProvesNoneBooked({
+        ...appointmentRead,
+        // Failed refreshes and invalidation retain the previous empty bundle.
+        error: appointmentRead.error || appointmentRead.refreshFailed || appointmentRead.stale,
+    }, !auth || readsForAnother(auth));
+    const dueLine = getCustomTaskDueDisplay(task, resolvedAppointment, Date.now(), noneBookedIsKnown);
+    const nextVisitUnscheduled = dueLine === `Due by: ${DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT}`;
     const [submitting, setSubmitting] = useState(false);
     const [pendingAction, setPendingAction] = useState<PendingTaskAction>(null);
     const [openOutcome, setOpenOutcome] = useState<OpenOutcome>(null);
     const [explanation, setExplanation] = useState('');
     const [completionMessage, setCompletionMessage] = useState('');
     const [reading, setReading] = useState('');
+    // Who is answering, as whom and at which practice: a send is kept and checked only under the same viewer.
+    const [viewer, setViewer] = useState(writeThroughViewer);
+    useEffect(() => onViewerChange(() => setViewer(writeThroughViewer())), []);
+    // Each showing of a task, patient and viewer is a new opening, counted in the render that shows it. A file
+    // belongs to the opening that chose it: returning to this task later starts empty, and a late upload is dropped.
+    const openingKey = (task.id ?? '') + '|' + (task.for?.reference ?? '') + '|' + (viewer ?? '');
+    const openingRef = useRef({ key: '', number: 0, epoch: 0 });
+    if (openingRef.current.key !== openingKey) {
+        openingRef.current = { key: openingKey, number: openingRef.current.number + 1, epoch: viewerEpoch() };
+    }
+    const opening = openingRef.current.number;
+    const stillOpen = (number: number) => openingRef.current.number === number && openingRef.current.epoch === viewerEpoch();
     // Sent the moment it is chosen, by the same control a form uses; Send it files it on the task.
-    const [attachment, setAttachment] = useState<Attachment | undefined>();
+    const [chosen, setChosen] = useState<{ opening: number; attachment: Attachment } | undefined>();
+    const attachment = chosen?.opening === opening ? chosen.attachment : undefined;
+    const setAttachment = (next: Attachment | undefined) => setChosen(next ? { opening, attachment: next } : undefined);
+    const answerScope = useMemo(() => answerScopeFor(task, viewer), [task.id, task.for?.reference, viewer]);
+    // A send this viewer made whose request is not closed yet: the request is checked, not answered again.
+    const [pendingAnswer, setPendingAnswer] = useState(() => pendingAnswerFor(answerScope));
+    useEffect(() => { setPendingAnswer(pendingAnswerFor(answerScope)); }, [answerScope?.key]);
     const [error, setError] = useState<string | undefined>();
-    // Updates belong to this task and the person signed in; another task or person retires them.
-    const taskScope = useSaveScope(task.id, () => {
+    // Updates belong to this task, its patient and the person signed in; another of any retires them.
+    const taskScope = useSaveScope(`${task.id ?? ''}|${task.for?.reference ?? ''}|${viewer ?? ''}`, () => {
         setSubmitting(false);
         setPendingAction(null);
         setError(undefined);
@@ -133,7 +175,8 @@ export const CustomTaskDetails = ({
 
     const runTaskUpdate = async (
         action: Exclude<PendingTaskAction, null>,
-        update: (transport: SaveTransport) => Promise<Task>
+        update: (transport: SaveTransport) => Promise<Task>,
+        afterOwned?: (saved: boolean) => void,
     ) => {
         // This task's update only: once another task (or person) is shown, nothing more is sent for it, and its
         // answer neither reports nor clears what came after.
@@ -143,9 +186,11 @@ export const CustomTaskDetails = ({
         setError(undefined);
         const operationToastId = operationStatusToast.saving();
 
+        let saved = false;
         try {
             const updatedTask = await operation.step(() => update(operation.transport), true);
             onTaskUpdated?.(updatedTask);
+            saved = true;
             return true;
         } catch (err) {
             if (isSaveRetired(err) || !operation.belongs()) return false;
@@ -157,6 +202,7 @@ export const CustomTaskDetails = ({
             if (operation.belongs()) {
                 setSubmitting(false);
                 setPendingAction(null);
+                afterOwned?.(saved);
             }
         }
     };
@@ -173,11 +219,30 @@ export const CustomTaskDetails = ({
             return;
         }
 
-        const saved = await runTaskUpdate('complete', () => completeDocumentRequestTask(task, attachment));
+        // Captured before any wait, so the send is kept for who started it.
+        const scope = answerScope;
+        await runTaskUpdate('complete', (transport) => completeDocumentRequestTask(task, attachment, {
+            transport,
+            scope,
+            onSaved: (message) => toast.success(message),
+        }), (saved) => {
+            setPendingAnswer(pendingAnswerFor(scope));
+            if (saved) setAttachment(undefined);
+        });
+    };
 
-        if (saved) {
-            setAttachment(undefined);
+    // A kept send is checked whatever the request now says: a completion whose answer was lost is found this way.
+    const handleCheckRequest = async () => {
+        if (submitting || !pendingAnswer) {
+            return;
         }
+
+        const scope = answerScope;
+        await runTaskUpdate('complete', async (transport) => {
+            const settled = await settleDocumentRequestTask(task, { transport, scope });
+            if (!settled) throw new Error(NOTHING_SAVED_YET);
+            return settled;
+        }, () => setPendingAnswer(pendingAnswerFor(scope)));
     };
 
     const handleLogReading = async () => {
@@ -257,7 +322,7 @@ export const CustomTaskDetails = ({
     const facts: TaskFact[] = [
         { label: 'Assigned by', value: task.requester?.display || task.owner?.display || 'Care team' },
         { label: 'Assigned', value: formatOptionalDate(task.authoredOn) },
-        { label: 'Due by', value: dueFactValue(getCustomTaskDueDisplay(task, resolvedAppointment)) },
+        { label: 'Due by', value: dueFactValue(dueLine) },
         ...(ownerName ? [{ label: 'Organization', value: ownerName }] : []),
         ...(carePlan
             ? [{
@@ -329,9 +394,14 @@ export const CustomTaskDetails = ({
                 !task.restriction?.period?.end &&
                 isActionable && (
                     <DismissibleAlert status="info">
+                        {/* Says the visit is unscheduled only when the due line above can say so too. */}
                         {allowPatientActions
-                            ? 'Due at your next appointment. The date will update when it is scheduled.'
-                            : "This task is waiting for the patient's soonest upcoming appointment to be scheduled. Its due date will update automatically."}
+                            ? (nextVisitUnscheduled
+                                ? 'Due at your next appointment. The date will update when it is scheduled.'
+                                : 'Due at your next appointment.')
+                            : (nextVisitUnscheduled
+                                ? "This task is waiting for the patient's soonest upcoming appointment to be scheduled. Its due date will update automatically."
+                                : "This task is due at the patient's next appointment.")}
                     </DismissibleAlert>
                 )}
 
@@ -393,16 +463,28 @@ export const CustomTaskDetails = ({
                         />
                     )}
 
-                    {documentRequest && (
+                    {pendingAnswer && (
+                        <div className="space-y-2" data-testid="task-answer-pending">
+                            <p className="ak-label">{documentRequest?.label ?? KEPT_ANSWER_LABEL}</p>
+                            <p>
+                                {pendingAnswer === 'saved' ? SAVED_NOT_SETTLED : SEND_UNCONFIRMED}
+                            </p>
+                        </div>
+                    )}
+
+                    {documentRequest && !pendingAnswer && (
                         <div className="space-y-2">
                             <p className="ak-label">{documentRequest.label}</p>
                             {/* Said before they send it: where a document goes is what the patient is
                                 deciding about. */}
                             <FileAnswer
+                                key={opening}
                                 value={attachment}
                                 label={documentRequest.label}
                                 hint={`A photo or a PDF. Goes to ${practiceName} and is kept with this request.`}
+                                taskId={task.id}
                                 onChange={(next) => {
+                                    if (!stillOpen(opening)) return;
                                     setError(undefined);
                                     setAttachment(next);
                                 }}
@@ -425,13 +507,29 @@ export const CustomTaskDetails = ({
                             <button
                                 type="button"
                                 className={`btn btn-green${pendingAction === 'complete' ? ' btn-busy' : ''}`}
-                                onClick={() => { void onCompletePress(); }}
-                                disabled={submitting || checklistOutstanding || (documentRequest !== undefined && !attachment)}
+                                onClick={() => { void (pendingAnswer ? handleCheckRequest() : onCompletePress()); }}
+                                disabled={submitting || checklistOutstanding || (documentRequest !== undefined && !pendingAnswer && !attachment)}
                             >
-                                {completeLabel}
+                                {pendingAnswer ? 'Check the request' : completeLabel}
                             </button>
                         )}
                     </div>
+                </div>
+            )}
+
+            {/* A send kept for this request is checked even after its request stopped asking for the file. */}
+            {allowPatientActions && !isActionable && pendingAnswer && (
+                <div className="ahr-task-doit space-y-2" data-testid="task-answer-pending">
+                    <p className="ak-label">{documentRequest?.label ?? KEPT_ANSWER_LABEL}</p>
+                    <p>{pendingAnswer === 'saved' ? SAVED_NOT_SETTLED : SEND_UNCONFIRMED}</p>
+                    <button
+                        type="button"
+                        className={`btn btn-green${pendingAction === 'complete' ? ' btn-busy' : ''}`}
+                        onClick={() => { void handleCheckRequest(); }}
+                        disabled={submitting}
+                    >
+                        Check the request
+                    </button>
                 </div>
             )}
 

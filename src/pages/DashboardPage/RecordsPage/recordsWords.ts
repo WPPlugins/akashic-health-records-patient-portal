@@ -15,6 +15,15 @@ export const STATE_LABEL: Record<RecordsRequestState, string> = {
   cancelled: "Cancelled",
 };
 
+/**
+ * A request's state in words for its recipient's method. A download or print waiting for confirmation has a recorded
+ * hand-over, which says nothing of its link or the recipient; it is delivered only once a person confirms receipt.
+ */
+export const stateLabel = (state: RecordsRequestState, method?: string): string =>
+  state === "delivering" && (method === "download" || method === "print")
+    ? "Hand-over recorded; delivery not confirmed"
+    : STATE_LABEL[state];
+
 export interface RecordsQueue {
   key: string;
   label: string;
@@ -53,6 +62,17 @@ export const BASIS_UNAVAILABLE: Partial<Record<RecordsBasis["kind"], string>> = 
 };
 
 export const basisAvailability = (basis: RecordsBasis): string => (BASIS_UNAVAILABLE[basis.kind] ? " (not available yet)" : "");
+
+/** Shared preview/approval refusals; proposal recording remains available. */
+export const BASIS_CANNOT_RELEASE: Partial<Record<RecordsBasis["kind"], string>> = {
+  authorization: "An attached authorization cannot be checked here yet, so nothing can be released on it.",
+  other: "Other, with its note, is recorded as a proposed basis. It is not a basis anything can be released on.",
+  ...BASIS_UNAVAILABLE,
+};
+
+/** The reason a release cannot go out on the request's basis, or undefined when the basis itself does not stop it. */
+export const releaseBasisRefusal = (basis: RecordsBasis | undefined): string | undefined =>
+  basis ? BASIS_CANNOT_RELEASE[basis.kind] : undefined;
 
 /** The basis choices; one not available yet stays visible, and stays selectable only where it is already held. */
 export const basisOptions = (held: RecordsBasis["kind"] | "" | undefined): { label: string; value: string; disabled?: boolean }[] => [

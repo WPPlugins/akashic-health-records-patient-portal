@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { Unzip, UnzipInflate } from 'fflate';
 import { environment } from '../environments/environment';
 import { useHttpService, HttpError } from './HttpService.tsx';
+import { isSaveRetired } from '../utils/saveOperation';
 
 // environment.apiUrl already ends in /R4 - do not append another /R4.
 const API_URL = environment.apiUrl;
@@ -42,8 +43,163 @@ export interface OwnedRequest {
     organizationId?: string;
 }
 
-/** What Check again found; images already filed on another order carry the sentence that names it. */
-export type ReconcileAnswer = "filed" | "failed" | "processing" | { alreadyFiled: string };
+/**
+ * What Check again found; images already filed on another order carry the sentence that names it. A conflict is a study
+ * of these images that is not provably this patient's: a person reviews it, and this page says so in its own words.
+ */
+export type ReconcileAnswer = "filed" | "failed" | "processing" | { alreadyFiled: string } | { kind: 'identity-conflict'; message: string };
+
+export const IMPORT_IDENTITY_CONFLICT_MESSAGE = 'This import could not be matched safely. Ask your practice to review it.';
+
+/**
+ * A patient upload this browser admitted and still owes an outcome for. Opaque ids and declared facts only - never
+ * files, image metadata, names, credentials or presigned fields. `uploadId` is the client-minted upload UUID that
+ * names the staging prefix; `importJobId` is HealthImaging's own job id, known once a start answered with it.
+ */
+export interface OwedUpload {
+    uploadId: string;
+    prefix: string;
+    expectedObjectCount: number;
+    patientId: string;
+    /** The account, acted-as person and practice it was made under (the viewer key). */
+    owner: string;
+    organizationId: string;
+    /** The API it was made against; another environment's record is not this one's. */
+    api: string;
+    phase: 'starting' | 'started';
+    importJobId?: string;
+}
+
+// One small versioned record per upload, keyed by its upload id, so settling one never erases another. Kept until
+// that exact upload is positively settled or proved never started: no age, count, HTTP class or unmount clears it.
+const JOURNAL_KEY = `${environment.localStoragePrefix ?? ''}imaging-upload-journal`;
+type Journal = { ok: true; records: Record<string, OwedUpload> } | { ok: false };
+const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const isOwed = (value: unknown, key: string): value is OwedUpload => {
+    const record = value as Partial<OwedUpload> | null;
+    return !!record && typeof record === 'object' && record.uploadId === key && text(record.prefix) && text(record.patientId)
+        && typeof record.owner === 'string' && typeof record.organizationId === 'string' && text(record.api)
+        && Number.isInteger(record.expectedObjectCount) && (record.expectedObjectCount as number) > 0
+        && (record.phase === 'starting' || record.phase === 'started')
+        && (record.importJobId === undefined || text(record.importJobId));
+};
+const readJournal = (): Journal => {
+    try {
+        const raw = localStorage.getItem(JOURNAL_KEY);
+        if (raw === null) return { ok: true, records: {} };
+        const parsed = JSON.parse(raw) as { version?: unknown; records?: unknown };
+        if (parsed?.version !== 1 || !parsed.records || typeof parsed.records !== 'object' || Array.isArray(parsed.records)) return { ok: false };
+        const records = parsed.records as Record<string, unknown>;
+        return Object.entries(records).every(([key, record]) => isOwed(record, key))
+            ? { ok: true, records: records as Record<string, OwedUpload> }
+            : { ok: false };
+    } catch {
+        return { ok: false };
+    }
+};
+const writeJournal = (records: Record<string, OwedUpload>): boolean => {
+    try {
+        localStorage.setItem(JOURNAL_KEY, JSON.stringify({ version: 1, records }));
+        return true;
+    } catch {
+        return false;
+    }
+};
+/** Records one upload and reads it back; false when this browser cannot hold it. */
+export const keepOwedUpload = (owed: OwedUpload): boolean => {
+    const journal = readJournal();
+    if (!journal.ok || !writeJournal({ ...journal.records, [owed.uploadId]: owed })) return false;
+    const back = readJournal();
+    return back.ok && JSON.stringify(back.records[owed.uploadId]) === JSON.stringify(owed);
+};
+/** Forgets exactly one upload, once it is positively settled or proved never started. */
+export const forgetOwedUpload = (uploadId: string): boolean => {
+    const journal = readJournal();
+    if (!journal.ok) return false;
+    if (!(uploadId in journal.records)) return true;
+    const rest = { ...journal.records };
+    delete rest[uploadId];
+    return writeJournal(rest);
+};
+/** This owner's uploads for this patient on this API; undefined when the record cannot be read. */
+/** Whether this owner, practice and patient may recover a recorded upload against this API. */
+export const mayRecover = (record: OwedUpload, owner: string, organizationId: string, patientId: string): boolean =>
+    record.owner === owner && record.organizationId === organizationId && record.patientId === patientId && record.api === API_URL;
+
+export const owedUploadsFor = (owner: string, patientId: string): OwedUpload[] | undefined => {
+    const journal = readJournal();
+    if (!journal.ok) return undefined;
+    return Object.values(journal.records).filter((record) => record.owner === owner && record.patientId === patientId && record.api === API_URL);
+};
+
+/** The original upload could not be recorded in this browser, so its start was not sent. */
+export const IMPORT_RECOVERY_UNAVAILABLE = 'This browser could not keep a record of the upload, so it was not started. Nothing was imported.';
+export class ImportRecoveryUnavailable extends Error {
+    constructor() {
+        super(IMPORT_RECOVERY_UNAVAILABLE);
+        this.name = 'ImportRecoveryUnavailable';
+    }
+}
+
+/**
+ * A start whose fate is not known: its answer was lost, unconfirmed, refused for a reason that does not prove the
+ * original never started, or malformed. It carries the original and what the server said, untouched.
+ */
+export class ImportStartUnknown extends Error {
+    constructor(readonly owed: OwedUpload, readonly answer: { status?: number; document?: string; reason?: string; message?: string }) {
+        super('This upload may have started, but its start was not confirmed. Check it before uploading these images again.');
+        this.name = 'ImportStartUnknown';
+    }
+}
+
+const bodyOf = (error: HttpError): Record<string, unknown> =>
+    (error.body && typeof error.body === 'object' ? error.body : {}) as Record<string, unknown>;
+
+/**
+ * The one patient start answer that proves this original never started: the incomplete-upload refusal, which the
+ * server sends only when no start was recorded, nothing of the upload was removed and no manifest was ever frozen.
+ */
+const provesNoStart = (error: unknown): error is HttpError => {
+    if (!(error instanceof HttpError) || error.status !== 409) return false;
+    const body = bodyOf(error);
+    return body.document === undefined && Number.isInteger(body.expected) && Number.isInteger(body.received);
+};
+
+const startUnknown = (error: unknown, owed: OwedUpload): unknown => {
+    if (isSaveRetired(error)) return error;
+    if (!(error instanceof HttpError)) return new ImportStartUnknown(owed, {});
+    const body = bodyOf(error);
+    return new ImportStartUnknown(owed, {
+        status: error.status,
+        ...(typeof body.document === 'string' ? { document: body.document } : {}),
+        ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+        ...(typeof body.message === 'string' ? { message: body.message } : {}),
+    });
+};
+
+// A start answer naming its job settles the start; one that does not is not a start anyone can rely on.
+const settleStart = (owed: OwedUpload, answer: StartImportResponse | undefined): string => {
+    const importJobId = answer?.importJobId;
+    if (!text(importJobId)) throw new ImportStartUnknown(owed, { message: 'The start answer named no import job.' });
+    keepOwedUpload({ ...owed, phase: 'started', importJobId });
+    return importJobId;
+};
+
+/** What a check of one patient import job found; only an ImagingStudy of this patient settles it as filed. */
+export type PatientReconcileAnswer =
+    | { state: 'filed'; studyId: string }
+    | { state: 'processing' }
+    | { state: 'held'; message: string }
+    | { state: 'identity-conflict'; message: string }
+    | { state: 'unresolved'; message: string };
+
+const NOT_YET_CONFIRMED = 'The import could not be confirmed yet. Check again later.';
+
+/** For a patient upload that keeps its own record: who it belongs to, and the request it is sent as. */
+export interface UploadOptions {
+    owned?: OwnedRequest;
+    recover?: { owner: string; organizationId: string };
+}
 
 const importUrl = (target: ImportTarget, suffix = ''): string =>
     typeof target === 'string'
@@ -86,7 +242,8 @@ const uploadObjectToS3 = async (
     postUrl: string,
     fields: Record<string, string>,
     key: string,
-    file: File
+    file: File,
+    signal?: AbortSignal
 ): Promise<void> => {
     const formData = new FormData();
     Object.entries(fields)
@@ -95,7 +252,7 @@ const uploadObjectToS3 = async (
     formData.append('key', key);
     formData.append('file', file);
 
-    const response = await fetch(postUrl, { method: 'POST', body: formData });
+    const response = await fetch(postUrl, { method: 'POST', body: formData, ...(signal ? { signal } : {}) });
     if (!response.ok) {
         throw new Error(`Upload failed: ${response.status} ${response.statusText}`);
     }
@@ -107,15 +264,17 @@ const uploadObjectWithRetry = async (
     postUrl: string,
     fields: Record<string, string>,
     key: string,
-    file: File
+    file: File,
+    signal?: AbortSignal
 ): Promise<void> => {
     let lastError: unknown;
     for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt++) {
         try {
-            await uploadObjectToS3(postUrl, fields, key, file);
+            await uploadObjectToS3(postUrl, fields, key, file, signal);
             return;
         } catch (error) {
             lastError = error;
+            if (signal?.aborted) throw error;
             if (attempt < MAX_UPLOAD_ATTEMPTS) {
                 await sleep(RETRY_BASE_DELAY_MS * attempt);
             }
@@ -274,9 +433,10 @@ export const useImagingUploadService = () => {
     // where or how many times the client's own number was transmitted, so there is nothing to gain
     // (and a false sense of safety to lose) by also sending it here.
     const requestUploadPolicy = useCallback(async (
-        target: ImportTarget
+        target: ImportTarget,
+        owned: OwnedRequest = {}
     ): Promise<UploadPolicy> => {
-        return post<UploadPolicy>(importUrl(target), {});
+        return post<UploadPolicy>(importUrl(target), {}, owned);
     }, [post]);
 
     // Surfaces a 409 from startImport (the server's expected/received object-count mismatch) as a
@@ -302,6 +462,79 @@ export const useImagingUploadService = () => {
         }
     }, [post]);
 
+    /**
+     * Starts a selected upload. A patient upload that keeps its own record is recorded first - no record, no start -
+     * and its start fate is carried, not flattened: only the server's no-start proof forgets it.
+     */
+    const startOriginal = useCallback(async (
+        policy: UploadPolicy,
+        target: ImportTarget,
+        expectedObjectCount: number,
+        options?: UploadOptions
+    ): Promise<{ importJobId: string; uploadId?: string }> => {
+        if (!options?.recover || typeof target !== 'string') {
+            const { importJobId } = await startImport(policy.jobId, target, policy.prefix, expectedObjectCount);
+            return { importJobId };
+        }
+        const owed: OwedUpload = {
+            uploadId: policy.jobId, prefix: policy.prefix, expectedObjectCount, patientId: target,
+            owner: options.recover.owner, organizationId: options.recover.organizationId, api: API_URL, phase: 'starting',
+        };
+        if (!keepOwedUpload(owed)) throw new ImportRecoveryUnavailable();
+        try {
+            const answer = await post<StartImportResponse>(importUrl(target, `/${policy.jobId}/start`),
+                { prefix: policy.prefix, expectedObjectCount }, options.owned ?? {});
+            return { importJobId: settleStart(owed, answer), uploadId: policy.jobId };
+        } catch (error) {
+            if (provesNoStart(error)) {
+                forgetOwedUpload(owed.uploadId);
+                throw new Error(String(bodyOf(error).message ?? error.message));
+            }
+            throw startUnknown(error, owed);
+        }
+    }, [post, startImport]);
+
+    /**
+     * Asks again about a recorded upload's start: the identical body to the same original upload path, which the
+     * server answers from its own record of that upload. Never a new upload, and never read as "it did not start".
+     */
+    const replayStart = useCallback(async (owed: OwedUpload, owned: OwnedRequest): Promise<string> => {
+        try {
+            const answer = await post<StartImportResponse>(importUrl(owed.patientId, `/${owed.uploadId}/start`),
+                { prefix: owed.prefix, expectedObjectCount: owed.expectedObjectCount }, owned);
+            return settleStart(owed, answer);
+        } catch (error) {
+            throw startUnknown(error, owed);
+        }
+    }, [post]);
+
+    /**
+     * Checks one patient import job. The patient route answers a filed job with the ImagingStudy itself; only one
+     * naming this patient settles it. 202 is still processing; anything else leaves it unconfirmed.
+     */
+    const reconcilePatientImport = useCallback(async (
+        importJobId: string,
+        patientId: string,
+        owned: OwnedRequest
+    ): Promise<PatientReconcileAnswer> => {
+        let answer: unknown;
+        try {
+            answer = await post<unknown>(importUrl(patientId, `/${importJobId}/reconcile`), {}, owned);
+        } catch (error) {
+            if (!(error instanceof HttpError)) throw error;
+            const body = bodyOf(error);
+            if (error.status === 409 && body.code === 'study-identity-conflict') return { state: 'identity-conflict', message: IMPORT_IDENTITY_CONFLICT_MESSAGE };
+            if (error.status === 409 && text(body.document)) return { state: 'held', message: text(body.message) ? body.message : NOT_YET_CONFIRMED };
+            return { state: 'unresolved', message: NOT_YET_CONFIRMED };
+        }
+        const study = answer as { resourceType?: unknown; id?: unknown; subject?: { reference?: unknown }; message?: unknown } | null;
+        if (study?.resourceType === 'ImagingStudy' && text(study.id) && study.subject?.reference === `Patient/${patientId}`) {
+            return { state: 'filed', studyId: study.id };
+        }
+        if (study && typeof study === 'object' && Object.keys(study).length === 1 && text(study.message)) return { state: 'processing' };
+        return { state: 'unresolved', message: NOT_YET_CONFIRMED };
+    }, [post]);
+
     // Fallback for HealthImaging EventBridge's own "Best effort" completion-event delivery - a dropped
     // event otherwise means a study that already imported, was billed and is sitting in HealthImaging,
     // but never gets an ImagingStudy: invisible forever, not just delayed. Called by ImagingStudies.tsx
@@ -313,13 +546,18 @@ export const useImagingUploadService = () => {
     // patient id could never have been authorized before the handler runs.
     const reconcileImport = useCallback(async (
         jobId: string,
-        target: ImportTarget
+        target: ImportTarget,
+        owned?: OwnedRequest
     ): Promise<ReconcileAnswer> => {
         try {
-            const answer = await post<{ studyId?: string; failed?: boolean; alreadyFiled?: boolean; message?: string }>(importUrl(target, `/${jobId}/reconcile`), {});
+            const answer = await post<{ studyId?: string; failed?: boolean; alreadyFiled?: boolean; message?: string }>(importUrl(target, `/${jobId}/reconcile`), {}, owned);
             if (answer?.alreadyFiled && answer.message) return { alreadyFiled: answer.message };
             return answer?.failed ? "failed" : answer?.studyId ? "filed" : "processing";
         } catch (error) {
+            // Only this exact refusal is a conflict; whatever else the server wrote with it is not passed on.
+            if (error instanceof HttpError && error.status === 409 && (error.body as { code?: unknown } | undefined)?.code === 'study-identity-conflict') {
+                return { kind: 'identity-conflict', message: IMPORT_IDENTITY_CONFLICT_MESSAGE };
+            }
             if (error instanceof HttpError) {
                 const body = error.body as { message?: string } | undefined;
                 throw new Error(body?.message ?? error.message);
@@ -347,8 +585,9 @@ export const useImagingUploadService = () => {
     const uploadStudy = useCallback(async (
         files: File[],
         target: ImportTarget,
-        onProgress?: (done: number, total: number) => void
-    ): Promise<{ importJobId: string }> => {
+        onProgress?: (done: number, total: number) => void,
+        options?: UploadOptions
+    ): Promise<{ importJobId: string; uploadId?: string }> => {
         assertTarget(target);
 
         const headers = await Promise.all(files.map(file => readHeader(file)));
@@ -366,14 +605,15 @@ export const useImagingUploadService = () => {
         // and the guard would pass on exactly the case it exists to catch.
         const expectedObjectCount = dicomFiles.length;
 
-        const policy = await requestUploadPolicy(target);
+        const policy = await requestUploadPolicy(target, options?.owned);
 
         let done = 0;
         onProgress?.(done, expectedObjectCount);
 
         await uploadFilesWithPool(dicomFiles, UPLOAD_CONCURRENCY, async (file) => {
+            options?.owned?.admit?.();
             const key = `${policy.prefix}${uniqueObjectName()}`;
-            await uploadObjectWithRetry(policy.post.url, policy.post.fields, key, file);
+            await uploadObjectWithRetry(policy.post.url, policy.post.fields, key, file, options?.owned?.signal);
             done++;
             onProgress?.(done, expectedObjectCount);
         });
@@ -383,16 +623,16 @@ export const useImagingUploadService = () => {
         // prefix, while importJobId is HealthImaging's own job id (base36, <=32 chars). Discarding this
         // and reconciling with policy.jobId is what made every reconcile call fail with a 500 -
         // HealthImaging rejects a UUID outright.
-        const { importJobId } = await startImport(policy.jobId, target, policy.prefix, expectedObjectCount);
-
-        return { importJobId };
-    }, [requestUploadPolicy, startImport]);
+        options?.owned?.admit?.();
+        return startOriginal(policy, target, expectedObjectCount, options);
+    }, [requestUploadPolicy, startOriginal]);
 
     const uploadStudyFromZip = useCallback(async (
         zip: File,
         target: ImportTarget,
-        onProgress?: (done: number, total: number) => void
-    ): Promise<{ importJobId: string }> => {
+        onProgress?: (done: number, total: number) => void,
+        options?: UploadOptions
+    ): Promise<{ importJobId: string; uploadId?: string }> => {
         assertTarget(target);
 
         // Pass 1: stream the archive once purely to count its DICOM entries, discarding each one's
@@ -414,7 +654,7 @@ export const useImagingUploadService = () => {
         // and the guard would pass on exactly the case it exists to catch.
         const expectedObjectCount = dicomCount;
 
-        const policy = await requestUploadPolicy(target);
+        const policy = await requestUploadPolicy(target, options?.owned);
 
         let done = 0;
         onProgress?.(done, expectedObjectCount);
@@ -424,23 +664,23 @@ export const useImagingUploadService = () => {
             (onEntry) => streamZipEntries(zip, onEntry),
             UPLOAD_CONCURRENCY,
             async (entry) => {
+                options?.owned?.admit?.();
                 const key = `${policy.prefix}${uniqueObjectName()}`;
-                await uploadObjectWithRetry(policy.post.url, policy.post.fields, key, entry);
+                await uploadObjectWithRetry(policy.post.url, policy.post.fields, key, entry, options?.owned?.signal);
                 done++;
                 onProgress?.(done, expectedObjectCount);
             }
         );
 
         // See uploadStudy above for why importJobId - not policy.jobId - is what reconcile needs.
-        const { importJobId } = await startImport(policy.jobId, target, policy.prefix, expectedObjectCount);
-
-        return { importJobId };
-    }, [requestUploadPolicy, startImport]);
+        options?.owned?.admit?.();
+        return startOriginal(policy, target, expectedObjectCount, options);
+    }, [requestUploadPolicy, startOriginal]);
 
     /** Picks up an upload the order reserved whose start answer was lost, on its own client token. */
-    const resumeImport = useCallback(async (uploadId: string, target: ImportTarget): Promise<string | undefined> => {
+    const resumeImport = useCallback(async (uploadId: string, target: ImportTarget, owned?: OwnedRequest): Promise<string | undefined> => {
         try {
-            const answer = await post<{ importJobId?: string }>(importUrl(target, `/${uploadId}/start`), { resume: true });
+            const answer = await post<{ importJobId?: string }>(importUrl(target, `/${uploadId}/start`), { resume: true }, owned);
             return answer?.importJobId;
         } catch (error) {
             if (error instanceof HttpError) {
@@ -451,5 +691,5 @@ export const useImagingUploadService = () => {
         }
     }, [post]);
 
-    return { uploadStudy, uploadStudyFromZip, streamZipEntries, reconcileImport, resumeImport, discardImport };
+    return { uploadStudy, uploadStudyFromZip, streamZipEntries, reconcileImport, resumeImport, discardImport, replayStart, reconcilePatientImport };
 };

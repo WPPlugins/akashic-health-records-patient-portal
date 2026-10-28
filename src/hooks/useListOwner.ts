@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { authSessionId } from "../services/authStorage";
+import { authSessionId, credentials } from "../services/authStorage";
 import { onViewerChange, viewerEpoch } from "../utils/writeThroughHold";
 
 /** Who one opening of a worklist belongs to: the viewer, acted-as subject and practice, the session and the transport. */
@@ -20,8 +20,8 @@ export const useListOwner = (transport: unknown) => {
   useEffect(() => {
     const changed = () => { setViewer(viewerEpoch()); setSession(authSessionId()); };
     const stop = onViewerChange(changed);
-    window.addEventListener("storage", changed);
-    return () => { stop(); window.removeEventListener("storage", changed); };
+    const stopRecord = credentials().onChange(changed);
+    return () => { stop(); stopRecord(); };
   }, []);
   const owner = useMemo<ListOwner>(() => ({ viewer, session, transport }), [viewer, session, transport]);
   const current = useRef<ListOwner | null>(owner);

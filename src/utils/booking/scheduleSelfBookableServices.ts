@@ -30,10 +30,19 @@ export interface WithheldService extends SelfBookableService {
 
 type Resolved = SelfBookableService & { selfBookable: boolean; level: WithheldService['blocker'] };
 
+/**
+ * `catalogueComplete`: the caller holds this practice's whole service catalogue, so a reference absent from it names a
+ * service that was deleted or belongs elsewhere and offers nothing. Without it an absent entry is only not loaded yet.
+ */
+export interface ServiceCatalogueOptions {
+  catalogueComplete?: boolean;
+}
+
 function resolveBlockServices(
   schedule: Schedule,
   role: PractitionerRole | undefined,
   serviceById: Map<string | undefined, HealthcareService>,
+  options: ServiceCatalogueOptions = {},
 ): Resolved[] {
   // The practitioner-level override lives on the role's healthcareService refs; index by service id.
   const practitionerRefById = new Map<string, Reference>();
@@ -44,6 +53,11 @@ function resolveBlockServices(
 
   return (schedule.actor ?? [])
     .filter((ref) => ref.reference?.startsWith('HealthcareService/'))
+    // A service the manager switched off is offered to nobody. No server check backs this yet (ruling asked).
+    .filter((ref) => {
+      const service = serviceById.get(ref.reference!.split('/').pop());
+      return options.catalogueComplete ? service !== undefined && service.active !== false : service?.active !== false;
+    })
     .map((ref) => {
       const id = ref.reference!.split('/').pop() as string;
       const display = serviceById.get(id)?.name ?? ref.display ?? id;
@@ -61,8 +75,9 @@ export function resolveScheduleSelfBookableServices(
   schedule: Schedule,
   role: PractitionerRole | undefined,
   serviceById: Map<string | undefined, HealthcareService>,
+  options: ServiceCatalogueOptions = {},
 ): SelfBookableService[] {
-  return resolveBlockServices(schedule, role, serviceById)
+  return resolveBlockServices(schedule, role, serviceById, options)
     .filter((s) => s.selfBookable)
     .map(({ id, display }) => ({ id, display }));
 }
@@ -72,8 +87,9 @@ export function resolveScheduleWithheldServices(
   schedule: Schedule,
   role: PractitionerRole | undefined,
   serviceById: Map<string | undefined, HealthcareService>,
+  options: ServiceCatalogueOptions = {},
 ): WithheldService[] {
-  return resolveBlockServices(schedule, role, serviceById)
+  return resolveBlockServices(schedule, role, serviceById, options)
     .filter((s) => !s.selfBookable)
     .map(({ id, display, level }) => ({ id, display, blocker: level }));
 }

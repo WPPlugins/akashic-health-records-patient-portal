@@ -1,3 +1,4 @@
+import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -85,7 +86,7 @@ export const useCarePlanService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchCarePlans = useCallback(async (patient: Patient, transport?: SaveTransport): Promise<Bundle<CarePlan>> => {
+    const fetchCarePlans = useCallback(async (patient: Patient, transport?: SaveTransport, options?: ReadOptions): Promise<Bundle<CarePlan>> => {
         const bundle = await fetchAllPagesAsBundle<CarePlan>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -93,7 +94,7 @@ export const useCarePlanService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<CarePlan>>(`${API_URL}/CarePlan?${params.toString()}`, { ...transport });
+            return get<Bundle<CarePlan>>(`${API_URL}/CarePlan?${params.toString()}`, withRead({ ...transport }, options));
         });
 
         return overlayHeldBundle('CarePlan', bundle, (plan) => extractReferenceId(plan.subject) === patient.id) as Bundle<CarePlan>;
@@ -154,8 +155,8 @@ export const useCarePlanService = () => {
         return get<CarePlan>(`${API_URL}/CarePlan/${id}`, { ...transport });
     }, [get, carePlansList]);
 
-    const fetchCarePlanHistory = useCallback(async (id: string): Promise<Bundle<CarePlan>> => {
-        return get<Bundle<CarePlan>>(`${API_URL}/CarePlan/${id}/_history`);
+    const fetchCarePlanHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<CarePlan>> => {
+        return get<Bundle<CarePlan>>(`${API_URL}/CarePlan/${id}/_history`, options);
     }, [get]);
 
     const createCarePlan = useCallback(async (carePlan: CarePlan, transport?: SaveTransport): Promise<CarePlan> => {

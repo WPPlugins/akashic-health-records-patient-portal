@@ -81,9 +81,9 @@ export const useClaimedReferralArrival = (
   }, [refresh, schedule, settle]);
   askRef.current = ask;
 
-  /** False, and nothing started, when the claim was made in another practice or the page is gone. */
+  /** False, and nothing started, when the claim was made in another practice, the queue is closed or the page is gone. */
   const awaitClaim = useCallback((referralId: string, claimedIn: string | undefined): boolean => {
-    if (!alive.current || claimedIn !== currentScope.current) return false;
+    if (!alive.current || !claimedIn || claimedIn !== currentScope.current) return false;
     if (waiting.current.includes(referralId)) return true;
     waiting.current = [...waiting.current, referralId];
     deadlines.current.set(referralId, setTimeout(() => settle([], [referralId]), CLAIM_ARRIVAL_DEADLINE_MS));

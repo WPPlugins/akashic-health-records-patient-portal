@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -66,7 +67,7 @@ export const useImmunizationEvaluationService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchImmunizationEvaluations = useCallback(async (patient: Patient): Promise<Bundle<ImmunizationEvaluation>> => {
+    const fetchImmunizationEvaluations = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<ImmunizationEvaluation>> => {
         return overlayHeldBundle('ImmunizationEvaluation', await fetchAllPagesAsBundle<ImmunizationEvaluation>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -74,7 +75,7 @@ export const useImmunizationEvaluationService = () => {
             params.append('patient', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<ImmunizationEvaluation>>(`${API_URL}/ImmunizationEvaluation?${params.toString()}`);
+            return get<Bundle<ImmunizationEvaluation>>(`${API_URL}/ImmunizationEvaluation?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<ImmunizationEvaluation>;
     }, [get]);
 
@@ -131,8 +132,8 @@ export const useImmunizationEvaluationService = () => {
         return get<ImmunizationEvaluation>(`${API_URL}/ImmunizationEvaluation/${id}`);
     }, [get, immunizationEvaluationsList]);
 
-    const fetchImmunizationEvaluationHistory = useCallback(async (id: string): Promise<Bundle<ImmunizationEvaluation>> => {
-        return get<Bundle<ImmunizationEvaluation>>(`${API_URL}/ImmunizationEvaluation/${id}/_history`);
+    const fetchImmunizationEvaluationHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<ImmunizationEvaluation>> => {
+        return get<Bundle<ImmunizationEvaluation>>(`${API_URL}/ImmunizationEvaluation/${id}/_history`, options);
     }, [get]);
 
     const createImmunizationEvaluation = useCallback(async (immunizationEvaluation: ImmunizationEvaluation): Promise<ImmunizationEvaluation> => {

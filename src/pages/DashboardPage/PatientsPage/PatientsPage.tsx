@@ -7,6 +7,9 @@ import { FhirHumanNameDisplay, formatFhirHumanName } from '../../../utils/fhirHu
 import { Plus, Zap } from 'lucide-react';
 import { useAuthServiceContext, usePatientServiceContext, useSurfaceExpectedPatient } from '../../../services';
 import FrontDeskPatientQuickView from '../ReceptionistHomePage/FrontDeskPatientQuickView.tsx';
+import ReceptionistRegisterPatientDialog from '../ReceptionistHomePage/ReceptionistRegisterPatientDialog.tsx';
+import { useCapabilityServiceContext } from '../../../services/CapabilityService.tsx';
+import { frontDeskActionGrants } from '../../../components/PortalFrameHeader/frontDeskHeaderAction';
 import { PatientMark } from '../ReceptionistHomePage/PatientMark.tsx';
 import { patientRowSummary } from './patientRowSummary';
 import './PatientsPage.css';
@@ -21,6 +24,10 @@ const PatientsPage = () => {
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
 
     const isReceptionist = userRole === USER_ROLES.RECEPTIONIST;
+    const { mayCall } = useCapabilityServiceContext();
+    // Add is the header's Register, offered where Register is.
+    const mayRegister = frontDeskActionGrants({ isPatientViewer: false, closedToStaff: false, isReceptionist, deskWorkspace: true, mayCall }).register;
+    const [registerOpen, setRegisterOpen] = useState(false);
     // The receptionist's quick view is keyed by the patient it was opened for.
     const [quickViewId, setQuickViewId] = useState<string | undefined>();
 
@@ -57,9 +64,8 @@ const PatientsPage = () => {
         setShowDisplayModal(true);
     };
 
-    const addPatient = () => {
-        navigate('new', { relative: 'route' });
-    };
+    // Registration opens in place: a chart address named "new" is read by the desk as a patient id.
+    const addPatient = () => setRegisterOpen(true);
 
     const renderList = (patients: Patient[]) => (
         <ul className="ahr-patients__rows">
@@ -124,14 +130,16 @@ const PatientsPage = () => {
                 >
                     Import
                 </button>
-                <button
-                    type="button"
-                    className="btn btn-blue-sm ahr-patients__add"
-                    onClick={addPatient}
-                >
-                    <Plus aria-hidden="true" />
-                    Add
-                </button>
+                {mayRegister && (
+                    <button
+                        type="button"
+                        className="btn btn-blue-sm ahr-patients__add"
+                        onClick={addPatient}
+                    >
+                        <Plus aria-hidden="true" />
+                        Add
+                    </button>
+                )}
             </div>
 
             {/* Name, phone or date of birth, as the header search reads them. */}
@@ -166,6 +174,17 @@ const PatientsPage = () => {
                                         setShowDisplayModal(false);
                                         setSelectedPatient(null);
                                     }}/>
+            )}
+
+            {registerOpen && (
+                <ReceptionistRegisterPatientDialog
+                    open={registerOpen}
+                    onOpenChange={setRegisterOpen}
+                    onRegistered={(patient) => {
+                        setRegisterOpen(false);
+                        if (patient.id) viewPatient(patient);
+                    }}
+                />
             )}
 
             {isReceptionist && quickViewId && (

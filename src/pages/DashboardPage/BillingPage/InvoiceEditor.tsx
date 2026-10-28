@@ -24,7 +24,7 @@
 // quantity picked at add-time (a priced good is usually billed more than one at a time; Fee/Service/
 // Custom always start at quantity 1), reusing the same keystroke-parses/blur-canonicalizes quantity
 // pattern the per-row Qty input already uses below.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Trash2, TriangleAlert } from 'lucide-react';
 import type { Appointment, ChargeItemDefinition, HealthcareService, Invoice, Patient } from 'fhir/r4';
 import {
@@ -228,6 +228,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
     // the frozen readers for that) - only for a still-editable draft's create/save path.
     const taxRatePercent = getOrganizationTaxRate(currentOrganization ?? undefined);
 
+    const fieldId = useId();
     const [lines, setLines] = useState<LineRow[]>([]);
     const [addLineType, setAddLineType] = useState<'service' | 'time' | 'fee' | 'inventory' | 'custom'>('service');
     // Each item picker is a debounced type-to-search (mirrors the patient picker below): its own query
@@ -952,10 +953,10 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                 </div>
 
                 <div className="space-y-1">
-                    <label className="ak-label">Payment terms</label>
+                    <label className="ak-label" htmlFor={`${fieldId}-terms`}>Payment terms</label>
                     <div className="flex flex-wrap items-center gap-2">
                         <Select value={String(termDays)} onValueChange={handleTermChange}>
-                            <SelectTrigger className="w-40" aria-label="Payment terms">
+                            <SelectTrigger id={`${fieldId}-terms`} className="w-40" aria-label="Payment terms">
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -1182,13 +1183,14 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                                             placeholder="Description"
                                             onChange={(event) => updateDescription(row.key, event.target.value)}
                                         />
-                                        <label className="w-28 shrink-0">
+                                        <label className="w-28 shrink-0" htmlFor={`${fieldId}-${row.key}-price`}>
                                             <span className="ak-label mb-1 block">Unit price</span>
                                             <span className="relative block">
                                                 <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">
                                                     $
                                                 </span>
                                                 <Input
+                                                    id={`${fieldId}-${row.key}-price`}
                                                     className="pl-5"
                                                     value={row.amountText}
                                                     inputMode="decimal"
@@ -1200,9 +1202,10 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                                                 />
                                             </span>
                                         </label>
-                                        <label className="w-16 shrink-0">
+                                        <label className="w-16 shrink-0" htmlFor={`${fieldId}-${row.key}-qty`}>
                                             <span className="ak-label mb-1 block">Qty</span>
                                             <Input
+                                                id={`${fieldId}-${row.key}-qty`}
                                                 value={row.quantityText}
                                                 inputMode="numeric"
                                                 aria-label="Qty"
@@ -1210,10 +1213,11 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                                                 onBlur={() => handleQuantityBlur(row.key)}
                                             />
                                         </label>
-                                        <label className="w-14 shrink-0">
+                                        <label className="w-14 shrink-0" htmlFor={`${fieldId}-${row.key}-taxable`}>
                                             <span className="ak-label mb-1 block text-center">Taxable</span>
                                             <span className="flex h-10 items-center justify-center">
                                                 <Checkbox
+                                                    id={`${fieldId}-${row.key}-taxable`}
                                                     checked={row.taxable}
                                                     onCheckedChange={(checked) => updateTaxable(row.key, checked === true)}
                                                     aria-label="Taxable"

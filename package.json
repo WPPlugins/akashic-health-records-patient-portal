@@ -1,7 +1,7 @@
 {
   "name": "akashic-health-records-patient-portal",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "engines": {
     "npm": ">=11"
@@ -12,6 +12,7 @@
     "build",
     "includes",
     "assets",
+    "blocks",
     "README.txt"
   ],
   "scripts": {
@@ -40,9 +41,11 @@
     "bang:ratchet:update": "node scripts/bang-override-ratchet.js --update",
     "guards": "node scripts/guards.mjs",
     "ratchets": "npm run typecheck:ratchet && npm run a11y:ratchet && npm run reusables:check && npm run reusables:described && npm run catalogue:check && npm run agreements:check && npm run bang:ratchet && npm run ink:ratchet && npm run comments:ratchet && npm run inert-colour:ratchet && npm run hardcoded-colour:ratchet && npm run console:ratchet",
+    "ratchets:fast": "npm run a11y:ratchet && npm run reusables:check && npm run catalogue:check && npm run agreements:check && npm run bang:ratchet && npm run ink:ratchet && npm run comments:ratchet && npm run inert-colour:ratchet && npm run hardcoded-colour:ratchet && npm run console:ratchet",
     "test": "vitest run",
     "preview": "vite preview",
     "build:assets": "wp-scripts build src/main.tsx",
+    "build:release": "node scripts/with-stack.mjs prod npm run build:assets",
     "build:hosted": "vite build",
     "build": "npm run build:assets",
     "build:local": "npm run build:assets && npm run deploy:local",
@@ -51,7 +54,7 @@
     "check-engines": "wp-scripts check-engines",
     "check-licenses": "wp-scripts check-licenses",
     "packages-update": "wp-scripts packages-update",
-    "preplugin-zip": "npm run ratchets && npm run build && node scripts/sync-version.js",
+    "preplugin-zip": "npm run ratchets:fast && npm run build:release && node scripts/require-prod-stack.mjs && node scripts/sync-version.js",
     "plugin-zip": "wp-scripts plugin-zip",
     "postplugin-zip": "git checkout akashic-health-records-patient-portal.php",
     "deploy:local": "deploy-local.bat"

@@ -1,0 +1,17 @@
+.personal-imports {
+    display: grid;
+    gap: 0.75rem;
+    min-width: 0;
+}
+.personal-imports pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-block-size: 24rem;
+    overflow: auto;
+    background: var(--sunken);
+    padding: var(--ak-card-pad);
+}
+.personal-imports__row {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}

@@ -22,7 +22,7 @@ interface FieldHistoryLabelProps {
  */
 export function FieldHistoryLabel({ label, path, className, tone = 'muted' }: FieldHistoryLabelProps) {
     const scope = useFieldHistoryScope();
-    const { isActive, getFieldHistory, reportShownField } = useFieldHistory();
+    const { isActive, getFieldHistory, reportShownField, attributionFor } = useFieldHistory();
     const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
     const timeline =
@@ -53,6 +53,7 @@ export function FieldHistoryLabel({ label, path, className, tone = 'muted' }: Fi
                 timeline={timeline}
                 open={isHistoryOpen}
                 onClose={() => setIsHistoryOpen(false)}
+                attribution={scope?.id ? attributionFor(scope.resourceType, scope.id) : undefined}
             />
         </>
     );

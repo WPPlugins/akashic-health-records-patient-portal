@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLifetime } from '../hooks/useLifetime';
 import { SAVED_WITHHELD_MESSAGE } from '../utils/documentListScope';
 import { Flex, FlexItem } from '../components/ui/flex';
@@ -20,6 +20,9 @@ const SAVE_UNCONFIRMED_THEN_WITHDRAWN = 'Your access changed, and we could not c
 import { isArchived } from '../utils/archivedResource';
 import { ArchivedNotice } from '../components/ArchivedNotice/ArchivedNotice';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
+import { isFiledOriginal, keepFiledLineage } from '../utils/records/filedOriginal';
+import { filingOwnerOf, useDocumentFiling, type FilingTarget } from '../services/DocumentFilingService';
+import { useSaveScope } from '../utils/saveOperation';
 
 interface DocumentReferenceModalProps {
     isOpen: boolean;
@@ -52,14 +55,15 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
                                                                                   confirmWrite,
                                                                                   withdrawn
                                                                               }) => {
-    const { userRole, USER_ROLES, wpOrganization } = useAuthServiceContext();
+    const { userRole, USER_ROLES, wpOrganization, currentUser } = useAuthServiceContext();
     const { patientState } = usePatientServiceContext();
     const {
         transformToFhirDocumentReference,
         transformFromFhirDocumentReference,
         createDocumentReference,
         updateDocumentReference,
-        fetchDocumentReference
+        fetchDocumentReference,
+        filings
     } = useDocumentReferenceServiceContext();
 
     const [submitting, setSubmitting] = useState(false);
@@ -73,6 +77,8 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
     // Hidden, this dialog stays mounted, so each opening is its own: a save or delayed close from an earlier
     // opening touches nothing in a later one.
     const openingRef = useRef(0);
+    const saveOwner = filingOwnerOf({ currentUser, wpOrganization });
+    const saves = useSaveScope(`${saveOwner.viewer}|${saveOwner.practice}|${patientState?.id ?? ''}|${documentReference?.id ?? 'new'}|${isOpen}`);
     // Set when the server refused an Update because the document was archived meanwhile; the reread copy when
     // it could be read, else the document as opened, which the refusal has already said is archived.
     const [archivedMeanwhile, setArchivedMeanwhile] = useState<DocumentReference | undefined>();
@@ -89,7 +95,18 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
     }, [isOpen]);
 
     const isNew = !documentReference;
-    const isPatient = userRole === USER_ROLES.PATIENT;
+    // Staff file each opening's new files through one filing: a create for the practice or the patient, or an
+    // amendment of the edition this edit opened on. Each opening is a new target, so a new filing.
+    const staffSide = userRole !== USER_ROLES.PATIENT && userRole !== USER_ROLES.RELATED_PERSON;
+    const editedId = documentReference?.id;
+    const editedVersion = documentReference?.meta?.versionId;
+    const filingTarget = useMemo((): FilingTarget | undefined => {
+        if (!isOpen || !staffSide) return undefined;
+        if (!isNew) return editedId && editedVersion ? { kind: 'amendment', documentId: editedId, baseVersion: editedVersion } : undefined;
+        if (isRoot) return { kind: 'create', purpose: 'practice-document' };
+        return patientState?.id ? { kind: 'create', purpose: 'document', patientId: patientState.id } : undefined;
+    }, [isOpen, staffSide, isNew, editedId, editedVersion, isRoot, patientState?.id]);
+    const filing = useDocumentFiling(filingTarget, filingTarget, filings, filingOwnerOf({ currentUser, wpOrganization }));
     const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Document Reference`;
     // An archived document opens read-only here as on its page: the notice, and no Update.
     const archived = !isNew && (isArchived(documentReference) || archivedMeanwhile !== undefined);
@@ -170,8 +187,9 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
         setSuccess(undefined);
         setError(undefined);
         const mounted = lifetime();
+        const operation = saves.start();
         const opening = openingRef.current;
-        const alive = () => mounted() && opening === openingRef.current;
+        const alive = () => mounted() && opening === openingRef.current && operation.belongs();
 
         try {
             if (confirmWrite) {
@@ -188,17 +206,18 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
             setWriteOutcome('sending');
 
             if (isNew) {
-                result = await createDocumentReference(transformToFhirDocumentReference(data, patientState, wpOrganization.current as Organization));
+                result = await operation.step(() => createDocumentReference(transformToFhirDocumentReference(data, patientState, wpOrganization.current as Organization), { filingId: filing.filingId(), transport: operation.transport }), true);
             } else {
                 // THE PATIENT AND THE PRACTICE GO BACK IN, and leaving them out is not a
                 // cosmetic omission: `transformToFhirDocumentReference` writes `subject` and
                 // `custodian` only when it is handed them, so an update without them PUTs a document
                 // belonging to nobody, at no practice. It never showed because nothing in the product
                 // could reach an edit until now.
-                result = await updateDocumentReference({
+                // A filed Records original keeps its file and source binding, which the form does not carry.
+                result = await operation.step(() => updateDocumentReference(keepFiledLineage(documentReference, {
                     id: documentReference?.id,
                     ...transformToFhirDocumentReference(data, patientState, wpOrganization.current as Organization)
-                });
+                }), { filingId: filing.filingId(), transport: operation.transport }), true);
             }
 
             if (!alive()) return;
@@ -296,6 +315,8 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
                         <FhirDocumentReference isRoot={isRoot}
                                                elevated={false}
                                                titled
+                                               fileLocked={isFiledOriginal(documentReference)}
+                                               filing={filingTarget ? filing : undefined}
                                                disabled={submitting || archived}/>
                     </div>
                 </form>

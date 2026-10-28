@@ -67,12 +67,7 @@ const SearchableMultiSelect = ({ id, options, selected, onSelect, placeholder, d
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent>
-        <div
-          className="mb-1 flex items-center border-b border-border px-2 py-1.5"
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") event.stopPropagation();
-          }}
-        >
+        <div className="mb-1 flex items-center border-b border-border px-2 py-1.5">
           <Search size={14} className="mr-2 shrink-0 opacity-50" aria-hidden="true" />
           <input
             className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
@@ -80,6 +75,10 @@ const SearchableMultiSelect = ({ id, options, selected, onSelect, placeholder, d
             aria-label={`Search ${placeholder.toLowerCase()}`}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
+            // Typing filters the list; only Escape reaches the select, so its type-ahead does not take the keys.
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") event.stopPropagation();
+            }}
           />
         </div>
         {filtered.length === 0 ? (

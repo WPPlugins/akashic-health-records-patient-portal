@@ -1,12 +1,7 @@
 import { sessionStorageKeyPrefix, stackStorageKeyPrefix } from './stackStorageKey';
 import { DEMO_APP_ORIGIN, DEMO_COGNITO_CLIENTS, DEMO_LANDING_ORIGINS, DEMO_TURNSTILE_SITE_KEY } from './demoStacks';
 import { bareHttpsOrigin } from './demoOrigin';
-import {
-    migrateLegacySession,
-    migrateStackSession,
-    portalStorageKeyPrefix,
-    sessionPortalForContext,
-} from './portalStorageKey';
+import { portalStorageKeyPrefix, sessionPortalForContext } from './portalStorageKey';
 import { readSandboxMode } from './sandboxMode';
 
 /**
@@ -127,6 +122,10 @@ const configuredDemoOrigin = STACKS[requestedStack].production ? undefined : bar
 const demoTab = !!configuredDemoOrigin && typeof window !== 'undefined' && window.location.origin === configuredDemoOrigin;
 const inSandboxMode = staffContext && !demoTab && sandboxSibling !== undefined && readSandboxMode(localStorage) === 'sandbox';
 const stack = inSandboxMode ? STACKS[sandboxSibling as StackName] : STACKS[requestedStack];
+// The physical portal comes from the same effective context the mount renders, so a hosted patient page never reads
+// or writes the staff namespace. Legacy and stack-prefixed token keys are left where they are and never moved.
+const sessionPortal = sessionPortalForContext(mountContext === 'frontend' ? 'frontend' : 'staff');
+const credentialStack = sessionStorageKeyPrefix(stack);
 
 export const environment = {
     ...stack,
@@ -136,19 +135,10 @@ export const environment = {
     demoLandingOrigins: DEMO_LANDING_ORIGINS[requestedStack] ?? [],
     demoCognitoClients: DEMO_COGNITO_CLIENTS[requestedStack],
     demoTurnstileSiteKey: STACKS[requestedStack].production ? undefined : DEMO_TURNSTILE_SITE_KEY[requestedStack],
-    localStoragePrefix: (() => {
-        const stackPrefix = stackStorageKeyPrefix(stack);
-        const sessionPrefix = sessionStorageKeyPrefix(stack);
-        // The context is read HERE rather than through `mountContext`, which imports this file - the
-        // cycle resolves in a browser and throws anywhere else. Same source, one hop shorter.
-        const context = wpData?.context as string | undefined;
-        const portal = sessionPortalForContext(context);
-        if (!demoTab) {
-            migrateLegacySession(stackPrefix, localStorage);
-            migrateStackSession(portalStorageKeyPrefix(stackPrefix, portal), portalStorageKeyPrefix(sessionPrefix, portal), localStorage);
-        }
-        return portalStorageKeyPrefix(sessionPrefix, portal);
-    })(),
+    localStoragePrefix: portalStorageKeyPrefix(credentialStack, sessionPortal),
+    /** The identity pool and clients a credential record belongs to, and the portal it is held for. */
+    credentialStack,
+    sessionPortal,
     /** The stack namespace on its own - what the legacy keys used, and what a migration reads. */
     stackStoragePrefix: stackStorageKeyPrefix(stack),
     sandboxAvailable: staffContext && sandboxSibling !== undefined,

@@ -12,6 +12,34 @@ export interface AddOnCheckoutResult {
  * "the purchase quietly bought nothing" looked identical to "they changed their mind".
  */
     unknownTarget: boolean;
+    /** A founding the server already holds for this practice; nothing was opened or charged by this request. */
+    founding?: FoundingState;
+}
+
+export type FoundingState = 'pending' | 'provider-complete' | 'ended';
+type FoundingAnswer = { state?: unknown };
+
+export const isFoundingState = (state: unknown): state is FoundingState =>
+    state === 'pending' || state === 'provider-complete' || state === 'ended';
+
+const foundingResult = (state: FoundingState): AddOnCheckoutResult =>
+    ({ redirected: false, updated: false, unknownTarget: false, founding: state });
+
+const FOUNDING_SENTENCES: Record<FoundingState, string> = {
+    'pending': 'A purchase for this practice is still being completed. Nothing more was charged. Check your subscription again in a moment.',
+    'provider-complete': "This practice's purchase has been paid and its subscription is being set up. Nothing more was charged.",
+    'ended': 'That purchase ended before it was paid. Nothing was charged, and you can start again.',
+};
+
+export const foundingSentence = (state: FoundingState): string => FOUNDING_SENTENCES[state];
+
+/** Where this practice's founding stands, without starting or resuming one. */
+export async function checkFounding(
+    post: <T>(url: string, data: unknown) => Promise<T>,
+): Promise<FoundingState | 'none'> {
+    const answer = await post<FoundingAnswer>(`${environment.apiUrl}/Stripe/checkout`, { action: 'check', embedded: true });
+    if (answer.state === 'none' || isFoundingState(answer.state)) return answer.state;
+    throw new Error('Billing did not say where this purchase stands.');
 }
 
 export const UNKNOWN_UPGRADE_TARGET: AddOnCheckoutResult = Object.freeze({
@@ -93,7 +121,7 @@ export async function startAddOnCheckout(
 
         // Every add-on at zero, and the seat as its own field. The body says "found a subscription
         // for a seat" and nothing else.
-        const seatResponse = await post<{ clientSecret?: string; updated?: boolean }>(
+        const seatResponse = await post<{ clientSecret?: string; updated?: boolean } & FoundingAnswer>(
             `${environment.apiUrl}/Stripe/checkout`,
             {
                 addOns: Object.fromEntries(PURCHASABLE_TARGETS.map((target) => [target, 0])),
@@ -110,6 +138,7 @@ export async function startAddOnCheckout(
         if (seatResponse.updated) {
             return { redirected: false, updated: true, unknownTarget: false };
         }
+        if (isFoundingState(seatResponse.state)) return foundingResult(seatResponse.state);
         throw new Error('We could not open the payment form. Please try again.');
     }
 
@@ -140,7 +169,7 @@ export async function startAddOnCheckout(
     const successUrl = `${window.location.origin}${window.location.pathname}#/dashboard/subscription`;
     const cancelUrl = window.location.href;
 
-    const response = await post<{ checkoutUrl?: string; clientSecret?: string; updated?: boolean }>(
+    const response = await post<{ checkoutUrl?: string; clientSecret?: string; updated?: boolean } & FoundingAnswer>(
         `${environment.apiUrl}/Stripe/checkout`,
         { addOns, successUrl, cancelUrl, embedded: true },
     );
@@ -154,5 +183,6 @@ export async function startAddOnCheckout(
     if (response.updated) {
         return { redirected: false, updated: true, unknownTarget: false };
     }
+    if (isFoundingState(response.state)) return foundingResult(response.state);
     throw new Error('We could not complete that subscription change. Please try again.');
 }

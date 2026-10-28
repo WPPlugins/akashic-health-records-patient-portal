@@ -711,7 +711,8 @@ const FhirReference = ({
                     {/* FhirObservationDisplay */}
                     <FhirObservationDisplay observation={selectedItem as Observation}
                                             isOpen={selectedType === 'Observation' && showModal}
-                                            onClose={closeModal}/>
+                                            onClose={closeModal}
+                                            showReportedSource={![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string)}/>
                     {/* FhirMedicationStatementDisplay */}
                     <FhirMedicationStatementDisplay medicationStatement={selectedItem as MedicationStatement}
                                                     isOpen={selectedType === 'MedicationStatement' && showModal}

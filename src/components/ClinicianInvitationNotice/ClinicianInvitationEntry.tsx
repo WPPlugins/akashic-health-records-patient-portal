@@ -4,6 +4,7 @@ import { Heading } from "../ui/heading";
 import { InputControl } from "../ui/input-control";
 import { DismissibleAlert } from "../ui/dismissible-alert";
 import { useAuthServiceContext } from "../../services/AuthService";
+import { environment } from "../../environments/environment";
 import { requestNeutralAccount } from "../../services/neutralAccountRequest";
 import {
   askAboutInvitedAccount,
@@ -63,7 +64,7 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
   isKnown?: boolean;
   invitedName?: { first: string; last: string };
 }) => {
-  const { wpOrganization, login, setLoggedInAs } = useAuthServiceContext();
+  const { wpOrganization, login, admitSignIn, setLoggedInAs } = useAuthServiceContext();
   const practice = wpOrganization.current;
   const navigate = useNavigate();
   // Sign-up is offered for any address except the invited one when it is known to have an account.
@@ -164,12 +165,14 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
     if (!secret || !signedInEmail) return toStaffSignIn();
     try {
       setLoggedInAs(undefined);
+      // Admitted before the secret is answered, at the staff client it mints on; only this admission may commit it.
+      const ticket = await admitSignIn(undefined, environment.cognitoPractitionerClient);
       const tokens = await signInWithOwnerSecret(signedInEmail, secret, joined.organizationId);
       if (!tokens) throw new Error("no staff sign-in");
       // The session's first read of this member's record can trail the join by the role index's lag; that one
       // read is waited out (utils/justJoinedHandoff).
       if (joined.practitionerId) rememberJustJoined(joined.organizationId, joined.practitionerId);
-      await login(tokens);
+      await login(tokens, ticket);
       navigate("/dashboard/home", { replace: true });
     } catch {
       // A session that never opened never spent the mark; it must not stretch a later refusal.

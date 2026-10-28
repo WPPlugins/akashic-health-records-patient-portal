@@ -14,6 +14,7 @@ import { FieldHistoryProvider, FieldHistoryScope } from '../FieldHistory/FieldHi
 import { ShowFieldHistoryToggle } from '../FieldHistory/ShowFieldHistoryToggle';
 import { PrintRecord } from '../ui/print-record';
 import { RecordEditedMarker } from '../FieldHistory/RecordEditedMarker';
+import type { ScopedSendRecovery } from '../../hooks/useScopedSendRecovery';
 import { CorrectionRequestButton, CorrectionRequestComposer, useCorrectionRequest, type SendCorrectionRequest } from '../CorrectionRequest/CorrectionRequest';
 import { FieldGroup, Section } from '../FieldHistory/FieldLayout';
 
@@ -24,11 +25,12 @@ interface FhirProcedureDisplayProps {
     title?: string;
     onRequestCorrection?: SendCorrectionRequest;
     correctionError?: string;
+    correctionRecovery?: ScopedSendRecovery;
 }
 
 export const FhirProcedureDisplay: React.FC<FhirProcedureDisplayProps> = ({
     procedure, isOpen, onClose, title = "Procedure Details",
-    onRequestCorrection, correctionError,
+    onRequestCorrection, correctionError, correctionRecovery,
 }) => {
     const renderPerformedValue = () => {
         if (procedure.performedDateTime) {
@@ -136,7 +138,7 @@ export const FhirProcedureDisplay: React.FC<FhirProcedureDisplayProps> = ({
                         </DialogHeader>
 
                         {onRequestCorrection && (
-                            <CorrectionRequestComposer request={correction} onSend={onRequestCorrection} error={correctionError} idPrefix="procedure" />
+                            <CorrectionRequestComposer request={correction} onSend={onRequestCorrection} error={correctionError} idPrefix="procedure" earlier={correctionRecovery} />
                         )}
 
                         <FieldGroup>

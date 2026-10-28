@@ -9,7 +9,6 @@ import {
 import { useInboxThreads } from '../../../../hooks/useInboxThreads';
 import { useColleagueDirectory } from '../../../../hooks/useColleagueDirectory';
 import { formatFhirHumanName } from '../../../../utils/fhirHumanName.tsx';
-import { getFhirPhotoUrl } from '../../../../utils/fhirPhoto.ts';
 import { threadLastActivity, threadPreview } from '../../../../utils/threadSummary';
 import { WITHHELD_COLLEAGUE_NAME } from '../../../../utils/staff/withheldColleague';
 

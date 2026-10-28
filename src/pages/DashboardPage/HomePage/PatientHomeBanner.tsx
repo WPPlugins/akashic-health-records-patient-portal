@@ -6,11 +6,15 @@ import { type PatientSystemTaskDefinition } from "../../../utils/patientSystemTa
 import {
   chooseBannerOccupant,
   offersMessageAction,
+  recordImportOfferEligible,
   type UrgentNotice,
 } from "./patientHomeBanner.ts";
 import { usePatientUrgentNotice } from "./usePatientUrgentNotice.ts";
 import { usePatientSetupSummary } from "./usePatientSetupSummary.ts";
 import PatientTaskDialog from "../../../components/tasks/PatientTaskDialog.tsx";
+import { useMountedFirstSignInGateStatus } from "../../../components/FirstSignInGate/firstSignInGateStatus.tsx";
+import { isOrglessPatientsHost } from "../../../utils/hostedMount";
+import { RecordImportOfferSlot } from "./RecordImportOffer.tsx";
 import "./PatientHomeBanner.css";
 
 /**
@@ -227,9 +231,27 @@ export const PatientHomeBanner = ({ canMessage = true }: { canMessage?: boolean 
  */
   const summary = usePatientSetupSummary();
 
-  const occupant = chooseBannerOccupant(urgent, summary);
+  const gate = useMountedFirstSignInGateStatus();
+  const offer = recordImportOfferEligible({ personalHost: isOrglessPatientsHost(), gate, setup: summary });
+
+  const occupant = chooseBannerOccupant(urgent, summary, offer);
 
   if (occupant.kind === "urgent") return <UrgentBanner notice={occupant.notice} canMessage={canMessage} />;
+  if (occupant.kind === "records-offer") {
+    // Put off, or with no account to key that to, the slot falls back to what it would otherwise hold.
+    const otherwise = chooseBannerOccupant(undefined, summary);
+    return (
+      <RecordImportOfferSlot
+        otherwise={otherwise.kind === "setup" ? (
+          <SetupBanner
+            tasks={otherwise.summary.tasks}
+            completedCount={otherwise.summary.completedCount}
+            totalCount={otherwise.summary.totalCount}
+          />
+        ) : null}
+      />
+    );
+  }
   if (occupant.kind === "setup") {
     return (
       <SetupBanner

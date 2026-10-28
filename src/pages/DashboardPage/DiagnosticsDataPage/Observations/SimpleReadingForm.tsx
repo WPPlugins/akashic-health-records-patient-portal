@@ -6,10 +6,14 @@ import { Label } from '../../../../components/ui/label.tsx';
 import { Textarea } from '../../../../components/ui/textarea.tsx';
 import { Alert, AlertDescription } from '../../../../components/ui/alert.tsx';
 import { AlertCircle } from 'lucide-react';
+import { ToggleGroupControl, ToggleGroupControlOption } from '../../../../components/ui/toggle-group-control.tsx';
+import type { SelfReport, SelfReportSource } from '../../../../utils/selfReport';
 import {
   PATIENT_MEASUREMENTS,
   findMeasurement,
   buildPatientObservations,
+  buildSelfReportReading,
+  buildNotedSelfReportReading,
   type PatientReadingInput,
 } from './patientObservationCatalog.ts';
 import './SimpleReadingForm.css';
@@ -21,11 +25,19 @@ export interface SimpleReadingFormProps {
   performerReference?: string;
   recentHeight?: { value: number; unitCode: string };
   initial?: PatientReadingInput;
+  /** An existing reading is being changed: its recorded time is kept unless changed, and a When left blank refuses. */
+  editing?: boolean;
   saving?: boolean;
   error?: string | null;
   // This opening saves nothing more (refused, unconfirmed or stopped part way); the page says why.
   ended?: boolean;
-  onSave: (observations: Observation[]) => void;
+  /** The patient is adding a new reading about themself, so it may be their own report. */
+  askSource?: boolean;
+  /** The patient is changing their own report: it carries no note, so where it came from is always asked again. */
+  reportOnly?: boolean;
+  /** The answers offered; a reading copied from another record can only stay copied. */
+  sources?: readonly SelfReportSource[];
+  onSave: (observations: Observation[], report?: SelfReport) => void;
   onCancel: () => void;
 }
 
@@ -36,16 +48,27 @@ const toLocalInput = (iso?: string): string => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-const SimpleReadingForm = ({ patientId, performerReference, recentHeight, initial, saving, error, ended, onSave, onCancel }: SimpleReadingFormProps) => {
+const isLocalTime = (localValue: string): boolean =>
+  localValue.trim() !== '' && !Number.isNaN(new Date(localValue).getTime());
+
+const SimpleReadingForm = ({ patientId, performerReference, recentHeight, initial, editing, saving, error, ended, askSource, reportOnly, sources, onSave, onCancel }: SimpleReadingFormProps) => {
   const [key, setKey] = useState<string>(initial?.measurementKey ?? PATIENT_MEASUREMENTS[0].key);
   const measurement = useMemo(() => findMeasurement(key)!, [key]);
   const [unitCode, setUnitCode] = useState<string>(initial?.unitCode ?? measurement.units[0].code);
   const [value, setValue] = useState<string>(initial?.value != null ? String(initial.value) : '');
   const [systolic, setSystolic] = useState<string>(initial?.systolic != null ? String(initial.systolic) : '');
   const [diastolic, setDiastolic] = useState<string>(initial?.diastolic != null ? String(initial.diastolic) : '');
-  const [when, setWhen] = useState<string>(toLocalInput(initial?.effectiveDateTime));
+  // An edit shows the recorded time (blank when none was recorded), and sends it back exactly as stored unless changed.
+  const recorded = editing ? initial?.effectiveDateTime || undefined : undefined;
+  const recordedShown = recorded ? toLocalInput(recorded) : '';
+  const [when, setWhen] = useState<string>(editing ? recordedShown : toLocalInput(initial?.effectiveDateTime));
+  const whenMissing = !!editing && !isLocalTime(when);
   const [note, setNote] = useState<string>(initial?.note ?? '');
   const [touched, setTouched] = useState(false);
+  // Asked, never assumed. A note cannot ride on a patient's own report, so a noted reading is saved the ordinary way.
+  const [source, setSource] = useState<SelfReportSource>();
+  const asksSource = !!askSource && (!!reportOnly || note.trim() === '');
+  const offers = (answer: SelfReportSource) => !sources || sources.includes(answer);
 
   const onPickMeasurement = (nextKey: string) => {
     setKey(nextKey);
@@ -83,16 +106,20 @@ const SimpleReadingForm = ({ patientId, performerReference, recentHeight, initia
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setTouched(true);
-    if (!valid) return;
+    if (!valid || whenMissing || (asksSource && !source)) return;
     const input: PatientReadingInput = {
       measurementKey: key,
-      effectiveDateTime: toEffectiveIso(when),
+      effectiveDateTime: recorded && when === recordedShown ? recorded : toEffectiveIso(when),
       note,
       ...(isBp
         ? { systolic: num(systolic), diastolic: num(diastolic) }
-        : { unitCode, value: num(value), ...(key === 'weight' && recentHeight ? { knownHeight: recentHeight } : {}) }),
+        : { unitCode, value: num(value), ...(key === 'weight' && recentHeight && !reportOnly ? { knownHeight: recentHeight } : {}) }),
     };
-    onSave(buildPatientObservations(input, patientId, performerReference));
+    // A new reading with the patient's note goes by the same route, carrying the note and no answer about its source.
+    const report = asksSource && source
+      ? buildSelfReportReading(input, source)
+      : askSource && !reportOnly && !editing ? buildNotedSelfReportReading(input) : undefined;
+    onSave(buildPatientObservations(input, patientId, performerReference), report);
   };
 
   return (
@@ -164,17 +191,37 @@ const SimpleReadingForm = ({ patientId, performerReference, recentHeight, initia
 
       <div className="simple-reading-form__row">
         <Label htmlFor="when">When</Label>
-        <Input id="when" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+        <Input id="when" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)}
+          aria-invalid={touched && whenMissing ? true : undefined} aria-describedby={touched && whenMissing ? 'when-hint' : undefined} />
+        {touched && whenMissing && (
+          <p id="when-hint" className="simple-reading-form__hint">Enter when this reading was taken.</p>
+        )}
       </div>
 
-      <div className="simple-reading-form__row">
-        <Label htmlFor="note">Note (optional)</Label>
-        <Textarea id="note" value={note} onChange={(e) => setNote(e.target.value)} />
-      </div>
+      {!reportOnly && (
+        <div className="simple-reading-form__row">
+          <Label htmlFor="note">Note (optional)</Label>
+          <Textarea id="note" value={note} onChange={(e) => setNote(e.target.value)} />
+        </div>
+      )}
+
+      {asksSource && (
+        <div className="simple-reading-form__row">
+          <ToggleGroupControl label="Where does this reading come from?" value={source} isBlock disabled={saving}
+            onChange={(next) => setSource(next as SelfReportSource)}>
+            {offers('my-own-report') && <ToggleGroupControlOption value="my-own-report" label="I took it myself" />}
+            {offers('from-another-record') && <ToggleGroupControlOption value="from-another-record" label="From another record" />}
+          </ToggleGroupControl>
+          {touched && !source && <p className="simple-reading-form__hint">Say where this reading comes from.</p>}
+        </div>
+      )}
+      {askSource && !asksSource && (
+        <p className="simple-reading-form__hint">A reading with a note is saved as an ordinary record, without where it came from.</p>
+      )}
 
       <div className="simple-reading-form__actions">
         <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>Cancel</Button>
-        <Button type="submit" className="btn btn-blue" disabled={saving || ended}>{saving ? 'Saving…' : 'Save reading'}</Button>
+        <Button type="submit" className="btn btn-blue" disabled={saving || ended || (asksSource && !source)}>{saving ? 'Saving…' : 'Save reading'}</Button>
       </div>
     </form>
   );

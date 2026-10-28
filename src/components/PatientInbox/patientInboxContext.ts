@@ -14,6 +14,8 @@ export interface PatientInboxValue {
   inboxUnread: number;
   reloadTeams: () => Promise<void>;
   setOpenTeamId: (teamId: string | null) => void;
+  /** A team as a lifecycle action just answered it: shown at once, ahead of any list read started before it. */
+  noteTeam: (team: CollaborationTeam) => void;
 }
 
 // Kept apart from the provider so the header reads the number without importing the services.
@@ -28,6 +30,7 @@ const NO_INBOX: PatientInboxValue = {
   inboxUnread: 0,
   reloadTeams: async () => undefined,
   setOpenTeamId: () => undefined,
+  noteTeam: () => undefined,
 };
 
 export const usePatientInbox = (): PatientInboxValue => useContext(PatientInboxContext) ?? NO_INBOX;

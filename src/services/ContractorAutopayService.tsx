@@ -1,47 +1,56 @@
 import { useCallback } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
+import type { SaveTransport } from '../utils/saveOperation';
+import { decodeAutopayPage, decodeAutopayResult, type AutopaySetupResult } from '../utils/autopaySetup';
 
-/**
- * The practice's side of an agency's auto-pay offer. Both routes are declared on org-authorization and resolve the
- * practice from the authorizer, so no organization id is sent. Administrators only; the server enforces it.
- */
-const API_URL = environment.orgAuthorizationApi;
-
-export type AutopayMarkup = { type: 'none' } | { type: 'percent'; basisPoints: number } | { type: 'flat'; cents: number };
-
-export interface AgencyAutopayArrangement {
-    contractorId: string;
-    contractorName?: string;
-    status: 'offered' | 'authorizing' | 'active';
-    packageVersion: number;
-    markup: AutopayMarkup;
-    lines: { description: string; monthlyCents: number }[];
-    offeredAt?: string;
-    activatedAt?: string;
-    card?: { brand: string; last4: string };
-}
+export type { AgencyAutopayArrangement, AutopayMarkup, AutopayPage, AutopaySetupResult } from '../utils/autopaySetup';
+export type AutopayTransport = SaveTransport & { organizationId: string };
+export interface AutopayAcceptance { operationId: string; offerIdentity: string; packageVersion: number }
+const API_URL = `${environment.orgAuthorizationApi}/contractor-autopay`;
 
 export const useContractorAutopayService = () => {
     const { get, post } = useHttpService();
 
-    const listArrangements = useCallback(
-        async (): Promise<AgencyAutopayArrangement[]> =>
-            (await get<{ arrangements: AgencyAutopayArrangement[] }>(`${API_URL}/contractor-autopay`)).arrangements ?? [],
-        [get],
-    );
+    const listArrangements = useCallback(async (transport?: AutopayTransport, cursor?: string) => {
+        const body = await get<unknown>(`${API_URL}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`, { ...transport });
+        transport?.admit();
+        return decodeAutopayPage(body, transport?.organizationId);
+    }, [get]);
 
-    /** Accepts the package version shown; the answer is the agency's Stripe page where the card is saved. */
-    const acceptArrangement = useCallback(
-        async (contractorId: string, packageVersion: number, returnUrl: string): Promise<string> => {
-            const said = await post<{ url?: string }>(
-                `${API_URL}/contractor-autopay/${encodeURIComponent(contractorId)}/accept`, { packageVersion, returnUrl },
-            );
-            if (!said.url) throw new Error('The contractor payment page could not be opened.');
-            return said.url;
-        },
-        [post],
-    );
+    const operationRequest = useCallback(async (
+        contractorId: string, operationId: string, transport: AutopayTransport, action: 'accept' | 'check' | 'continue', input?: AutopayAcceptance,
+    ): Promise<AutopaySetupResult> => {
+        const base = `${API_URL}/${encodeURIComponent(contractorId)}`;
+        const url = action === 'accept' ? `${base}/accept` : `${base}/operations/${encodeURIComponent(operationId)}${action === 'continue' ? '/continue' : ''}`;
+        let body: unknown;
+        try {
+            body = action === 'check' ? await get<unknown>(url, { ...transport }) : await post<unknown>(url, input ?? {}, { ...transport });
+        } catch (failure) {
+            transport.admit();
+            const errorBody = (failure as { body?: unknown } | null)?.body;
+            if (errorBody && typeof errorBody === 'object' && (errorBody as { operationId?: unknown }).operationId) {
+                const originalPending = action === 'accept' && (errorBody as { code?: unknown }).code === 'SETUP_PENDING';
+                return decodeAutopayResult(errorBody, {
+                    organizationId: transport.organizationId, contractorId,
+                    ...(originalPending ? {} : { operationId }),
+                    ...(input && !originalPending ? { offerIdentity: input.offerIdentity, packageVersion: input.packageVersion } : {}),
+                });
+            }
+            throw failure;
+        }
+        transport.admit();
+        return decodeAutopayResult(body, {
+            organizationId: transport.organizationId, contractorId, operationId,
+            ...(input ? { offerIdentity: input.offerIdentity, packageVersion: input.packageVersion } : {}),
+        }, action !== 'check');
+    }, [get, post]);
 
-    return { listArrangements, acceptArrangement };
+    const acceptArrangement = useCallback((contractorId: string, input: AutopayAcceptance, transport: AutopayTransport) =>
+        operationRequest(contractorId, input.operationId, transport, 'accept', input), [operationRequest]);
+    const checkSetup = useCallback((contractorId: string, operationId: string, transport: AutopayTransport) =>
+        operationRequest(contractorId, operationId, transport, 'check'), [operationRequest]);
+    const continueSetup = useCallback((contractorId: string, operationId: string, transport: AutopayTransport) =>
+        operationRequest(contractorId, operationId, transport, 'continue'), [operationRequest]);
+    return { listArrangements, acceptArrangement, checkSetup, continueSetup };
 };

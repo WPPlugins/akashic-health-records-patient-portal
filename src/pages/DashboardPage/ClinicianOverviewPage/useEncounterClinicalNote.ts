@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Encounter, Patient } from 'fhir/r4';
-import { useEncounterNotesContext } from './EncounterNotesContext';
+import { useEncounterNotesContext, type NoteRefusal } from './EncounterNotesContext';
 import { appendDraftNote } from '../../../services/scribe/renderDraftNote';
+import { isRecordChanged } from '../../../utils/recordChanged';
+import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
+import { noteOutcomeUnknown } from '../../../utils/clinicalNoteOutcome';
+import { onViewerChange } from '../../../utils/writeThroughHold';
 
-export type NoteSaveStatus = 'idle' | 'unsaved' | 'saving' | 'saved' | 'error';
+/** `conflict` and `unconfirmed`: the last save was refused or went unanswered, and the saved note is reviewed next. */
+export type NoteSaveStatus = 'idle' | 'unsaved' | 'saving' | 'saved' | 'error' | NoteRefusal;
+
+// A refusal the store did not see (the save ran out of time around it) is still said as one.
+const refusalOf = (error: unknown): NoteRefusal | undefined =>
+  isRecordChanged(error) ? 'conflict' : noteOutcomeUnknown(error) ? 'unconfirmed' : undefined;
 
 /**
  * E3 - what has happened to the DRAFT, which is a different question from what has happened to
@@ -13,6 +22,12 @@ export type NoteSaveStatus = 'idle' | 'unsaved' | 'saving' | 'saved' | 'error';
  * saving; an autosave that fails silently is therefore WORSE than the old behaviour, because they have
  * been taught to trust it and they will close the tab. It must be able to say so out loud.
  */
+/**
+ * `appended` now; `present` already in the note by its marker, a confirmed write or the exact block; `held` not
+ * added because the saved note postdates the draft and may hold an edited copy; `none` nothing to merge.
+ */
+export type DraftMerge = 'appended' | 'present' | 'held' | 'none';
+
 export type NoteDraftStatus = 'idle' | 'draft-saving' | 'draft-saved' | 'draft-failed' | 'draft-conflict';
 
 /**
@@ -37,7 +52,7 @@ function statusFor(draft: string, committed: string): NoteSaveStatus {
  * page-level notes store - zero FHIR writes, so no version-per-keystroke); the note reaches the
  * patient's record only when `saveToRecord` (or Finish encounter, handled by the page) commits it.
  */
-export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounter) => {
+export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounter, opening = '') => {
   const notes = useEncounterNotesContext();
   const notesRef = useRef(notes);
   notesRef.current = notes;
@@ -60,6 +75,18 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
   const patientId = patient?.id;
   const encounterId = encounter?.id;
 
+  // A save or review belongs to the patient, visit and person signed in it started for: once any of them moves on, it
+  // is retired and its answer marks nothing here, including after A -> B -> A.
+  const scope = useSaveScope(patientId && encounterId ? `${patientId}|${encounterId}` : undefined, () => {
+    const entry = encounterId ? notesRef.current.getEntry(encounterId) : undefined;
+    setStatus(statusFor(entry?.draft ?? '', entry?.committedSummary ?? ''));
+  });
+  const [reviewing, setReviewing] = useState(false);
+  // What the store holds of a review (its basis, its text) is read on render, so a finished review renders again.
+  const [, setReviews] = useState(0);
+  // The store starts again for another person or practice; this note is loaded again for them.
+  useEffect(() => onViewerChange(() => setLoadAttempt((n) => n + 1)), []);
+
   // Show this encounter's draft immediately (restored from the store when re-entering), then seed from
   // FHIR on first load. Depends only on the ids - the store api is read through a ref to avoid re-running
   // on provider identity churn.
@@ -72,7 +99,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
     const seen = api.getEntry(encounterId);
     setText(seen?.draft ?? '');
     setStatus(statusFor(seen?.draft ?? '', seen?.committedSummary ?? ''));
-    void api.ensureLoaded(patient as Patient, encounterId).then(() => {
+    void api.ensureLoaded(patient as Patient, encounterId, opening).then(() => {
       if (token !== tokenRef.current) return;
       const entry = api.getEntry(encounterId);
       setLoaded(entry?.loaded === true);
@@ -81,7 +108,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
       setText(entry.draft);
       setStatus(statusFor(entry.draft, entry.committedSummary));
     });
-  }, [patientId, encounterId, loadAttempt]);
+  }, [patientId, encounterId, opening, loadAttempt]);
 
   const retryLoad = useCallback(() => setLoadAttempt((n) => n + 1), []);
 
@@ -149,9 +176,9 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
   /**
  * E2 - put a generated draft into the note, exactly once.
  *
- * Returns whether it actually appended, because the caller has to know: `ClinicalNoteEditor` uses the
- * answer to record that this note's text came from a draft (which is what later allows the draft to be
- * resolved on save) and to decide whether the caret needs restoring.
+ * Says whether it appended or found the draft already there, because the caller has to know: `ClinicalNoteEditor`
+ * holds either as the recording this note used (which is what later allows that draft to be resolved on save)
+ * and restores the caret only after an append.
  *
  * THE `jobId` CHECK IS THE WHOLE GUARD, and it is not defensive tidiness. The panel refetches on
  * every remount - juggling encounters, reopening the workspace - and without this, coming back to an
@@ -162,29 +189,58 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
  * the draft. Matching the exact rendered block is safe precisely because it is exact: if that block is
  * already there verbatim, appending it again is certainly wrong.
  */
-  const mergeDraft = useCallback((jobId: string, draftText: string): boolean => {
-    if (!encounterId) return false;
+  const appendDraft = useCallback((jobId: string, body: string) => {
+    if (!encounterId) return;
     const api = notesRef.current;
     const entry = api.getEntry(encounterId);
-    if (entry?.mergedDraftJobId === jobId) return false;
+    const next = appendDraftNote(entry?.draft ?? '', body);
+    setText(next);
+    api.setDraft(encounterId, next);
+    api.markDraftMerged(encounterId, jobId, opening);
+    setStatus(statusFor(next, entry?.committedSummary ?? ''));
+  }, [encounterId, opening]);
+
+  const mergeDraft = useCallback((jobId: string, draftText: string, draftCreatedAtMs?: number): DraftMerge => {
+    if (!encounterId) return 'none';
+    const api = notesRef.current;
+    const entry = api.getEntry(encounterId);
+    const marked = entry?.mergedDraftJobId === jobId && entry.markerScope === opening;
+    const written = entry?.committedDraft?.jobId === jobId && entry.committedDraft.scope === opening;
+    if (marked || written) return 'present';
 
     const body = draftText.trim();
-    if (!body) return false;
+    if (!body) return 'none';
 
     const current = entry?.draft ?? '';
     if (current.includes(body)) {
       // Already present from a previous session; record it so the check costs nothing next time.
-      api.markDraftMerged(encounterId, jobId);
-      return false;
+      api.markDraftMerged(encounterId, jobId, opening);
+      return 'present';
     }
+
+    // A saved note may hold an edited copy whose marker went with the save. Only a note dated before the draft
+    // was made proves it cannot; without that proof the clinician decides rather than getting the original twice.
+    const savedAt = entry?.note?.date ? Date.parse(entry.note.date) : NaN;
+    const savedBeforeDraft = draftCreatedAtMs !== undefined && Number.isFinite(savedAt) && savedAt < draftCreatedAtMs;
+    if (entry?.committedSummary.trim() && !savedBeforeDraft) return 'held';
 
     const next = appendDraftNote(current, body);
     setText(next);
     api.setDraft(encounterId, next);
-    api.markDraftMerged(encounterId, jobId);
+    api.markDraftMerged(encounterId, jobId, opening);
     setStatus(statusFor(next, entry?.committedSummary ?? ''));
-    return true;
-  }, [encounterId]);
+    return 'appended';
+  }, [encounterId, opening]);
+
+  // Affirmative only: an unloaded or unreadable note, or one with neither the exact block nor a confirmed write of
+  // this recording, proves nothing.
+  const committedHolds = useCallback((jobId: string, draftText: string): boolean => {
+    const entry = encounterId ? notesRef.current.getEntry(encounterId) : undefined;
+    if (!entry?.loaded || entry.loadFailed) return false;
+    if (entry.committedDraft?.jobId === jobId && entry.committedDraft.scope === opening) return true;
+    const body = draftText.trim();
+    return entry.loadedScope === opening && !!body && entry.committedSummary.includes(body);
+  }, [encounterId, opening]);
 
   // Returns whether the note actually reached the record. S6 needs that answer: the scribe
   // draft is deleted only once its content is committed, and the audio it came from is already gone - so
@@ -193,29 +249,63 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
   const saveToRecord = useCallback(async (): Promise<boolean> => {
     if (!patientId || !encounterId) return false;
     const token = tokenRef.current;
+    const operation = scope.start();
     setStatus('saving');
     try {
-      await notesRef.current.commit(patientId, encounterId);
+      const result = await operation.step(() => notesRef.current.commit(patientId, encounterId, operation.transport), true);
       if (token !== tokenRef.current) return false;
       const committed = notesRef.current.getEntry(encounterId)?.committedSummary ?? '';
       setStatus(statusFor(notesRef.current.getEntry(encounterId)?.draft ?? '', committed));
-      return true;
+      // Only a write this save made is a saved note: nothing written is nothing for the draft or proposals to follow.
+      return result !== 'noop';
     } catch (err) {
-      if (token !== tokenRef.current) return false;
+      if (isSaveRetired(err) || token !== tokenRef.current) return false;
       console.error('Failed to save clinical note', err);
-      setStatus('error');
+      setStatus(notesRef.current.getEntry(encounterId)?.refused ?? refusalOf(err) ?? 'error');
       return false;
     }
-  }, [patientId, encounterId]);
+  }, [patientId, encounterId, scope]);
+
+  // Review the saved note on purpose, after a refused or unconfirmed save; it becomes the basis of the next save.
+  const reviewSaved = useCallback(async () => {
+    const review = notesRef.current.reviewSaved;
+    if (!encounterId || !review) return;
+    const token = tokenRef.current;
+    const operation = scope.start();
+    setReviewing(true);
+    try {
+      await operation.step(() => review(encounterId, operation.transport));
+      if (token !== tokenRef.current) return;
+      const reviewed = notesRef.current.getEntry(encounterId);
+      setStatus(statusFor(reviewed?.draft ?? '', reviewed?.committedSummary ?? ''));
+      setReviews((n) => n + 1);
+    } catch (err) {
+      if (isSaveRetired(err) || token !== tokenRef.current) return;
+      console.error('Could not read the saved clinical note', err);
+    } finally {
+      if (operation.belongs()) setReviewing(false);
+    }
+  }, [encounterId, scope]);
 
   const entry = encounterId ? notesRef.current.getEntry(encounterId) : undefined;
+  // A refused or unconfirmed save stays said, through typing and remounts, until the saved note is reviewed; a review
+  // that reads as the text is still not a save of it.
+  const shownStatus = status !== 'saving' && entry?.refused ? entry.refused
+    : status === 'saved' && entry?.reviewed ? 'unsaved' : status;
 
   return {
     text,
     onChange,
-    status,
+    status: shownStatus,
     saveToRecord,
+    /** Absent when the store cannot read the saved note again. */
+    reviewSaved: notes.reviewSaved ? reviewSaved : undefined,
+    reviewing,
+    /** The record's note as last reviewed, shown beside the text; it says how the record stands, not who wrote it. */
+    savedText: entry?.savedText,
     mergeDraft,
+    appendDraft,
+    committedHolds,
     loaded,
     /** The record's note could not be read; the editor must say so and must not offer a save. */
     loadFailed,

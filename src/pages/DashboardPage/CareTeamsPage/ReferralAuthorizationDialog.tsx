@@ -28,6 +28,8 @@ interface ReferralAuthorizationDialogProps {
  */
   subjectIdentified?: boolean;
   busy?: boolean;
+  /** What agreeing does here: approving a referral, sending an invitation, or giving a member access. */
+  agreeLabel?: string;
   onAgree: () => void;
   onCancel: () => void;
 }
@@ -47,6 +49,7 @@ export const ReferralAuthorizationDialog = ({
   subject,
   subjectIdentified = true,
   busy = false,
+  agreeLabel = "Agree and approve",
   onAgree,
   onCancel,
 }: ReferralAuthorizationDialogProps) => {
@@ -62,7 +65,8 @@ export const ReferralAuthorizationDialog = ({
     <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+          {/* The close button's tap target is wider than the shared title reserve, so this long heading keeps its own clearance. */}
+          <DialogTitle className="flex items-center gap-2 group-data-[close-button=true]/dialog:pr-12 sm:group-data-[close-button=true]/dialog:pr-12">
             <ShieldCheck size={18} /> {REFERRAL_AUTH_HEADLINE}
           </DialogTitle>
           <DialogDescription>
@@ -117,7 +121,7 @@ export const ReferralAuthorizationDialog = ({
               disabled={!agreed || busy}
               onClick={onAgree}
             >
-              {busy ? "Saving…" : "Agree and approve"}
+              {busy ? "Saving…" : agreeLabel}
             </Button>
           )}
         </DialogFooter>

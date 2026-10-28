@@ -235,6 +235,11 @@ export const READ_BACK_ATTEMPTS = 5;
 export const READ_BACK_DELAY_MS = 3000;
 // Each delete bars writes that started before it for as long as a hold lasts, even after the search shows it gone.
 const barriers = new Map<string, Map<string, { order: number; at: number }>>();
+// Writes sent whose answer was lost, by the viewer and route they went to, until a read made after them settles each.
+// Kept across viewer changes: the write may still have landed when its viewer returns.
+const lostAnswers = new Map<string, number>();
+const lostAnswerListeners = new Set<() => void>();
+const lostAnswersChanged = (): void => { lostAnswerListeners.forEach((listener) => listener()); };
 const changedAt = new Map<string, number>();
 // Counts every change to what the hold would show for a type, so a cache can tell it is stale without a clock.
 const generations = new Map<string, number>();
@@ -277,6 +282,7 @@ const expire = (resourceType: string, now: number): void => {
 
 export const clearWriteThroughHolds = (): void => {
     holds.clear(); awaited.clear(); barriers.clear(); changedAt.clear(); viewerChangedAt = 0;
+    lostAnswers.clear(); lostAnswersChanged();
     generations.forEach((_, resourceType) => bump(resourceType));
 };
 
@@ -291,6 +297,23 @@ export const viewerEpoch = (): number => viewerSince;
 
 /** Who is viewing, as account, acted-as link and practice: the same string for the same viewer across a reload. */
 export const writeThroughViewer = (): string | null => currentViewer;
+
+/** A write to `route` was sent and its answer lost: it may have landed, so the route waits on a read of what is saved. */
+export const noteLostAnswer = (route: string): void => { lostAnswers.set(route, ++sequence); lostAnswersChanged(); };
+/** Whether `route` has a lost answer no read has settled yet. */
+export const hasLostAnswer = (route: string): boolean => lostAnswers.has(route);
+/** Numbers a read as it starts, for `settleLostAnswers` once it answers. */
+export const startRead = (): number => ++sequence;
+/** A read numbered `started` answered: every lost answer on these routes noted before it began is settled by it. */
+export const settleLostAnswers = (routes: readonly string[], started: number): void => {
+    const settled = routes.filter((route) => (lostAnswers.get(route) ?? Infinity) < started);
+    settled.forEach((route) => lostAnswers.delete(route));
+    if (settled.length) lostAnswersChanged();
+};
+export const onLostAnswerChange = (listener: () => void): (() => void) => {
+    lostAnswerListeners.add(listener);
+    return () => { lostAnswerListeners.delete(listener); };
+};
 
 /** Calls `listener` on every viewer change, so a service can drop what it shows and caches at once. */
 export const onViewerChange = (listener: () => void): (() => void) => {
@@ -413,6 +436,7 @@ export const setWriteThroughViewer = (viewer: string | null, now = Date.now()): 
     barriers.clear();
     generations.forEach((_, resourceType) => bump(resourceType));
     viewerListeners.forEach((listener) => listener());
+    lostAnswersChanged();
 };
 
 export const holdWrite = (resource: Versioned | undefined, now = Date.now(), startedIn = sequence): void => {
@@ -485,6 +509,22 @@ export const overlayHeldBundle = <T extends Versioned>(
     if (shown.length === searched.length && shown.every((resource, index) => resource === searched[index])) return bundle;
     const overlaid = { ...bundle, entry: shown.map((resource) => ({ resource })), ...(bundle.total === undefined ? {} : { total: shown.length }) };
     searchedBehind.set(overlaid, bundle);
+    return overlaid;
+};
+
+// One page of a paged or filtered search: a held write updates or hides a row the page lists, but is never added,
+// since one page cannot say which page or filter a new row belongs to, and never settles a delete. The total keeps
+// counting every page, less the rows hidden here.
+export const overlayHeldPage = <T extends Versioned>(
+    resourceType: string,
+    bundle: { entry?: { resource?: T }[]; total?: number; link?: { relation?: string }[] },
+    now = Date.now(),
+): typeof bundle => {
+    const listed = new Set((bundle.entry ?? []).map((entry) => entry.resource?.id));
+    const overlaid = overlayHeldBundle(resourceType, bundle, (resource) => listed.has(resource.id), now);
+    const started = searchStarts.get(bundle);
+    if (overlaid === bundle || bundle.total === undefined || (started !== undefined && !sameViewerSince(started))) return overlaid;
+    overlaid.total = Math.max(0, bundle.total - ((bundle.entry?.length ?? 0) - (overlaid.entry?.length ?? 0)));
     return overlaid;
 };
 

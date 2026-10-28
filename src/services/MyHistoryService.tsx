@@ -2,19 +2,9 @@ import { useCallback } from 'react';
 import { environment } from '../environments/environment.ts';
 import { resolveHistoryBaseUrl } from '../utils/fieldHistory/useFieldHistoryFetch';
 import { useHttpService } from './HttpService.tsx';
-import type { MyHistoryEvent } from '../utils/history/collapseHistory';
+import { parseMyHistoryResponse, type MyHistoryResponse } from '../utils/history/parseMyHistoryResponse';
 
-export interface MyHistoryResponse {
-    events: MyHistoryEvent[];
-    // Whether the server has more to give, and where to resume. Both optional: a server that
-    // predates them says nothing, and an absent value must not be read as "the record ends here".
-    //
-    // `olderThan` is the oldest row the server LOOKED AT, which is not the oldest row it returned.
-    // It filters as it pages, so on a busy record a whole page can be dropped - and a client paging
-    // from its own oldest row would then ask for the window it already holds, for ever.
-    mayHaveOlder?: boolean;
-    olderThan?: string;
-}
+export type { MyHistoryResponse };
 
 // / My History -- the patient's own record of who accessed and who changed their data.
 //
@@ -29,13 +19,14 @@ export const useMyHistoryService = () => {
     // default, not a cap.
     // `agent` narrows the feed to one actor on the server, before paging, with no 90-day floor.
     const fetchMyHistory = useCallback(
-        (before?: string, only: { agent?: string; count?: number } = {}, request: { signal?: AbortSignal; admit?: () => void } = {}): Promise<MyHistoryResponse> => {
+        async (before?: string, only: { agent?: string; count?: number } = {}, request: { signal?: AbortSignal; admit?: () => void } = {}): Promise<MyHistoryResponse> => {
             const params = new URLSearchParams();
             if (only.agent) params.set('agent', only.agent);
             if (only.count) params.set('_count', String(only.count));
             if (before) params.set('before', before);
             const query = params.toString() ? `?${params.toString()}` : '';
-            return get<MyHistoryResponse>(`${environment.fhirGuardianshipApi}/my-history${query}`, request);
+            // Read before it is returned: a success this client cannot read is an error, never an empty feed.
+            return parseMyHistoryResponse(await get<unknown>(`${environment.fhirGuardianshipApi}/my-history${query}`, request));
         },
         [get],
     );

@@ -1,4 +1,4 @@
-import type { VideoContext } from './videoContract';
+import type { RoomPublicationState, VideoContext } from './videoContract';
 
 export type CallPhase = 'idle' | 'creating' | 'joining' | 'active' | 'ending';
 
@@ -32,11 +32,22 @@ export interface CallState {
  * a removal may be a patient in distress rather than a bad actor. */
     notice?: string;
     available?: AvailableMeeting;
+    /** The room (encounter-room thread) behind this call, as the create/join response said. `pending`
+ * means the call stays usable while the room entitlement catches up - see MeetingWindow. Absent
+ * from an older server, which must not be read as either guarantee. */
+    room?: RoomPublicationState;
+    /** Whether the roster announced when this host created the call can find it. Absent from an older server. */
+    findability?: Findability;
+}
+
+export interface Findability {
+    discovery?: 'known' | 'pending' | 'unconfirmed';
+    noticeUnconfirmed?: string[];
 }
 
 export type CallEvent =
     | { type: 'START'; context: VideoContext }
-    | { type: 'CREATED'; sessionId: string; initiator?: string; createdAt?: string }
+    | { type: 'CREATED'; sessionId: string; initiator?: string; createdAt?: string; room?: RoomPublicationState; findability?: Findability }
     | { type: 'AVAILABLE'; sessionId: string; context: VideoContext; initiator?: string; returning?: boolean; createdAt?: string }
     /** The offered-but-not-yet-joined meeting ended server-side before the user acted on it. Distinct
      *  from `ENDED`: it clears `available` and NEVER touches `phase` — symmetric with `AVAILABLE`
@@ -44,7 +55,7 @@ export type CallEvent =
      *  (most commonly: it's the user's OWN call, which `ENDED` already handles). */
     | { type: 'AVAILABLE_ENDED'; sessionId: string }
     | { type: 'JOIN_AVAILABLE' }
-    | { type: 'JOINED' }
+    | { type: 'JOINED'; room?: RoomPublicationState }
     | { type: 'LEAVING' }
     | { type: 'ENDED' }
     /** Somebody ELSE ended the meeting this user is in, learned from the server push. Distinct
@@ -58,7 +69,7 @@ export type CallEvent =
      *  without them, they are barred from the grace-window rejoin everyone else gets, and they are owed
      *  an explanation - a silent drop invites a rejoin loop of 403s they cannot interpret. */
     | { type: 'REMOVED'; sessionId: string }
-    | { type: 'FAILED'; error: string };
+    | { type: 'FAILED'; error: string; /** A join refused only because the visit has not started: the offer stays. */ reoffer?: AvailableMeeting };
 
 export const INITIAL_CALL_STATE: CallState = { phase: 'idle' };
 
@@ -77,6 +88,9 @@ export const VISIT_ENDED_NOTICE = 'This visit has ended, so there is nothing to 
 /** The same two notices for a case conference, where the reader is a clinician rather than a patient:
  * there is no visit and nobody to be seen. */
 export const REMOVED_FROM_CONFERENCE_NOTICE = 'You were removed from this case conference and cannot rejoin it.';
+/** A colleague's join refused because the visit is not in progress yet: said as waiting, not as a failure. */
+export const VISIT_NOT_STARTED_NOTICE = 'This video visit has not started yet. You can join once it does.';
+
 export const CONFERENCE_ENDED_NOTICE = 'This case conference has ended, so there is nothing to rejoin - it '
     + 'was ended rather than dropped.';
 
@@ -85,14 +99,14 @@ const isConference = (context?: string): boolean => !!context?.startsWith('colla
 export function callReducer(state: CallState, event: CallEvent): CallState {
     switch (event.type) {
         case 'START':
-            return { ...state, phase: 'creating', context: event.context, error: undefined, notice: undefined };
+            return { ...state, phase: 'creating', context: event.context, error: undefined, notice: undefined, findability: undefined };
 
         case 'CREATED':
             // The host joins their own meeting immediately - they do not "ring out" and wait. Being
             // alone in a live meeting is a normal state; the UI reports it as "waiting for patient"
             // by observing zero remote tiles, which is also more honest than a dedicated phase.
             // The meeting's own time is the baseline an older offer is measured against.
-            return { ...state, phase: 'joining', sessionId: event.sessionId, initiator: event.initiator, createdAt: event.createdAt };
+            return { ...state, phase: 'joining', sessionId: event.sessionId, initiator: event.initiator, createdAt: event.createdAt, room: event.room, findability: event.findability };
 
         case 'AVAILABLE': {
             // One ordered selection for pushes and lookups alike, measured against the offer held and
@@ -152,7 +166,7 @@ export function callReducer(state: CallState, event: CallEvent): CallState {
         }
 
         case 'JOINED':
-            return { ...state, phase: 'active', error: undefined };
+            return { ...state, phase: 'active', error: undefined, room: event.room ?? state.room };
 
         case 'LEAVING':
             return { ...state, phase: 'ending' };
@@ -177,6 +191,8 @@ export function callReducer(state: CallState, event: CallEvent): CallState {
         }
 
         case 'FAILED': {
+            // The refused meeting is offered again only where nothing else is: a meeting offered since is kept as admitted.
+            if (event.reoffer) return { phase: 'idle', error: event.error, available: state.available ?? event.reoffer };
             const available = state.available && state.available.sessionId === state.sessionId
                 ? undefined
                 : state.available;

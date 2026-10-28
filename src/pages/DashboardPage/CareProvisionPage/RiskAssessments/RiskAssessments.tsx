@@ -14,10 +14,12 @@ import { Skeleton } from "../../../../components/ui/skeleton.tsx";
 import { Button } from "../../../../components/ui/button.tsx";
 import { Sheet, SheetContent } from "../../../../components/ui/sheet.tsx";
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 
 const RiskAssessments = () => {
   const navigate = useNavigate();
   const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const seatStanding = useSeatStanding();
   const viewerIsPatient = useViewerIsPatient();
   const { loading, error, riskAssessmentsList } = useFhirRiskAssessments();
   const [selectedRiskAssessment, setSelectedRiskAssessment] =
@@ -66,7 +68,7 @@ const RiskAssessments = () => {
    * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
    * came back refused. A refusal that arrives after the typing has already spent the work.
    */
-  const seat = mayEditRecord({
+  const seat = mayEditRecord({ seatStanding,
       resourceType: 'RiskAssessment',
       viewerIsStaff: Boolean(userRole)
           && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -188,7 +190,7 @@ const RiskAssessments = () => {
                         ))
                       ) : (
                         <p className="text-xs text-secondary">
-                          Diet not available
+                          No prediction recorded
                         </p>
                       )}
                     </div>

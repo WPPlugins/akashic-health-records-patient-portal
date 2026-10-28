@@ -58,19 +58,23 @@ export const AttestPendingApprovals = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; reread: boolean } | null>(null);
   const [decided, setDecided] = useState<ReadonlySet<string>>(() => new Set());
+  // Rows the server cannot tie to the invitation that was sent: rereading will not change that, only the patient can.
+  const [unresolved, setUnresolved] = useState<ReadonlySet<string>>(() => new Set());
   const scope = useSaveScope(`${teamId}|${currentPractitionerRef ?? ""}`, () => {
     setTargetKey(null);
     setAffirmed(false);
     setBusy(false);
   });
 
-  const attestable = members.filter(
+  const awaiting = members.filter(
     (member) =>
       member.state === "pending-patient-approval" &&
       member.memberClass !== "related-person" &&
-      member.memberClass !== "external-practitioner" &&
       member.memberRef !== currentPractitionerRef,
   );
+  const attestable = awaiting.filter((member) => member.memberClass !== "external-practitioner");
+  // An unbound invitee cannot be attested; it is listed read-only so the inviter sees it waiting.
+  const emailed = awaiting.filter((member) => member.memberClass === "external-practitioner");
   const keyOf = (member: TeamMembership) => decisionKeyOf(teamId, member);
   const liveKeys = new Set(attestable.map(keyOf));
   const liveKeysRef = useRef(liveKeys);
@@ -101,7 +105,7 @@ export const AttestPendingApprovals = ({
   // An outside identity is witnessed as the server named it: without that name there is nothing to confirm.
   const unnamedOutside = (member: TeamMembership) => cameFromOutsideInvite(member) && !member.displayName;
 
-  if (attestable.length === 0) return null;
+  if (awaiting.length === 0) return null;
 
   const record = async () => {
     if (!target || !targetKey) return;
@@ -120,8 +124,14 @@ export const AttestPendingApprovals = ({
       // Not sent: the list is being read again, and it decides what is offered next.
       if (isSaveRetired(failure)) return;
       const code = (failure as { body?: { code?: string } } | null)?.body?.code;
+      if (code === "IDENTITY_UNRESOLVED") {
+        setUnresolved((prev) => new Set(prev).add(key));
+        setTargetKey(null);
+        setAffirmed(false);
+        return;
+      }
       const changed = isSaveTimedOut(failure)
-        || code === "IDENTITY_CHANGED" || code === "IDENTITY_UNRESOLVED" || code === "MEMBERSHIP_CHANGED";
+        || code === "IDENTITY_CHANGED" || code === "MEMBERSHIP_CHANGED";
       if (changed) {
         setTargetKey(null);
         setAffirmed(false);
@@ -145,9 +155,11 @@ export const AttestPendingApprovals = ({
   return (
     <Card className="border p-4 space-y-3 border-amber-300">
       <p className="font-bold">Waiting on the patient's authorization</p>
-      <p className="text-sm">
-        If the patient is with you and has agreed in person, you can record their authorization here.
-      </p>
+      {attestable.length > 0 && (
+        <p className="text-sm">
+          If the patient is with you and has agreed in person, you can record their authorization here.
+        </p>
+      )}
       {error && (
         <div className="space-y-1">
           <p className="text-sm text-destructive">{error.message}</p>
@@ -157,6 +169,23 @@ export const AttestPendingApprovals = ({
             </Button>
           )}
         </div>
+      )}
+
+      {emailed.length > 0 && (
+        <ul className="ahr-emailed-invitees space-y-1" data-testid="emailed-invitees">
+          {emailed.map((member) => (
+            <li key={keyOf(member)} className="p-2 rounded bg-[var(--amber-soft)] text-sm space-y-1">
+              <MemberIdentity
+                memberRef={member.memberRef}
+                memberClass={member.memberClass}
+                inviteEmail={member.inviteEmail}
+                displayName={member.displayName}
+              />
+              <RegistryIdentity member={member} />
+              <p className="text-muted-foreground">Invited by email. The patient approves before they can reach the record.</p>
+            </li>
+          ))}
+        </ul>
       )}
 
       <div className="space-y-2">
@@ -174,6 +203,11 @@ export const AttestPendingApprovals = ({
               {!decisionsOpen || decided.has(keyOf(member)) ? (
                 <p className="text-sm text-muted-foreground">
                   {decisionsOpen ? "Recorded. Updating the list." : "Checking this list for changes."}
+                </p>
+              ) : unresolved.has(keyOf(member)) ? (
+                <p className="text-sm text-muted-foreground">
+                  We cannot confirm who this invitation was for, so it cannot be recorded here. The patient can remove them
+                  from the team and invite them again.
                 </p>
               ) : unnamedOutside(member) ? (
                 <p className="text-sm text-muted-foreground">

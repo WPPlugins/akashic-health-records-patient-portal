@@ -1,3 +1,5 @@
+import { isFileableDate, isFileableTime } from './dateUtils';
+
 /**
  * The form built on the fly when a practitioner adds a proposed item to the record.
  *
@@ -32,8 +34,15 @@ export interface RecordField {
      * typed text, so the field is shown - a clinician may want to read what the note said about it -
      * and it is not sent. `stamped` and `choiceSelector` are not shown at all; see `fieldsForKind`.
      */
-    shape: 'codeableConcept' | 'code' | 'quantity' | 'annotation' | 'text'
-        | 'unfileable' | 'stamped' | 'choiceSelector' | 'unsearchable';
+    shape: 'codeableConcept' | 'code' | 'quantity' | 'annotation' | 'text' | 'dateTime'
+        | 'unfileable' | 'stamped' | 'choiceSelector' | 'unsearchable' | 'choice';
+    /**
+     * The answers a `choice` offers, each the value it files. Unanswered until the clinician picks one: a
+     * `choice` is never filled from the note (see `noteMayFill`).
+     */
+    choices?: readonly { value: boolean; label: string }[];
+    /** Shown, owed and sent only while another field holds this value: `reportOrigin` only for a secondary report. */
+    onlyWhen?: { name: string; equals: unknown };
     /**
      * The resource holds a LIST here, not a single value.
      *
@@ -58,6 +67,11 @@ export interface RecordField {
      * them - demanding one would lock Save on every item that took the other.
      */
     conditional?: boolean;
+    /**
+     * A record's own date, which FHIR keeps at the precision given: a day the note gave stays that day, or a date and
+     * time names one moment. Without it a `dateTime` field is a moment (a reading's time) and a day alone is owed.
+     */
+    dayAllowed?: boolean;
 }
 
 export type RecordFormBand = 'from-the-note' | 'still-needed' | 'more-information';
@@ -90,18 +104,41 @@ export interface ComposedField {
  * file exactly the two fields that were added to make a prescription safe.
  */
 export const readValue = (values: Record<string, unknown>, name: string): unknown => {
-    if (name in values) return values[name];
-
+    // The nested value is the one the form's control writes, so it wins: a flat key left beside it is the note's
+    // first guess, and reading it first would file a value the clinician had removed.
     let cursor: unknown = values;
     for (const part of name.split('.')) {
-        if (cursor === null || typeof cursor !== 'object') return undefined;
+        if (cursor === null || typeof cursor !== 'object') {
+            cursor = undefined;
+            break;
+        }
         cursor = (cursor as Record<string, unknown>)[part];
     }
-    return cursor;
+    if (cursor !== undefined || !name.includes('.')) return cursor;
+    return values[name];
 };
+
+/** Whether the note may fill this field. A `choice` is an assertion only the clinician makes. */
+export const noteMayFill = (field: RecordField): boolean => field.shape !== 'choice';
+
+/** Whether a field applies to these values: always, unless it is shown only while another field holds a value. */
+export const applies = (field: RecordField, values: Record<string, unknown>): boolean =>
+    !field.onlyWhen || readValue(values, field.onlyWhen.name) === field.onlyWhen.equals;
+
+/** A date field holding something it cannot file: not absent, and not a real day or one moment. */
+const unresolvedDate = (field: RecordField, value: unknown): boolean =>
+    field.shape === 'dateTime' && typeof value === 'string' && value.trim() !== '' && !supplied(field, value);
 
 const supplied = (field: RecordField, value: unknown): boolean => {
     if (value === undefined || value === null) return false;
+    // A choice is answered by one of its own answers, false as much as true, and by nothing else.
+    if (field.shape === 'choice') return (field.choices ?? []).some((choice) => choice.value === value);
+    // A coded list is answered when it holds a code: the note's uncoded words alone are a suggestion, as below.
+    if (Array.isArray(value) && (field.shape === 'code' || field.shape === 'codeableConcept')) {
+        return value.some((entry) => typeof (entry as { code?: unknown })?.code === 'string' && (entry as { code: string }).code.trim() !== '');
+    }
+    // A time is answered only when it names one moment the box can show: else it files what nobody saw.
+    if (field.shape === 'dateTime') return field.dayAllowed ? isFileableDate(value) : isFileableTime(value);
     if (typeof value === 'string') return value.trim() !== '';
     if (Array.isArray(value)) return value.length > 0;
 
@@ -156,11 +193,13 @@ export const composeRecordForm = (
     fields: readonly RecordField[],
     prefilled: Record<string, unknown>,
 ): ComposedField[] => {
-    const banded = fields.map((field): ComposedField => {
+    const banded = fields.filter((field) => applies(field, prefilled)).map((field): ComposedField => {
         const value = readValue(prefilled, field.name);
 
         if (supplied(field, value)) return { field, band: 'from-the-note', value };
-        if (field.required) return { field, band: 'still-needed' };
+        // A date holding something that is not one moment (a time the clocks skip or repeat here) is owed even on an
+        // optional arm: left optional it would be dropped on save, and the date with it.
+        if (field.required || unresolvedDate(field, value)) return { field, band: 'still-needed' };
         return { field, band: 'more-information' };
     });
 

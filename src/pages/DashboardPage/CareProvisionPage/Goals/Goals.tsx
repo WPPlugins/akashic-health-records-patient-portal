@@ -1,3 +1,4 @@
+import { EarlierSaveNotice } from '../../../../components/EarlierSaveNotice/EarlierSaveNotice';
 import { useEffect, useRef, useState } from "react";
 import { isRecordChanged } from '../../../../utils/recordChanged';
 import { outcomeUnknown, type SaveOperation } from '../../../../utils/saveOperation';
@@ -20,14 +21,16 @@ import { GoalDetail } from "./GoalDetail";
 import { SetYourOwnGoal } from "./SetYourOwnGoal";
 import { useGoalRows, type GoalListItem } from "./useGoalRows";
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 import { useIsPhoneWidth } from '../../../../hooks/useIsPhoneWidth';
 import "./Goals.css";
 
 const Goals = () => {
   const navigate = useNavigate();
   const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const seatStanding = useSeatStanding();
   const viewerIsPatient = useViewerIsPatient();
-  const { loading: goalsLoading, error, attempted, goalsList, loadGoals } = useFhirGoals();
+  const { loading: goalsLoading, error, attempted, goalsList, loadGoals, uncheckedGoals = [], recheckGoal } = useFhirGoals();
   // A read that has not answered yet is still loading, never an empty list.
   const loading = goalsLoading || !attempted;
   const [selectedGoal, setSelectedGoal] = useState<Goal | null>(null);
@@ -113,7 +116,7 @@ const Goals = () => {
    * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
    * came back refused. A refusal that arrives after the typing has already spent the work.
    */
-  const seat = mayEditRecord({
+  const seat = mayEditRecord({ seatStanding,
       resourceType: 'Goal',
       viewerIsStaff: Boolean(userRole)
           && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -127,6 +130,7 @@ const Goals = () => {
   // themselves, with progress worked out from the readings that exist rather than read off the goal.
   const {
     working, reached, observations, tasks, loadingProgress, progressFailed, setOwnGoal, editOwnGoal, logReading,
+    readingEarlier, checkReading, finishReading, newReading,
     startOpening, recoveries, recover,
   } = useGoalRows(goalsList);
   const [settingOwnGoal, setSettingOwnGoal] = useState<boolean>(false);
@@ -272,11 +276,31 @@ const Goals = () => {
       readingsFailed={progressFailed}
       variant={viewerIsPatient ? 'pane' : 'sheet'}
       {...(viewerIsPatient && item.source?.selfSet
-        ? { onLogReading: (value: number) => logReading(item.goal, value) }
+        ? {
+          onLogReading: (value: number, opening?: SaveOperation) => logReading(item.goal, value, opening),
+          startOpening,
+          readingNotice: readingEarlier && (
+            <EarlierSaveNotice
+              earlier={readingEarlier}
+              onCheck={() => void checkReading()}
+              onFinish={() => void finishReading()}
+              onStartNew={newReading}
+            />
+          ),
+        }
         : {})}
     />
   );
   const goalDetail = selectedItem && detailFor(selectedItem);
+  // A goal that changed and could not be read again stays shown; this says so and offers the read again.
+  const uncheckedNotice = (goal: Goal) => (goal.id && uncheckedGoals.includes(goal.id) ? (
+    <p key={`unchecked-${goal.id}`} className="text-sm text-destructive">
+      <span role="alert">
+        &ldquo;{goal.description?.text ?? "This goal"}&rdquo; changed and could not be checked again, so it may be out of date.
+      </span>{" "}
+      <button type="button" className="underline" onClick={() => recheckGoal?.(goal.id as string)}>Check again</button>
+    </p>
+  ) : null);
 
   if (drillDown && selectedGoal && selectedItem) {
     return (
@@ -287,6 +311,7 @@ const Goals = () => {
         </button>
         <h1 className="ahr-view-title">Goals</h1>
         {/* The same order as the laptop: the drawn view, then the fields and their history. */}
+        {uncheckedNotice(selectedGoal)}
         {goalDetail}
         <FhirGoalDisplay key={`fields-${selectedGoal.id}`} goal={selectedGoal} reached={selectedItem?.row.reached} isOpen={showDisplayModal} onClose={leaveGoal} inPage />
       </div>
@@ -406,6 +431,7 @@ const Goals = () => {
                 Readings could not be loaded just now, so progress may be out of date.
               </p>
             )}
+            {goalsList.map(uncheckedNotice)}
             {paneMode ? (
               <div className="ak-gl__wide">
                 <div className="ak-gl__col">
@@ -461,6 +487,7 @@ const Goals = () => {
                 makes the bar checkable rather than something to take on trust. The full field view
                 stays underneath it: it carries the per-field history every other record surface has,
                 and dropping it would take that away from staff to gain nothing. */}
+            {uncheckedNotice(selectedGoal)}
             {goalDetail}
             <FhirGoalDisplay
               goal={selectedGoal}

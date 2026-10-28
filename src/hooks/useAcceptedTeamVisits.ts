@@ -34,10 +34,13 @@ export const useAcceptedTeamVisits = () => {
     return { visits, failed, load };
 };
 
+// A visit that will not take place, or never did: it would sit beside a live one at the same time and read the same.
+const NOT_A_VISIT = new Set(['cancelled', 'entered-in-error']);
+
 /** Calendar events for accepted team visits, leaving out any this organization's own appointments already show. */
 export const teamVisitEvents = (visits: MyVisitInvitation[], shownAppointmentIds: Set<string>): EventInput[] =>
     visits
-        .filter((visit) => visit.start && visit.appointmentStatus !== 'cancelled' && !shownAppointmentIds.has(visit.appointmentId))
+        .filter((visit) => visit.start && !NOT_A_VISIT.has(visit.appointmentStatus ?? '') && !shownAppointmentIds.has(visit.appointmentId))
         .map((visit) => ({
             id: `team-visit-${visit.appointmentId}`,
             title: `Team video · ${visitTitle(visit)}`,

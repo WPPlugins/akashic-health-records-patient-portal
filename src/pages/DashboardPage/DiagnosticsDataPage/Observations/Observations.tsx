@@ -1,5 +1,5 @@
 import { useProxyCannotAddToRecord } from '../../../../hooks/useProxyCannotAddToRecord';
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Observation } from "fhir/r4";
 import {
@@ -29,6 +29,7 @@ import {
   useValueSetServiceContext,
   useAuthServiceContext,
 } from "../../../../services";
+import type { SelfReport } from "../../../../utils/selfReport";
 import {
   Calendar,
   Clock,
@@ -37,7 +38,6 @@ import {
   Heart,
   Plus,
   Stethoscope,
-  Trash,
   Trash2,
   AlertCircle,
   User,
@@ -84,6 +84,10 @@ import { relayServerFailure } from '../../../../utils/fetchFailureMessage';
 import { isSaveRetired, useSaveScope, type SaveOperation } from '../../../../utils/saveOperation';
 import type { StaleReason } from '../../../../hooks/useEditBaseline';
 import { StaleRecordNotice } from '../../../../components/StaleRecordNotice/StaleRecordNotice';
+import { EarlierSaveNotice } from '../../../../components/EarlierSaveNotice/EarlierSaveNotice';
+import { operationPartiesOf, useObservationOperation, type EarlierOutcome } from '../../../../hooks/useObservationOperation';
+import { OPERATION_NOT_SAVED_MESSAGE, OPERATION_REUSED_MESSAGE, OPERATION_UNAVAILABLE_MESSAGE, operationNotYetAdmitted, operationReused, operationUnconfirmed } from '../../../../utils/observationOperation';
+import { RecoveryFull, RecoveryUnavailable } from '../../../../utils/messaging/sendRecovery';
 import { readingName, readingsSavedSoFar } from "../../../../utils/readingSave";
 import { staleReasonOf } from "../../../../utils/saveOverBaseline";
 import { olderThan } from "../../../../utils/versionOrder";
@@ -94,6 +98,11 @@ import {
   enteredNumber, hasComponentValue, isBloodPressurePanel, MEASUREMENT_CHANGE_REFUSED, numberOverOtherValue, patientPairEdit,
 } from '../../../../utils/observationPanelValue';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
+import { SELF_REPORTED_SOURCE_WORDS, selfReportedSourceOf } from '../../../../utils/selfReportedSource';
+import { laterThan } from '../../../../utils/writeThroughHold';
+import { GENERIC_ENTRY_HELD_NOTE, editDropsSourceNote, releasableOriginOf } from '../../../../utils/releaseOrigin';
+import { VitalsForm } from '../../ClinicianOverviewPage/VitalsForm';
 import { observationPractice } from '../../../../utils/observationPractice';
 
 // Observation profile options
@@ -176,12 +185,31 @@ const Observations = () => {
  * - every save from a chart ran `if (id) navigate(...)`, since the patient id is always truthy.
  */
   const { observationId } = useParams<{ observationId: string }>();
-  const { loading, error, refused, observationsList } = useFhirObservations();
+  const { loading, error, refused, observationsList: listedObservations, refreshObservations } = useFhirObservations();
   const { patientState } = usePatientServiceContext();
-  const { createObservation, updateObservation, fetchObservation } =
+  // An own report this patient just saved, as the server admitted it, stands in for its row until the list holds that
+  // version or a later one. The list's own read again is quiet and no broadcast reaches a patient with no practice, so
+  // without this the old row stays open to edit at the old value and version. Kept for this patient only.
+  const [savedReports, setSavedReports] = useState<{ patientId?: string; byId: Record<string, Observation> }>({ byId: {} });
+  const observationsList = useMemo(() => {
+    if (!savedReports.patientId || savedReports.patientId !== patientState?.id) return listedObservations;
+    return listedObservations.map((listed) => {
+      const saved = listed.id ? savedReports.byId[listed.id] : undefined;
+      return saved && laterThan(saved, listed) ? saved : listed;
+    });
+  }, [listedObservations, savedReports, patientState?.id]);
+  const { createObservationOnce, updateObservation, fetchObservation, recordSelfReport, editSelfReport } =
     useObservationServiceContext();
   const { fetchValueSet, valueSetUrls } = useValueSetServiceContext();
-  const { userRole, USER_ROLES, currentUser, currentOrganization, wpOrganization } = useAuthServiceContext();
+  const { userRole, USER_ROLES, currentUser, currentOrganization, wpOrganization, actingAs } = useAuthServiceContext();
+  // Only the patient adding a reading about themself may make it their own report; a caregiver or a helper acting
+  // for them, and every edit, keep the ordinary path.
+  const patientReportsForSelf = userRole === USER_ROLES.PATIENT && !actingAs;
+  // With no practice the patient's ordinary update is refused, so a patient there is offered an edit only on a reading
+  // they reported themself, which has its own typed edit. At a practice the ordinary edit stands.
+  const patientHasPractice = Boolean(currentOrganization?.id ?? wpOrganization?.current?.id);
+  const patientMayEdit = (observation: Observation) =>
+    !patientReportsForSelf || patientHasPractice || Boolean(selfReportedSourceOf(observation));
   const proxyCannotAdd = useProxyCannotAddToRecord();
   // A form opened before the helper's tier was known closes once it is known to be below full access.
   useEffect(() => {
@@ -205,7 +233,12 @@ const Observations = () => {
   const [selectedObservation, setSelectedObservation] =
     useState<Observation | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+  // The record's practice context: its own readings under a named practice; the empty state speaks for the whole record.
+  const practiceView = useRecordPracticeView(observationsList, recordPracticeId);
+  useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedObservation(null); });
   const [openSheet, setOpenSheet] = useState(false);
+  // Staff recording vital signs they took: the typed native route that asks where they came from.
+  const [openVitals, setOpenVitals] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   // An opening of the sheet that can save nothing more: refused, out of date, unconfirmed, or stopped part way. Only
@@ -222,8 +255,11 @@ const Observations = () => {
     setReloading(false);
     setOpenSheet(false);
   });
+  // A new reading from this sheet is one save under one operation id, checked at the next opening if never confirmed.
+  const createOperation = useObservationOperation("observation-sheet", operationPartiesOf(useAuthServiceContext(), patientState?.id), useObservationServiceContext());
   const newOpening = () => {
     sheetScope.renew();
+    createOperation.retire();
     setSheetEnded(undefined);
     setSaveError(null);
     setIsSaving(false);
@@ -243,6 +279,8 @@ const Observations = () => {
   // `reset(formValues)` in loadObservationForEdit and doesn't need this.
   const [editingObservation, setEditingObservation] =
     useState<Observation | null>(null);
+  // The patient's own report being changed, and where they said it came from; only that reading has the typed edit.
+  const editingOwnReport = isEditMode && patientReportsForSelf ? selfReportedSourceOf(editingObservation ?? undefined) : undefined;
   const [observationStatus, setObservationStatus] = useState<IValueSet[]>([]);
   const [observationCategory, setObservationCategory] = useState<IValueSet[]>(
     [],
@@ -269,9 +307,9 @@ const Observations = () => {
       valueType: "quantity",
       valueQuantity: {
         value: "",
-        unit: "mm[Hg]",
+        unit: "",
         system: "http://unitsofmeasure.org",
-        code: "mm[Hg]",
+        code: "",
       },
       valueCodeableConcept: null,
       valueString: "",
@@ -302,6 +340,7 @@ const Observations = () => {
     reset,
     setValue,
     getValues,
+    clearErrors,
     formState: { errors },
   } = methods;
 
@@ -538,6 +577,14 @@ const Observations = () => {
     setOpenSheet(true);
   };
 
+  // Empties a reading's unit without validating it, so a changed concept asks for its own unit and shows no error yet;
+  // Save still refuses a number with no unit.
+  const clearUnit = (quantity: "valueQuantity" | `component.${number}.valueQuantity`) => {
+    setValue(`${quantity}.unit`, "", { shouldValidate: false });
+    setValue(`${quantity}.code`, "", { shouldValidate: false });
+    clearErrors(`${quantity}.unit`);
+  };
+
   const handleAddComponent = () => {
     componentFieldArray.append({
       id: crypto.randomUUID(),
@@ -642,6 +689,8 @@ const Observations = () => {
     if (sheetEndedRef.current) return;
     // This opening's save only: an answer after the sheet closed or moved on changes nothing here.
     const operation: SaveOperation = sheetScope.start();
+    // The operation this press sends under, so its answer settles that operation and no other.
+    let createdUnder: string | undefined;
     setIsSaving(true);
     setSaveError(null);
 
@@ -864,7 +913,23 @@ const Observations = () => {
         // Written only over the version this form was opened on.
         await operation.step(() => updateObservation(observationData, editingObservation?.meta?.versionId, operation.transport), true);
       } else {
-        await operation.step(() => createObservation(observationData, operation.transport), true);
+        let operationId: string;
+        try {
+          operationId = await createOperation.begin();
+        } catch (error) {
+          if (error instanceof RecoveryUnavailable || error instanceof RecoveryFull) {
+            setSaveError(OPERATION_UNAVAILABLE_MESSAGE);
+            return;
+          }
+          throw error;
+        }
+        createdUnder = operationId;
+        // A confirmed answer settles its own operation, even one that arrives after the sheet moved on.
+        await operation.step(async () => {
+          const created = await createObservationOnce(observationData, operationId, operation.transport);
+          createOperation.settled(operationId);
+          return created;
+        }, true);
       }
 
       reset();
@@ -884,6 +949,25 @@ const Observations = () => {
     } catch (err: unknown) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error("Error saving observation:", err);
+      if (!isEditMode) {
+        // A new reading keeps its operation until its answer is known: checked, finished or deliberately replaced.
+        if (operationUnconfirmed(err) || staleReasonOf(err) === "unconfirmed") {
+          createOperation.unconfirmed(createdUnder);
+          return;
+        }
+        if (operationReused(err)) {
+          setSaveError(OPERATION_REUSED_MESSAGE);
+          createOperation.unconfirmed(createdUnder);
+          return;
+        }
+        // Fenced unsaved by the server: the same operation is checked, then finished, never sent again blind.
+        if (operationNotYetAdmitted(err)) {
+          setSaveError(OPERATION_NOT_SAVED_MESSAGE);
+          createOperation.unconfirmed(createdUnder);
+          return;
+        }
+        if (createdUnder) createOperation.settled(createdUnder);
+      }
       // Refused, out of date, or sent with no answer of ours: this opening saves nothing more.
       const ended = staleReasonOf(err);
       if (ended) {
@@ -904,6 +988,7 @@ const Observations = () => {
       return;
     }
     newOpening();
+    void createOperation.opening();
     setIsEditMode(false);
     setEditingObservationId(null);
     setEditingObservation(null);
@@ -921,9 +1006,9 @@ const Observations = () => {
       valueType: "quantity",
       valueQuantity: {
         value: "",
-        unit: "mm[Hg]",
+        unit: "",
         system: "http://unitsofmeasure.org",
-        code: "mm[Hg]",
+        code: "",
       },
       component: [],
       performer: [],
@@ -1099,7 +1184,8 @@ const Observations = () => {
       ? PATIENT_MEASUREMENTS.find((x) => x.inputType === "bp")
       : PATIENT_MEASUREMENTS.find((x) => obs.code?.coding?.some((c) => c.system === "http://loinc.org" && c.code === x.loinc));
     if (!measurement) return undefined;
-    const eff = obs.effectiveDateTime ?? new Date().toISOString();
+    // An edit keeps what was recorded; with no recorded time the form asks for one rather than taking now.
+    const eff = obs.effectiveDateTime ?? '';
     if (measurement.inputType === "bp") {
       const sys = obs.component?.find((c) =>
         c.code?.coding?.some((cc) => cc.code === "8480-6") && !c.code?.coding?.some((cc) => cc.code === "8462-4"),
@@ -1158,8 +1244,11 @@ const Observations = () => {
     }
   };
 
-  const handleSimpleSave = async (observations: Observation[]) => {
+  const handleSimpleSave = async (observations: Observation[], report?: SelfReport) => {
     if (!observations.length || sheetEndedRef.current) return;
+    // A patient's own report goes to its route for the reading itself, and a change to it to that report's edit; a
+    // derived BMI stays an ordinary record.
+    const selfReport = report && patientReportsForSelf && (!isEditMode || editingOwnReport) ? report : undefined;
     // This opening's save only: an answer after the sheet closed or moved on changes nothing here.
     const operation: SaveOperation = sheetScope.start();
     setIsSaving(true);
@@ -1184,11 +1273,57 @@ const Observations = () => {
         if (
           isEditMode &&
           editingObservationId &&
+          selfReport &&
+          obs.code?.coding?.[0]?.code !== "39156-5"
+        ) {
+          const savedReport = await operation.step(() => editSelfReport(editingObservationId, selfReport, editingObservation?.meta?.versionId, operation.transport), true);
+          // No broadcast reaches a patient with no practice: the saved version is shown at once, and the list reads again.
+          if (operation.belongs()) {
+            const forPatient = patientState?.id;
+            if (forPatient && savedReport.resourceType === "Observation" && savedReport.id === editingObservationId) {
+              setSavedReports((prev) => ({
+                patientId: forPatient,
+                byId: { ...(prev.patientId === forPatient ? prev.byId : {}), [editingObservationId]: savedReport as Observation },
+              }));
+            }
+            void refreshObservations();
+          }
+        } else if (
+          isEditMode &&
+          editingObservationId &&
           obs.code?.coding?.[0]?.code !== "39156-5"
         ) {
           await operation.step(() => updateObservation({ ...obs, id: editingObservationId }, editingObservation?.meta?.versionId, operation.transport), true);
+        } else if (selfReport && obs.code?.coding?.[0]?.code !== "39156-5") {
+          await operation.step(() => recordSelfReport(patientState?.id as string, selfReport, operation.transport), true);
+          // As for an edit: no broadcast reaches a patient with no practice, so the list reads again and shows the held record.
+          if (operation.belongs()) void refreshObservations();
         } else {
-          await operation.step(() => createObservation(obs, operation.transport), true);
+          // Each new reading is its own save under its own operation id, held in the tab until it is answered.
+          let operationId: string;
+          try {
+            operationId = await createOperation.begin();
+          } catch (holdError) {
+            if (holdError instanceof RecoveryUnavailable || holdError instanceof RecoveryFull) {
+              throw Object.assign(new Error(OPERATION_UNAVAILABLE_MESSAGE), { unheld: true });
+            }
+            throw holdError;
+          }
+          try {
+            // A confirmed answer settles its own operation, even one that arrives after the sheet moved on.
+            await operation.step(async () => {
+              const created = await createObservationOnce(obs, operationId, operation.transport);
+              createOperation.settled(operationId);
+              return created;
+            }, true);
+          } catch (createError) {
+            // Refused with nothing written: no longer held. Unconfirmed, not yet admitted or a reused id: held, and checked next.
+            const held = operationNotYetAdmitted(createError) || operationReused(createError);
+            if (!isSaveRetired(createError) && !operationUnconfirmed(createError) && staleReasonOf(createError) !== "unconfirmed"
+              && !held) createOperation.settled(operationId);
+            if (!isSaveRetired(createError) && held) createOperation.unconfirmed(operationId);
+            throw createError;
+          }
         }
         saved.push(readingName(obs));
       }
@@ -1205,14 +1340,26 @@ const Observations = () => {
     } catch (err: unknown) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error("Error saving observation:", err);
-      const ended = staleReasonOf(err);
+      if ((err as { unheld?: boolean } | null)?.unheld && !saved.length) {
+        setSaveError(OPERATION_UNAVAILABLE_MESSAGE);
+        return;
+      }
+      const ended = staleReasonOf(err) ?? (operationUnconfirmed(err) ? "unconfirmed" : undefined);
       // Something is on record already: name it and what did not finish, and send nothing more from this opening.
       if (saved.length) {
-        setSheetEnded({ reason: ended ?? 'unconfirmed', message: readingsSavedSoFar(saved, readingName(current as Observation), ended === 'unconfirmed') });
+        setSheetEnded({ reason: ended ?? 'unconfirmed', message: readingsSavedSoFar(saved, readingName(current as Observation), ended === 'unconfirmed' || operationReused(err)) });
         return;
       }
       if (ended) {
         setSheetEnded({ reason: ended });
+        return;
+      }
+      if (operationNotYetAdmitted(err)) {
+        setSaveError(OPERATION_NOT_SAVED_MESSAGE);
+        return;
+      }
+      if (operationReused(err)) {
+        setSaveError(OPERATION_REUSED_MESSAGE);
         return;
       }
       setSaveError(
@@ -1220,6 +1367,18 @@ const Observations = () => {
       );
     } finally {
       if (operation.belongs()) setIsSaving(false);
+    }
+  };
+
+  // An earlier new reading, checked or finished: saved closes the sheet as a save does; refused leaves it open to enter.
+  const settleEarlier = async (outcome: Promise<EarlierOutcome>) => {
+    const result = await outcome;
+    if (result?.saved) {
+      reset();
+      setOpenSheet(false);
+      if (observationId) navigate("..", { relative: "path" });
+    } else if (result) {
+      setSaveError("The earlier save was refused, so nothing was saved from it.");
     }
   };
 
@@ -1240,18 +1399,38 @@ const Observations = () => {
         <div className="flex justify-between items-center gap-2">
           <div className="mb-2 lg:mb-0 sm:mb-0">
             <h2 className="font-bold text-xl">
-              Observational Personal Readings
+              Readings &amp; measurements
             </h2>
             <p className="text-sm">
-              Review and update your personal reading details
+              Readings and measurements in your record, whoever recorded them
             </p>
           </div>
           {!refused && !proxyCannotAdd && (
-          <div>
+          <div className="flex gap-2">
             <Button className="rounded btn btn-blue" onClick={addObservation}>
               <Plus /> Add
             </Button>
+            {!isSimple && patientState?.id && (
+              <Button className="rounded btn btn-green" onClick={() => setOpenVitals(true)}>
+                <Plus /> Record vitals
+              </Button>
+            )}
           </div>
+          )}
+          {!isSimple && (
+            <Sheet open={openVitals && !refused} onOpenChange={setOpenVitals}>
+              <SheetContent side="right" className="ak-panel gap-0 w-full sm:max-w-[700px] overflow-y-auto">
+                <SheetHeader className="ak-overlay__header">
+                  <SheetTitle className="ak-overlay__title flex gap-3"><Stethoscope /> Record vitals</SheetTitle>
+                  <SheetDescription>
+                    Readings taken here are recorded as this practice&apos;s own when you answer &quot;Measured here&quot;. A reading copied from another record is kept, but a records release leaves it out.
+                  </SheetDescription>
+                </SheetHeader>
+                <div className="ak-overlay__body flex-1">
+                  <VitalsForm patient={patientState ?? undefined} rowKey="chart" askWhen />
+                </div>
+              </SheetContent>
+            </Sheet>
           )}
           <Sheet open={openSheet && !proxyCannotAdd} onOpenChange={setSheetOpen}>
             <SheetContent
@@ -1268,15 +1447,29 @@ const Observations = () => {
               {isSimple ? (
                 <div className="ak-overlay__body flex-1">
                 {sheetNotice}
+                {!isEditMode && createOperation.earlier && (
+                  <EarlierSaveNotice
+                    earlier={createOperation.earlier}
+                    onCheck={() => void settleEarlier(createOperation.check())}
+                    onFinish={() => void settleEarlier(createOperation.finish())}
+                    onStartNew={() => { setSaveError(null); createOperation.startNew(); }}
+                  />
+                )}
                 <SimpleReadingForm
                   key={`${editingObservationId ?? "new"}:${editingObservation?.meta?.versionId ?? ""}`}
-                  ended={Boolean(sheetEnded)}
+                  ended={Boolean(sheetEnded) || (!isEditMode && Boolean(createOperation.earlier))}
                   patientId={patientState?.id ?? ""}
                   performerReference={actingPerformerReference}
-                  recentHeight={recentHeight}
+                  // A derived BMI is written only through the ordinary create, which a patient with no practice is
+                  // refused: offering one there would turn a saved weight into a partial failure.
+                  recentHeight={patientReportsForSelf && !patientHasPractice ? undefined : recentHeight}
                   initial={simpleInitial}
+                  editing={isEditMode}
                   saving={isSaving}
                   error={saveError}
+                  askSource={patientReportsForSelf && (!isEditMode || !!editingOwnReport)}
+                  reportOnly={!!editingOwnReport}
+                  sources={editingOwnReport === "from-another-record" ? ["from-another-record"] : undefined}
                   onSave={handleSimpleSave}
                   onCancel={() => setSheetOpen(false)}
                 />
@@ -1300,7 +1493,7 @@ const Observations = () => {
                       <Button
                         type="submit"
                         className="btn btn-blue"
-                        disabled={isSaving || loadingValueSets || Boolean(sheetEnded)}
+                        disabled={isSaving || loadingValueSets || Boolean(sheetEnded) || (!isEditMode && Boolean(createOperation.earlier))}
                       >
                         {isSaving
                           ? "Saving..."
@@ -1310,6 +1503,16 @@ const Observations = () => {
                       </Button>
                     </div>
                     {sheetEnded && <div className="pt-2">{sheetNotice}</div>}
+                    {!isEditMode && createOperation.earlier && (
+                      <div className="pt-2">
+                        <EarlierSaveNotice
+                          earlier={createOperation.earlier}
+                          onCheck={() => void settleEarlier(createOperation.check())}
+                          onFinish={() => void settleEarlier(createOperation.finish())}
+                          onStartNew={() => { setSaveError(null); createOperation.startNew(); }}
+                        />
+                      </div>
+                    )}
                     </div>
 
                     {saveError && (
@@ -1318,6 +1521,11 @@ const Observations = () => {
                         <AlertDescription>{saveError}</AlertDescription>
                       </Alert>
                     )}
+                    {(() => {
+                      const origin = isEditMode ? releasableOriginOf(editingObservation) : undefined;
+                      const note = !isEditMode ? GENERIC_ENTRY_HELD_NOTE : origin ? editDropsSourceNote(origin) : undefined;
+                      return note && <p role="note" className="text-sm text-ink-muted">{note}</p>;
+                    })()}
 
                     {/* Observation Profile Selection */}
                     <div className="space-y-2">
@@ -1440,6 +1648,8 @@ const Observations = () => {
                       <Label>Observation Code/Type *</Label>
                       <LoincCodeSearch
                         onSelect={(coding) => {
+                          // A unit belongs to the concept it was chosen for: another concept starts unchosen.
+                          if (coding.code !== getValues("code.coding.0.code")) clearUnit("valueQuantity");
                           setValue("code.coding.0.system", coding.system, {
                             shouldDirty: true,
                           });
@@ -1870,6 +2080,11 @@ const Observations = () => {
                                   </Select>
                                 )}
                               />
+                              {(errors.valueQuantity as { unit?: { message?: string } } | undefined)?.unit?.message && (
+                                <p className="text-sm text-destructive">
+                                  {(errors.valueQuantity as { unit?: { message?: string } }).unit?.message}
+                                </p>
+                              )}
                             </div>
                           </div>
                         )}
@@ -1988,6 +2203,9 @@ const Observations = () => {
 
                             <LoincCodeSearch
                               onSelect={(coding) => {
+                                if (coding.code !== getValues(`component.${index}.code.coding.0.code`)) {
+                                  clearUnit(`component.${index}.valueQuantity`);
+                                }
                                 setValue(
                                   `component.${index}.code.coding.0.system`,
                                   coding.system,
@@ -2689,7 +2907,7 @@ const Observations = () => {
           <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
             <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
             <p className="text-lg font-bold">
-              No personal readings found
+              No readings or measurements found
             </p>
             <p>
               There are no personal reading records currently available to
@@ -2706,11 +2924,13 @@ const Observations = () => {
         ) : (
           observationsList.length !== 0 && (
             <div className="gap-3 grid grid-cols-12">
-              {observationsList.map((observation: Observation) => {
+              <div className="col-span-12"><RecordPracticeNote view={practiceView} /></div>
+              {practiceView.shown.map((observation: Observation) => {
                 const { text: statusText } = getStatusDisplay(observation);
                 const observationValue = getObservationValue(observation);
                 const category = getCategoryDisplay(observation);
                 const recordedBy = getRecordedBy(observation);
+                const reportedSource = selfReportedSourceOf(observation);
 
                 return (
                   <Card
@@ -2765,6 +2985,9 @@ const Observations = () => {
                           <User size={15} /> {recordedBy}
                         </span>
                       )}
+                      {!isSimple && reportedSource && (
+                        <span className="text-xs flex gap-1 items-center pt-1">{SELF_REPORTED_SOURCE_WORDS[reportedSource].line}</span>
+                      )}
                       <span className="text-xs flex gap-1 items-center pt-1"><SourcePractice resource={observation} /></span>
                     </div>
                     <div className="flex justify-between text-secondary gap-2 items-center">
@@ -2773,18 +2996,18 @@ const Observations = () => {
                       </span>
                       {!proxyCannotAdd && (
                       <div className="flex gap-2 items-center">
-                        {!observationPractice(observation, readerOrganizationId).fromAnotherPractice && (
-                        <Edit
-                          size={23}
+                        {!observationPractice(observation, readerOrganizationId).fromAnotherPractice && patientMayEdit(observation) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
                           aria-label="Edit reading"
-                          className="hover:bg-muted rounded cursor-pointer p-1"
+                          className="size-[23px] rounded p-0 hover:bg-muted cursor-pointer"
                           onClick={(e) => editObservation(e, observation)}
-                        />
+                        >
+                          <Edit aria-hidden="true" className="size-[23px] p-1" />
+                        </Button>
                         )}
-                        <Trash
-                          size={23}
-                          className="hover:bg-muted rounded cursor-pointer p-1"
-                        />
                       </div>
                       )}
                     </div>
@@ -2810,6 +3033,7 @@ const Observations = () => {
                 observation={selectedObservation}
                 isOpen={showDisplayModal}
                 history={observationsList}
+                showReportedSource={!isSimple}
                 onClose={() => {
                   setShowDisplayModal(false);
                   setSelectedObservation(null);

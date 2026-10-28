@@ -1,3 +1,7 @@
+import type { SaveTimedOutError } from './saveOperation';
+import type { RecordChangedError } from './recordChanged';
+import type { ArchiveNotice } from '../hooks/useArchive';
+
 /**
  * (design-pass findings B44 / B46 / B30) - WHAT TO TELL SOMEONE WHEN A LOAD FAILED.
  *
@@ -144,7 +148,8 @@ export const describeFetchFailure = (error: unknown, context: string): string =>
  */
 export const isUnreadableValidationDump = (message: string): boolean =>
     /All FHIR elements must have a @value or children/i.test(message)
-    || /@value cannot be empty/i.test(message);
+    || /@value cannot be empty/i.test(message)
+    || /Array cannot be empty/i.test(message);
 
 /**
  * What to say when the server did not tell us WHICH field.
@@ -446,3 +451,10 @@ export const isUncuratedDenial = (error: unknown): boolean => {
 
     return typeof shaped.message !== 'string' || !shaped.message.trim();
 };
+
+/**
+ * The sentence one of our own client errors carries: a save that ran out of time, a record that changed under the
+ * edit, an archive that said why it stopped. Each is built from copy written to be read, never a server's words. The
+ * classes are nominal, so the compiler refuses any other error here; it checks the call, not where a message came from.
+ */
+export const ownFailureSentence = (error: SaveTimedOutError | RecordChangedError | ArchiveNotice): string => error.message;

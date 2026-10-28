@@ -1,4 +1,4 @@
-import type { Appointment, Encounter } from 'fhir/r4';
+import type { Appointment, Encounter, PractitionerRole } from 'fhir/r4';
 import type { ClinicalTier } from '../../../utils/roleTier';
 
 // Local copy (keeps this module dependency-free - the receptionist's copy lives in a React-coupled hook file).
@@ -93,17 +93,13 @@ export const encounterMatchesPractitioner = (
 ));
 
 /**
- * The practitioner HOSTING this encounter - the one whose visit it is - or undefined if it names none.
- *
- * `useEncounterActions` stamps a single `participant.individual` when it creates an encounter, so in
- * practice this is that person. The first Practitioner reference wins; a care-team member added later is
- * not the host.
+ * The reference HOSTING this encounter, or undefined if it names none: the first participant naming a Practitioner
+ * or a PractitionerRole, as every producer writes it. A later participant is never taken in its place.
  */
-export const encounterHostPractitionerId = (encounter?: Encounter): string | undefined =>
+export const encounterHostReference = (encounter?: Encounter): string | undefined =>
   encounter?.participant
     ?.map((p) => p.individual?.reference)
-    .find((ref): ref is string => Boolean(ref?.startsWith('Practitioner/')))
-    ?.split('/')[1];
+    .find((ref): ref is string => Boolean(ref?.startsWith('Practitioner/') || ref?.startsWith('PractitionerRole/')));
 
 /**
  * May this practitioner write the CLINICAL note for this encounter?
@@ -111,23 +107,42 @@ export const encounterHostPractitionerId = (encounter?: Encounter): string | und
  * > Spencer, 2026-08-13: *"Only the practitioner hosting the encounter should be using the actual clinical
  * > notes piece, all other practitioners should just have private notes all separate from each other."*
  *
- * The clinical note becomes the patient's record. One visit has one such note, and it belongs to the
- * clinician whose visit it is; everyone else on the encounter writes PRIVATE notes, which are per-author
- * already and have their own visibility model.
- *
- * IT FAILS **OPEN** WHEN THE ENCOUNTER NAMES NO HOST, and that direction is deliberate. An encounter can
- * legitimately be created without a practitioner participant (`useEncounterActions` only stamps one when
- * it has a `practitionerId`, and a receptionist check-in may not). Failing closed there would leave a
- * visit that **nobody at all** can document - a worse outcome than the collision it would prevent, and
- * one the version guard on the draft store already catches.
+ * The server refuses anyone else, so a visit that names no host is written by nobody here.
  */
+const dayEnd = (value: string): number => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) + 86_400_000 : Date.parse(value));
+
+const ORGANIZATION_TAG = 'https://akashichealthrecords.com/fhir/tags/organization';
+
+// Every practice fact the role and visit carry names one practice, as the server's own check requires: the visit's
+// provider, the role's organization and each of the role's practice tags. A malformed fact names none.
+const practiceFactsAgree = (role: PractitionerRole, encounter: Encounter | undefined): boolean => {
+  const references = [encounter?.serviceProvider?.reference, role.organization?.reference].filter((ref) => ref !== undefined);
+  const tags = (role.meta?.tag ?? []).filter((tag) => tag.system === ORGANIZATION_TAG).map((tag) => tag.code);
+  if (references.some((ref) => !/^Organization\/[^/]+$/.test(ref as string)) || tags.some((code) => !code)) return false;
+  return new Set([...references.map((ref) => (ref as string).slice('Organization/'.length)), ...tags]).size <= 1;
+};
+
+/** The caller's roles that can host this visit now: in force, theirs, and with no practice fact naming another practice. */
+export const hostingRoleIds = (
+  roles: PractitionerRole[],
+  practitionerId: string | undefined,
+  encounter: Encounter | undefined,
+  now: Date = new Date(),
+): string[] => roles.filter((role) => {
+  if (!role.id || role.active === false || role.practitioner?.reference !== `Practitioner/${practitionerId}`) return false;
+  if (!practiceFactsAgree(role, encounter)) return false;
+  if (role.period?.start && !(Date.parse(role.period.start) <= now.getTime())) return false;
+  return !(role.period?.end && !(dayEnd(role.period.end) > now.getTime()));
+}).map((role) => role.id as string);
+
 export const mayWriteClinicalNote = (
   encounter: Encounter | undefined,
   practitionerId: string | undefined,
+  practitionerRoleIds: string[] = [],
 ): boolean => {
-  const host = encounterHostPractitionerId(encounter);
-  if (!host) return true;
-  return Boolean(practitionerId) && host === practitionerId;
+  const host = encounterHostReference(encounter);
+  if (!host || !practitionerId) return false;
+  return practitionerReferenceSet(practitionerId, practitionerRoleIds).has(host);
 };
 
 /**

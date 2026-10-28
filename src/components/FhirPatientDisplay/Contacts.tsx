@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Phone } from "lucide-react";
 import { Patient, ContactPoint, Address } from "fhir/r4";
 import { Input } from "../ui/input";
@@ -10,8 +10,9 @@ import { ProfileField, ProfileInput, ProfileRow, ProfileRows } from "./ProfileFi
 import { ProfileSection } from "./ProfileSection";
 import { setTelecomSlots, telecomSlots, telecomUseSlots } from "./telecomSlots";
 import { useAuthServiceContext } from "../../services/AuthService";
-import { getCognitoUsername } from "../../utils/cognitoIdentity";
-import ChangeLoginEmailDialog from "./ChangeLoginEmailDialog";
+import ChangeLoginEmailDialog, { type LoginEmailChanged } from "./ChangeLoginEmailDialog";
+import { usePatientServiceContext } from "../../services/PatientService";
+import { viewerEpoch } from "../../utils/writeThroughHold";
 import { useSectionEditor, type SectionUpdatePatient } from "./useSectionEditor";
 import { PROFILE_HISTORY, formatProfileAddress, profileAddressHistory } from "../../utils/fieldHistory/profileHistoryFields";
 
@@ -90,9 +91,25 @@ const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false
   const { currentUser } = useAuthServiceContext();
   const [changeLoginOpen, setChangeLoginOpen] = useState(false);
   // The sign-in email is the account's identity, not a contact point: read-only here, changed through
-  // its own confirmation, and shown only on the viewer's own profile.
+  // its own confirmation, and shown only on the viewer's own profile. It is the signed-in account's email
+  // claim: the record's username tag can hold the account's UUID, which is not an email.
   const isSelfProfile = Boolean(currentUser?.fhir?.id && patient.id && currentUser.fhir.id === patient.id);
-  const loginEmail = isSelfProfile ? getCognitoUsername(patient) : undefined;
+  const loginEmail = isSelfProfile ? currentUser?.cognito?.email || undefined : undefined;
+  const { fetchPatient } = usePatientServiceContext();
+  const shownPatientId = useRef(patient.id);
+  shownPatientId.current = patient.id;
+  // A committed change is read back through the section reload's path, for the same viewer and patient only.
+  const loginEmailChanged = ({ patientId, epoch }: LoginEmailChanged) => {
+    const admit = () => {
+      if (viewerEpoch() !== epoch || shownPatientId.current !== patientId) throw new DOMException("The viewer or record changed.", "AbortError");
+    };
+    void fetchPatient(patientId, false, undefined, true, { admit, signal: new AbortController().signal })
+      .then((latest) => {
+        admit();
+        onSeen?.(latest);
+      })
+      .catch(() => undefined);
+  };
   const saved = reachDraftOf(patient);
   // Saved over the record as it is now, only while this section is as it was when editing opened; a write that
   // loses a race is read and checked again, never written over another change here. See useSectionEditor.
@@ -311,7 +328,13 @@ const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false
       }
     />
     {isSelfProfile && (
-      <ChangeLoginEmailDialog open={changeLoginOpen} onOpenChange={setChangeLoginOpen} currentLoginEmail={loginEmail} />
+      <ChangeLoginEmailDialog
+        open={changeLoginOpen}
+        onOpenChange={setChangeLoginOpen}
+        currentLoginEmail={loginEmail}
+        patientId={patient.id ?? ""}
+        onChanged={loginEmailChanged}
+      />
     )}
     </>
   );

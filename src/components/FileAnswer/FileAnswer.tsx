@@ -10,6 +10,7 @@ import { Text } from '../ui/text';
 import { Flex, FlexItem } from '../ui/flex';
 import { DismissibleAlert } from '../ui/dismissible-alert';
 import { usePhotoUploadService } from '../../services/PhotoUploadService';
+import { refusalOr } from '../../utils/serverRefusalMessage';
 import { SCAN_HOLD_WORDS, scanHoldOf, type ScanHold } from '../../utils/uploadScanHold';
 import {
     QUESTIONNAIRE_FILE_ACCEPT,
@@ -28,6 +29,8 @@ interface FileAnswerProps {
     readOnly?: boolean;
     /** Where the file goes, when it is not a form's answer. */
     hint?: string;
+    /** The document request this file answers, so the upload is issued for that request. */
+    taskId?: string;
 }
 
 /**
@@ -44,7 +47,7 @@ interface FileAnswerProps {
  * thumbnail. A PDF cannot go through a canvas at all, and neither can HEIC - the iPhone camera's
  * default, and therefore the commonest file this control will ever be handed.
  */
-const FileAnswer = ({ value, onChange, label, readOnly = false, hint }: FileAnswerProps) => {
+const FileAnswer = ({ value, onChange, label, readOnly = false, hint, taskId }: FileAnswerProps) => {
     const [error, setError] = useState<string | undefined>();
     const [uploading, setUploading] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -69,12 +72,14 @@ const FileAnswer = ({ value, onChange, label, readOnly = false, hint }: FileAnsw
 
         setUploading(true);
         try {
-            const { key } = await uploadDocument(file);
+            const { key } = await (taskId ? uploadDocument(file, undefined, { taskId }) : uploadDocument(file));
 
             onChange(questionnaireFileAnswer({ key, file }));
         } catch (uploadError) {
             console.error('Failed to attach the file to this answer:', uploadError);
-            setError('That file could not be sent. Please try again, or attach it from a different device.');
+            // A refused upload says why (a helper whose grant does not cover documents); no device would help it.
+            setError(refusalOr(uploadError, 'That file could not be sent',
+                'That file could not be sent. Please try again, or attach it from a different device.'));
         } finally {
             setUploading(false);
         }

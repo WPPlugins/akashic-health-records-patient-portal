@@ -2,11 +2,11 @@ import React, { useMemo } from 'react';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import { RecordItemOverlay } from './RecordItemOverlay';
 import { RecordFieldRow } from './RecordFieldRow';
-import { composeRecordForm } from '../../../utils/composeRecordForm';
+import { composeRecordForm, noteMayFill, readValue } from '../../../utils/composeRecordForm';
 import { fieldsForKind } from '../../../utils/recordFieldCatalogue.generated';
-import { toFormValues } from '../../../utils/recordItemValues';
+import { setPath, toFormValues } from '../../../utils/recordItemValues';
 import type { RecordProposal } from '../../../utils/recordProposals';
-import { toLocalDateTimeInput } from '../../../utils/dateUtils';
+import { noteDateValue, noteTimeValue, toLocalDateTimeInput } from '../../../utils/dateUtils';
 
 /**
  * One proposed item, opened to be confirmed and filed.
@@ -37,6 +37,8 @@ interface Props {
     locked?: boolean;
     /** Why the last attempt did not file, shown inside the overlay because the overlay stays open. */
     error?: string;
+    /** An earlier filing still to be settled, shown inside the overlay. */
+    notice?: React.ReactNode;
     /** The overlay's heading - the kind being filed, e.g. "Prescription". */
     title?: string;
     closeLabel?: string;
@@ -52,8 +54,12 @@ interface Props {
  * clinician either confirms it by picking the real code or replaces it. What the note guessed is
  * visible and is never mistaken for something that was coded.
  */
-const seedValue = (shape: string, list: boolean, value: unknown): unknown => {
+const seedValue = (shape: string, list: boolean, value: unknown, dayAllowed = false): unknown => {
     if (value === undefined || value === null || value === '') return list ? [] : undefined;
+
+    // A time seeds as the moment it names; one that is not a time here seeds empty, so it is owed, not now.
+    // A record's own date also keeps a real day the note gave as that day.
+    if (shape === 'dateTime') return dayAllowed ? noteDateValue(value) : noteTimeValue(value);
 
     // Already the right shape - the extraction supplied an object, or a previous edit did.
     if (typeof value === 'object') return value;
@@ -105,22 +111,35 @@ export const withObservationTime = (
     kind: string,
     seeded: Record<string, unknown>,
     now: Date,
-): Record<string, unknown> => (kind === 'observation' && !seeded.effectiveType
+): Record<string, unknown> => (kind === 'observation' && !seeded.effectiveType && seeded.effectiveDateTime === undefined
     ? { ...seeded, effectiveType: 'dateTime', effectiveDateTime: toLocalDateTimeInput(now) }
     : seeded);
 
 export const AddProposedItem: React.FC<Props> = ({
-    proposal, open, onClose, onSave, saving, held, saveLabel, locked, error, title, closeLabel, subtitle, footer,
+    proposal, open, onClose, onSave, saving, held, saveLabel, locked, error, notice, title, closeLabel, subtitle, footer,
 }) => {
     const fields = fieldsForKind(proposal.kind);
 
-    const defaultValues = useMemo(() => {
+    const { defaultValues, timeStartedAtNow, timeUnread } = useMemo(() => {
         const seeded: Record<string, unknown> = {};
         for (const field of fields ?? []) {
-            const value = seedValue(field.shape, Boolean(field.list), proposal.prefilled[field.name]);
-            if (value !== undefined) seeded[field.name] = value;
+            // A choice is the clinician's to make, never the note's: it starts unanswered.
+            if (!noteMayFill(field)) continue;
+            const value = seedValue(field.shape, Boolean(field.list), proposal.prefilled[field.name], Boolean(field.dayAllowed));
+            // Seeded where the control writes it - `oralDiet.type` as `{ oralDiet: { type } }` - so no flat key is left
+            // behind to outlive the clinician's own choice in the same field.
+            if (value !== undefined) setPath(seeded, field.name, value);
         }
-        return withObservationTime(proposal.kind, seeded, new Date());
+        const timed = withObservationTime(proposal.kind, seeded, new Date());
+        // Each date and time the note gave that is not one here (an impossible day, words, a day with no time): what the
+        // note gave, so the row can show it while the field is owed.
+        const timeUnread: Record<string, string> = {};
+        for (const field of fields ?? []) {
+            if (field.shape !== 'dateTime' || readValue(seeded, field.name) !== '') continue;
+            const given = proposal.prefilled[field.name];
+            timeUnread[field.name] = typeof given === 'string' ? given : '';
+        }
+        return { defaultValues: timed, timeStartedAtNow: timed !== seeded, timeUnread };
         // Seeded ONCE, from the proposal. Re-seeding would overwrite a correction the clinician just
         // made with the extraction's original guess.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,9 +154,16 @@ export const AddProposedItem: React.FC<Props> = ({
     */
     const values = useWatch({ control: methods.control }) as Record<string, unknown>;
 
+    // A date the note gave that cannot be filed is owed even on an arm the overlay would not otherwise demand: left
+    // optional, the item would file without it and the note's date would be lost without a word.
+    const owedFields = useMemo(
+        () => fields?.map((field) => (timeUnread[field.name] !== undefined && !field.required ? { ...field, required: true } : field)),
+        [fields, timeUnread],
+    );
+
     const composed = useMemo(
-        () => (fields ? composeRecordForm(fields, values ?? {}) : undefined),
-        [fields, values],
+        () => (owedFields ? composeRecordForm(owedFields, values ?? {}) : undefined),
+        [owedFields, values],
     );
 
     /*
@@ -158,12 +184,20 @@ export const AddProposedItem: React.FC<Props> = ({
                 title={title ?? proposal.title}
                 closeLabel={closeLabel}
                 fields={composed}
-                renderField={(field) => <RecordFieldRow composed={field} disabled={saving || locked} />}
+                renderField={(field) => (
+                    <RecordFieldRow
+                        composed={field}
+                        disabled={saving || locked}
+                        startedAtNow={timeStartedAtNow && field.field.name === 'effectiveDateTime'}
+                        unreadTime={timeUnread[field.field.name]}
+                    />
+                )}
                 onSave={() => onSave(toFormValues(fields, methods.getValues()))}
                 saving={saving}
                 held={held}
                 saveLabel={saveLabel}
                 error={error}
+                notice={notice}
                 subtitle={subtitle}
                 footer={footer}
             />

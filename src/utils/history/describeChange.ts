@@ -35,7 +35,7 @@ const INFINITIVES: Readonly<Record<string, string>> = {
     U: 'update',
     D: 'remove',
 };
-const DID_NOT_GO_THROUGH = 'it did not go through';
+export const DID_NOT_GO_THROUGH = 'it did not go through';
 
 // The generic label needs a different SENTENCE, not a different word. "updated your record" is English;
 // "added your record" is not, and "removed your record" is alarming as well as untrue - the record is

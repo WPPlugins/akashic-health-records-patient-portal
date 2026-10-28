@@ -1,137 +1,229 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Building2 } from 'lucide-react';
-import {
-    usePracticeInvitationService,
-    type PracticeInvitation,
-} from '../../services/PracticeInvitationService.tsx';
-import { relayServerFailure } from '../../utils/fetchFailureMessage';
+import { usePracticeInvitationService, type PracticeInvitation } from '../../services/PracticeInvitationService.tsx';
+import { useAuthServiceContext } from '../../services/AuthService';
+import { authSessionId } from '../../services/authStorage';
+import { environment } from '../../environments/environment';
+import { startSaveOperation, isSaveRetired, SaveRetiredError, type SaveOperation, type SaveTransport } from '../../utils/saveOperation';
+import { decodePracticeInvitation, readInvitationMarker, retainedInvitationMarkers, writeInvitationMarker, type InvitationMarker } from '../../utils/practiceInvitationRecovery';
 
-// - a practice is asking to add your account, and only you can say yes.
-//
-// Spencer, 2026-08-21: *"nobody should be able to attach your account to their organization by typing
-// your address."* Signup no longer binds an account that already exists; it leaves an invitation. This is
-// where the account holder finds it.
-//
-// IT IS A NOTICE, NOT A DESTINATION, and that is the whole reason it works. The person did not ask for
-// this and has no reason to go looking for it - they were named by somebody else, possibly a stranger. A
-// screen you have to navigate to would be found only by people who already knew.
-//
-// WHERE THEY WILL SEE IT, stated plainly because it is a real constraint rather than a choice: they see
-// it on a portal where they ALREADY hold a role. A practitioner signing in against the NEW practice's site
-// resolves to no roles there - that is what being uninvited means - so the invitation cannot be answered
-// from the practice that sent it. The common case is somebody already staff at another practice, and they
-// answer it there.
-//
-// ZERO WordPress: Tailwind + lucide only.
-
-const PracticeInvitationNotice: React.FC = () => {
-    const { fetchMyPracticeInvitations, respondToPracticeInvitation } = usePracticeInvitationService();
-
+const keyOf = (invitation: PracticeInvitation) => invitation.organizationId + ':' + (invitation.instance ?? invitation.createdAt);
+interface OpeningProps {
+    accountId: string;
+    installation: string;
+    belongs(): boolean;
+    fetchMyPracticeInvitations: ReturnType<typeof usePracticeInvitationService>['fetchMyPracticeInvitations'];
+    respondToPracticeInvitation: ReturnType<typeof usePracticeInvitationService>['respondToPracticeInvitation'];
+}
+const InvitationOpening: React.FC<OpeningProps> = ({ accountId, installation, belongs, fetchMyPracticeInvitations, respondToPracticeInvitation }) => {
+    const [opening] = useState(() => crypto.randomUUID());
     const [invitations, setInvitations] = useState<PracticeInvitation[]>([]);
-    const [busyFor, setBusyFor] = useState<string | null>(null);
-    const [error, setError] = useState<string | null>(null);
-    const [outcome, setOutcome] = useState<string | null>(null);
-
+    const [busy, setBusy] = useState<Record<string, string>>({});
+    const [messages, setMessages] = useState<Record<string, string>>({});
+    const [settled, setSettled] = useState<Record<string, string>>({});
+    const live = useRef(true);
+    const operations = useRef(new Set<SaveOperation>());
+    const busyRef = useRef(new Map<string, string>());
+    const rowsRef = useRef(invitations);
+    rowsRef.current = invitations;
+    const marker = (invitation: PracticeInvitation) => invitation.instance
+        ? readInvitationMarker(accountId, installation, invitation.organizationId, invitation.instance) : 'unavailable';
+    const checkKnownMembership = (value: PracticeInvitation) => {
+        const previous = rowsRef.current.find(row => keyOf(row) === keyOf(value));
+        const held = marker(value);
+        const knownOperation = previous?.operationId ?? (held && held !== 'unavailable' ? held.operationId : undefined);
+        if (knownOperation && knownOperation !== value.operationId) throw new Error('Original invitation operation changed');
+        const known = previous?.membership ?? (held && held !== 'unavailable' && held.operationId === value.operationId ? held.membership : undefined);
+        if (known && value.membership && (known.practitionerId !== value.membership.practitionerId
+            || known.practitionerRoleId !== value.membership.practitionerRoleId
+            || known.platformManagerRoleId !== value.membership.platformManagerRoleId)) throw new Error('Original membership proof changed');
+    };
+    const begin = useCallback(() => {
+        const operation = startSaveOperation(() => live.current && belongs());
+        operations.current.add(operation);
+        const admit = () => { if (!live.current || !belongs()) throw new SaveRetiredError(); operation.admit(); };
+        return { operation, admit, transport: { admit, signal: operation.transport.signal } as SaveTransport };
+    }, [belongs]);
+    useEffect(() => {
+        live.current = true;
+        return () => {
+            live.current = false;
+            operations.current.forEach(operation => operation.retire());
+            operations.current.clear();
+        };
+    }, []);
+    const merge = (fresh: PracticeInvitation[]) => {
+        fresh.forEach(checkKnownMembership);
+        const byKey = new Map(rowsRef.current.filter(value => value.operationId || marker(value)).map(value => [keyOf(value), value]));
+        const receipts: Record<string, string> = {};
+        for (const value of fresh) {
+            const key = keyOf(value), previous = byKey.get(key);
+            const held = marker(value);
+            if (value.status === 'declined' || value.outcome === 'completed') {
+                if (held === 'unavailable') throw new Error('Original recovery storage is unavailable');
+                if (held && held.state !== 'settled') {
+                    if (!writeInvitationMarker({ ...held, state: 'settled',
+                        ...(value.operationId ? { operationId: value.operationId } : {}),
+                        ...(value.membership ? { membership: value.membership } : {}) }, held.attempt)) throw new Error('Original recovery changed');
+                }
+                if (previous || held && held.state !== 'settled') receipts[key] = value.status === 'declined'
+                    ? `${value.organizationName} was turned down. Nothing was added to your account.`
+                    : `Your original acceptance at ${value.organizationName} is complete. Sign out and back in to check current access.`;
+                byKey.delete(key);
+                continue;
+            }
+            const observed = held && held !== 'unavailable' && held.operationId === value.operationId ? held.membership : undefined;
+            byKey.set(keyOf(value), previous?.membership && !value.membership ? { ...previous, currentStanding: 'unavailable' }
+                : observed && !value.membership ? { ...value, membership: observed, outcome: 'membership-confirmed', currentStanding: 'unavailable' } : value);
+        }
+        rowsRef.current = [...byKey.values()];
+        setInvitations(rowsRef.current);
+        if (Object.keys(receipts).length) setSettled(current => ({ ...current, ...receipts }));
+    };
     const load = useCallback(async () => {
+        const { operation, admit, transport } = begin();
         try {
-            setInvitations(await fetchMyPracticeInvitations());
-        } catch {
-            // SILENT ON A FAILED READ, deliberately, and for the mirror of the reason the owner notice
-            // is: this one would show an ALARMING claim - "a practice you have never heard of wants your
-            // account" - and it must not appear on the strength of a request that did not complete.
-            // It also must not appear as an error: almost every reader has no invitations, so a failure
-            // banner here would be noise on a surface where the correct output is nothing at all.
-            setInvitations([]);
-        }
-    }, [fetchMyPracticeInvitations]);
-
+            const fresh = await operation.step(() => fetchMyPracticeInvitations(transport));
+            admit();
+            const decoded = fresh.map(value => decodePracticeInvitation(value, true));
+            admit();
+            merge(decoded);
+        } catch (error) {
+            if (isSaveRetired(error) || !operation.belongs()) return;
+            // Known progress remains reachable when its later read is unavailable.
+            if (rowsRef.current.length || retainedInvitationMarkers(accountId, installation).length) setMessages(current => ({ ...current, discovery: 'Progress could not be refreshed. Your original invitation is retained.' }));
+        } finally { operations.current.delete(operation); operation.retire(); }
+    }, [begin, fetchMyPracticeInvitations]);
     useEffect(() => { void load(); }, [load]);
-
-    const answer = useCallback(async (invitation: PracticeInvitation, decision: 'accept' | 'decline') => {
-        setBusyFor(invitation.organizationId);
-        setError(null);
+    const answer = async (invitation: PracticeInvitation, decision: 'accept' | 'decline' | 'continue') => {
+        const key = keyOf(invitation);
+        if (busyRef.current.has(key) || !invitation.instance) return;
+        const { operation, admit, transport } = begin();
+        const attempt = crypto.randomUUID();
+        busyRef.current.set(key, attempt); setBusy(current => ({ ...current, [key]: attempt }));
+        setMessages(current => ({ ...current, [key]: '' }));
+        let held: InvitationMarker | undefined;
+        let priorMarker: InvitationMarker | undefined;
+        let retained = false;
+        const ownMarker = () => {
+            const current = marker(invitation);
+            return current && current !== 'unavailable' && current.state !== 'settled' && current.attempt === attempt;
+        };
         try {
-            await respondToPracticeInvitation(invitation.organizationId, decision);
-
-            // REMOVED FROM THE LIST LOCALLY rather than re-fetched. The row is settled server-side, so
-            // a re-read would return the same shorter list one round trip later - and in between, the
-            // card the person just answered would still be on screen with live buttons.
-            setInvitations((current) =>
-                current.filter((item) => item.organizationId !== invitation.organizationId));
-
-            setOutcome(decision === 'accept'
-                // SIGN OUT AND BACK IN, and saying so is not a papering-over. Which practices a person
-                // may act in is minted into their token at sign-in, so a practice accepted mid-session is
-                // genuinely not reachable until the next one. Leaving that unsaid produces the support
-                // call where somebody accepted and "nothing happened".
-                ? `You are now an administrator of ${invitation.organizationName}. Sign out and back in to switch to it.`
-                : `${invitation.organizationName} was turned down. Nothing was added to your account.`);
-        } catch (responseError) {
-            setError(relayServerFailure(responseError, 'That could not be completed.'));
+            admit();
+            let selected = invitation;
+            const prior = marker(invitation);
+            if (prior === 'unavailable') throw new Error('Invitation recovery storage is unavailable');
+            priorMarker = prior;
+            if (decision === 'accept' && prior && prior.state !== 'unsent') throw new Error('Check the original invitation before continuing');
+            if (decision === 'continue') {
+                const fresh = await operation.step(() => fetchMyPracticeInvitations(transport));
+                admit();
+                const found = fresh.map(value => decodePracticeInvitation(value)).find(value => value.organizationId === invitation.organizationId && value.instance === invitation.instance);
+                if (!found?.operationId || found.operationId !== invitation.operationId || prior?.operationId && prior.operationId !== found.operationId) throw new Error('The original operation could not be confirmed');
+                checkKnownMembership(found);
+                if (prior && !prior.operationId && !writeInvitationMarker({ ...prior, operationId: found.operationId, state: 'known',
+                    ...(found.membership ? { membership: found.membership } : {}) }, prior.attempt)) throw new Error('Original admission recovery changed');
+                selected = found;
+            }
+            const knownMembership = selected.membership ?? invitation.membership ?? prior?.membership;
+            held = { version: 1, accountId, installation, organizationId: invitation.organizationId, instance: invitation.instance,
+                opening, attempt, ...(selected.operationId ? { operationId: selected.operationId } : {}), state: selected.operationId ? 'known' : 'unsent' };
+            if (knownMembership) held.membership = knownMembership;
+            admit();
+            if (!writeInvitationMarker(held, prior?.attempt)) throw new Error('Invitation recovery could not be retained');
+            retained = true;
+            const ownedTransport: SaveTransport = { ...transport, admit: () => {
+                admit();
+                if (!ownMarker() || busyRef.current.get(key) !== attempt) throw new SaveRetiredError();
+            }, onSend: () => {
+                admit();
+                if (!held || !ownMarker()) throw new SaveRetiredError();
+                if (!writeInvitationMarker({ ...held, state: 'unconfirmed' }, attempt)) throw new Error('Invitation dispatch could not be retained');
+            } };
+            const result = await operation.step(() => respondToPracticeInvitation(invitation.organizationId, decision,
+                { instance: selected.instance, ...(selected.operationId ? { operationId: selected.operationId } : {}) }, ownedTransport), true);
+            admit();
+            if (!ownMarker()) throw new SaveRetiredError();
+            const decoded = decodePracticeInvitation(result);
+            checkKnownMembership(decoded);
+            if (decoded.organizationId !== invitation.organizationId || decoded.instance !== invitation.instance
+                || decision === 'continue' && decoded.operationId !== selected.operationId) throw new Error('Original invitation answer is unconfirmed');
+            admit();
+            if (decision === 'decline' && decoded.status !== 'declined' || decision !== 'decline' && (decoded.status !== 'accepted' || !decoded.operationId)) throw new Error('Invitation decision is unconfirmed');
+            const done = decoded.status === 'declined' || decoded.outcome === 'completed';
+            if (!writeInvitationMarker({ ...held, ...(decoded.operationId ? { operationId: decoded.operationId } : {}),
+                ...(decoded.membership ? { membership: decoded.membership } : {}), state: done ? 'settled' : 'known' }, attempt)) throw new Error('Original recovery marker changed');
+            admit();
+            if (done) {
+                setInvitations(current => current.filter(value => keyOf(value) !== key));
+                setSettled(current => ({ ...current, [key]: decoded.status === 'declined'
+                    ? `${invitation.organizationName} was turned down. Nothing was added to your account.`
+                    : `Your original acceptance at ${invitation.organizationName} is complete. Sign out and back in to check current access.` }));
+            } else merge([decoded]);
+        } catch (error) {
+            const currentMarker = marker(invitation);
+            const failedBeforeRetention = !retained && (!currentMarker || currentMarker === 'unavailable' || currentMarker.attempt === priorMarker?.attempt);
+            if (!isSaveRetired(error) && operation.belongs() && (failedBeforeRetention || ownMarker())) setMessages(current => ({ ...current,
+                [key]: 'The result is not confirmed. Check the original invitation before doing anything further.' }));
         } finally {
-            setBusyFor(null);
+            if (operation.belongs() && busyRef.current.get(key) === attempt) {
+                busyRef.current.delete(key);
+                setBusy(current => { if (current[key] !== attempt) return current; const next = { ...current }; Reflect.deleteProperty(next, key); return next; });
+            }
+            operations.current.delete(operation); operation.retire();
         }
-    }, [respondToPracticeInvitation]);
-
-    // NOTHING AT ALL is the right output for almost everybody. No empty state, no "you have no
-    // invitations" - a reader who was never invited should not learn that invitations exist.
-    if (invitations.length === 0 && !outcome) return null;
-
-    return (
-        <div role="status" className="mb-4 rounded border border-blue-300 bg-blue-50 p-4">
-            {invitations.map((invitation) => (
-                <div key={invitation.organizationId} className="mb-3 last:mb-0">
-                    <p className="flex items-center gap-2 font-semibold text-ink-strong">
-                        <Building2 className="h-4 w-4" />
-                        {invitation.organizationName} was set up with your email address
-                    </p>
-
-                    {/* 🔻 2026-09-08 - REWRITTEN, and the order is the point. It opened on
-                        "Nothing has been added to your account", which denies a suspicion the reader
-                        has not formed yet; a sentence cannot reassure before it has said what the
-                        thing IS. Now: what happened, what accepting makes true, what declining costs.
-                         The middle sentence still spells out that administrator is not a small thing
-                        to agree to by reflex - that was right, and it is kept. */}
-                    <p className="mt-1 text-sm text-muted-foreground">
-                        Someone created this practice with your email address and named you its administrator, responsible for its staff, settings, and billing. Accept to take this on. Decline and nothing changes; your account stays as it is.
-                    </p>
-
-                    <div className="mt-3 flex justify-end gap-2">
-                        {/* A VARIANT, NOT A MISSING CONTROL. This was `btn` alone, and the base rule
-                            carries a transparent border and no background - so a real button rendered as
-                            text with padding, beside a filled Accept. The banner's own sentence sends an
-                            unexpecting reader to this one, which made the quieter control the recommended
-                            act and the consequential one the only thing that looked pressable.
-
-                            Blue-ghost rather than red or green: refusing is the safe exit, not a
-                            destruction, and green would echo the Accept it has to be told apart from.
-                            Grey was retired on 2026-09-07, and the neutral and exit acts across the
-                            approved decks are blue-ghost - the same reading applied to the collaboration
-                            team's Leave control. */}
-                        <button
-                            type="button"
-                            className="btn btn-blue-ghost"
-                            disabled={busyFor === invitation.organizationId}
-                            onClick={() => void answer(invitation, 'decline')}
-                        >
-                            Turn it down
-                        </button>
-                        <button
-                            type="button"
-                            className={`btn btn-green ${busyFor === invitation.organizationId ? 'btn-busy' : ''}`}
-                            disabled={busyFor === invitation.organizationId}
-                            onClick={() => void answer(invitation, 'accept')}
-                        >
-                            Accept
-                        </button>
-                    </div>
+    };
+    const undiscovered = retainedInvitationMarkers(accountId, installation).filter(held => !invitations.some(row => row.organizationId === held.organizationId && row.instance === held.instance));
+    if (!invitations.length && !Object.keys(settled).length && !undiscovered.length) return null;
+    return <div role="status" className="mb-4 rounded border border-blue-300 bg-blue-50 p-4">
+        {undiscovered.map(held => <div key={held.organizationId + ':' + held.instance} className="mb-3">
+            <p>{held.membership ? 'Your original administrator membership is recorded. Current access has not been checked. Some setup may still need to finish.'
+                : 'The original invitation is retained. Check its progress before continuing.'}</p>
+            <button type="button" className="btn btn-blue-ghost" onClick={() => void load()}>Check</button>
+        </div>)}
+        {invitations.map(invitation => {
+            const key = keyOf(invitation), held = marker(invitation), waiting = held && held !== 'unavailable' && held.state !== 'unsent' && (held.state !== 'settled' || invitation.status === 'pending');
+            const uncertain = invitation.status !== 'pending' || waiting || invitation.outcome === 'held';
+            const canContinue = invitation.operationId && invitation.outcome !== 'completed' && (!held || held !== 'unavailable' && held.state !== 'settled' && (!held.operationId || held.operationId === invitation.operationId));
+            return <div key={key} className="mb-3 last:mb-0">
+                <p className="flex items-center gap-2 font-semibold text-ink-strong"><Building2 className="h-4 w-4" />{invitation.organizationName} was set up with your email address</p>
+                {invitation.status === 'pending' && !uncertain ? <p className="mt-1 text-sm text-muted-foreground">Someone created this practice with your email address and named you its administrator, responsible for its staff, settings, and billing. Accept to take this on. Decline and nothing changes; your account stays exactly as it is.</p>
+                    : <p className="mt-1 text-sm text-muted-foreground">{invitation.membership ? 'Your original administrator membership is recorded. Current access has not been checked. Some setup may still need to finish.' : 'The original invitation is retained. Check its progress before continuing.'}</p>}
+                <div className="mt-3 flex justify-end gap-2">
+                    {!uncertain && <><button type="button" className="btn btn-blue-ghost" disabled={Boolean(busy[key]) || !invitation.instance} onClick={() => void answer(invitation, 'decline')}>Turn it down</button>
+                        <button type="button" className={`btn btn-green ${busy[key] ? 'btn-busy' : ''}`} disabled={Boolean(busy[key]) || !invitation.instance} onClick={() => void answer(invitation, 'accept')}>Accept</button></>}
+                    <button type="button" className="btn btn-blue-ghost" disabled={Boolean(busy[key])} onClick={() => void load()}>Check</button>
+                    {canContinue && <button type="button" className="btn btn-green" disabled={Boolean(busy[key])} onClick={() => void answer(invitation, 'continue')}>Continue</button>}
                 </div>
-            ))}
-
-            {error && <p role="alert" className="mt-2 text-sm font-medium text-destructive">{error}</p>}
-            {outcome && <p className="mt-2 text-sm text-ink-strong">{outcome}</p>}
-        </div>
-    );
+                {invitation.reason === 'legacy-assistance' && <p className="mt-2 text-sm">This earlier acceptance needs assistance to confirm its original work.</p>}
+                {messages[key] && <p role="alert" className="mt-2 text-sm font-medium text-destructive">{messages[key]}</p>}
+            </div>;
+        })}
+        {messages.discovery && <p role="alert" className="mt-2 text-sm">{messages.discovery}</p>}
+        {Object.entries(settled).map(([key, message]) => <p key={key} className="mt-2 text-sm text-ink-strong">{message}</p>)}
+    </div>;
 };
-
+const PracticeInvitationNotice: React.FC = () => {
+    const { currentUser, currentOrganization, wpOrganization, actingAsSessionRef } = useAuthServiceContext();
+    const { fetchMyPracticeInvitations, respondToPracticeInvitation } = usePracticeInvitationService();
+    const service = useRef({ fetchMyPracticeInvitations, respondToPracticeInvitation, generation: 0 });
+    if (service.current.fetchMyPracticeInvitations !== fetchMyPracticeInvitations || service.current.respondToPracticeInvitation !== respondToPracticeInvitation) {
+        service.current = { fetchMyPracticeInvitations, respondToPracticeInvitation, generation: service.current.generation + 1 };
+    }
+    const accountId = currentUser?.cognito?.sub;
+    const session = authSessionId();
+    const epoch = actingAsSessionRef.current;
+    const practice = wpOrganization.current?.id;
+    const organization = currentOrganization?.id;
+    const storageScope = () => JSON.stringify([window.location.origin, environment.credentialStack, environment.sessionPortal,
+        environment.orgAuthorizationApi, session, practice, organization]);
+    const installation = storageScope();
+    const scope = [accountId, session, epoch, practice, organization, installation, service.current.generation].join('|');
+    const rendered = useRef(scope); rendered.current = scope;
+    const belongs = useCallback(() => rendered.current === scope && authSessionId() === session && actingAsSessionRef.current === epoch
+        && wpOrganization.current?.id === practice && storageScope() === installation, [scope, session, epoch, practice, installation, actingAsSessionRef, wpOrganization]);
+    return accountId && session ? <InvitationOpening key={scope} accountId={accountId} installation={installation} belongs={belongs}
+        fetchMyPracticeInvitations={fetchMyPracticeInvitations} respondToPracticeInvitation={respondToPracticeInvitation} /> : null;
+};
 export default PracticeInvitationNotice;

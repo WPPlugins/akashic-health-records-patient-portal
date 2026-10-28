@@ -2,8 +2,10 @@
 // the host finishes from the call (practitioner#s-video-visit board 15); it must be the page's own finish
 // - end the call, then flip the encounter - never a second implementation of that order.
 import { useSyncExternalStore } from 'react';
+import type { FinishRefusal } from '../../services/scribe/recordingDisposition';
 
-export type EncounterFinisher = () => void | Promise<void>;
+/** Resolves with a refusal when the visit cannot finish yet; existing void finishers stay valid. */
+export type EncounterFinisher = () => void | Promise<void | FinishRefusal>;
 
 const finishers = new Map<string, EncounterFinisher>();
 const listeners = new Set<() => void>();

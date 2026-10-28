@@ -5,7 +5,7 @@ import { Button } from "../../../components/ui/button.tsx";
 import { HttpError } from "../../../services/HttpService.tsx";
 import {
   newOperationId, useRecordsService,
-  type CandidateDecision, type ImportCandidate, type RecordsCallScope, type RecordsImport, type RecordsIntake, type RecordsRequest,
+  type CandidateDecision, type ImportCandidate, type PriorImport, type RecordsCallScope, type RecordsImport, type RecordsIntake, type RecordsRequest,
 } from "../../../services/RecordsService.tsx";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { isSaveRetired, isSaveTimedOut, SAVE_DEADLINE_MS, useSaveScope } from "../../../utils/saveOperation";
@@ -40,6 +40,9 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
   const { listImports, startImport, getImport, decideCandidate } = useRecordsService(() => callScope.current);
   const [record, setRecord] = useState<RecordsImport>();
   const [candidates, setCandidates] = useState<ImportCandidate[]>([]);
+  // The import and attempt the items on screen were read for; another reading's items are never offered under this one.
+  const [itemsOf, setItemsOf] = useState<string>();
+  const readingOf = (r: RecordsImport) => r.importId + "#" + r.attempt;
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
@@ -73,6 +76,7 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
   const show = (answer: { import: RecordsImport; candidates: ImportCandidate[] }) => {
     setRecord(answer.import);
     setCandidates(answer.candidates);
+    setItemsOf(readingOf(answer.import));
     if (answer.import.state === "recognizing") readingSince.current ??= Date.now();
   };
 
@@ -165,7 +169,7 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
       setRecord(opened);
       readingSince.current = Date.now();
       setWaiting("polling");
-      if (opened.state === "ready") await read(opened.importId);
+      if (opened.state === "ready") await loadItems(opened.importId);
     } catch (failure) {
       console.error("Error starting an outside records import:", failure);
       failed(failure, "Reading the original did not start. Try again; it will not start twice.");
@@ -174,14 +178,34 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
     }
   };
 
-  const decide = async (candidate: ImportCandidate, choice: Pick<CandidateDecision, "decision" | "edits" | "confirmed">) => {
+  // A started import's items, read on their own: if they cannot be loaded the screen says so and asks again.
+  const loadItems = async (importId: string) => {
+    try {
+      await read(importId);
+    } catch (failure) {
+      console.error("Error reading an outside records import:", failure);
+      failed(failure, "The items read from this original could not be loaded.");
+    }
+  };
+
+  const loadAgain = async () => {
     if (!record) return;
+    setBusy("items");
+    setError(undefined);
+    await loadItems(record.importId);
+    setBusy(undefined);
+  };
+
+  const decide = async (candidate: ImportCandidate, choice: Pick<CandidateDecision, "decision" | "edits" | "confirmed" | "acknowledged">) => {
+    if (!record || itemsOf !== readingOf(record)) return;
     const operationId = operationFor(candidate.candidateId, JSON.stringify(choice) + candidate.version + candidate.digest);
     setBusy(candidate.candidateId);
     setError(undefined);
     setNotice(undefined);
+    // A decision's answer is the candidate alone; what the review read of the chart stays with it until the next read.
     const replace = (next: ImportCandidate) =>
-      setCandidates((all) => all.map((c) => (c.candidateId === next.candidateId ? { ...next, possibleDuplicates: c.possibleDuplicates } : c)));
+      setCandidates((all) => all.map((c) => (c.candidateId === next.candidateId
+        ? { ...next, possibleDuplicates: c.possibleDuplicates, alreadyImported: c.alreadyImported, priorCheck: c.priorCheck } : c)));
     try {
       const answer = await owned(() => decideCandidate(request.requestId, record.importId, candidate.candidateId,
         { operationId, expectedVersion: candidate.version, digest: candidate.digest, ...choice }), true, SAVE_DEADLINE_MS);
@@ -189,9 +213,18 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
       delete pending.current[candidate.candidateId];
       replace(answer.candidate);
     } catch (failure) {
-      const body = failure instanceof HttpError ? failure.body as { message?: string; current?: ImportCandidate; candidate?: ImportCandidate } | undefined : undefined;
+      const body = failure instanceof HttpError
+        ? failure.body as { reason?: string; message?: string; current?: ImportCandidate; candidate?: ImportCandidate; alreadyImported?: PriorImport[] } | undefined : undefined;
+      if (failure instanceof HttpError && failure.status === 409 && body?.reason === "read-again") {
+        setRecord((shown) => shown?.importId === record.importId ? { ...shown, current: false } : shown);
+      }
       const latest = body?.current ?? body?.candidate;
       if (latest) replace(latest);
+      // Refused over what the chart holds now: those copies, as they stand, are what the reviewer looks at next.
+      if (body?.alreadyImported) {
+        const found = body.alreadyImported;
+        setCandidates((all) => all.map((c) => (c.candidateId === candidate.candidateId ? { ...c, alreadyImported: found } : c)));
+      }
       if (failure instanceof HttpError && failure.status < 500 && body?.message) setNotice(body.message);
       else failed(failure, "That item was not confirmed. Try again; it will not be added twice.");
     } finally {
@@ -201,7 +234,8 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
 
   if (retired) return null;
   const blocked = !request.patient ? "Match the patient before adding anything to a chart."
-    : intake.state !== "filed" ? "File the original to the chart first, so every item keeps the page it came from." : undefined;
+    : intake.state !== "filed" ? "File the original to the chart first, so every item keeps the page it came from."
+    : record?.current === false ? "Read this original again before adding: this reading may be missing restrictions the import now keeps." : undefined;
   const readable = intake.state === "received" || intake.state === "filed";
   if (!loaded) return <p className="records-loading"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading</p>;
 
@@ -233,7 +267,19 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
           {mayWork && <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void begin()}>Read again</Button>}
         </div>
       )}
-      {record?.state === "ready" && (
+      {record?.state === "ready" && itemsOf !== readingOf(record) && (
+        <div className="records-import__failed">
+          {busy ? (
+            <p className="records-loading" role="status"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the items read from this original.</p>
+          ) : (
+            <>
+              <p className="records-note">The items read from this original could not be loaded.</p>
+              <Button className="btn btn-blue-ghost" onClick={() => void loadAgain()}>Load items</Button>
+            </>
+          )}
+        </div>
+      )}
+      {record?.state === "ready" && itemsOf === readingOf(record) && (
         <>
           <p className="records-import__summary">
             {candidates.length ? "Review each item against the original before adding it." : "Nothing in this original could be offered as an item."}
@@ -244,6 +290,12 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
             </p>
           )}
           {leftOut(record.counts).map((line) => <p key={line} className="records-note">{line}</p>)}
+          {record.current === false && (
+            <div className="records-import__failed">
+              <p className="records-note">This original was read before the import last changed. Read it again to see what it offers now.</p>
+              {mayWork && <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void begin()}>Read again</Button>}
+            </div>
+          )}
           <ul className="records-import__list">
             {candidates.map((candidate) => (
               <ImportCandidateRow key={candidate.candidateId} candidate={candidate} blocked={blocked} mayDecide={mayWork}

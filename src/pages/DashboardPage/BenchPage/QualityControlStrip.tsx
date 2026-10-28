@@ -4,6 +4,8 @@ import { AlertCircle, ChevronDown, ShieldCheck, TriangleAlert } from "lucide-rea
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { useStaffPermissionServiceContext } from "../../../services";
+import { useCapabilityServiceContext } from "../../../services/CapabilityService.tsx";
+import { useAdmission } from "../../../hooks/useAdmission.ts";
 import { useQualityControl, type ControlRun, type OverdueControl, type UncheckedControl } from "../../../hooks/useQualityControl.ts";
 import { ControlRunDialog } from "./ControlRunDialog.tsx";
 import { capitalized, dayAndTime } from "./benchTime.ts";
@@ -47,6 +49,23 @@ const whenLast = (row: OverdueControl) => {
     return `Last run ${when}, outcome not recorded`;
 };
 
+/** Today's newest run of the test, from the server's list of today's runs (newest first). */
+const latestToday = (row: OverdueControl, today: ControlRun[]) =>
+    row.orderableId ? today.find((run) => run.orderableId === row.orderableId) : undefined;
+
+// A test stays owed while today's latest run is not a pass, so a run today is never "none".
+const owedLine = (row: OverdueControl, today: ControlRun[]) => {
+    if (!row.orderableId) return "A passing control is still needed for today's work.";
+    const latest = latestToday(row, today);
+    if (!latest) return "No control recorded today";
+    if (latest.outcome === "fail" && latest.correctiveAction) {
+        return "Today's latest control failed and its corrective action is recorded. A passing control is still needed for today's work.";
+    }
+    if (latest.outcome === "fail") return "Today's latest control failed. A passing control is still needed for today's work.";
+    if (!latest.outcome) return "Today's latest control has no recorded outcome. A passing control is still needed for today's work.";
+    return "A passing control is still needed for today's work.";
+};
+
 const failureLine = (run: ControlRun) => {
     const when = dayAndTime(run.ranAt);
     return ["Control failed", run.lot ? `Lot ${run.lot}` : undefined, when ? capitalized(when) : "Run not dated"]
@@ -59,6 +78,13 @@ export const QualityControlStrip = () => {
     // Both writes are gated at diagnostics manage; a viewer sees the warning without the acts.
     const permissions = useStaffPermissionServiceContext();
     const mayWork = permissions.canManage("diagnostics");
+    // The server's own answer for each write can still say no; an unanswered capability read narrows nothing.
+    const { mayCall } = useCapabilityServiceContext();
+    const mayLogRun = mayWork && mayCall("POST", "/diagnostic-quality-control") !== false;
+    const mayCorrect = mayWork && mayCall("POST", "/diagnostic-quality-control/*/correction") !== false;
+    // An open run or correction follows its own write's answer, up to the moment it is sent.
+    const admitRun = useAdmission(mayLogRun);
+    const admitCorrection = useAdmission(mayCorrect);
     // The catalogue is practice configuration, so only those who may change it are sent there.
     const mayConfigure = permissions.canManage("organization");
     const [pending, setPending] = useState<Pending>();
@@ -107,16 +133,16 @@ export const QualityControlStrip = () => {
                                 <div className="qc-row-main">
                                     <strong className="ak-card__title">{entry.test ?? "Test not recorded"}</strong>
                                     {entry.failures.map((run) => <small key={run.runId} className="ak-card__meta">{failureLine(run)}</small>)}
-                                    {entry.overdue ? <small className="ak-card__meta">No control recorded today</small> : null}
+                                    {entry.overdue ? <small className="ak-card__meta">{owedLine(entry.overdue, quality.today)}</small> : null}
                                     {entry.unchecked ? (
                                         <small className="ak-card__meta">Not in the test catalogue, so no control can be matched to it</small>
                                     ) : null}
-                                    {entry.overdue && entry.failures.length === 0 ? (
+                                    {entry.overdue && entry.failures.length === 0 && !latestToday(entry.overdue, quality.today) ? (
                                         <small className="ak-card__meta">{whenLast(entry.overdue)}</small>
                                     ) : null}
                                 </div>
                                 <div className="qc-actions">
-                                    {mayWork && entry.failures.map((run) => (
+                                    {mayCorrect && entry.failures.map((run) => (
                                         <Button
                                             key={run.runId}
                                             className="btn btn-blue-ghost"
@@ -134,7 +160,7 @@ export const QualityControlStrip = () => {
                                 </div>
                             </div>
                         ))}
-                        {mayWork && runnable.length ? (
+                        {mayLogRun && runnable.length ? (
                             <Button className="btn btn-blue-ghost qc-run" onClick={() => setPending({ kind: "run", tests: runnable })}>
                                 Log a control run
                             </Button>
@@ -156,8 +182,9 @@ export const QualityControlStrip = () => {
             <ControlRunDialog
                 pending={pending}
                 onClose={() => setPending(undefined)}
-                logRun={logRun}
-                recordCorrectiveAction={recordCorrectiveAction}
+                logRun={(run) => logRun(run, admitRun)}
+                recordCorrectiveAction={(runId, action) => recordCorrectiveAction(runId, action, admitCorrection)}
+                withdrawn={pending ? !(pending.kind === "run" ? mayLogRun : mayCorrect) : false}
             />
         </section>
     );

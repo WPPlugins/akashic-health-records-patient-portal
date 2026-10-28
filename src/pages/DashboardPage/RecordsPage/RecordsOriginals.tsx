@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FormProvider, useForm } from "react-hook-form";
 import type { Patient } from "fhir/r4";
 import { AlertCircle, Loader2 } from "lucide-react";
@@ -11,7 +11,11 @@ import { formatDateTime } from "../../../utils/dateUtils";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { actionAttempt, stillOpen, type ActionAttempt, type ReferralRequestScope } from "../../../utils/referralRequestScope";
 import { isSaveRetired, useSaveScope, type SaveOperation } from "../../../utils/saveOperation";
+import { onViewerChange, viewerEpoch, writeThroughViewer } from "../../../utils/writeThroughHold";
+import { useRecordsConnectionsService, type RetrievalChoice } from "../../../services/RecordsConnectionsService.tsx";
 import RecordsImportReview from "./RecordsImportReview.tsx";
+import RecordsRetrievePanel from "./RecordsRetrievePanel.tsx";
+import { notOfferedLine, retrievalLine } from "./retrievalWords.ts";
 
 interface Props {
   request: RecordsRequest;
@@ -19,6 +23,8 @@ interface Props {
   canStep: boolean;
   /** Whether this caller holds the authority to work the request at all; losing it retires every step under way. */
   mayAct?: boolean;
+  /** The signed-in practitioner, as Practitioner/<id>: only a retrieval's own starter may check it again. */
+  me?: string;
   onRequest: (request: RecordsRequest) => void;
 }
 
@@ -36,12 +42,19 @@ const ACTION_LIFETIME_MS = 10 * 60 * 1000;
 const RecordsOriginals = (props: Props) =>
   <OriginalsOf key={props.request.organizationId + ":" + props.request.requestId} {...props} />;
 
-const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) => {
+const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Props) => {
   const organizationId = request.organizationId;
-  const { listIntakes, originalLink } = useRecordsService();
+  const { listIntakes, originalLink, lookUpPatients } = useRecordsService();
   const { uploadOriginal, receiveOriginal, takeFax, matchPatient, fileOriginal, listFaxItems } = useRecordsIntakeService();
+  const { startRetrieval } = useRecordsConnectionsService();
+  const [retrievingOpen, setRetrievingOpen] = useState(false);
+  // A retrieval kept whose audit record is still owed: finished by sending exactly the same operation again.
+  const [owed, setOwed] = useState<{ body: RetrievalChoice & RecordsWrite; message: string }>();
   const form = useForm();
   const [intakes, setIntakes] = useState<RecordsIntake[]>();
+  // Whether the list was read whole, at which request version, under which viewer epoch and authority generation. Only
+  // that proves nothing is missing; an epoch is never reused, so a viewer coming back does not bring an old list back.
+  const [listing, setListing] = useState<{ complete: boolean; requestVersion?: number; epoch: number; authority: number }>();
   const [faxes, setFaxes] = useState<RecordsFaxItem[]>();
   const [patient, setPatient] = useState<Patient | null>(null);
   const [matching, setMatching] = useState(!request.patient);
@@ -49,8 +62,15 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const fileInput = useRef<HTMLInputElement>(null);
-  // A retried step keeps its operation id, so a lost answer is replayed rather than applied twice.
-  const pending = useRef<{ key: string; operationId: string }>();
+  // A retried step keeps its operation id, so a lost answer is replayed rather than applied twice. Each step and choice
+  // on each version keeps its own, so trying another retrieval meanwhile does not forget the first one's; a moved request
+  // is a new version, and nothing kept for an older one is sent again.
+  const pending = useRef(new Map<string, string>());
+  const viewer = useSyncExternalStore(onViewerChange, writeThroughViewer);
+  const epoch = useSyncExternalStore(onViewerChange, viewerEpoch);
+  // Advanced on each loss of the authority to act, so a list read before it never counts after it.
+  const [authority, setAuthority] = useState(0);
+  const authorityNow = useRef(0);
   const accepting = request.state === "awaiting-records" || request.state === "records-received";
 
   // Every call belongs to this panel's request, practice and viewer: admitted by it, sent under its practice,
@@ -58,10 +78,29 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
   const lives = useSaveScope(organizationId + ":" + request.requestId);
   const scopeOf = useCallback((life: SaveOperation): ReferralRequestScope =>
     ({ admit: life.admit, signal: life.transport.signal, organizationId }), [organizationId]);
+  // The patient search for matching goes through this request, so Records staff without a chart role can use it.
+  // A newer search retires the one it replaces, so an overtaken read is cancelled rather than merely ignored.
+  const searchLife = useRef<SaveOperation>();
+  const searchForMatch = useCallback(async (term: string) => {
+    searchLife.current?.retire();
+    const life = lives.start();
+    searchLife.current = life;
+    try {
+      return await lookUpPatients(request.requestId, term, scopeOf(life));
+    } finally {
+      life.retire();
+    }
+  }, [lives, scopeOf, lookUpPatients, request.requestId]);
   // A step is also bound to the authority to work the request: losing it retires every step under way for good,
   // so getting it back does not revive one.
   const mayActNow = useRef(mayAct);
   mayActNow.current = mayAct;
+  // The local patient a retrieval reads for. A choice made at the other system is made for them alone, so any change
+  // of patient (matched, rematched or unmatched, back to an earlier one too) starts the retrieval panel over and
+  // retires every retrieval under way for good: what it had not sent is never sent, and its answer is not shown.
+  const subject = request.patient?.id;
+  const retrievals = useRef(new Set<ActionAttempt>());
+  const retrievalsFor = useRef(subject);
   const attempts = useRef(new Set<ActionAttempt>());
   // The step that set busy, so only it clears busy; a retired step's late finally never clears a newer one.
   const busyBy = useRef<ActionAttempt>();
@@ -76,12 +115,26 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
       return;
     }
     lostAuthority.current = true;
+    authorityNow.current += 1;
+    setAuthority(authorityNow.current);
     attempts.current.forEach((attempt) => attempt.retire());
     attempts.current.clear();
     busyBy.current = undefined;
     setBusy(undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on a change of authority, not on every new reload
   }, [mayAct]);
+  useEffect(() => {
+    if (retrievalsFor.current === subject) return;
+    retrievalsFor.current = subject;
+    retrievals.current.forEach((attempt) => {
+      attempt.retire();
+      if (busyBy.current === attempt) {
+        busyBy.current = undefined;
+        setBusy(undefined);
+      }
+    });
+    retrievals.current.clear();
+  }, [subject]);
   const actionScope = (): ActionAttempt => {
     const attempt = actionAttempt(scopeOf(lives.start(ACTION_LIFETIME_MS)), () => mayActNow.current);
     attempts.current.add(attempt);
@@ -95,9 +148,13 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
     const life = lives.start();
     const scope = scopeOf(life);
     const run = ++reads.current;
+    const read = { epoch: viewerEpoch(), authority: authorityNow.current };
     try {
-      const list = await listIntakes(request.requestId, scope) as RecordsIntake[];
-      if (run === reads.current && stillOpen(scope)) setIntakes(list);
+      const list = await listIntakes(request.requestId, scope);
+      if (run === reads.current && stillOpen(scope)) {
+        setIntakes(list.intakes as RecordsIntake[]);
+        setListing({ complete: list.complete, requestVersion: list.requestVersion, ...read });
+      }
     } catch (failure) {
       if (run !== reads.current || isSaveRetired(failure) || !stillOpen(scope)) return;
       console.error("Error reading the originals of a records request:", failure);
@@ -108,7 +165,8 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
   }, [listIntakes, lives, scopeOf, request.requestId]);
 
   // Read again whenever the request moves, so a step taken in another window shows here too.
-  useEffect(() => { void reload(); }, [reload, request.version]);
+  // A new viewer epoch reads the list again for itself.
+  useEffect(() => { void reload(); }, [reload, request.version, epoch]);
 
   // A step written from the request version it starts on; a step that follows another in the same action
   // passes that answer, so it does not send the version the first one already moved past.
@@ -121,24 +179,21 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
   ): Promise<T | undefined> => {
     const scope = shared ?? actionScope();
     const full = key + "@" + from.version;
-    if (pending.current?.key !== full) pending.current = { key: full, operationId: newOperationId() };
+    const operationId = pending.current.get(full) ?? newOperationId();
+    pending.current.set(full, operationId);
     busyBy.current = scope;
     setBusy(key);
     setError(undefined);
     setNotice(undefined);
     try {
-      const answer = await run({ operationId: pending.current.operationId, expectedVersion: from.version }, scope);
+      const answer = await run({ operationId, expectedVersion: from.version }, scope);
       if (!stillOpen(scope)) return undefined;
-      pending.current = undefined;
       onRequest(answer.request);
       return answer;
     } catch (failure) {
       if (isSaveRetired(failure) || !stillOpen(scope)) return undefined;
       const conflict = recordsConflict(failure);
-      if (conflict?.current) {
-        pending.current = undefined;
-        onRequest(conflict.current);
-      }
+      if (conflict?.current) onRequest(conflict.current);
       if (conflict) setNotice(conflict.code === "scan" ? "The file is still being checked for safety. Check again in a minute." : conflict.message);
       else {
         console.error("Error on a records original:", failure);
@@ -168,8 +223,82 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
     }
   };
 
+  // The version the list was read whole at, while it is still the request's version, in this viewer epoch and authority
+  // generation. Anything newer retires it, and nothing new is offered until the list is read whole again.
+  const certifiedAt = listing?.complete && listing.requestVersion === request.version && listing.epoch === epoch && listing.authority === authority
+    ? listing.requestVersion : undefined;
+  // A retrieval promised and not yet received may still be kept; a further one is only ever a separate retrieval.
+  const unresolved = (intakes ?? []).filter((intake) => intake.channel === "connection" && intake.state === "awaiting-upload" && intake.original !== "observed");
+
   const check = (intakeId: string, from?: RecordsRequest, shared?: ActionAttempt) =>
     step("receive-" + intakeId, (write, scope) => receiveOriginal(request.requestId, intakeId, write, scope), from, shared);
+
+  // One read for the retrieval panel, under this panel's request, practice and viewer; retired, it answers nothing.
+  const readOnce = useCallback(async <T,>(work: (scope: ReferralRequestScope) => Promise<T>): Promise<T | undefined> => {
+    const life = lives.start();
+    const scope = scopeOf(life);
+    try {
+      const value = await work(scope);
+      return stillOpen(scope) ? value : undefined;
+    } catch (failure) {
+      if (isSaveRetired(failure) || !stillOpen(scope)) return undefined;
+      throw failure;
+    } finally {
+      life.retire();
+    }
+  }, [lives, scopeOf]);
+
+  // Reads the patient's records through the connection into this request, then checks what was kept like any upload.
+  // The same choice on the same version is one operation, so a lost answer is replayed and never read twice; a changed
+  // choice is a new one. It belongs to the patient the request is matched to when it starts, and ends with them.
+  const retrieve = async (choice: RetrievalChoice) => {
+    const at = certifiedAt;
+    if (at === undefined) {
+      setNotice("The originals are being read again before another retrieval. Try once the list is complete.");
+      return;
+    }
+    const attempt = actionScope();
+    retrievals.current.add(attempt);
+    attempt.signal.addEventListener("abort", () => retrievals.current.delete(attempt), { once: true });
+    let sent: (RetrievalChoice & RecordsWrite) | undefined;
+    try {
+      const kept = await step("retrieve:" + JSON.stringify(choice), (write, scope) => {
+        sent = { ...write, ...choice };
+        return startRetrieval(request.requestId, sent, scope);
+      }, { ...request, version: at }, attempt);
+      if (!kept || !stillOpen(attempt)) return;
+      setRetrievingOpen(false);
+      setOwed(kept.evidence === "owed" && sent ? { body: sent, message: kept.message ?? "Kept, but its record is not finished. Send it again to finish it." } : undefined);
+      await check(kept.intake.intakeId, kept.request, attempt);
+    } finally {
+      attempt.retire();
+    }
+  };
+
+  // Its own starter checks a promised retrieval again as the same operation: the same choice on the version it began
+  // at, so the server answers what it kept without reading the other system again.
+  const replay = async (intake: RecordsIntake) => {
+    if (!intake.operationId || !intake.choice || intake.baseline === undefined) return;
+    const body = { operationId: intake.operationId, expectedVersion: intake.baseline, ...intake.choice } as RetrievalChoice & RecordsWrite;
+    // Owned like any retrieval: a change of patient retires it for good before its answer can be shown or followed.
+    const attempt = actionScope();
+    retrievals.current.add(attempt);
+    attempt.signal.addEventListener("abort", () => retrievals.current.delete(attempt), { once: true });
+    try {
+      const kept = await step("replay-" + intake.intakeId, (_write, scope) => startRetrieval(request.requestId, body, scope), request, attempt);
+      if (!kept || !stillOpen(attempt)) return;
+      setOwed(kept.evidence === "owed" ? { body, message: kept.message ?? "Kept, but its record is not finished. Send it again to finish it." } : undefined);
+      await check(kept.intake.intakeId, kept.request, attempt);
+    } finally {
+      attempt.retire();
+    }
+  };
+
+  const finishOwed = async () => {
+    if (!owed) return;
+    const kept = await step("retrieve-finish", (_write, scope) => startRetrieval(request.requestId, owed.body, scope));
+    if (kept && kept.evidence !== "owed") setOwed(undefined);
+  };
 
   const showFaxes = async () => {
     const life = lives.start();
@@ -205,7 +334,22 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
     }
   };
 
-  const filedAny = intakes?.some((intake) => intake.state === "filed") ?? false;
+  const filedCount = intakes?.filter((intake) => intake.state === "filed").length ?? 0;
+  const filedAny = filedCount > 0;
+  // The matched chart is where originals go, not a claim that they are there: an original still uploading, being
+  // checked or waiting to be filed is not in it. Say how many are filed once the list is read.
+  const patientLine = !request.patient
+    ? "Match the patient before filing. Nothing is filed until then."
+    : "Patient matched: originals go to that chart when filed." +
+      (!intakes || intakes.length === 0 ? "" : filedAny ? ` ${filedCount} of ${intakes.length} filed.` : " None is filed yet.");
+  // Leaving a change of patient without matching: the choice and its search go with it, nothing is sent, and the
+  // request keeps the patient it already has. The next change starts from no choice.
+  const cancelMatching = () => {
+    searchLife.current?.retire();
+      form.reset();
+    setPatient(null);
+    setMatching(false);
+  };
 
   return (
     <section className="records-originals" aria-label="Originals received">
@@ -224,26 +368,31 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
       )}
 
       <div className="records-originals__patient">
-        <p className="records-note">
-          {request.patient ? "Patient matched. Originals are filed to that chart." : "Match the patient before filing. Nothing is filed until then."}
-        </p>
+        <p className="records-note">{patientLine}</p>
         {canStep && request.patient && !filedAny && !matching && (
-          <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => setMatching(true)}>Change patient</Button>
+            <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => { form.reset(); setPatient(null); setMatching(true); }}>Change patient</Button>
         )}
         {canStep && matching && !filedAny && (
           <div className="records-form">
             <FormProvider {...form}>
               <PatientSearch context="records-intake" label="Search patients" placeholder="Name or full phone number"
-                disabled={!!busy} onPatientSelected={setPatient} />
+                disabled={!!busy} onPatientSelected={setPatient} search={searchForMatch} />
             </FormProvider>
             <div className="records-actions">
               <Button className="btn btn-blue" disabled={!patient?.id || !!busy}
                 onClick={async () => {
                   if (!patient?.id) return;
-                  if (await step("match", (write, scope) => matchPatient(request.requestId, patient.id as string, write, scope))) setMatching(false);
+                  if (await step("match", (write, scope) => matchPatient(request.requestId, patient.id as string, write, scope))) {
+                    setPatient(null);
+                    setMatching(false);
+                  }
                 }}>
                 Match this patient
               </Button>
+              {/* Only back to a patient already matched: before the first match there is nothing to return to. */}
+              {request.patient && (
+                <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={cancelMatching}>Cancel</Button>
+              )}
             </div>
           </div>
         )}
@@ -251,16 +400,30 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
 
       {!intakes && !error && <p className="records-loading"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading originals</p>}
       {intakes && intakes.length === 0 && <p className="records-note">Nothing received yet.</p>}
+      {listing && !listing.complete && (
+        <p className="records-note">The originals could not all be listed, so no new retrieval is offered until they are read whole.</p>
+      )}
       {intakes && intakes.length > 0 && (
         <ul className="records-list ak-card-list">
           {intakes.map((intake) => (
             <li key={intake.intakeId} className="records-original ak-card">
-              <span className="records-row__who">{intake.channel === "fax" ? "Received fax" : "Uploaded original"}</span>
+              <span className="records-row__who">
+                {intake.channel === "fax" ? "Received fax" : intake.channel === "connection" ? "Retrieved through a connection" : "Uploaded original"}
+              </span>
               <span className="records-row__state">{STATE_WORDS[intake.state]}</span>
               <span className="records-row__meta">Added {formatDateTime(intake.createdAt)}</span>
+              {intake.retrieval && <span className="records-row__meta">{retrievalLine(intake.retrieval)}</span>}
+              {intake.retrieval && notOfferedLine(intake.retrieval) && <span className="records-row__meta">{notOfferedLine(intake.retrieval)}</span>}
               <div className="records-actions records-original__actions">
-                {intake.state === "awaiting-upload" && canStep && (
+                {intake.state === "awaiting-upload" && canStep && intake.channel !== "connection" && (
                   <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void check(intake.intakeId)}>Check again</Button>
+                )}
+                {intake.state === "awaiting-upload" && canStep && intake.channel === "connection" && (
+                  !intake.operationId
+                    ? <span className="records-row__meta">This retrieval was kept before its operation was recorded, so it cannot be checked again here.</span>
+                    : me && intake.createdBy === me
+                      ? <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void replay(intake)}>Check again</Button>
+                      : <span className="records-row__meta">Only the person who started this retrieval can check it again.</span>
                 )}
                 {intake.state !== "awaiting-upload" && (
                   <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void open(intake.intakeId)}>Open</Button>
@@ -290,7 +453,26 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, onRequest }: Props) =
           <Button className="btn btn-blue-tonal" disabled={!!busy} onClick={() => fileInput.current?.click()}>
             {busy === "upload" ? "Uploading" : "Upload an original"}
           </Button>
+          {certifiedAt !== undefined && (
+            <Button className="btn btn-blue-ghost" disabled={!!busy} aria-expanded={retrievingOpen} onClick={() => setRetrievingOpen((now) => !now)}>
+              {unresolved.length ? "Retrieve again" : "Retrieve from a connection"}
+            </Button>
+          )}
         </div>
+      )}
+      {canStep && accepting && certifiedAt !== undefined && unresolved.length > 0 && (
+        <p className="records-note">An earlier retrieval may still finish keeping its original. Retrieving again is a separate retrieval.</p>
+      )}
+
+      {owed && canStep && (
+        <div className="records-actions">
+          <p className="records-note">{owed.message}</p>
+          <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void finishOwed()}>Finish recording it</Button>
+        </div>
+      )}
+
+      {retrievingOpen && canStep && accepting && (
+        <RecordsRetrievePanel key={(viewer ?? "") + ":" + (subject ?? "")} patientId={subject} read={readOnce} busy={!!busy} retrieving={!!busy?.startsWith("retrieve:")} onRetrieve={(choice) => void retrieve(choice)} />
       )}
 
       {faxes && canStep && accepting && (

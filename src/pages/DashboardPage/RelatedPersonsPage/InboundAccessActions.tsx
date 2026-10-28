@@ -30,6 +30,8 @@ interface InboundAccessActionsProps {
   onRevoked: () => void;
   /** Rows in the phone overlay; beside Save, the ending is a red button. */
   variant?: "rows" | "button";
+  /** The server says this guardianship has ended: nothing is left to change or revoke. */
+  ended?: boolean;
 }
 
 // Someone who can access me: change what they may do, or end it. Revoking is its own action, not a tier.
@@ -41,6 +43,7 @@ export const InboundAccessActions = ({
   onShowActivity,
   onRevoked,
   variant = "rows",
+  ended = false,
 }: InboundAccessActionsProps) => {
   const { deleteRelatedPerson } = useRelatedPersonServiceContext();
   const [confirming, setConfirming] = useState(false);
@@ -51,10 +54,12 @@ export const InboundAccessActions = ({
   const invited = inviteAnswerOf(relatedPerson) !== "accepted";
   const kept = guardianKeepsGrant(relatedPerson);
   const keptNote = <p className="care-access-sub">{GUARDIAN_KEEPS_GRANT_MESSAGE}</p>;
-  // A confirmation already open when the grant turns out to be the guardian's closes; it cannot be revoked here.
+  // Nothing can be revoked here once the grant is the guardian's to keep, or the guardianship has ended.
+  const unrevocable = kept || ended;
+  // A confirmation already open when that turns out to be so closes, and does not reopen.
   useEffect(() => {
-    if (kept) setConfirming(false);
-  }, [kept]);
+    if (unrevocable) setConfirming(false);
+  }, [unrevocable]);
   const endLabel = invited ? "Withdraw the invitation" : "Revoke access";
   // Ending access removes authority, not history: what they did on the record stays readable.
   const endEffect = invited
@@ -62,7 +67,7 @@ export const InboundAccessActions = ({
     : "Their access ends immediately. The history of their access is kept.";
 
   const revoke = async () => {
-    if (kept) return;
+    if (unrevocable) return;
     setRevoking(true);
     setError(null);
     try {
@@ -85,7 +90,7 @@ export const InboundAccessActions = ({
 
   const confirm = (
     <AlertDialog
-      open={confirming && !kept}
+      open={confirming && !unrevocable}
       onOpenChange={(open) => {
         if (!revoking) setConfirming(open);
       }}
@@ -116,7 +121,9 @@ export const InboundAccessActions = ({
     </AlertDialog>
   );
 
+  // An ended guardianship already gives them nothing; the card beside this says so.
   if (variant === "button") {
+    if (ended) return null;
     if (kept) return keptNote;
     return (
       <>
@@ -136,8 +143,14 @@ export const InboundAccessActions = ({
 
   return (
     <div className="access-actions">
-      {kept && keptNote}
-      {onUpdatePermissions && !kept && (
+      {ended && (
+        <p className="care-access-sub">
+          {displayName}&rsquo;s guardianship has ended, so it no longer gives them access. What they did while it
+          lasted stays in the record.
+        </p>
+      )}
+      {kept && !ended && keptNote}
+      {onUpdatePermissions && !kept && !ended && (
         <PersonAction
           icon={ShieldUser}
           label="Update permissions"
@@ -155,7 +168,7 @@ export const InboundAccessActions = ({
           disabled={revoking}
         />
       )}
-      {!kept && (
+      {!kept && !ended && (
         <PersonAction
           icon={UserRoundX}
           label={endLabel}

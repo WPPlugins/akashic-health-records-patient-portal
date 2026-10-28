@@ -1,6 +1,6 @@
 import { ReactNode, useCallback, createContext, useContext } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { formatFhirDateTimeForDisplay, toFhirDateTime } from '../utils/fhirDateTimeDisplay';
+import { formatFhirDateTimeForDisplay, isFhirDateOnly, toFhirDateTime } from '../utils/fhirDateTimeDisplay';
 import {
     Address,
     Age,
@@ -104,6 +104,8 @@ export const useFhirService = () => {
 
     const formatDateTimeForInput = useCallback((dateTime: string | Date | undefined): string => {
         if (!dateTime) return '';
+        // A day is that day: read as an instant it is UTC midnight, the evening before west of Greenwich.
+        if (isFhirDateOnly(dateTime)) return dateTime.trim();
 
         const d = new Date(dateTime);
         const year = d.getFullYear();

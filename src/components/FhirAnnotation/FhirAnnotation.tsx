@@ -1,3 +1,4 @@
+import React from 'react';
 import { Controller, useFormContext } from 'react-hook-form';
 import { TextareaControl } from "../ui/textarea-control";
 import { Divider } from '../ui/divider';
@@ -88,7 +89,9 @@ const FhirAnnotation = ({ label, context, disabled, readonly = false }: FhirAnno
                                         render={({ field }) => (
                                             <TextareaControl
                                                              value={field.value}
-                                                             onChange={field.onChange}
+                                                             onChange={(value) => { if (!readonly && !disabled) field.onChange(value); }}
+                                                             readOnly={readonly}
+                                                             disabled={disabled}
                                                              placeholder={label}
                                                              rows={6}/>
                                         )}/>

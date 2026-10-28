@@ -148,6 +148,99 @@ export const toLocalDateTimeInput = (date: Date): string => {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
 
+const WRITTEN_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-](\d{2}):(\d{2}))?$/;
+
+/** A written date and time read as written, or undefined unless it is a real one: `new Date` moves 30 February to 2 March. */
+const writtenTime = (value: string) => {
+    const parts = WRITTEN_DATE_TIME.exec(value);
+    if (!parts) return undefined;
+    const [year, month, day, hour, minute, second] = parts.slice(1, 7).map((part) => Number(part ?? 0));
+    const millisecond = Number((parts[7] ?? '').slice(0, 3).padEnd(3, '0'));
+    const [offsetHour, offsetMinute] = [parts[9], parts[10]].map((part) => Number(part ?? 0));
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const real = month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth && hour <= 23 && minute <= 59 && second <= 59
+        && offsetHour <= 14 && offsetMinute <= 59;
+    return real ? { year, month, day, hour, minute, second, millisecond, zoned: parts[8] !== undefined } : undefined;
+};
+
+/** The moments a local time names here: none in the hour the clocks skip, two in the hour they repeat. */
+export const instantsAtWallTime = (wall: string): Date[] => {
+    const at = writtenTime(wall);
+    if (!at || at.zoned) return [];
+    const guess = new Date(at.year, at.month - 1, at.day, at.hour, at.minute, at.second, at.millisecond).getTime();
+    const guessedOffset = new Date(guess).getTimezoneOffset();
+    // Nearby offsets include clock changes shorter than an hour.
+    const offsets = new Set([-86_400_000, 0, 86_400_000].map((shift) => new Date(guess + shift).getTimezoneOffset()));
+    return [...offsets]
+        .map((offset) => new Date(guess + (offset - guessedOffset) * 60_000))
+        .filter((moment) => moment.getFullYear() === at.year && moment.getMonth() === at.month - 1 && moment.getDate() === at.day
+            && moment.getHours() === at.hour && moment.getMinutes() === at.minute)
+        .sort((a, b) => a.getTime() - b.getTime());
+};
+
+/** A time the field can file: a real zoned instant, or a local time that names exactly one moment here. */
+export const isFileableTime = (value: unknown): value is string => {
+    if (typeof value !== 'string') return false;
+    const at = writtenTime(value);
+    if (!at) return false;
+    return at.zoned || instantsAtWallTime(value).length === 1;
+};
+
+/** What the box shows for a held time: a zoned instant at its local time here, seconds and fraction kept. */
+export const wallTimeOf = (value: unknown): string => {
+    if (typeof value !== 'string') return '';
+    const at = writtenTime(value);
+    if (!at) return '';
+    if (!at.zoned) return value;
+    const moment = new Date(value);
+    const seconds = moment.getSeconds();
+    const fraction = moment.getMilliseconds();
+    return toLocalDateTimeInput(moment)
+        + (seconds || fraction ? `:${String(seconds).padStart(2, '0')}` : '')
+        + (fraction ? `.${String(fraction).padStart(3, '0')}` : '');
+};
+
+/**
+ * A time the note gave, as the field holds it: a zoned instant exactly as written, or a local time as written.
+ * A day with no time, an impossible date, or words is '' - not a time, and not now.
+ */
+export const noteTimeValue = (value: unknown): string => {
+    if (typeof value !== 'string') return '';
+    const written = value.trim();
+    return writtenTime(written) ? written : '';
+};
+
+const WRITTEN_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** A written day, read as written, when it is a real one: 30 February is not. */
+export const isRealDay = (value: unknown): value is string => {
+    if (typeof value !== 'string') return false;
+    const parts = WRITTEN_DAY.exec(value);
+    if (!parts) return false;
+    const [year, month, day] = parts.slice(1, 4).map(Number);
+    return month >= 1 && month <= 12 && day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
+};
+
+/** A record's own date the field can file: a real day as given, or a date and time that names one moment. */
+export const isFileableDate = (value: unknown): value is string => isRealDay(value) || isFileableTime(value);
+
+/**
+ * A record's date the note gave, as the field holds it: a real day, a zoned instant or a local time, each as written.
+ * An impossible date or words are '' - owed, never moved to another day and never midnight or now.
+ */
+export const noteDateValue = (value: unknown): string => {
+    if (typeof value !== 'string') return '';
+    const written = value.trim();
+    return isRealDay(written) || writtenTime(written) ? written : '';
+};
+
+/** A moment's offset from UTC here, as `UTC-05:00`. */
+export const utcOffsetLabel = (moment: Date): string => {
+    const minutes = -moment.getTimezoneOffset();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `UTC${minutes < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(minutes) / 60))}:${pad(Math.abs(minutes) % 60)}`;
+};
+
 /**
  * The day, then the month written out, then the year - "5 September 2026". Hardcodes en-GB's
  * ordering: 'en-US' renders month first for the same options, and the practice's setup, BAA and

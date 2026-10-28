@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { acceptIsUnfinished, visitTitle } from '../../utils/visitInvitationWords';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { VISIT_ACCEPT_CLOSED, VISIT_TIME_PASSED, acceptIsUnfinished, answeredVisitStatus, visitIsOver, visitTimePhase, visitTitle, visitWhen } from '../../utils/visitInvitationWords';
+import { useVisitClock } from '../../hooks/useVisitClock';
 import { CalendarClock, Loader2 } from 'lucide-react';
 
 import { useAppointmentServiceContext } from '../../services/AppointmentService.tsx';
@@ -10,6 +11,7 @@ import { DismissibleAlert } from '../ui/dismissible-alert.tsx';
 import { VisitInvitationPanel } from './VisitInvitationPanel.tsx';
 import type { MyVisitInvitation } from '../../types/visitInvitation.ts';
 import { relayServerFailure } from '../../utils/fetchFailureMessage';
+import { onViewerChange, viewerEpoch } from '../../utils/writeThroughHold';
 
 // - "visits you've been asked to join".
 //
@@ -50,6 +52,17 @@ export const MyVisitInvitations = ({ className }: { className?: string }) => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [openId, setOpenId] = useState<string | null>(null);
+    // The invitation just answered from this list: once it leaves the pending rows, the person is told where it went.
+    const [justAnswered, setJustAnswered] = useState<string | null>(null);
+    const [answersOpen, setAnswersOpen] = useState(false);
+    // Whose list this is (account, acted-as subject, practice): a change retires what was shown and every read in
+    // flight, so one viewer's answers or open panel never appear under another's, and an older read never lands late.
+    const [viewer, setViewer] = useState(viewerEpoch);
+    useEffect(() => onViewerChange(() => setViewer(viewerEpoch())), []);
+    const reads = useRef(0);
+    // The viewer epoch the rows were read for. Rows, the open panel and the confirmation show only while it is current,
+    // from the first render after a change; epochs only grow, so A-B-A is a new owner.
+    const [ownedBy, setOwnedBy] = useState<number | null>(null);
 
     const viewerType = currentUser?.fhir?.resourceType;
 
@@ -75,10 +88,18 @@ export const MyVisitInvitations = ({ className }: { className?: string }) => {
             setLoading(false);
             return;
         }
+        const read = ++reads.current;
+        const forViewer = viewerEpoch();
         try {
             setError(null);
-            setInvitations(await fetchMyVisitInvitations());
+            const loaded = await fetchMyVisitInvitations();
+            if (read === reads.current) {
+                setInvitations(loaded);
+                setOwnedBy(forViewer);
+            }
         } catch (loadError) {
+            if (read !== reads.current) return;
+            setOwnedBy(forViewer);
             // A 401/403 here means "this caller cannot hold invitations", which is not an error worth
             // showing a human - it is the same non-answer as an empty list. Anything else IS surfaced,
             // because a silent failure would look identical to having no invitations, and the whole
@@ -94,22 +115,42 @@ export const MyVisitInvitations = ({ className }: { className?: string }) => {
             }
             setError(relayServerFailure(loadError, 'Could not load your visit invitations.'));
         } finally {
-            setLoading(false);
+            if (read === reads.current) setLoading(false);
         }
     }, [eligible, fetchMyVisitInvitations]);
 
     useEffect(() => {
+        setInvitations([]);
+        setOpenId(null);
+        setJustAnswered(null);
+        setAnswersOpen(false);
+        setLoading(true);
         void load();
-    }, [load]);
+        // A list closed or replaced answers nothing later.
+        return () => { reads.current += 1; };
+    }, [load, viewer]);
+
+    // The list moves on at each visit's start and end while the page stays open: no reload needed.
+    const now = useVisitClock(invitations);
 
     if (!eligible) return null;
 
     // What still needs the person: unanswered, a time that moved since they answered, or an accept whose hold is not
     // confirmed (no reservation reported counts). A finished answer belongs on the calendar it created, not on a to-do list.
-    const pending = invitations.filter((invitation) =>
-        !invitation.response || invitation.timeChangedSinceAnswer || acceptIsUnfinished(invitation));
+    // A visit that is over (cancelled, no-show, entered in error, or already held) has nothing left to answer.
+    const owned = ownedBy !== null && ownedBy === viewer && viewer === viewerEpoch();
+    // A visit whose scheduled time has passed is history, whatever its hold or answer: nothing on it can be finished.
+    const ended = (invitation: MyVisitInvitation) => visitTimePhase(invitation, now) === 'ended';
+    const pending = !owned ? [] : invitations.filter((invitation) => !visitIsOver(invitation.appointmentStatus) && !ended(invitation)
+        && (!invitation.response || invitation.timeChangedSinceAnswer || acceptIsUnfinished(invitation)));
+    // What the person has already answered, read-only: the answer and its saved reason, as the server returned them,
+    // and any visit whose time passed. Nothing here can be answered again; a time that moved since is a pending row
+    // above, asking afresh.
+    const answered = !owned ? [] : invitations.filter((invitation) => !pending.includes(invitation)
+        && (Boolean(invitation.response) || (ended(invitation) && !visitIsOver(invitation.appointmentStatus))));
+    const confirmed = justAnswered ? answered.find((invitation) => invitation.appointmentId === justAnswered) : undefined;
 
-    if (loading) {
+    if (loading || !owned) {
         return (
             <div className={`flex items-center gap-2 text-sm text-muted-foreground ${className ?? ''}`}>
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -126,16 +167,23 @@ export const MyVisitInvitations = ({ className }: { className?: string }) => {
         );
     }
 
-    if (pending.length === 0) return null;
+    if (pending.length === 0 && answered.length === 0) return null;
 
     return (
         <section className={`space-y-3 ${className ?? ''}`} aria-labelledby="my-visit-invitations-heading">
             <div className="flex items-center gap-2">
                 <CalendarClock className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                {/* The to-do heading counts only what still needs deciding; with nothing left, the answers alone remain. */}
                 <h3 id="my-visit-invitations-heading" className="text-sm font-semibold">
-                    Visits you have been asked to join ({pending.length})
+                    {pending.length > 0 ? `Visits you have been asked to join (${pending.length})` : 'Your visit invitations'}
                 </h3>
             </div>
+
+            {confirmed && (
+                <div role="status" className="text-sm text-success">
+                    Your answer was saved. It is under Your answers.
+                </div>
+            )}
 
             <ul className="space-y-2">
                 {pending.map((invitation) => (
@@ -143,15 +191,15 @@ export const MyVisitInvitations = ({ className }: { className?: string }) => {
                         <div className="flex flex-wrap items-center justify-between gap-3">
                             <span className="grid min-w-0 gap-0.5">
                                 <span className="text-sm font-medium break-words">{visitTitle(invitation)}</span>
-                                <span className="text-sm text-muted-foreground">
-                                    {invitation.start
-                                        ? new Date(invitation.start).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-                                        : 'Time to be confirmed'}
-                                </span>
-                                {invitation.timeChangedSinceAnswer && (
+                                <span className="text-sm text-muted-foreground">{visitWhen(invitation) ?? 'Time to be confirmed'}</span>
+                                {/* From its start no accept is taken; the row stays only for the decline it can still take. */}
+                                {visitTimePhase(invitation, now) === 'begun' && (
+                                    <span className="text-xs text-muted-foreground">{VISIT_ACCEPT_CLOSED}</span>
+                                )}
+                                {visitTimePhase(invitation, now) !== 'begun' && invitation.timeChangedSinceAnswer && (
                                     <span className="text-xs text-warning">The time changed. Please answer again.</span>
                                 )}
-                                {invitation.response === 'accepted' && !invitation.timeChangedSinceAnswer && (
+                                {visitTimePhase(invitation, now) !== 'begun' && invitation.response === 'accepted' && !invitation.timeChangedSinceAnswer && (
                                     <span className="text-xs text-warning">
                                         {invitation.reservation ? 'Accepted, but your time is not held yet.' : 'Accepted, but your time is not confirmed as held.'}
                                     </span>
@@ -181,13 +229,52 @@ export const MyVisitInvitations = ({ className }: { className?: string }) => {
                                     the appointment's. */}
                                 <VisitInvitationPanel
                                     appointmentId={invitation.appointmentId}
-                                    onChanged={() => void load()}
+                                    onChanged={() => {
+                                        setJustAnswered(invitation.appointmentId);
+                                        void load();
+                                    }}
                                 />
                             </div>
                         )}
                     </li>
                 ))}
             </ul>
+
+            {answered.length > 0 && (
+                <details
+                    className="rounded-md border border-border"
+                    open={answersOpen || Boolean(confirmed)}
+                    onToggle={(event) => setAnswersOpen(event.currentTarget.open)}
+                >
+                    <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium">
+                        Your answers ({answered.length})
+                    </summary>
+                    <ul className="space-y-2 px-3 pb-3" aria-label="Your answers">
+                        {answered.map((invitation) => (
+                            <li key={invitation.appointmentId} className="grid gap-0.5 rounded-md border border-border p-3">
+                                <span className="text-sm font-medium break-words">{visitTitle(invitation)}</span>
+                                <span className="text-sm text-muted-foreground">{visitWhen(invitation) ?? 'Time to be confirmed'}</span>
+                                {ended(invitation) && !visitIsOver(invitation.appointmentStatus) && (
+                                    <span className="text-sm text-muted-foreground">{VISIT_TIME_PASSED}</span>
+                                )}
+                                {answeredVisitStatus(invitation.appointmentStatus) && (
+                                    <span className="text-sm font-medium" data-testid="visit-answer-status">{answeredVisitStatus(invitation.appointmentStatus)}</span>
+                                )}
+                                {/* The saved answer as it was: an accept is never called held here. */}
+                                <span className="text-sm">
+                                    {invitation.response === 'declined' ? 'You declined.'
+                                        : invitation.response === 'accepted' ? 'You accepted.' : 'You did not answer.'}
+                                </span>
+                                {invitation.response === 'declined' && invitation.declineReason && (
+                                    <span className="text-sm text-muted-foreground">
+                                        Your reason: &ldquo;{invitation.declineReason}&rdquo;
+                                    </span>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                </details>
+            )}
         </section>
     );
 };

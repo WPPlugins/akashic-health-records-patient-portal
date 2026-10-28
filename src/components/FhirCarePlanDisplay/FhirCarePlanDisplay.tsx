@@ -27,6 +27,7 @@ import { RecordEditedMarker } from "../FieldHistory/RecordEditedMarker";
 import { Field } from "../FieldHistory/Field";
 import { FieldGroup } from "../FieldHistory/FieldLayout";
 import { StatusBadge } from "../ui/status";
+import { ArchivedNotice } from "../ArchivedNotice/ArchivedNotice";
 
 interface FhirCarePlanDisplayProps {
   carePlan: CarePlan;
@@ -87,7 +88,8 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
     <FieldHistoryProvider>
       <FieldHistoryScope resourceType="CarePlan" id={carePlan.id}>
         <div className="flex min-h-0 flex-1 flex-col" data-print-region="true">
-          <SheetHeader className="ak-overlay__header flex-row items-center justify-between gap-4">
+          {/* The controls wrap under the title on a narrow screen rather than run past its edge. */}
+          <SheetHeader className="ak-overlay__header flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="flex items-center gap-2">
               <span className="text-secondary">
                 {title || "Care Plan Details"}
@@ -111,6 +113,8 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                 )}{" "}
               </div>
             </div>
+            {/* An archived plan keeps its recorded status below; this says it is no longer the plan in use. */}
+            <ArchivedNotice resource={carePlan} />
             <Tabs defaultValue="overview">
               <TabsList data-print-hidden="true" variant="line" className="mb-3">
                 <TabsTrigger

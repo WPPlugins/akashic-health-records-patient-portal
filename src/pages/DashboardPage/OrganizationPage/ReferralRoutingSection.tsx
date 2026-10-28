@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2, Share2 } from 'lucide-react';
 import { useAuthServiceContext } from '../../../services/AuthService.tsx';
 import { useOrganizationServiceContext } from '../../../services/OrganizationService.tsx';
 import {
-    DEFAULT_REFERRAL_ROUTING_POLICY,
     REFERRAL_DESTINATIONS,
     resolveOrgReferralRouting,
 } from '../../../config/referralRouting.ts';
@@ -22,6 +21,9 @@ import {
 import { Alert, AlertDescription } from '../../../components/ui/alert.tsx';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
 import { readOrganizationNpi } from '../../../utils/organizationNpi.ts';
+import { useStaffPermissionServiceContext } from '../../../services/StaffPermissionService';
+import { useListOwner } from '../../../hooks/useListOwner';
+import { isSaveRetired, isSaveTimedOut, outcomeUnknown, SaveRetiredError, TIMED_OUT_MAY_HAVE_SAVED, TIMED_OUT_NOTHING_SAVED, useSaveScope, type SaveOperation, type SaveTransport } from '../../../utils/saveOperation';
 import { useReferralWorkbenchService } from '../../../services/ReferralWorkbenchService.tsx';
 import type { ReferralSharedRouting } from '../../../services/ReferralWorkbenchService.tsx';
 
@@ -126,12 +128,29 @@ const OPTIONS: { value: ReferralDestination; label: string; help: string }[] = [
 ];
 
 const ReferralRoutingSection = () => {
+    const { currentOrganization, wpOrganization } = useAuthServiceContext();
+    const { activeWorkspace, permissionsSettled, canManage } = useStaffPermissionServiceContext();
+    const { owner, live } = useListOwner(undefined);
+    const mayManage = Boolean(activeWorkspace) && permissionsSettled && canManage('organization');
+    const npi = readOrganizationNpi(currentOrganization ?? undefined);
+    const practice = currentOrganization?.id;
+    const key = JSON.stringify([practice, npi, activeWorkspace, mayManage, owner.viewer, owner.session]);
+    const currentKey = useRef(key);
+    currentKey.current = key;
+    const isCurrent = useCallback(() => live(owner) && currentKey.current === key
+        && Boolean(practice) && wpOrganization.current?.id === practice, [key, live, owner, practice, wpOrganization]);
+    return <ReferralRoutingEditor key={key} ownerKey={key} npi={npi} mayManage={mayManage} isCurrent={isCurrent} />;
+};
+
+const ReferralRoutingEditor = ({ ownerKey, npi, mayManage, isCurrent }: {
+    ownerKey: string; npi: string | undefined; mayManage: boolean; isCurrent: () => boolean;
+}) => {
     const { currentOrganization, setWpOrganization } = useAuthServiceContext();
-    const { updateReferralRoutingSettings } = useOrganizationServiceContext();
+    const { updateReferralRoutingSettings, fetchOrganizationAsCaller } = useOrganizationServiceContext();
 
     const { readReferralContact, saveReferralContact } = useReferralWorkbenchService();
 
-    const [policy, setPolicy] = useState<ReferralRoutingPolicy>(DEFAULT_REFERRAL_ROUTING_POLICY);
+    const [policy, setPolicy] = useState<ReferralRoutingPolicy>(() => resolveOrgReferralRouting(currentOrganization ?? undefined));
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string>();
 
@@ -139,78 +158,170 @@ const ReferralRoutingSection = () => {
     const [contactSaving, setContactSaving] = useState(false);
     const [contactSaved, setContactSaved] = useState(false);
     const [contactError, setContactError] = useState<string>();
+    const [contactReady, setContactReady] = useState(false);
+    const [contactLoading, setContactLoading] = useState(false);
+    const [routingUnknown, setRoutingUnknown] = useState(false);
+    const policyRevision = useRef(0);
+    const contactRevision = useRef(0);
+    const routingOperation = useRef<SaveOperation | null>(null);
+    const contactOperation = useRef<SaveOperation | null>(null);
+    const contactRead = useRef<SaveOperation | null>(null);
+    const scope = useSaveScope(ownerKey);
+
+    const transportFor = useCallback((operation: SaveOperation, revision?: { current: number }, submitted?: number, sent?: () => boolean): SaveTransport => ({
+        ...operation.transport,
+        admit: () => {
+            operation.admit();
+            if (!isCurrent() || (revision && !sent?.() && revision.current !== submitted)) throw new SaveRetiredError();
+        },
+    }), [isCurrent]);
 
     // THE ROW IS KEYED BY THIS PRACTICE'S OWN NPI, which is also what the server checks the write
     // against. No NPI means there is no row to write, and the copy says so rather than offering a form
     // that would be refused.
-    const npi = readOrganizationNpi(currentOrganization ?? undefined);
+    // A failed read is not an empty registry entry that may be saved over somebody else's contact details.
+    const loadContact = useCallback(async () => {
+        if (!npi || !mayManage || !isCurrent()) return;
+        contactRead.current?.retire();
+        const operation = scope.start();
+        contactRead.current = operation;
+        const transport = transportFor(operation);
+        const revision = contactRevision.current;
+        setContactLoading(true);
+        setContactReady(false);
+        setContactSaved(false);
+        setContactError(undefined);
+        try {
+            const stored = await operation.step(() => readReferralContact(npi, { ...transport, organizationId: currentOrganization?.id }));
+            transport.admit();
+            if (revision !== contactRevision.current) return;
+            const { updatedAt: _updatedAt, ...shared } = stored.shared ?? {};
+            setContact(shared);
+            setContactReady(true);
+        } catch (failure) {
+            if (operation.belongs() && isCurrent() && !isSaveRetired(failure)) {
+                setContactError('Could not read these contact details. Check again before saving.');
+            }
+        } finally {
+            if (contactRead.current === operation && operation.belongs() && isCurrent()) setContactLoading(false);
+            operation.retire();
+        }
+    }, [currentOrganization?.id, isCurrent, mayManage, npi, readReferralContact, scope, transportFor]);
+    useEffect(() => { void loadContact(); return () => contactRead.current?.retire(); }, [loadContact]);
 
-    // Keyed on the org ID, not the object - the same guard its siblings carry: save calls
-    // setWpOrganization with a NEW object reference, so keying on the whole object would re-seed right
-    // after save and clobber the just-saved state.
-    useEffect(() => {
-        setPolicy(resolveOrgReferralRouting(currentOrganization ?? undefined));
-        setError(undefined);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentOrganization?.id]);
-
-    /*
-     * SEED FROM WHAT IS STORED, and this is not cosmetic. The row is shared: a colleague may have
-     * recorded the fax last week, and a form that opened blank over it would look like nothing was set
-     * and invite somebody to save an empty value over their work. An absent key leaves the stored value
-     * alone, so a blank field only clears something if it is deliberately blanked.
-     */
-    useEffect(() => {
-        if (!npi) return;
-
-        let live = true;
-        void readReferralContact(npi)
-            .then((stored) => {
-                if (!live) return;
-                const { updatedAt: _updatedAt, ...shared } = stored.shared ?? {};
-                setContact(shared);
-            })
-            .catch((err) => {
-                // Nothing has failed to SAVE, so this must not read as a save failure. An unreadable
-                // row leaves an empty form, which is what a practice that has never answered sees.
-                if (live) console.error('Could not read this practice\'s referral contact details:', err);
-            });
-
-        return () => { live = false; };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentOrganization?.id, npi]);
+    const changeContact = (change: (current: ReferralSharedRouting) => ReferralSharedRouting) => {
+        if (!mayManage || !isCurrent() || !contactReady) return;
+        contactRevision.current += 1;
+        setContact(change);
+        setContactSaved(false);
+    };
 
     const handleSaveContact = async () => {
-        if (!npi) return;
-
+        if (!npi || !mayManage || !isCurrent() || !contactReady || contactOperation.current?.belongs()) return;
+        const revision = contactRevision.current;
+        const operation = scope.start();
+        contactOperation.current = operation;
+        let sent = false;
+        const transport = { ...transportFor(operation, contactRevision, revision, () => sent), onSend: () => { sent = true; } };
         setContactSaving(true);
         setContactError(undefined);
         setContactSaved(false);
         try {
             // `shared` ONLY. The private note on this table is one practice's observation about
             // ANOTHER, and a practice has no such note about itself.
-            await saveReferralContact(npi, { shared: contact });
+            await operation.step(() => saveReferralContact(npi, { shared: contact }, { ...transport, organizationId: currentOrganization?.id }), true);
+            transport.admit();
+            if (revision !== contactRevision.current) return;
             setContactSaved(true);
         } catch (err) {
+            if (!operation.belongs() || !isCurrent()) return;
+            const unknown = sent && outcomeUnknown(err);
+            // A changed draft cannot settle whether the previous sent write reached the server.
+            if (unknown) {
+                setContactReady(false);
+                setContactError(TIMED_OUT_MAY_HAVE_SAVED);
+                return;
+            }
+            if (revision !== contactRevision.current || isSaveRetired(err)) return;
             console.error('Error saving this practice\'s referral contact details:', err);
-            setContactError(relayServerFailure(err, 'Failed to save these details. Please try again.'));
+            setContactError(!sent && isSaveTimedOut(err)
+                ? TIMED_OUT_NOTHING_SAVED : relayServerFailure(err, 'Failed to save these details. Please try again.'));
         } finally {
-            setContactSaving(false);
+            if (contactOperation.current === operation && operation.belongs() && isCurrent()) {
+                contactOperation.current = null;
+                setContactSaving(false);
+            }
+            operation.retire();
         }
     };
 
     const handleSave = async () => {
+        if (!mayManage || !isCurrent() || routingUnknown || routingOperation.current?.belongs()) return;
+        const revision = policyRevision.current;
+        const operation = scope.start();
+        routingOperation.current = operation;
+        let sent = false;
+        const transport = { ...transportFor(operation, policyRevision, revision, () => sent), onSend: () => { sent = true; } };
         setSaving(true);
         setError(undefined);
         try {
-            const { organization } = await updateReferralRoutingSettings(policy);
+            const { organization } = await operation.step(() => updateReferralRoutingSettings(policy, transport), true);
+            transport.admit();
+            if (organization?.resourceType !== 'Organization' || organization.id !== currentOrganization?.id) {
+                setRoutingUnknown(true);
+                setError(TIMED_OUT_MAY_HAVE_SAVED);
+                return;
+            }
+            if (revision !== policyRevision.current) return;
             setWpOrganization(organization);
             setPolicy(resolveOrgReferralRouting(organization));
         } catch (err) {
+            if (!operation.belongs() || !isCurrent()) return;
+            const unknown = sent && outcomeUnknown(err);
+            if (unknown) {
+                setRoutingUnknown(true);
+                setError(TIMED_OUT_MAY_HAVE_SAVED);
+                return;
+            }
+            if (revision !== policyRevision.current || isSaveRetired(err)) return;
             console.error('Error saving the referral routing setting:', err);
-            setError(relayServerFailure(err, 'Failed to save this setting. Please try again.'));
+            setError(!sent && isSaveTimedOut(err)
+                ? TIMED_OUT_NOTHING_SAVED : relayServerFailure(err, 'Failed to save this setting. Please try again.'));
         } finally {
-            setSaving(false);
+            if (routingOperation.current === operation && operation.belongs() && isCurrent()) {
+                routingOperation.current = null;
+                setSaving(false);
+            }
+            operation.retire();
+        }
+    };
+
+    const checkRouting = async () => {
+        if (!currentOrganization?.id || !mayManage || !isCurrent() || routingOperation.current?.belongs()) return;
+        const revision = policyRevision.current;
+        const operation = scope.start();
+        routingOperation.current = operation;
+        const transport = transportFor(operation);
+        setSaving(true);
+        try {
+            const organization = await operation.step(() => fetchOrganizationAsCaller(currentOrganization.id!, undefined, currentOrganization.id, transport));
+            transport.admit();
+            if (organization?.resourceType !== 'Organization' || organization.id !== currentOrganization.id) {
+                setError('Could not check the saved routing. Check again before saving.');
+                return;
+            }
+            setWpOrganization(organization);
+            if (revision === policyRevision.current) setPolicy(resolveOrgReferralRouting(organization));
+            setRoutingUnknown(false);
+            setError(undefined);
+        } catch (failure) {
+            if (operation.belongs() && isCurrent() && !isSaveRetired(failure)) setError('Could not check the saved routing. Check again before saving.');
+        } finally {
+            if (routingOperation.current === operation && operation.belongs() && isCurrent()) {
+                routingOperation.current = null;
+                setSaving(false);
+            }
+            operation.retire();
         }
     };
 
@@ -225,10 +336,12 @@ const ReferralRoutingSection = () => {
 
             <RadioGroup
                 value={policy.destination ?? NOT_CHOSEN}
-                disabled={saving}
-                onValueChange={(value) =>
-                    setPolicy(value === NOT_CHOSEN ? {} : { destination: value as ReferralDestination })
-                }
+                disabled={!mayManage || routingUnknown}
+                onValueChange={(value) => {
+                    if (!mayManage || !isCurrent() || routingUnknown) return;
+                    policyRevision.current += 1;
+                    setPolicy(value === NOT_CHOSEN ? {} : { destination: value as ReferralDestination });
+                }}
                 className="space-y-3"
             >
                 {OPTIONS.map((option) => (
@@ -275,9 +388,10 @@ const ReferralRoutingSection = () => {
                     <AlertDescription>{error}</AlertDescription>
                 </Alert>
             )}
+            {routingUnknown && <Button className="btn btn-blue-ghost" disabled={saving || !mayManage} onClick={() => void checkRouting()}>Check again</Button>}
 
             <div className="flex justify-end">
-                <Button className="btn btn-green" onClick={handleSave} disabled={saving}>
+                <Button className="btn btn-green" onClick={handleSave} disabled={saving || !mayManage || routingUnknown}>
                     {saving && <Loader2 className="h-4 w-4 animate-spin" />}
                     {saving ? 'Saving...' : 'Save'}
                 </Button>
@@ -306,14 +420,16 @@ const ReferralRoutingSection = () => {
                 </Alert>
             ) : (
                 <>
+                    {contactLoading && <p role="status">Checking these contact details.</p>}
+                    {!contactReady && !contactLoading && <Button className="btn btn-blue-ghost" disabled={!mayManage || contactSaving} onClick={() => void loadContact()}>Check again</Button>}
                     <div className="space-y-2">
                         <Label htmlFor="referral-contact-preferred" className="font-normal">
                             How would you rather receive referrals?
                         </Label>
                         <Select
                             value={contact.preferredMethod ?? NO_PREFERENCE}
-                            disabled={contactSaving}
-                            onValueChange={(value) => setContact((current) => ({
+                            disabled={!contactReady || !mayManage}
+                            onValueChange={(value) => changeContact((current) => ({
                                 ...current,
                                 preferredMethod: value === NO_PREFERENCE
                                     ? undefined
@@ -344,8 +460,8 @@ const ReferralRoutingSection = () => {
                                 id={`referral-contact-${field.key}`}
                                 type={field.type ?? 'text'}
                                 value={(contact[field.key] as string | undefined) ?? ''}
-                                disabled={contactSaving}
-                                onChange={(event) => setContact((current) => ({
+                                disabled={!contactReady || !mayManage}
+                                onChange={(event) => changeContact((current) => ({
                                     ...current,
                                     [field.key]: event.target.value,
                                 }))}
@@ -375,7 +491,7 @@ const ReferralRoutingSection = () => {
                         <Button
                             className="btn btn-green"
                             onClick={handleSaveContact}
-                            disabled={contactSaving}
+                            disabled={contactSaving || !contactReady || !mayManage}
                         >
                             {contactSaving && <Loader2 className="h-4 w-4 animate-spin" />}
                             {contactSaving ? 'Saving...' : 'Save contact details'}

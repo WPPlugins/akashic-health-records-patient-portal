@@ -1,6 +1,5 @@
 import React from "react";
 import { CodeableConcept, Observation, ObservationReferenceRange } from "fhir/r4";
-import { FhirCodeableConceptDisplay } from "../../utils/fhirCodeableConcept";
 import { FhirReferenceDisplay } from "../../utils/fhirReference";
 import { FhirAnnotationDisplay } from "../../utils/fhirAnnotation";
 import { FhirPeriodDisplay } from "../../utils/fhirPeriod";
@@ -22,13 +21,18 @@ import { RecordEditedMarker } from "../FieldHistory/RecordEditedMarker";
 import { Field } from "../FieldHistory/Field";
 import { FieldGroup } from "../FieldHistory/FieldLayout";
 import { SourcePractice } from "../ui/source-practice";
+import { SELF_REPORTED_SOURCE_LABEL, SELF_REPORTED_SOURCE_WORDS, selfReportedSourceOf } from "../../utils/selfReportedSource";
 import { StatusBadge } from "../ui/status";
 import { ObservationResultPanel, isLaboratoryResult, resultName } from "./ObservationResultPanel";
 import { bloodPressureReading, componentReadings } from "../../utils/observationPanelValue";
+import { namedPerformers } from "../../utils/observationPerformer";
 
 // A coded flag such as High often has no text; its coding's display is the words to show.
 const conceptText = (concept: CodeableConcept): string =>
   concept.text || (concept.coding ?? []).map((coding) => coding.display || coding.code).filter(Boolean).join(", ");
+
+// Text, else the coding displays or codes; a dash only when nothing was recorded.
+const conceptWords = (concept?: CodeableConcept): string => (concept && conceptText(concept)) || "-";
 
 const rangeText = (range: ObservationReferenceRange): string => {
   if (range.text) return range.text;
@@ -46,6 +50,8 @@ interface FhirObservationDisplayProps {
   headerAction?: React.ReactNode;
   // The patient's other observations, so a lab result can show its own trend.
   history?: Observation[];
+  // A staff reader: show the patient's own answer about where a reported reading came from.
+  showReportedSource?: boolean;
 }
 
 export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
@@ -53,7 +59,12 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
   isOpen,
   headerAction,
   history,
+  showReportedSource = false,
 }) => {
+  // A closed detail, or one with no reading (a host mounts it while closing, or with another record selected), draws
+  // nothing and asks nothing of the reading: nothing below may read a reading that is not there.
+  if (!isOpen || !observation) return null;
+  const reportedSource = showReportedSource ? selfReportedSourceOf(observation) : undefined;
   // A blood pressure reads from its two halves; a panel-level number stored beside them is shown apart.
   const pressure = bloodPressureReading(observation);
   const renderValue = () => {
@@ -63,7 +74,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
     }
     if (observation.valueCodeableConcept) {
       return (
-        <FhirCodeableConceptDisplay code={observation.valueCodeableConcept} />
+        conceptWords(observation.valueCodeableConcept)
       );
     }
     if (observation.valueString) {
@@ -99,7 +110,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
     }
     if (component.valueCodeableConcept) {
       return (
-        <FhirCodeableConceptDisplay code={component.valueCodeableConcept} />
+        conceptWords(component.valueCodeableConcept)
       );
     }
     if (component.valueString) {
@@ -152,7 +163,6 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
     return "";
   };
 
-  if (!isOpen) return null;
 
 
   return (
@@ -250,12 +260,18 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                 </div>
                 <div>
                   <p className="text-secondary text-xs">Healthcare event</p>
-                  <p className="font-semibold text-sm">No references recorded</p>
+                  {/* The visit this reading records, as recorded: its own label, or that one is linked; never a raw id, never looked up. */}
+                  <p className="font-semibold text-sm">
+                    {observation?.encounter && (observation.encounter.reference || observation.encounter.display?.trim() || observation.encounter.identifier)
+                      ? observation.encounter.display?.trim() || "A visit is linked to this reading"
+                      : "No references recorded"}
+                  </p>
                 </div>
               </div>
               <div>
                 <Tabs defaultValue="value&components">
-                  <TabsList variant="line">
+                  {/* Six tabs are wider than a phone's sheet: the strip wraps rather than scrolling the whole body sideways. */}
+                  <TabsList variant="line" className="flex-wrap">
                     <TabsTrigger
                       className="data-[state=active]:bg-surface data-[state=active]:border-b-[2px] data-[state=active]:border-b-primary rounded-none data-[state=active]:text-primary data-[state=active]:font-bold"
                       value="value&components"
@@ -310,9 +326,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                             <Field
                               label="Reason missing"
                               value={
-                                <FhirCodeableConceptDisplay
-                                  code={observation.dataAbsentReason}
-                                />
+                                conceptWords(observation.dataAbsentReason)
                               }
                               path="dataAbsentReason.coding[0].display"
                             />
@@ -341,35 +355,22 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                             </CardHeader>
                             <CardContent>
                               <FieldGroup>
-                                <Field
-                                  label="Code"
-                                  value={
-                                    <FhirCodeableConceptDisplay
-                                      code={component.code}
-                                    />
-                                  }
-                                />
+                                <Field label="Code" value={conceptText(component.code) || "-"} />
                                 <Field
                                   label="Value"
                                   value={renderComponentValue(component)}
                                 />
-                                <Field
-                                  label="Interpretation"
-                                  value={
-                                    <FhirCodeableConceptDisplay
-                                      code={component.interpretation}
-                                      multiple={true}
-                                    />
-                                  }
-                                />
-                                <Field
-                                  label="Data Absent Reason"
-                                  value={
-                                    <FhirCodeableConceptDisplay
-                                      code={component.dataAbsentReason}
-                                    />
-                                  }
-                                />
+                                {/* Shown only when recorded: an unrecorded interpretation is unspecified, and an unrecorded
+                                    absence reason must not make a present value look missing. */}
+                                {(component.interpretation ?? []).some((concept) => conceptText(concept)) && (
+                                  <Field
+                                    label="Interpretation"
+                                    value={(component.interpretation ?? []).map(conceptText).filter(Boolean).join(", ")}
+                                  />
+                                )}
+                                {component.dataAbsentReason && conceptText(component.dataAbsentReason) && (
+                                  <Field label="Data Absent Reason" value={conceptText(component.dataAbsentReason)} />
+                                )}
                               </FieldGroup>
                             </CardContent>
                           </Card>
@@ -387,18 +388,14 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                           <Field
                             label="Body site"
                             value={
-                              <FhirCodeableConceptDisplay
-                                code={observation.bodySite}
-                              />
+                              conceptWords(observation.bodySite)
                             }
                             path="bodySite.coding[0].display"
                           />
                           <Field
                             label="Method"
                             value={
-                              <FhirCodeableConceptDisplay
-                                code={observation.method}
-                              />
+                              conceptWords(observation.method)
                             }
                             path="method.coding[0].display"
                           />
@@ -421,10 +418,13 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                         label="Who is responsible for the observation"
                         value={
                           <FhirReferenceDisplay
-                            references={observation.performer}
+                            references={namedPerformers(observation)}
                           />
                         }
                       />
+                      {reportedSource && (
+                        <Field label={SELF_REPORTED_SOURCE_LABEL} value={SELF_REPORTED_SOURCE_WORDS[reportedSource].value} />
+                      )}
                       <Field label="Recorded at" value={<SourcePractice resource={observation} />} />
                     </FieldGroup>
                   </TabsContent>

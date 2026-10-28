@@ -10,6 +10,8 @@ import {
 } from '../../services/demoEntry';
 import { startDemoOperation, type DemoOperation } from '../../services/demoAllowance';
 import { newTabId, readDemoSession } from '../../services/demoTab';
+import { DEMO_EXIT_EVENT } from '../../services/demoExit';
+import DemoExitLink from './DemoExitLink';
 
 type EntryState =
     | { step: 'agreement' }
@@ -37,7 +39,7 @@ const roleName = (role: DemoRole) => DEMO_ROLES[role].label.toLowerCase();
 const Page = ({ children }: { children: ReactNode }) => (
     <div className="min-h-screen bg-[var(--paper)]">
         <DemoEntranceBanner />
-        <main className="mx-auto max-w-2xl space-y-6 px-4 py-8">{children}</main>
+        <main className="mx-auto max-w-2xl space-y-6 px-4 py-8">{children}<p><DemoExitLink /></p></main>
     </div>
 );
 
@@ -131,6 +133,15 @@ const DemoEntryPage = ({
         action.current += 1;
         cancelWhere(() => true);
     };
+    useEffect(() => {
+        const leave = () => {
+            mounted.current = false;
+            retireActions();
+            copyRead.current?.cancel();
+        };
+        window.addEventListener(DEMO_EXIT_EVENT, leave);
+        return () => window.removeEventListener(DEMO_EXIT_EVENT, leave);
+    }, []);
     const begin = () => {
         retireActions();
         const mine = lifetime;

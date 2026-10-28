@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Switch } from "../../components/ui/switch";
 import { useRelatedPersonAuthorityService } from "../../services/RelatedPersonAuthorityService.tsx";
 import type { AuthorityIntent, AuthorityTier } from "../../services/relatedPersonAuthority";
-import { authoritySaveOutcome, isCurrentGrant, isSettledGrant, newAuthorityIntent } from "../../services/relatedPersonAuthority";
+import { authoritySaveOutcome, isCurrentGrant, isEndedGrant, isSettledGrant, newAuthorityIntent } from "../../services/relatedPersonAuthority";
 import {
   AUTHORITY_SAVE_DEADLINE_MS,
   isOnItsWay,
@@ -96,6 +96,8 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
   // link yet (an invitation the list has not caught up with) is not a failure, and is not said as one. Kept
   // through the reread that follows, so the card does not blank and come back while it reads again.
   const [unreadable, setUnreadable] = useState<"failed" | "not-ready" | null>(null);
+  // A guardianship the server says has ended: permanent, so it is said as such and never read again by itself.
+  const [ended, setEnded] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   // The decision generation the grant on screen was read at; a change is based on it. A link with no grant is at 0.
   const [generation, setGeneration] = useState(0);
@@ -182,6 +184,19 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
       setUnfinished(kept);
       setOnItsWay(isOnItsWay(kept?.intent.requestId));
       setPendingAt(grant?.state === "pending" && typeof grant.generation === "number" ? grant.generation : undefined);
+      // Ended is known and final: nothing is drawn as what they may do, and nothing is changed from it.
+      if (grant && isEndedGrant(grant)) {
+        setEnded(true);
+        setGeneration(grant.generation ?? 0);
+        setSaved(DEFAULT_AUTHORITY_STATE);
+        setDraft(DEFAULT_AUTHORITY_STATE);
+        setLoadFailed(false);
+        setUnreadable(null);
+        setChoosingAgain(false);
+        setLoadedFor(relatedPersonId);
+        setLoadedAt(openingRef.current);
+        return;
+      }
       // A decision still being written, unreadable, or a link this list cannot vouch for: neither shown nor
       // changed from.
       if (grant && !isSettledGrant(grant)) {
@@ -194,6 +209,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
       const state = grant
         ? isCurrentGrant(grant) ? grantToState(grant) : DEFAULT_AUTHORITY_STATE
         : written ?? DEFAULT_AUTHORITY_STATE;
+      setEnded(false);
       setGeneration(grant?.generation ?? 0);
       setSaved(state);
       setDraft(state);
@@ -205,6 +221,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
     } catch (error: unknown) {
       if (!mine()) return;
       console.error("Failed to load care access grant:", error);
+      setEnded(false);
       setLoadFailed(true);
       setUnreadable(answeredUnsettled ? "not-ready" : "failed");
       setLoadedFor(relatedPersonId);
@@ -289,7 +306,8 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
   // drawn - never the Assist-only defaults, never an earlier person's card, never what an invite wrote for a link the list
   // cannot vouch for. Nothing can be changed until the read lands.
   const unresolved = isThisPerson && (loadFailed || (loading && unreadable !== null));
-  const shown: CareAccessState | undefined = unresolved ? undefined : draft;
+  const endedHere = isThisPerson && ended;
+  const shown: CareAccessState | undefined = unresolved || endedHere ? undefined : draft;
 
   const relationshipLabel = relatedPerson.relationship?.[0]?.text
     ? relatedPerson.relationship[0].text.charAt(0).toUpperCase() +
@@ -305,7 +323,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
     !identityLoading && proofingStatus === "verified" ? "identity verified" : "",
   ].filter(Boolean).join(" · ");
 
-  const locked = loading || saving || loadFailed || !isThisPerson;
+  const locked = loading || saving || loadFailed || endedHere || !isThisPerson;
   const dirty = !sameState(draft, saved) || choosingAgain;
 
   // A pending decision nothing here can finish (made in another browser, or kept past its time): what they may do is
@@ -437,6 +455,15 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
 
       <div className="care-access-card">
         {!showHead && <p className="care-access-group">What they may do{spinner}</p>}
+
+        {endedHere && (
+          <div role="status" className="care-access-alert">
+            <p className="care-access-alert-text">
+              {firstName || "This person"}&rsquo;s guardianship has ended, so it no longer gives them access. What they did
+              while it lasted stays in the record.
+            </p>
+          </div>
+        )}
 
         {(loadFailed || (loading && unreadable)) && isThisPerson && (unfinished && onItsWay ? (
           // Still on its way from this page: nothing is unconfirmed yet, and the card reads again when it answers.

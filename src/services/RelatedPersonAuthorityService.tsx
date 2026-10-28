@@ -57,17 +57,21 @@ export const useRelatedPersonAuthorityService = () => {
         [get],
     );
 
-    // A link missing from the list is never read as untouched, nor as revoked: `complete` says only that no search
-    // was cut short, not that the index has caught up, so the link is unknown and comes back unavailable (no
-    // rights, nothing to change from). Only a server that predates the list's `complete` returns nothing, as before.
+    // One known link, read by id on the server so a new link the searches have not caught up with still has its
+    // stored decision; a server that predates that read answers with the whole list, read the same way. A link missing
+    // from the answer is never read as untouched, nor as revoked: it comes back unavailable (no rights, nothing to
+    // change from). Only a server that predates the list's `complete` returns nothing, as before.
     const getAuthorityForRelatedPerson = useCallback(
         async (relatedPersonId: string, signal?: AbortSignal): Promise<AuthorityGrant | undefined> => {
-            const { grants, complete } = await getAuthorities(signal);
+            const { grants, complete } = await get<AuthorityGrantsResponse>(
+                `${environment.fhirIdentityApi}/related-person-authority?relatedPerson=${encodeURIComponent(relatedPersonId)}`,
+                { signal },
+            );
             const row = grants.find((g) => g.relatedPersonId === relatedPersonId);
             if (row || complete === undefined) return row;
             return { relatedPersonId, state: 'unavailable' } as AuthorityGrant;
         },
-        [getAuthorities],
+        [get],
     );
 
     return { putAuthority, getAuthorities, getAuthorityForRelatedPerson };

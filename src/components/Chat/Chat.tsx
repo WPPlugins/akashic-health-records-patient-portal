@@ -1,4 +1,9 @@
 import { describeServerRefusal } from "../../utils/serverRefusalMessage";
+import type { SendOperation } from "../../utils/messaging/sendOperation";
+import { onViewerChange, viewerEpoch } from "../../utils/writeThroughHold";
+import { useHeldSendOperations } from "../../hooks/useHeldSendOperations";
+import type { ChatSendRecovery } from "../../hooks/useChatSendRecovery";
+import { closeAnswerOf, RecoveryFull, recoveryOwner, scopeDigest, type SendCloseAnswer, type UnresolvedSend } from "../../utils/messaging/sendRecovery";
 import { senderLabel } from '../../utils/messaging/senderLabel';
 import { onBehalfOf, type OnBehalfOf } from '../../utils/messaging/sentOnBehalfBy';
 import React, { useCallback, useMemo, useRef, useEffect, useState } from "react";
@@ -49,6 +54,9 @@ import {
   type MessageStatus,
 } from "../../utils/messaging/messageStatus";
 import { addReadReceiptForReference, hasReadReceiptForReference } from "../../utils/messaging/readReceipts";
+import { acknowledgeOnce, createReceiptLedger, unconfirmedOf } from "../../utils/messaging/receiptLedger";
+import { editionOf, receiptConfirmed, receiptReferenceOf } from "../../utils/messaging/receiptReference";
+import { startSaveOperation, type SaveOperation, type SaveTransport } from "../../utils/saveOperation";
 import { MessageStatusLine } from "./MessageStatusLine";
 import { InboxAvatar } from "../../pages/DashboardPage/MessagesPage/InboxRow";
 import { useReminderClearance } from "./useReminderClearance";
@@ -67,12 +75,38 @@ const defaultPicture = getFhirPhotoUrl(null, "")
  */
 export const CONVERSATION_COMPOSER_ID = 'akashic-conversation-composer';
 
+// The opening each send began in. While that opening is on screen its failed bubble answers for the send; once it
+// is gone the send is a leftover, so coming back to the conversation always offers the check.
+type Opening = { live: boolean; epoch: number };
+const liveSends = new Map<string, Opening>();
+// A retry names the same uploaded object; uploading again would change the body of an unresolved send.
+const pendingFileAttachments = new Map<string, Attachment>();
+const pendingFileDrafts = new Map<string, { key: string; text: string; owner: string; preview: FilePreview | null }>();
+const fileSendKeys = new Map<string, string>();
+const selectedFileKeys = new WeakMap<File, string>();
+// Refuses a send or check whose opening has closed or whose viewer changed, at the last moment before it leaves
+// and again on its answer; its hold is kept for the next opening to check.
+class OpeningRetired extends Error {}
+const admitIn = (here: Opening) => () => {
+  if (!here.live || viewerEpoch() !== here.epoch) throw new OpeningRetired("This conversation was closed.");
+};
+const recoveryListeners = new Set<() => void>();
+const recoveryChanged = () => recoveryListeners.forEach((listener) => listener());
+const RECOVERY_UNAVAILABLE = "This browser could not keep track of the message, so it was not sent. Your text is still here.";
+const RECOVERY_FULL = "Too many messages on this device are still unconfirmed, so this one was not sent. Check them first. Your text is still here.";
+const EARLIER_SENT = "Your earlier message was sent.";
+const EARLIER_NOT_SENT = "Your earlier message was not sent. Its words were not kept, so write it again if it is still needed.";
+const EARLIER_MIXED = "Some earlier messages were sent and some were not. Their words were not kept; read the conversation before writing again.";
+const EARLIER_UNCHECKED = "It could not be checked just now. Try again in a moment.";
+
 interface ChatProps {
   messages?: Communication[];
   practitioner?: Practitioner;
   patient?: Patient;
   conversationPartner?: Patient | Practitioner | RelatedPerson;
-  onSendMessage?: (message: string, attachment?: Attachment) => void;
+  onSendMessage?: (message: string, attachment?: Attachment, send?: SendOperation) => void;
+  /** Holds each send for a full reload and settles what a reload left; only senders that name their sends pass it. */
+  sendRecovery?: ChatSendRecovery;
   /** Typing or sending in the composer; the desk uses it to keep its claim on the conversation alive. */
   onComposerActivity?: () => void;
   loading?: boolean;
@@ -81,7 +115,10 @@ interface ChatProps {
   onRetryLoad?: () => void;
   bottom?: number;
   right?: number;
-  onUpdateMessages?: (updatedMessages: Communication[]) => Promise<void>;
+  /** Saves read receipts through `transport`, answering with the messages the server returned. */
+  onUpdateMessages?: (updatedMessages: Communication[], transport?: SaveTransport) => Promise<Communication[] | void>;
+  /** Reads the current stored edition of each line through `transport`; one it could not read is left out. */
+  onReadMessages?: (ids: string[], transport?: SaveTransport) => Promise<Communication[]>;
   onClose?: () => void;
   requestId?: string;
   selectedMessage?: {
@@ -110,7 +147,8 @@ interface ChatProps {
  * is judged by that same shape test - a denormalised roster name can carry an id too.
  */
   senderNameByReference?: Record<string, string | undefined>;
-  participantCount?: number;
+  /** `null` when this reader may no longer read the roster: no count is said, rather than one that was true once. */
+  participantCount?: number | null;
   /**
    * WHO IS ACTUALLY IN HERE, for the details panel. A count answers "how many" and the reader's next
    * question is always "which of them" - on a team that spans practices, that is the whole point of
@@ -194,6 +232,8 @@ interface ChatMessage {
 }
 
 interface FilePreview {
+  opening: Opening;
+  scope: string;
   file: File;
   name: string;
   size: string;
@@ -376,6 +416,7 @@ const Chat: React.FC<ChatProps> = ({
   loadError,
   onRetryLoad,
   onUpdateMessages,
+  onReadMessages,
   requestId,
   selectedMessage,
   conversationOrganizationName,
@@ -399,6 +440,7 @@ const Chat: React.FC<ChatProps> = ({
   needsReply,
   onDismissReply,
   layout = "panel",
+  sendRecovery,
   threadNotice,
 }) => {
   const portal = layout === "portal";
@@ -416,10 +458,14 @@ const Chat: React.FC<ChatProps> = ({
   const [messagesNeedingReadReceipt, setMessagesNeedingReadReceipt] = useState<Communication[]>(
     [],
   );
-  const [filePreview, setFilePreview] = useState<FilePreview | null>(null);
-  // - ids of sends that never reached the server. They exist ONLY here, by definition.
+  const [selectedFile, setFilePreview] = useState<FilePreview | null>(null);
+  const [fileSendFailed, setFileSendFailed] = useState(false);
+  // - ids of sends that failed, or whose answer was lost. They exist ONLY here, by definition.
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
   const [deskRefusal, setDeskRefusal] = useState<string | undefined>();
+  // The last failed send may have been written: its answer was lost, so it is unconfirmed, not unsent.
+  const [sendUnsure, setSendUnsure] = useState(false);
+  const heldSends = useHeldSendOperations();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
@@ -434,7 +480,7 @@ const Chat: React.FC<ChatProps> = ({
     null,
   );
   const userIsNearBottomRef = useRef(true);
-  const { currentUser, actingAs } = useAuthServiceContext();
+  const { currentUser, actingAs, currentOrganization } = useAuthServiceContext();
   const { uploadDocument } = usePhotoUploadService();
 
   // A draft belongs to its conversation and is read by that key during render, so the next thread never
@@ -446,6 +492,163 @@ const Chat: React.FC<ChatProps> = ({
     ?? (conversationPartner?.id ? `${conversationPartner.resourceType}/${conversationPartner.id}` : undefined)
     ?? "";
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+
+  // What a reload, or a closed conversation, left unconfirmed here under this signer. Until this opening has read
+  // it, while any is open, or while it cannot be read, nothing new is sent: a fresh send could repeat one that went.
+  // A conversation with no identity of its own keeps no record, so no other conversation can settle its sends.
+  const [earlier, setEarlier] = useState<{ scope: string; sends: UnresolvedSend[] } | "unreadable">();
+  const [readFor, setReadFor] = useState<string>();
+  const [earlierNotice, setEarlierNotice] = useState<string>();
+  const [checkingEarlier, setCheckingEarlier] = useState(false);
+  const [recoveryRefusal, setRecoveryRefusal] = useState<string>();
+  const [recheck, setRecheck] = useState(0);
+  const recoveryKey = sendRecovery && draftKey
+    ? JSON.stringify([...sendRecovery.place, currentUser?.fhir?.resourceType ?? null, currentUser?.fhir?.id ?? null,
+      actingAs?.subjectPatientId ?? null, draftKey, layout])
+    : undefined;
+  const sendWaits = Boolean(recoveryKey) && (readFor !== recoveryKey || earlier !== undefined);
+
+  // This opening of this conversation. A hash, a reservation or a check begun in it does nothing once it is gone.
+  const opening = useRef<Opening>({ live: false, epoch: -1 });
+  // Read receipts are settled per opening: an answer for an earlier opening never confirms or fails this one.
+  const receiptLedger = useRef(createReceiptLedger());
+  const receiptSaves = useRef(new Set<SaveOperation>());
+  const receiptReference = receiptReferenceOf(currentUser?.fhir, actingAs);
+  const currentReceiptReference = useRef(receiptReference);
+  currentReceiptReference.current = receiptReference;
+  // Bumped when a receipt save settles in this opening, so the lines it left unconfirmed are shown.
+  const [receiptsSettled, setReceiptsSettled] = useState(0);
+  const [recoveringReceipts, setRecoveringReceipts] = useState<SaveOperation | null>(null);
+  const recoveringReceiptsRef = useRef<SaveOperation | null>(null);
+  const [viewerAt, setViewerAt] = useState(viewerEpoch);
+  const draftOwner = JSON.stringify([sendRecovery?.place, patient?.id, currentUser?.fhir?.resourceType,
+    currentUser?.fhir?.id, currentOrganization?.id, actingAs?.subjectPatientId, actingAs?.relatedPersonId, viewerAt]);
+  const currentDraftOwner = useRef(draftOwner);
+  currentDraftOwner.current = draftOwner;
+  const selectionScope = JSON.stringify([recoveryKey, draftKey, layout, patient?.id,
+    currentUser?.fhir?.resourceType, currentUser?.fhir?.id, currentOrganization?.id,
+    actingAs?.subjectPatientId, actingAs?.relatedPersonId, viewerAt]);
+  const filePreview = selectedFile?.scope === selectionScope && selectedFile.opening.live
+    && selectedFile.opening === opening.current ? selectedFile : null;
+  const sending = useRef<Opening | null>(null);
+  const [sendingOpening, setSendingOpening] = useState<Opening | null>(null);
+  const sendBusy = sendingOpening === opening.current && Boolean(sendingOpening?.live);
+  useEffect(() => {
+    const here = { live: true, epoch: viewerEpoch() };
+    opening.current = here;
+    receiptLedger.current = createReceiptLedger();
+    recoveringReceiptsRef.current = null;
+    setRecoveringReceipts(null);
+    setReceiptsSettled((count) => count + 1);
+    const saves = receiptSaves.current;
+    setFilePreview(null);
+    sending.current = null;
+    setSendingOpening(null);
+    setEarlierNotice(undefined);
+    setRecoveryRefusal(undefined);
+    setCheckingEarlier(false);
+    return () => {
+      here.live = false;
+      for (const [operationId, owner] of liveSends) if (owner === here) liveSends.delete(operationId);
+      for (const save of saves) save.retire();
+      saves.clear();
+    };
+  }, [selectionScope]);
+  // A viewer change ends the opening at once, even when the same viewer is back before the next render.
+  useEffect(() => onViewerChange(() => {
+    opening.current.live = false;
+    setViewerAt(viewerEpoch());
+  }), []);
+
+  useEffect(() => {
+    setReadFor(undefined);
+    if (!sendRecovery || !recoveryKey) {
+      setEarlier(undefined);
+      return;
+    }
+    const here = opening.current;
+    const read = () => void scopeDigest(JSON.parse(recoveryKey) as unknown[]).then((scope) => {
+      if (!here.live) return;
+      try {
+        const sends = sendRecovery.store.unresolved(scope).filter((each) => !liveSends.get(each.operationId)?.live);
+        setEarlier(sends.length ? { scope, sends } : undefined);
+      } catch {
+        setEarlier("unreadable");
+      }
+      setReadFor(recoveryKey);
+    }, () => {
+      if (!here.live) return;
+      setEarlier("unreadable");
+      setReadFor(recoveryKey);
+    });
+    read();
+    recoveryListeners.add(read);
+    return () => { recoveryListeners.delete(read); };
+  }, [sendRecovery, recoveryKey, recheck, selectionScope]);
+
+  const settleRecord = (operationId: string) => {
+    if (!sendRecovery) return;
+    try {
+      sendRecovery.store.settle(operationId);
+    } catch {
+      // Still held: after a reload the check finds it settled on the server.
+      return;
+    }
+    liveSends.delete(operationId);
+    const fileKey = fileSendKeys.get(operationId);
+    if (fileKey) heldSends.settle(fileKey);
+    fileSendKeys.delete(operationId);
+    pendingFileAttachments.delete(operationId);
+    pendingFileDrafts.delete(operationId);
+    recoveryChanged();
+  };
+
+  // Asked only when the person chooses to; a send still on its way is stopped by the check. Only a complete
+  // answer settles a send; anything else keeps it held, and nothing more is asked once this opening is gone.
+  const checkEarlier = async () => {
+    if (!sendRecovery || !earlier || earlier === "unreadable" || checkingEarlier) return;
+    const here = opening.current;
+    setCheckingEarlier(true);
+    let sent = 0;
+    let notSent = 0;
+    let open = 0;
+    for (const each of earlier.sends) {
+      let result: SendCloseAnswer = { state: "unknown" };
+      try {
+        result = closeAnswerOf(await sendRecovery.close(each.operationId, admitIn(here)));
+      } catch {
+        // Unanswered: still open.
+      }
+      if (!here.live) return;
+      if (result.state === "unknown") {
+        open += 1;
+        continue;
+      }
+      try {
+        sendRecovery.store.settle(each.operationId);
+        const fileKey = fileSendKeys.get(each.operationId);
+        if (fileKey) heldSends.settle(fileKey);
+        fileSendKeys.delete(each.operationId);
+        pendingFileAttachments.delete(each.operationId);
+        const draft = pendingFileDrafts.get(each.operationId);
+        if (result.state === "sent" && draft && currentDraftOwner.current === draft.owner) {
+          setFileSendFailed(false);
+          setSendUnsure(false);
+          setFilePreview((current) => current === draft.preview ? null : current);
+          setDrafts((previous) => previous[draft.key] === draft.text ? { ...previous, [draft.key]: "" } : previous);
+        }
+        pendingFileDrafts.delete(each.operationId);
+      } catch {
+        open += 1;
+        continue;
+      }
+      if (result.state === "sent") sent += 1;
+      else notSent += 1;
+    }
+    setCheckingEarlier(false);
+    setEarlierNotice(open ? EARLIER_UNCHECKED : sent && notSent ? EARLIER_MIXED : sent ? EARLIER_SENT : EARLIER_NOT_SENT);
+    setRecheck((count) => count + 1);
+  };
   const input = drafts[draftKey] ?? "";
   const setInput = useCallback((next: string | ((current: string) => string)) => {
     setDrafts((previous) => ({
@@ -628,50 +831,126 @@ const Chat: React.FC<ChatProps> = ({
       const currentUserType = currentUser.fhir?.resourceType;
       const currentUserReference = `${currentUserType}/${currentUserId}`;
 
-      const messagesToUpdate = messages.filter((message: Communication) => {
+      const messagesToUpdate = receiptReference ? messages.filter((message: Communication) => {
         const senderReference = message.sender?.reference;
-        const isSentByCurrentUser =
-          senderReference?.includes(currentUserReference);
+        // A helper's own message is the one stamped with their link; one another helper sent still needs reading.
+        const stampedHelper = onBehalfOf(message, rosterNames)?.helperReference;
+        const isSentByCurrentUser = stampedHelper
+          ? stampedHelper === receiptReference
+          : senderReference?.includes(currentUserReference);
 
         return (
           !isSentByCurrentUser &&
-          !hasReadReceiptForReference(message, currentUserReference)
+          !hasReadReceiptForReference(message, receiptReference)
         );
-      });
+      }) : [];
 
       setMessagesNeedingReadReceipt(messagesToUpdate);
     }
-  }, [messages, currentUser, rosterNames]);
+  }, [messages, currentUser, rosterNames, receiptReference]);
 
   useEffect(() => {
+    const reader = receiptReference;
+    const pending = messagesNeedingReadReceipt;
+    if (pending.length === 0 || !onUpdateMessages || !reader) return;
+    // The opening, its ledger and the reader are taken once; each PUT is admitted against them right before it is
+    // sent, after its token and proof waits, and the answer is only used while they still hold.
+    const here = opening.current;
+    const ledger = receiptLedger.current;
+    const saves = receiptSaves.current;
+    const ours = () => here.live && opening.current === here && currentReceiptReference.current === reader;
     const markMessagesAsRead = async () => {
-      if (
-        messagesNeedingReadReceipt.length === 0 ||
-        !onUpdateMessages ||
-        !currentUser?.fhir?.id ||
-        !currentUser?.fhir?.resourceType
-      ) {
-        return;
-      }
-
+      if (!ours()) return;
+      const save = startSaveOperation(ours);
+      saves.add(save);
       const now = new Date().toISOString();
-      const currentUserReference = `${currentUser.fhir.resourceType}/${currentUser.fhir.id}`;
-
-      const updatedMessages = messagesNeedingReadReceipt.map((message) =>
-        addReadReceiptForReference(message, currentUserReference, now),
-      );
-
+      const updatedMessages = pending.map((message) => addReadReceiptForReference(message, reader, now));
       try {
-        await onUpdateMessages(updatedMessages);
-        setMessagesNeedingReadReceipt([]);
+        await acknowledgeOnce(ledger, reader, updatedMessages,
+          async (sent) => (await onUpdateMessages(sent, save.transport)) ?? [], receiptConfirmed(reader));
+        if (save.belongs()) {
+          setMessagesNeedingReadReceipt((current) => (current === pending ? [] : current));
+          setReceiptsSettled((count) => count + 1);
+        }
       } catch (error) {
         console.error("Error updating message read status:", error);
+      } finally {
+        saves.delete(save);
       }
     };
 
     const timeoutId = setTimeout(markMessagesAsRead, 1000);
     return () => clearTimeout(timeoutId);
-  }, [messagesNeedingReadReceipt, onUpdateMessages, currentUser]);
+  }, [messagesNeedingReadReceipt, onUpdateMessages, receiptReference, selectionScope]);
+
+  // This opening's lines whose receipt by this reader was not confirmed and that still do not carry it as shown.
+  const unconfirmedReceipts = useMemo(
+    () => (receiptReference && messages ? unconfirmedOf(receiptLedger.current, receiptReference, messages) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, receiptReference, receiptsSettled],
+  );
+  // Only when asked, and only from a current read: the failed lines stay failed while each is read as stored now. One
+  // stored with this reader's receipt is confirmed with no write; one read current without it is sent once, on that
+  // edition. A line not read, read foreign, older than shown or read after the opening or reader changed sends nothing.
+  const retryReceipts = () => {
+    const reader = receiptReference;
+    const update = onUpdateMessages;
+    const read = onReadMessages;
+    if (!reader || !messages || !update || !read || recoveringReceiptsRef.current?.belongs()) return;
+    const here = opening.current;
+    const ledger = receiptLedger.current;
+    const saves = receiptSaves.current;
+    const ours = () => here.live && opening.current === here && currentReceiptReference.current === reader;
+    if (!ours()) return;
+    const failed = unconfirmedOf(ledger, reader, messages);
+    if (failed.length === 0) return;
+    const save = startSaveOperation(ours);
+    saves.add(save);
+    recoveringReceiptsRef.current = save;
+    setRecoveringReceipts(save);
+    const recover = async () => {
+      const stored = new Map((await read(failed.map((message) => message.id as string), save.transport))
+        .filter((current) => current?.resourceType === "Communication" && Boolean(current.meta?.versionId))
+        .map((current) => [current.id, current]));
+      if (!save.belongs()) return;
+      const proved: Communication[] = [];
+      const bases: [Communication, Communication][] = [];
+      for (const shown of failed) {
+        const current = stored.get(shown.id);
+        if (!current) continue;
+        const before = editionOf(shown);
+        const after = editionOf(current);
+        if (before === null || after === null || after < before) continue;
+        if (hasReadReceiptForReference(current, reader)) proved.push(shown);
+        else bases.push([shown, current]);
+      }
+      ledger.confirm(reader, proved);
+      if (bases.length > 0) {
+        // A read at the edition shown proves that base too; its failed entry gives way to this one explicit send.
+        ledger.retry(reader, bases.map(([, current]) => current));
+        const now = new Date().toISOString();
+        const { saved } = await acknowledgeOnce(ledger, reader,
+          bases.map(([, current]) => addReadReceiptForReference(current, reader, now)),
+          async (sent) => (await update(sent, save.transport)) ?? [], receiptConfirmed(reader));
+        const landed = new Set(saved.map((message) => message.id));
+        if (save.belongs()) ledger.confirm(reader, bases.filter(([shown]) => landed.has(shown.id)).map(([shown]) => shown));
+      }
+    };
+    void recover()
+      .catch((error) => {
+        if (save.belongs()) console.error("Read receipts could not be recovered:", error);
+      })
+      .finally(() => {
+        saves.delete(save);
+        if (recoveringReceiptsRef.current === save) {
+          recoveringReceiptsRef.current = null;
+          if (save.belongs()) {
+            setRecoveringReceipts(null);
+            setReceiptsSettled((count) => count + 1);
+          }
+        }
+      });
+  };
 
   useEffect(() => {
     if (!threadKey) {
@@ -757,6 +1036,36 @@ const Chat: React.FC<ChatProps> = ({
         sent: new Date().toISOString(),
       };
 
+      // The same words sent again after a failure are the same send, so a lost first answer is never written twice.
+      // Held by conversation and words, not by the failed bubble, which a refresh of the thread replaces.
+      const held = `chat|${key}|${text}`;
+      if (sendWaits) return;
+      const here = opening.current;
+      if (!here.live) return;
+      const owner = draftOwner;
+      const send = { ...heldSends.take(held), admit: admitIn(here) };
+      // Held before it can leave, so a reload while it is on its way still finds it; one that cannot be held does not go.
+      if (sendRecovery && recoveryKey) {
+        const owner = recoveryOwner();
+        try {
+          const scope = await scopeDigest(JSON.parse(recoveryKey) as unknown[]);
+          if (!here.live) return;
+          // Read again as it leaves: a send left open since this opening read is checked first, and the text stays.
+          const others = sendRecovery.store.unresolved(scope)
+            .filter((each) => each.operationId !== send.operationId && !liveSends.get(each.operationId)?.live);
+          if (others.length) {
+            setEarlier({ scope, sends: others });
+            return;
+          }
+          sendRecovery.store.reserve(scope, send.operationId, owner);
+          liveSends.set(send.operationId, here);
+        } catch (error) {
+          setRecoveryRefusal(error instanceof RecoveryFull ? RECOVERY_FULL : RECOVERY_UNAVAILABLE);
+          return;
+        }
+      }
+      setRecoveryRefusal(undefined);
+
       pendingScrollReasonRef.current = "local-send";
       // Resending the same words from the composer replaces their failed copy rather than adding to it.
       setLocalMessages((prev) => [
@@ -767,10 +1076,24 @@ const Chat: React.FC<ChatProps> = ({
       if (clearDraft) setDrafts((previous) => ({ ...previous, [key]: "" }));
 
       setDeskRefusal(undefined);
+      setFileSendFailed(false);
+      setSendUnsure(false);
       try {
         onComposerActivity?.();
-        await onSendMessage(messageText);
+        await onSendMessage(messageText, undefined, send);
+        // An answer after this opening ended confirms nothing here: the hold stays for the next opening's check.
+        if (!here.live) return;
+        heldSends.settle(held);
+        settleRecord(send.operationId);
       } catch (error) {
+        // Stopped as its opening ended, or answered after: its hold stays for the next opening to check.
+        if (error instanceof OpeningRetired || !here.live) {
+          // Keep the original conversation's words without confirming its retired send or replacing newer typing.
+          if (here.epoch === viewerEpoch() && currentDraftOwner.current === owner) {
+            setDrafts((previous) => ({ ...previous, [key]: previous[key] || messageText }));
+          }
+          return;
+        }
         console.error("Failed to send message:", error);
         // A REFUSED SEND IS A REFUSED WRITE, and it was the last call site on this page still
         // answering one with "Please try again." Measured on a caregiver whose patient had NOT granted
@@ -789,6 +1112,9 @@ const Chat: React.FC<ChatProps> = ({
         // Said beside the composer, in every layout; a refusal keeps its reason, a failure asks for a retry.
         const detail = refusal.replace(/^Your message was not sent\.\s*/, "");
         setDeskRefusal(/Please try again\.$/.test(detail) ? undefined : detail);
+        const unsure = heldSends.settle(held, error);
+        if (!unsure) settleRecord(send.operationId);
+        setSendUnsure(unsure);
         // - KEEP the message and mark it failed. Deleting it threw away what the patient had
         // typed AND left them with no evidence anything went wrong, which is the same silence this
         // feature exists to end. The status line under it now says so and offers a retry.
@@ -814,26 +1140,62 @@ const Chat: React.FC<ChatProps> = ({
   };
 
   const handleSendMessage = async () => {
-    if ((!input.trim() && !filePreview) || !onSendMessage) return;
-
-    if (input.trim()) {
-      await sendText(input, draftKey, true);
-    }
-
-    // A file that did not send stays attached, so the same file can be sent again.
-    if (filePreview && await handleFileUpload(filePreview.file)) {
-      setFilePreview(null);
+    if ((!input.trim() && !filePreview) || !onSendMessage || sendWaits) return;
+    const here = opening.current;
+    if (!here.live || sending.current === here) return;
+    sending.current = here;
+    setSendingOpening(here);
+    try {
+      if (filePreview) {
+        // The words and selected file are one message; an upload refusal must not send only its words.
+        if (await handleFileUpload(filePreview.file, here, input)) {
+          setFilePreview((current) => current === filePreview ? null : current);
+          setDrafts((previous) => previous[draftKey] === input ? { ...previous, [draftKey]: "" } : previous);
+        }
+      } else if (input.trim()) {
+        await sendText(input, draftKey, true);
+      }
+    } finally {
+      if (sending.current === here) {
+        sending.current = null;
+        setSendingOpening(null);
+      }
     }
   };
 
-  const handleFileUpload = async (file: File): Promise<boolean> => {
-    if (!onSendMessage) return false;
+  const handleFileUpload = async (file: File, here: Opening, text = ""): Promise<boolean> => {
+    if (!onSendMessage || sendWaits) return false;
+    if (!here.live || opening.current !== here) return false;
+    let fileKey = selectedFileKeys.get(file);
+    if (!fileKey) { fileKey = crypto.randomUUID(); selectedFileKeys.set(file, fileKey); }
+    const held = `chat-file|${draftKey}|${fileKey}`;
+    const send = { ...heldSends.take(held), admit: admitIn(here) };
+    if (sendRecovery && recoveryKey) {
+      try {
+        const scope = await scopeDigest(JSON.parse(recoveryKey) as unknown[]);
+        send.admit();
+        const others = sendRecovery.store.unresolved(scope)
+          .filter((each) => each.operationId !== send.operationId && !liveSends.get(each.operationId)?.live);
+        if (others.length) {
+          setEarlier({ scope, sends: others });
+          return false;
+        }
+      } catch (error) {
+        if (here.live) setRecoveryRefusal(error instanceof RecoveryFull ? RECOVERY_FULL : RECOVERY_UNAVAILABLE);
+        return false;
+      }
+    }
+    setRecoveryRefusal(undefined);
+    setDeskRefusal(undefined);
+    setFileSendFailed(false);
+    setSendUnsure(false);
 
     const isImage = file.type.startsWith("image/");
 
     const newMessage: ChatMessage = {
       id: `file-${Date.now()}`,
       sender: "me",
+      text: text || undefined,
       file: {
         name: file.name,
         size: formatFileSize(file.size),
@@ -852,26 +1214,63 @@ const Chat: React.FC<ChatProps> = ({
     pendingScrollReasonRef.current = "local-send";
     setLocalMessages((prev) => [...prev, newMessage]);
 
+    let sendingMessage = false;
     try {
       // The file is uploaded and scanned like any other, and the message names it by key; its bytes never ride
       // inside the message. About a patient it is held for them; between staff it is the practice's.
-      const contentType = sendableContentType(file) ?? file.type;
-      const typed = contentType === file.type ? file : new File([file], file.name, { type: contentType });
-      const { key } = await uploadDocument(typed, patient?.id, { uploadType: "message" });
+      let attachment = pendingFileAttachments.get(send.operationId);
+      if (!attachment) {
+        const contentType = sendableContentType(file) ?? file.type;
+        const typed = contentType === file.type ? file : new globalThis.File([file], file.name, { type: contentType });
+        send.admit();
+        // A helper's file is for the person they act for; the portal hands the chat their own login as its patient.
+        const { key } = await uploadDocument(typed, actingAs ? actingAs.subjectPatientId : patient?.id, { uploadType: "message", transport: { admit: send.admit } });
+        send.admit();
+        attachment = { contentType, url: key, title: file.name, size: file.size, creation: new Date().toISOString() };
+        pendingFileAttachments.set(send.operationId, attachment);
+      }
+      if (sendRecovery && recoveryKey) {
+        const scope = await scopeDigest(JSON.parse(recoveryKey) as unknown[]);
+        send.admit();
+        const others = sendRecovery.store.unresolved(scope)
+          .filter((each) => each.operationId !== send.operationId && !liveSends.get(each.operationId)?.live);
+        if (others.length) {
+          setEarlier({ scope, sends: others });
+          setLocalMessages((prev) => prev.filter((message) => message.id !== newMessage.id));
+          return false;
+        }
+        sendRecovery.store.reserve(scope, send.operationId, recoveryOwner());
+        liveSends.set(send.operationId, here);
+        fileSendKeys.set(send.operationId, held);
+      }
 
-      const attachment: Attachment = {
-        contentType,
-        url: key,
-        title: file.name,
-        size: file.size,
-        creation: new Date().toISOString(),
-      };
-
-      await onSendMessage("", attachment);
+      pendingFileDrafts.set(send.operationId, { key: draftKey, text, owner: draftOwner, preview: filePreview });
+      sendingMessage = true;
+      await onSendMessage(text, attachment, send);
+      if (!here.live) return false;
+      heldSends.settle(held);
+      settleRecord(send.operationId);
+      pendingFileAttachments.delete(send.operationId);
       return true;
     } catch (error) {
+      if (error instanceof OpeningRetired || !here.live) return false;
       console.error("Error processing file:", error);
-      toast.error("Could not send the file. Try again.");
+      const unsure = heldSends.settle(held, sendingMessage ? error : undefined);
+      if (!unsure) {
+        settleRecord(send.operationId);
+        pendingFileAttachments.delete(send.operationId);
+      } else {
+        liveSends.delete(send.operationId);
+        recoveryChanged();
+      }
+      setSendUnsure(unsure);
+      setFileSendFailed(true);
+      // Presign also uses 403 for schema diagnostics, so only the message endpoint's refusal text is readable.
+      const uploadForbidden = !sendingMessage && (error as { status?: unknown } | null)?.status === 403;
+      const refusal = describeServerRefusal(uploadForbidden ? { status: 403 } : error, "Your message was not sent");
+      const detail = refusal.replace(/^Your message was not sent\.\s*/, "");
+      setDeskRefusal(/Please try again\.$/.test(detail) ? undefined : detail);
+      toast.error(unsure ? "Your file was not confirmed. Check the conversation before sending again." : refusal);
       setLocalMessages((prev) =>
         prev.filter((msg) => msg.id !== newMessage.id),
       );
@@ -947,7 +1346,7 @@ const Chat: React.FC<ChatProps> = ({
   }, [localMessages, failedIds]);
 
   // A failed send stays out of the conversation in every layout; the composer says so and keeps the words.
-  const sendFailed = outboundStatus?.status.kind === "failed";
+  const sendFailed = fileSendFailed || outboundStatus?.status.kind === "failed";
 
   const groupedMessagesArray = useMemo(() => {
     return Object.entries(groupedMessages).sort(
@@ -1040,8 +1439,11 @@ const Chat: React.FC<ChatProps> = ({
   const plainAuthorName = isPoolThread && !namesEachAuthor ? headerOrganizationName : chatPartnerName;
   // The desk names the patient on its own shared conversation; the office is who the patient wrote to.
   const deskTitle = isPoolThread && viewerIsStaff ? chatPartnerName || poolLabel : conversationTitle;
+  const participantLabel = participantCount === null
+    ? null
+    : `${participantCount} ${participantCount === 1 ? "participant" : "participants"}`;
   const deskMeta = isGroupThread
-    ? `${participantCount} ${participantCount === 1 ? "participant" : "participants"}`
+    ? participantLabel
     : isPoolThread
     ? `${headerOrganizationName} · ${isDeskAside ? "Staff only, about this patient" : "Shared front desk"}`
     : isRoom
@@ -1143,7 +1545,7 @@ const Chat: React.FC<ChatProps> = ({
                   {isPoolThread && <span className="ak-pill ak-pill--square ahr-desk-chip">{poolPill}</span>}
                   {isGroupThread && <span className="ak-pill ak-pill--square ahr-desk-chip">Collaboration team</span>}
                 </div>
-                <p className="ahr-desk-head__meta">{deskMeta}</p>
+                {deskMeta && <p className="ahr-desk-head__meta">{deskMeta}</p>}
               </div>
               <button
                 type="button"
@@ -1327,7 +1729,7 @@ const Chat: React.FC<ChatProps> = ({
                       pair: "2 participants" beside one person's name is arithmetic, not information.
                       Singular is spelled out because a collaboration team of one is a real state - a
                       patient who has started a team and invited nobody yet. */}
-                  {isGroupThread && (
+                  {isGroupThread && participantLabel && (
                     // Spencer, 2026-09-10: *"Clicking on participants should display an overlay
                     // list of the participants."* It opens the details panel, which already lists them -
                     // a second overlay saying the same thing is a second place to keep it correct.
@@ -1338,7 +1740,7 @@ const Chat: React.FC<ChatProps> = ({
                       className="ahr-participants-link truncate"
                       onClick={() => setDetailsOpen(true)}
                     >
-                      {participantCount} {participantCount === 1 ? 'participant' : 'participants'}
+                      {participantLabel}
                     </button>
                   )}
                 </div>
@@ -1418,10 +1820,12 @@ const Chat: React.FC<ChatProps> = ({
                               </span>
                             </>
                           )}
-                          <span className="inline-flex items-center gap-1 rounded bg-muted px-2 py-1 text-muted-foreground">
-                            <MessageSquareText size={14} />
-                            {participantCount} {participantCount === 1 ? 'participant' : 'participants'}
-                          </span>
+                          {participantLabel && (
+                            <span className="inline-flex items-center gap-1 rounded bg-muted px-2 py-1 text-muted-foreground">
+                              <MessageSquareText size={14} />
+                              {participantLabel}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1853,18 +2257,60 @@ const Chat: React.FC<ChatProps> = ({
           </div>
 
           <div ref={composerRef} className="ahr-chat-foot shrink-0 border-t border-border bg-card px-4 py-4">
+            {sendRecovery && (earlier || recoveryRefusal) && (
+              <div role="alert" className="ahr-desk-alert">
+                <TriangleAlert size={18} aria-hidden="true" className="ahr-desk-alert__mark" />
+                <div>
+                  <p className="ahr-desk-alert__title">
+                    {recoveryRefusal ? "Message not sent" : earlier === "unreadable" ? "Sending is paused" : "An earlier message was not confirmed"}
+                  </p>
+                  <p>
+                    {recoveryRefusal
+                      ?? (earlier === "unreadable"
+                        ? "This browser could not check this conversation for an earlier unconfirmed message, so nothing is sent until it can. Your text stays here."
+                        : "It was sent before this page reloaded, and its words were not kept on this device. Check whether it went before writing again. Checking stops it if it has not gone yet.")}
+                  </p>
+                  {!recoveryRefusal && (
+                    <button type="button" className="btn btn-blue-ghost mt-2" disabled={checkingEarlier}
+                      onClick={() => (earlier === "unreadable" ? setRecheck((count) => count + 1) : void checkEarlier())}>
+                      {earlier === "unreadable" ? "Check again" : checkingEarlier ? "Checking..." : "Check it"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {sendRecovery && earlierNotice && (
+              <p role="status" className="ahr-desk-alert">{earlierNotice}</p>
+            )}
             {sendFailed && (
               <div role="alert" className="ahr-desk-alert">
                 <TriangleAlert size={18} aria-hidden="true" className="ahr-desk-alert__mark" />
                 <div>
-                  <p className="ahr-desk-alert__title">Message not sent</p>
+                  <p className="ahr-desk-alert__title">{sendUnsure ? "Message not confirmed" : "Message not sent"}</p>
                   {/* Each deck's own sentence: the desk's (receptionist) and everyone else's (labs, imaging,
                       platform manager). */}
                   <p>
-                    {deskLayout
+                    {sendUnsure
+                      ? (deskLayout
+                        ? "It may have been sent. Sending the same words again will not send them twice. Your draft is kept."
+                        : "It may have been sent. Sending the same words again will not send them twice. Your text is still here.")
+                      : deskLayout
                       ? (deskRefusal ? `${deskRefusal} Your draft is kept.` : "The conversation is unchanged. Your draft is ready to retry.")
                       : (deskRefusal ? `${deskRefusal} Your text is still here.` : "Your text is still here. Try sending again.")}
                   </p>
+                </div>
+              </div>
+            )}
+            {onUpdateMessages && unconfirmedReceipts.length > 0 && (
+              <div role="status" className="ahr-desk-alert">
+                <TriangleAlert size={18} aria-hidden="true" className="ahr-desk-alert__mark" />
+                <div>
+                  <p>
+                    {unconfirmedReceipts.length === 1
+                      ? "One message's read receipt could not be confirmed. It may still appear unread to the sender."
+                      : `${unconfirmedReceipts.length} messages' read receipts could not be confirmed. They may still appear unread to the sender.`}
+                  </p>
+                  <button type="button" className="btn btn-blue-ghost mt-2" onClick={retryReceipts} disabled={Boolean(recoveringReceipts?.belongs())}>Retry read receipts</button>
                 </div>
               </div>
             )}
@@ -1920,6 +2366,8 @@ const Chat: React.FC<ChatProps> = ({
                     }
 
                     setFilePreview({
+                      opening: opening.current,
+                      scope: selectionScope,
                       file,
                       name: file.name,
                       size: formatFileSize(file.size),
@@ -2046,7 +2494,7 @@ const Chat: React.FC<ChatProps> = ({
                   <button
                     type="button"
                     onClick={handleSendMessage}
-                    disabled={!input.trim() && !filePreview}
+                    disabled={sendWaits || sendBusy || (!input.trim() && !filePreview)}
                     className="btn btn-green ahr-composer-send ahr-desk-send shrink-0"
                     aria-label="Send message"
                   >
@@ -2056,7 +2504,7 @@ const Chat: React.FC<ChatProps> = ({
                   <button
                     type="button"
                     onClick={handleSendMessage}
-                    disabled={!input.trim() && !filePreview}
+                    disabled={sendWaits || sendBusy || (!input.trim() && !filePreview)}
                     className="btn btn-green ahr-composer-send shrink-0"
                     aria-label={sendFailed ? (deskLayout ? "Retry sending" : "Try again") : "Send message"}
                   >

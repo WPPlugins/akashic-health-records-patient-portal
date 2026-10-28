@@ -22,7 +22,7 @@ import {
   type SiteLocationField,
 } from "../../../../utils/newSiteLocation";
 import { US_STATES, sanitizeUsPostalCode } from "../../../../utils/usStates";
-import { describeWriteFailure, isRetryableFailure } from "../../../../utils/fetchFailureMessage";
+import { describeWriteFailure, isRetryableFailure, ownFailureSentence } from "../../../../utils/fetchFailureMessage";
 import { TextControl } from "../../../../components/ui/text-control";
 import { ComboboxControl } from "../../../../components/ui/combobox-control";
 import { DismissibleAlert } from "../../../../components/ui/dismissible-alert";
@@ -32,6 +32,16 @@ import { useRefreshSessionOrganization } from "../../../../hooks/useRefreshSessi
 import { normalizeFhirAddress } from "../../../../utils/fhirAddress";
 import { isSaveRetired, isSaveTimedOut, outcomeUnknown, useSaveScope, type SaveOperation } from "../../../../utils/saveOperation";
 import { withNewer } from "../../../../utils/versionOrder";
+import {
+  holdOffice,
+  isEligibleOffice,
+  officeClaimOf,
+  readOfficeHold,
+  releaseOffice,
+  type FirstOfficeAnswer,
+  type OfficeBasis,
+  type OfficeHold,
+} from "../../../../utils/receivingOfficeHold";
 
 const PRIMARY_CHANGED_ELSEWHERE =
   "Someone else changed the practice's primary location after you started this, so this location was not made primary. Look at the locations, then choose again.";
@@ -52,6 +62,9 @@ type AddLocationFormProps = {
   onSaveFailedChange?: (failed: boolean) => void;
   // A setup step says what it is saving while the request is out.
   savingText?: string;
+  // A practice with no office: this is its first office, made once whatever the retry, reload or tab, and resumed
+  // from the server after a reload rather than offered as a fresh create.
+  firstOffice?: boolean;
 };
 
 const FIELD_ORDER: SiteLocationField[] = ["name", "street", "city", "state", "postalCode", "timezone"];
@@ -71,9 +84,10 @@ const AddLocationForm = ({
   failedTitle,
   onSaveFailedChange,
   savingText,
+  firstOffice = false,
 }: AddLocationFormProps) => {
   const { wpOrganization, setWpOrganization } = useAuthServiceContext();
-  const { createLocation, updateLocation, setLocationsList } = useLocationServiceContext();
+  const { createLocation, createFirstOffice, readFirstOffice, updateLocation, setLocationsList } = useLocationServiceContext();
   const { updateOrganization } = useOrganizationServiceContext();
   const { fetchTimezoneOptions } = useValueSetServiceContext();
   const { locationsList } = useFhirLocations();
@@ -99,6 +113,10 @@ const AddLocationForm = ({
   // THE PRACTICE'S PRIMARY ADDRESS THE "MAKE PRIMARY" DECISION WAS TAKEN AGAINST, captured at the first attempt. A
   // retry finishes that decision only while the primary is still that; it is never re-applied over another one.
   const primaryBasis = useRef<{ address: string } | null>(null);
+  // The first office's operation and frozen entries, and the primary basis the server froze on the office.
+  const officeHold = useRef<OfficeHold | undefined>(undefined);
+  const officeBasis = useRef<OfficeBasis | null>(null);
+  const practiceId = wpOrganization.current?.id;
   // Every attempt belongs to this form, the practice and the person signed in; closing the form or either changing
   // retires it: nothing more is sent, installed in the session or the list, or handed to the parent. And the form
   // starts again: a location created, a decision taken, or an uncertainty held for one owner is never another's.
@@ -113,6 +131,8 @@ const AddLocationForm = ({
     setCreateUnconfirmed(false);
     setPromoteUnconfirmed(false);
     primaryBasis.current = null;
+    officeHold.current = undefined;
+    officeBasis.current = null;
   });
 
   useEffect(() => {
@@ -132,7 +152,7 @@ const AddLocationForm = ({
   const timeZone = useLocationTimeZone(draft, !created);
   // A site already at this address, when this form is making the primary location: an earlier
   // attempt that created the site but did not finish. Resuming it never creates a second one.
-  const resumeSite = makePrimary && !created
+  const resumeSite = makePrimary && !created && !firstOffice
     ? findSameAddress(draft, locationsList.filter(isSiteLocation))
     : undefined;
 
@@ -160,6 +180,165 @@ const AddLocationForm = ({
     setWpOrganization(saved);
     setPromoteFailed(false);
   };
+
+  // The first office becomes primary only against the basis frozen on it: already the primary is done, the practice
+  // still at that version takes the write conditioned on it, and anything else changed elsewhere and is left alone.
+  const promoteFirst = async (office: Location, operation: SaveOperation) => {
+    const basis = officeBasis.current;
+    if (!basis) return;
+    const current = await operation.step(() => refreshOrganization(operation.transport));
+    if (!current) throw new Error("The practice could not be reloaded. Reload the page and try again.");
+    const target = office.address ?? siteLocationAddress(draft);
+    if (normalizeFhirAddress(current.address?.[0]) === normalizeFhirAddress(target)) {
+      setWpOrganization(current);
+      setPromoteFailed(false);
+      return;
+    }
+    if (current.meta?.versionId !== basis.orgVersionId) throw new Error(PRIMARY_CHANGED_ELSEWHERE);
+    const saved = await operation.step(() => updateOrganization({
+      ...current,
+      address: [target, ...(current.address ?? []).slice(1)],
+    }, operation.transport), true);
+    setWpOrganization(saved);
+    setPromoteFailed(false);
+  };
+
+  // Takes one answer about the first office into this form: its own office continues, anything else ends this attempt.
+  const settleOffice = (answer: FirstOfficeAnswer, hold: OfficeHold, organizationId: string): Location | undefined => {
+    const release = () => {
+      releaseOffice(organizationId, hold.operationId);
+      officeHold.current = undefined;
+    };
+    // This attempt's own office continues only while it is still an active site; otherwise it is held, never replaced.
+    const ineligible = (answer.state === "committed" || answer.state === "mismatch") && !isEligibleOffice(answer.location, organizationId);
+    if (answer.state === "committed" && !ineligible && officeClaimOf(answer.location)?.operationId === hold.operationId) {
+      setCreated(answer.location);
+      setCreateUnconfirmed(false);
+      setLocationsList((current) => withNewer(current, answer.location));
+      officeBasis.current = answer.primary;
+      return answer.location;
+    }
+    if (!ineligible && (answer.state === "committed" || answer.state === "mismatch")) {
+      // Someone else's first office: an existing site to confirm, never this attempt's to make primary.
+      release();
+      setLocationsList((current) => withNewer(current, answer.location));
+      setSaveError(`${answer.location.name || "An office"} is already this practice's office. Use it rather than adding another.`);
+      return undefined;
+    }
+    if (ineligible || answer.state === "archived" || answer.state === "held") {
+      release();
+      setSaveError(answer.state === "archived"
+        ? "This practice's first office was archived. Add an office from Locations."
+        : "This practice has an office we cannot confirm. Contact support before adding another.");
+      return undefined;
+    }
+    setCreateUnconfirmed(true);
+    setSaveError("Whether the office was added could not be confirmed. Check again before adding another.");
+    return undefined;
+  };
+
+  const submitFirstOffice = async (org: Organization & { id: string }) => {
+    let hold = officeHold.current;
+    if (!hold && !created) {
+      const found = validateSiteLocation({ ...draft, timezone: timeZone.zone ?? "" }, locationsList);
+      if (found.timezone) found.timezone = zoneError();
+      const first = FIELD_ORDER.find((field) => found[field]);
+      if (first) {
+        setErrors(found);
+        document.getElementById(fieldId(first))?.focus();
+        return;
+      }
+      hold = { operationId: crypto.randomUUID(), makePrimary, draft: { ...draft, timezone: timeZone.zone ?? "" } };
+      officeHold.current = hold;
+      holdOffice(org.id, hold);
+    }
+    const operation = saveScope.start();
+    setSaving(true);
+    setSaveError(undefined);
+    let location = created;
+    try {
+      if (!location && hold) {
+        const owned = hold;
+        const answer = await operation.step(() => createFirstOffice(buildSiteLocation(owned.draft, org), {
+          operationId: owned.operationId, makePrimary: owned.makePrimary, transport: operation.transport,
+        }), true);
+        location = settleOffice(answer, owned, org.id);
+        if (!location) return;
+      }
+      if (!location) return;
+      await promoteFirst(location, operation);
+      operation.admit();
+      if (hold) releaseOffice(org.id, hold.operationId);
+      officeHold.current = undefined;
+      onSaved?.(location);
+    } catch (err) {
+      if (isSaveRetired(err)) return;
+      const unknown = outcomeUnknown(err);
+      if (!location) {
+        setCreateUnconfirmed(true);
+        setSaveError(unknown
+          ? "Whether the office was added could not be confirmed. Check again before adding another."
+          : describeWriteFailure(err, "The office could not be added"));
+        return;
+      }
+      setPromoteFailed(true);
+      if (unknown) setPromoteUnconfirmed(true);
+      setSaveError(unknown
+        ? `${location.name || "The office"} was added, but whether it became your primary location could not be confirmed. Check again.`
+        : isSaveTimedOut(err)
+          ? ownFailureSentence(err)
+          : primaryChangedElsewhere(err) ?? describeWriteFailure(err, `${location.name || "The office"} was added, but it could not be made your primary location`));
+    } finally {
+      if (operation.belongs()) setSaving(false);
+    }
+  };
+
+  // After a reload the first office is read back from the server: this session's own office continues where it
+  // stopped, someone else's joins the list to be confirmed, and an unanswered create is checked, never made afresh.
+  useEffect(() => {
+    if (!firstOffice || !practiceId) return;
+    const hold = readOfficeHold(practiceId);
+    const operation = saveScope.start();
+    setSaving(true);
+    void (async () => {
+      try {
+        const answer = await operation.step(() => readFirstOffice(operation.transport), true);
+        if (answer.state === "none") {
+          if (hold) {
+            officeHold.current = hold;
+            setDraft(hold.draft);
+          }
+          return;
+        }
+        if (!hold) {
+          if (answer.state === "committed") setLocationsList((current) => withNewer(current, answer.location));
+          else if (answer.state !== "unconfirmed") settleOffice(answer, { operationId: "", makePrimary: false, draft: EMPTY_SITE_LOCATION }, practiceId);
+          return;
+        }
+        officeHold.current = hold;
+        setDraft(hold.draft);
+        const office = settleOffice(answer, hold, practiceId);
+        if (office && officeBasis.current) {
+          setPromoteFailed(true);
+          setSaveError(`${office.name || "Your office"} was added. Save to finish making it your primary location.`);
+        } else if (office) {
+          releaseOffice(practiceId, hold.operationId);
+          officeHold.current = undefined;
+          operation.admit();
+          onSaved?.(office);
+        }
+      } catch (err) {
+        if (isSaveRetired(err) || !hold) return;
+        officeHold.current = hold;
+        setDraft(hold.draft);
+        setCreateUnconfirmed(true);
+        setSaveError("Whether the office was added could not be checked. Check again before adding another.");
+      } finally {
+        if (operation.belongs()) setSaving(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firstOffice, practiceId]);
 
   const zoneError = () =>
     timeZone.check.state === "checking"
@@ -202,7 +381,7 @@ const AddLocationForm = ({
       setSaveError(outcomeUnknown(err)
         ? `${site.name || "That location"} was added, but whether it became your primary location could not be confirmed. Reload the page to check before trying again.`
         : isSaveTimedOut(err)
-          ? err.message
+          ? ownFailureSentence(err)
           : primaryChangedElsewhere(err) ?? describeWriteFailure(err, `${site.name || "That location"} could not be made your primary location`));
     } finally {
       if (operation.belongs()) setSaving(false);
@@ -213,6 +392,11 @@ const AddLocationForm = ({
     const org = wpOrganization.current;
     if (!org?.id) {
       setSaveError("The practice is not loaded. Close this and try again.");
+      return;
+    }
+    // The first office is named: checking again resends the same operation, which can only ever find or make one office.
+    if (firstOffice && org.id) {
+      await submitFirstOffice(org as Organization & { id: string });
       return;
     }
     if (createUnconfirmed || promoteUnconfirmed) return;
@@ -262,7 +446,7 @@ const AddLocationForm = ({
             ? `${location.name} was added, but whether it became your primary location could not be confirmed. Reload the page to check before trying again.`
             : "Whether the location was added could not be confirmed. Reload the page to check before trying again."
           : isSaveTimedOut(err)
-            ? err.message
+            ? ownFailureSentence(err)
             : location
               ? primaryChangedElsewhere(err) ?? describeWriteFailure(err, `${location.name} was added, but it could not be made your primary location`)
               : describeWriteFailure(err, "The location could not be added"),
@@ -274,7 +458,8 @@ const AddLocationForm = ({
 
   const errorOf = (field: SiteLocationField) =>
     errors[field] ? <FieldError>{errors[field]}</FieldError> : null;
-  const locked = saving || Boolean(created);
+  const locked = saving || Boolean(created) || (firstOffice && Boolean(officeHold.current));
+  const checkAgain = firstOffice && (createUnconfirmed || promoteUnconfirmed);
   const formId = useId();
 
   return (
@@ -379,10 +564,10 @@ const AddLocationForm = ({
       )}
       {saving && savingText && <div className="ak-body" role="status">{savingText}</div>}
       <OverlayActions className="flex justify-end pt-2">
-        <button type="submit" form={formId} className={`btn btn-green${saving ? " btn-busy" : ""}`} disabled={saving || createUnconfirmed || promoteUnconfirmed}>
+        <button type="submit" form={formId} className={`btn btn-green${saving ? " btn-busy" : ""}`} disabled={saving || (!checkAgain && (createUnconfirmed || promoteUnconfirmed))}>
           {resumeSite
             ? `Use ${resumeSite.name || "this location"} as your primary location`
-            : saving && savingText ? "Saving…" : created ? "Try again" : showRetry ? "Try saving again" : submitLabel}
+            : saving && savingText ? "Saving…" : checkAgain ? "Check again" : created ? "Try again" : showRetry ? "Try saving again" : submitLabel}
         </button>
       </OverlayActions>
     </form>

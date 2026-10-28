@@ -10,10 +10,12 @@ import { useFhirDevices } from "../../../../../hooks/useFhirDevices";
 import { useFhirImmunizationRecommendations } from "../../../../../hooks/useFhirImmunizationRecommendations";
 import { useFhirImmunizations } from "../../../../../hooks/useFhirImmunizations";
 import { useFhirMedicationRequests } from "../../../../../hooks/useFhirMedicationRequests";
+import { useFhirMedicationStatements } from "../../../../../hooks/useFhirMedicationStatements";
+import { ownedRead } from "../../../../../hooks/usePatientRecordStream";
 import { EmptyState } from "../../../../../components/ui/empty-state";
 import { ResourceListStatus } from "../../../../../components/ui/resource-list-status";
 import { Skeleton } from "../../../../../components/ui/skeleton";
-import { healthSummary, type SummaryRow } from "../../../../../utils/patientHealthSummary";
+import { healthSummary, medicinesNotCurrent, type SummaryRow } from "../../../../../utils/patientHealthSummary";
 
 /**
  * THE `Now` LENS - *"If a doctor asked you today, this is your answer."*, step 5.
@@ -83,14 +85,17 @@ export const HealthSummary = () => {
         incomplete: conditionsIncomplete,
         freshness: conditionsFreshness,
     } = useFhirConditions();
-    const {
-        medicationRequestsList,
-        loading: medicationsLoading,
-        error: medicationsError,
-        attempted: medicationsAttempted,
-        incomplete: medicationsIncomplete,
-        freshness: medicationsFreshness,
-    } = useFhirMedicationRequests();
+    // The medicines section answers to both families: prescriptions and reported use, each read for this patient.
+    const prescriptions = useFhirMedicationRequests();
+    const reportedUse = useFhirMedicationStatements();
+    const prescriptionRead = ownedRead(prescriptions, prescriptions.medicationRequestsList);
+    const reportedRead = ownedRead(reportedUse, reportedUse.medicationStatementsList);
+    // A family never asked holds nothing back: its section says it was not asked rather than waiting forever.
+    const medicationsLoading = (prescriptions.attempted && prescriptionRead.loading) || (reportedUse.attempted && reportedRead.loading);
+    const medicationsError = prescriptionRead.error || reportedRead.error;
+    const medicationsAttempted = prescriptions.attempted && reportedUse.attempted;
+    const medicationsIncomplete = prescriptionRead.incomplete || reportedRead.incomplete;
+    const medicationsFreshness = [prescriptions.freshness, reportedUse.freshness].find((f) => f && f !== "fresh") ?? "fresh";
     const {
         immunizationsList,
         loading: immunizationsLoading,
@@ -133,7 +138,7 @@ export const HealthSummary = () => {
  * read reads as "nothing is due", which is the same false clinical assertion one control smaller. So a
  * failure in either read is a failure of that section.
  */
-    const sectionStatus: Record<string, { error?: string; attempted: boolean; label: string; incomplete?: boolean; mayMissRecent?: boolean }> = {
+    const sectionStatus: Record<string, { error?: string; attempted: boolean; label: string; incomplete?: boolean; mayMissRecent?: boolean; partial?: boolean; notCurrent?: string }> = {
         allergies: {
             error: allergiesError,
             attempted: allergiesAttempted,
@@ -143,7 +148,15 @@ export const HealthSummary = () => {
             mayMissRecent: !allergiesError && allergiesAreThisPatients && mayMissRecentWrite(allergyIntolerancesBundle),
         },
         conditions: { error: conditionsError, attempted: conditionsAttempted, label: "conditions", incomplete: conditionsIncomplete },
-        medications: { error: medicationsError, attempted: medicationsAttempted, label: "medicines", incomplete: medicationsIncomplete },
+        medications: {
+            error: medicationsError,
+            attempted: medicationsAttempted,
+            label: "medicines",
+            incomplete: medicationsIncomplete,
+            // One family unread, partial or from before a reauthorization: what is shown is real, never the whole answer.
+            partial: Boolean(medicationsError || medicationsIncomplete || !medicationsAttempted || medicinesNotCurrent(medicationsFreshness)),
+            notCurrent: medicinesNotCurrent(medicationsFreshness),
+        },
         immunizations: {
             error: immunizationsError || recommendationsError,
             attempted: immunizationsAttempted && recommendationsAttempted,
@@ -159,7 +172,8 @@ export const HealthSummary = () => {
             healthSummary({
                 allergies: allergyIntolerancesList ?? [],
                 conditions: conditionsList ?? [],
-                medications: medicationRequestsList ?? [],
+                medications: prescriptionRead.list,
+                medicationStatements: reportedRead.list,
                 immunizations: immunizationsList ?? [],
                 recommendations: immunizationRecommendationsList ?? [],
                 // Only once the read has answered for this patient: before that there are no devices to
@@ -167,7 +181,7 @@ export const HealthSummary = () => {
                 devices: devicesAnswered && !devicesError ? devicesList ?? [] : undefined,
                 devicesFailed: Boolean(devicesError),
             }),
-        [allergyIntolerancesList, conditionsList, medicationRequestsList, immunizationsList, immunizationRecommendationsList,
+        [allergyIntolerancesList, conditionsList, prescriptionRead.list, reportedRead.list, immunizationsList, immunizationRecommendationsList,
             devicesList, devicesAnswered, devicesError],
     );
 
@@ -198,7 +212,7 @@ export const HealthSummary = () => {
                         {section.label}
                         {/* ⭐ A COUNT, NEVER A JUDGEMENT. The deck reads "up to date" here; we hold no
                             schedule, so that would be a clinical claim with nothing behind it. */}
-                        {section.rows.length > 0 && (
+                        {section.rows.length > 0 && !sectionStatus[section.key]?.partial && (
                             <span className="ahr-rs-n">{section.rows.length}</span>
                         )}
                         {/* 🔻 WHAT IS DUE — the honest version of the deck’s "up to date", and it appears
@@ -232,6 +246,11 @@ export const HealthSummary = () => {
                                 : "This section could not be read in full, so it may be incomplete."}
                         </p>
                     )}
+                    {sectionStatus[section.key]?.notCurrent && !sectionStatus[section.key]?.error && (
+                        <p className="ak-notice ak-notice--sm" role="status" data-testid={`health-summary-not-current-${section.key}`}>
+                            {sectionStatus[section.key]?.notCurrent}
+                        </p>
+                    )}
                     {sectionStatus[section.key]?.mayMissRecent && (
                         <p className="ahr-rs-said" role="status" data-testid={`${section.key}-may-be-incomplete`}>
                             This list may be missing something recorded in the last few minutes. Check again shortly.
@@ -255,11 +274,12 @@ export const HealthSummary = () => {
                         !sectionStatus[section.key]?.error
                         && !sectionStatus[section.key]?.incomplete
                         && !sectionStatus[section.key]?.mayMissRecent
+                        && !sectionStatus[section.key]?.notCurrent
                         && (sectionStatus[section.key]?.attempted ?? true) ? (
                             <EmptyState
                                 size="compact"
                                 className="ak-card ahr-rs-none"
-                                title={availableRecordEmpty("None recorded", recordStanding, freshnessOf[section.key] ?? "fresh")}
+                                title={availableRecordEmpty(section.emptyTitle ?? "None recorded", recordStanding, freshnessOf[section.key] ?? "fresh")}
                                 description="Ask your practice to add anything that is missing."
                             />
                         ) : null

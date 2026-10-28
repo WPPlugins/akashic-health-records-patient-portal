@@ -1,70 +1,57 @@
 import { useCallback } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
-
-// - the practices waiting on THIS person's account.
-//
-// Spencer, 2026-08-21: *"nobody should be able to attach your account to their organization by typing
-// your address."* Founding a practice with an email that already has an account used to attach that
-// account as the new practice's administrator, with every workspace granted and nothing mailed. Now it
-// leaves an invitation, and this is how the account holder answers it.
-//
-// `environment.orgAuthorizationApi`, NOT `apiUrl` and NOT `fhirBaseApi`. Which gateway a route answers
-// on is decided by WHICH SAM TEMPLATE DECLARES THE LAMBDA, never by how the endpoint reads - these two
-// are in `04-org-authorization.yaml` because `02-fhir-base` is the stack that hit the 500-resource cap,
-// alongside `my-organizations` which is on the same host for the same reason. Getting this wrong is a
-// SILENT 404, not an error anyone can read.
-
+import type { SaveTransport } from '../utils/saveOperation';
+import { decodePracticeInvitation, type PracticeInvitation } from '../utils/practiceInvitationRecovery';
+export type { PracticeInvitation } from '../utils/practiceInvitationRecovery';
+export type PracticeInvitationOutcome = PracticeInvitation;
 const API_URL = environment.orgAuthorizationApi;
-
-export interface PracticeInvitation {
-    organizationId: string;
-    organizationName: string;
-    status: 'pending' | 'accepted' | 'declined';
-    createdAt: string;
-}
-
-export interface PracticeInvitationOutcome {
-    status: 'accepted' | 'declined';
-    organizationId?: string;
-    practitionerId?: string;
-    practitionerRoleId?: string;
-}
+const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 export const usePracticeInvitationService = () => {
     const { get, post } = useHttpService();
-
-    /**
- * THE SERVER RETURNS ONLY WHAT IS STILL PENDING, and the client does not re-filter. Showing a
- * declined invitation back to the person who declined it re-asks a question they have already closed.
- *
- * AN EMPTY LIST IS THE NORMAL ANSWER for almost every caller, so this must never be treated as a
- * failure or rendered as an empty state - the notice simply does not appear.
- */
-    const fetchMyPracticeInvitations = useCallback(
-        async (): Promise<PracticeInvitation[]> => {
-            const response = await get<{ invitations?: PracticeInvitation[] }>(
-                `${API_URL}/my-practice-invitations`,
-            );
-            return response?.invitations ?? [];
-        },
-        [get],
-    );
-
-    /**
- * THE ORGANIZATION IS THE ONLY THING SENT, and there is deliberately no way to name a person. The
- * server keys the row on the CALLER's own subject off their verified token, so naming a practice they
- * were not invited to misses rather than reaching anything. Do not add an invitee parameter here
- * "for symmetry" - the absence is what makes the route safe.
- */
-    const respondToPracticeInvitation = useCallback(
-        async (organizationId: string, decision: 'accept' | 'decline'): Promise<PracticeInvitationOutcome> =>
-            post<PracticeInvitationOutcome>(
-                `${API_URL}/my-practice-invitations/${organizationId}/respond`,
-                { decision },
-            ),
-        [post],
-    );
-
+    const fetchMyPracticeInvitations = useCallback(async (transport?: SaveTransport): Promise<PracticeInvitation[]> => {
+        const invitations: PracticeInvitation[] = [];
+        const cursors = new Set<string>();
+        const identities = new Set<string>();
+        let cursor: string | undefined;
+        for (let page = 0; page < 8; page++) {
+            transport?.admit();
+            const response = await get<unknown>(`${API_URL}/my-practice-invitations${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+                { ...transport, bypassActingAs: true, bypassOrganization: true });
+            transport?.admit();
+            if (!object(response) || !Array.isArray(response.invitations)) throw new Error('Invitation discovery is unavailable');
+            const legacy = response.version === undefined;
+            if (!legacy && (response.version !== 1 || typeof response.complete !== 'boolean')) throw new Error('Invitation discovery proof is unavailable');
+            if (!legacy && response.complete === true && response.cursor !== undefined) throw new Error('Invitation discovery has contradictory page proof');
+            const decoded = response.invitations.map(value => decodePracticeInvitation(value, legacy));
+            for (const invitation of decoded) {
+                const key = invitation.organizationId + ':' + (invitation.instance ?? invitation.createdAt);
+                if (identities.has(key)) throw new Error('Invitation discovery is inconsistent');
+                identities.add(key); invitations.push(invitation);
+            }
+            transport?.admit();
+            if (legacy || response.complete === true) return invitations;
+            if (typeof response.cursor !== 'string' || !/^org#[A-Za-z0-9.-]{1,64}$/.test(response.cursor) || cursors.has(response.cursor)) throw new Error('Invitation discovery is incomplete');
+            cursor = response.cursor; cursors.add(cursor);
+        }
+        throw new Error('Invitation discovery is incomplete');
+    }, [get]);
+    const respondToPracticeInvitation = useCallback(async (organizationId: string, decision: 'accept' | 'decline' | 'continue',
+        original?: Pick<PracticeInvitation, 'instance' | 'operationId'>, transport?: SaveTransport): Promise<PracticeInvitationOutcome> => {
+        if (!/^[A-Za-z0-9.-]{1,64}$/.test(organizationId) || decision === 'continue' && (!original?.instance || !original.operationId)) throw new Error('Original invitation is unavailable');
+        transport?.admit();
+        const response = await post<unknown>(`${API_URL}/my-practice-invitations/${organizationId}/respond`,
+            { decision, ...(original?.instance ? { instance: original.instance } : {}), ...(original?.operationId ? { operationId: original.operationId } : {}) },
+            { ...transport, bypassActingAs: true, bypassOrganization: true });
+        transport?.admit();
+        const result = decodePracticeInvitation(response);
+        if (result.organizationId !== organizationId || original?.instance !== undefined && result.instance !== original.instance
+            || decision === 'continue' && result.operationId !== original?.operationId
+            || decision === 'decline' && result.status !== 'declined'
+            || decision !== 'decline' && (result.status !== 'accepted' || !result.operationId)) throw new Error('Original invitation answer is unconfirmed');
+        transport?.admit();
+        return result;
+    }, [post]);
     return { fetchMyPracticeInvitations, respondToPracticeInvitation };
 };

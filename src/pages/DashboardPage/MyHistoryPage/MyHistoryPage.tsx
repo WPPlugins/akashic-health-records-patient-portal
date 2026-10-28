@@ -1,16 +1,22 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Loader2, Eye, PencilLine, LogIn, LogOut, Stethoscope, ChevronRight, Bell } from 'lucide-react';
-import { useMyHistoryService } from '../../../services/MyHistoryService.tsx';
+import { Loader2, Eye, PencilLine, LogIn, LogOut, Stethoscope, ChevronRight, Bell, VideoOff, Users } from 'lucide-react';
+import { useMyHistoryService, type MyHistoryResponse } from '../../../services/MyHistoryService.tsx';
 import './MyHistoryPage.css';
 import { useActAs } from '../../../hooks/useActAs';
 import { forThisViewer, ownedRead, type ReadRequest } from '../../../utils/ownedRead';
 import { onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
 import { HttpError } from '../../../services/HttpService.tsx';
-import { collapseHistory } from '../../../utils/history/collapseHistory';
-import { describeHistoryWindow } from '../../../utils/history/describeHistoryWindow';
+import { collapseHistory, didNotHappen } from '../../../utils/history/collapseHistory';
+import {
+    describeEarlierDoor,
+    describeEmptyWindow,
+    describeHistoryWindow,
+    SEARCH_EARLIER_LABEL,
+    STALLED_HISTORY_LINE,
+} from '../../../utils/history/describeHistoryWindow';
 import type { HistoryRow, MyHistoryEvent } from '../../../utils/history/collapseHistory';
 import { formatSessionDuration } from '../../../utils/history/formatSessionDuration';
-import { describeChange } from '../../../utils/history/describeChange';
+import { describeChange, DID_NOT_GO_THROUGH } from '../../../utils/history/describeChange';
 import { HISTORY_TABS, filterRowsForTab } from '../../../utils/history/historyFilters';
 import type { HistoryTabId } from '../../../utils/history/historyFilters';
 import { diffResourceVersions } from '../../../utils/history/diffResourceVersions';
@@ -53,8 +59,17 @@ const formatTimeRange = (row: HistoryRow): string => {
     return `${formatTime(row.from)} – ${sameDay ? formatHistoryClock(row.to) : formatTime(row.to)}`;
 };
 
+const conferenceRefused = (row: HistoryRow): boolean => didNotHappen(row.detail[0]?.outcome);
+
 const actorSeparator = (row: HistoryRow): string =>
-    (row.kind === 'session' || row.kind === 'visit' || row.kind === 'reminder' ? ' · ' : ' ');
+    (row.kind === 'session' || (row.kind === 'conference' && !conferenceRefused(row)) || row.kind === 'visit' || row.kind === 'reminder' || row.kind === 'proxySession' ? ' · ' : ' ');
+
+// A helper's act-as session, as the server classified each end. A timeout is said only where the server recorded one.
+const HELPER_SESSION_WORDS = {
+    start: 'Started acting for you',
+    exit: 'Stopped acting for you',
+    timeout: 'Their session acting for you timed out',
+} as const;
 
 const describeRow = (row: HistoryRow): string => {
     // S2 - RENDER THE SERVER'S WORDING VERBATIM. "Signed out" (the user explicitly ended the
@@ -69,6 +84,13 @@ const describeRow = (row: HistoryRow): string => {
     }
     // Same rule for reminders: "sent", "not sent" and "failed" are the sweep's words, not an edit.
     if (row.kind === 'reminder') return row.entityName ?? 'appointment reminder';
+    if (row.kind === 'proxySession') return row.accessSession ? HELPER_SESSION_WORDS[row.accessSession] : 'session activity';
+    // Only that it took place, or that a start was refused; never who else was in it or what was said.
+    if (row.kind === 'conference') {
+        return conferenceRefused(row) ? `tried to start a case conference about your care — ${DID_NOT_GO_THROUGH}` : 'Case conference about your care';
+    }
+    // A refused join says only that it was tried; never the reason, the visit or a practice.
+    if (row.kind === 'joinAttempt') return `tried to join a video visit — ${DID_NOT_GO_THROUGH}`;
 
     // "changed your Communication" / "changed your DirectThread" leaked raw type names at a patient.
     // describeChange says what the thing IS in their words, and falls back to plain language rather
@@ -118,6 +140,16 @@ const PAGE_SIZE = 100;
 // How long a history read may take before the screen says it could not be loaded.
 const HISTORY_READ_DEADLINE_MS = 20_000;
 
+// Where the next page starts, from one answer to a read sent with `before`. A remainder the server cannot point
+// past (no cursor, or the one just asked with) is stalled: never offered as more, never read as the end.
+// `inferred` stands in only for a server that sends neither flag nor cursor.
+const continuationOf = (response: MyHistoryResponse, before: string | undefined, inferred: boolean) => {
+    const more = response.mayHaveOlder ?? inferred;
+    const moved = response.olderThan !== undefined && response.olderThan !== before;
+    const stalled = more && !moved && (response.mayHaveOlder !== undefined || response.olderThan !== undefined);
+    return { mayHaveOlder: more && !stalled, stalled, olderThan: stalled ? before : response.olderThan };
+};
+
 // An event belongs to exactly one row, so its id names that row across tabs and pages.
 const historyRowKey = (row: HistoryRow): string =>
     `${row.kind}:${row.detail[0]?.id ?? row.sessionId ?? `${row.actorReference ?? 'unknown'}-${row.from}`}`;
@@ -141,6 +173,10 @@ const MyHistoryPage = () => {
     // The opening the state below was set for; until the new opening has reset it, nothing of the last is drawn.
     const [shownFor, setShownFor] = useState(opening.current.n);
     const retireReads = () => { reads.current.forEach((read) => read.abort()); reads.current.clear(); };
+    // Which first page the rows on screen came from, and the feed whose first page is still pending. A paging
+    // click drawn over another first page, or made while one is pending, would page a replaced snapshot.
+    const firstPage = useRef<{ shown: number; pending?: number }>({ shown: 0 });
+    const drawnFrom = firstPage.current.shown;
     const ownsNow = () => {
         const n = opening.current.n;
         const page = feed.current;
@@ -152,6 +188,8 @@ const MyHistoryPage = () => {
     const [rows, setRows] = useState<HistoryRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState(false);
+    // A failed Refresh keeps the rows already shown and says they may be out of date.
+    const [refreshError, setRefreshError] = useState(false);
     // A failed "Show older" keeps the rows already on screen and says so beside the control.
     const [olderError, setOlderError] = useState(false);
     // Keyed by the row's own event, never its position: positions shift between tabs and pages.
@@ -176,26 +214,41 @@ const MyHistoryPage = () => {
     // Undefined until we know: only a FULL page implies there may be more. A short page means we reached
     // the end, and offering "show older" there would promise something that does not exist.
     const [mayHaveOlder, setMayHaveOlder] = useState(false);
+    // The server said there is more but gave no cursor past it; shown as stalled, with a retry.
+    const [stalled, setStalled] = useState(false);
+    // The default window's floor, from the first page only: the door to activity before it.
+    const [earlierThan, setEarlierThan] = useState<string | undefined>(undefined);
 
-    const refresh = async () => {
+    // The first page, for a new opening or its retry (`initial`) or for Refresh over the rows already shown.
+    const readFirst = async (initial: boolean) => {
         retireReads();
         feed.current += 1;
         const owns = ownsNow();
-        setRefreshing(true);
-        setLoadError(false);
+        firstPage.current.pending = feed.current;
+        if (initial) {
+            setLoading(true);
+            setLoadError(false);
+        } else {
+            setRefreshing(true);
+        }
         setLoadingOlder(false);
         setOlderError(false);
         try {
             const response = await owned((request) => fetchMyHistory(undefined, {}, request), owns);
             if (!owns()) return;
-            const fresh = response.events ?? [];
-            setEvents(fresh);
-            setRows(collapseHistory(fresh));
+            const first = response.events;
+            firstPage.current.shown += 1;
+            setEvents(first);
+            setRows(collapseHistory(first, { joinAttempts: true }));
             // The server says whether it has more; a short first page is not an empty record. An
             // absent flag falls back to the old length test rather than promising a page that may
             // not exist.
-            setMayHaveOlder(response.mayHaveOlder ?? fresh.length >= PAGE_SIZE);
-            setOlderThan(response.olderThan);
+            const next = continuationOf(response, undefined, first.length >= PAGE_SIZE);
+            setMayHaveOlder(next.mayHaveOlder);
+            setStalled(next.stalled);
+            setOlderThan(next.olderThan);
+            setEarlierThan(response.earlierThan);
+            setRefreshError(false);
             // Drop cached expansions: a refreshed feed may reorder or replace rows, and detail keyed to
             // a stale event id would be shown against the wrong one. Close the rows with it, or an open
             // change row would wait on detail nobody is fetching.
@@ -203,53 +256,36 @@ const MyHistoryPage = () => {
             setExpanded({});
         } catch (error) {
             if (!owns()) return;
-            console.error('Failed to refresh history:', error);
-            setLoadError(true);
+            console.error(initial ? 'Failed to load history:' : 'Failed to refresh history:', error);
+            // A failure must NEVER render as an empty feed. "No activity on your record" is the
+            // one lie this feature cannot tell -- it would read as "nobody accessed your data".
+            if (initial) setLoadError(true);
+            else setRefreshError(true);
         } finally {
-            if (owns()) setRefreshing(false);
+            if (owns()) {
+                firstPage.current.pending = undefined;
+                if (initial) setLoading(false);
+                else setRefreshing(false);
+            }
         }
     };
 
     useEffect(() => {
-        feed.current += 1;
-        const owns = ownsNow();
         setShownFor(opening.current.n);
         setRefreshing(false);
-        setLoadingOlder(false);
-        setOlderError(false);
+        setRefreshError(false);
+        // DROP THE PREVIOUS SUBJECT'S FEED BEFORE FETCHING, not after it returns. Between the
+        // switch and the response the page would otherwise still be showing - and still able to
+        // expand - rows belonging to whoever was being viewed a moment ago.
+        setRows([]);
+        setEvents([]);
+        setChangeDetail({});
+        setExpanded({});
+        setMayHaveOlder(false);
+        setStalled(false);
         setOlderThan(undefined);
-
-        const load = async () => {
-            setLoading(true);
-            setLoadError(false);
-            // DROP THE PREVIOUS SUBJECT'S FEED BEFORE FETCHING, not after it returns. Between the
-            // switch and the response the page would otherwise still be showing - and still able to
-            // expand - rows belonging to whoever was being viewed a moment ago.
-            setRows([]);
-            setEvents([]);
-            setChangeDetail({});
-            setExpanded({});
-            setMayHaveOlder(false);
-            try {
-                const response = await owned((request) => fetchMyHistory(undefined, {}, request), owns);
-                if (!owns()) return;
-                const first = response.events ?? [];
-                setEvents(first);
-                setRows(collapseHistory(first));
-                setMayHaveOlder(response.mayHaveOlder ?? first.length >= PAGE_SIZE);
-                setOlderThan(response.olderThan);
-            } catch (error) {
-                if (!owns()) return;
-                console.error('Failed to load history:', error);
-                // A failure must NEVER render as an empty feed. "No activity on your record" is the
-                // one lie this feature cannot tell -- it would read as "nobody accessed your data".
-                setLoadError(true);
-            } finally {
-                if (owns()) setLoading(false);
-            }
-        };
-
-        void load();
+        setEarlierThan(undefined);
+        void readFirst(true);
 
         return () => {
             feed.current += 1;
@@ -278,7 +314,12 @@ const MyHistoryPage = () => {
     }
 
     if (loadError) {
-        return <p className="ak-status-line ak-status-line--error">Your history could not be loaded. Please try again.</p>;
+        return (
+            <div className="my-history ak-page-body">
+                <p className="ak-status-line ak-status-line--error" role="alert">Your history could not be loaded. Please try again.</p>
+                <button type="button" className="my-history-link" onClick={() => void readFirst(true)}>Try again</button>
+            </div>
+        );
     }
 
     // The empty feed deliberately does NOT return early any more. It used to, which meant the tabs and
@@ -288,15 +329,18 @@ const MyHistoryPage = () => {
     // Design §5: 90 days is a DEFAULT, not a cap. Without this the older record was simply
     // unreachable - the server accepted a cursor and the client never sent one, so the promise was kept
     // on one side of the wire and broken on the other.
-    const loadOlder = async () => {
-        // The server's own cursor first. Falling back to the oldest row on screen only covers a server
-        // that does not send one; it cannot be the primary, because a page whose rows were all filtered
-        // away leaves that value unmoved and the next request repeats the last one exactly.
-        const cursor = olderThan ?? events.reduce<string | undefined>(
-            (earliest, item) => (item.recorded && (!earliest || item.recorded < earliest) ? item.recorded : earliest),
-            undefined,
-        );
-        if (!cursor) return;
+
+    // The server's own cursor first. Falling back to the oldest row on screen only covers a server
+    // that does not send one; it cannot be the primary, because a page whose rows were all filtered
+    // away leaves that value unmoved and the next request repeats the last one exactly.
+    const olderCursor = (): string | undefined => olderThan ?? events.reduce<string | undefined>(
+        (earliest, item) => (item.recorded && (!earliest || item.recorded < earliest) ? item.recorded : earliest),
+        undefined,
+    );
+
+    // One older read from `cursor`: the next page, a stalled retry, or the earlier door's `before=earlierThan`.
+    const loadOlder = async (cursor: string | undefined) => {
+        if (!cursor || firstPage.current.pending === feed.current || drawnFrom !== firstPage.current.shown) return;
 
         const owns = ownsNow();
         setLoadingOlder(true);
@@ -304,7 +348,7 @@ const MyHistoryPage = () => {
         try {
             const response = await owned((request) => fetchMyHistory(cursor, {}, request), owns);
             if (!owns()) return;
-            const older = response.events ?? [];
+            const older = response.events;
 
             // De-duplicate by id. The server bounds with `le` rather than `lt` deliberately - several
             // rows can share a timestamp and `lt` would skip one, dropping an access from the record -
@@ -317,17 +361,15 @@ const MyHistoryPage = () => {
             // Re-collapse over the WHOLE set, never just the appended page: a session whose two ends
             // straddle a page boundary would otherwise never pair, and reads either side would form two
             // access rows instead of one.
-            setRows(collapseHistory(merged));
-            // A short page is not the end of the record: the server filters as it pages, so it
-            // returns one when its own budget ran out just as readily as when the history ran out.
-            // Take what it says; infer only from a server that says nothing.
-            setMayHaveOlder(response.mayHaveOlder ?? added.length > 0);
-
-            // Stop if the cursor did not move. Nothing else here can detect a server that keeps
-            // answering with the same window, and a control that offers more and never delivers it is
-            // worse than one that disappears.
-            setOlderThan(response.olderThan);
-            if (response.olderThan && response.olderThan === cursor) setMayHaveOlder(false);
+            setRows(collapseHistory(merged, { joinAttempts: true }));
+            // A short page is not the end of the record: take what the server says, infer only from a
+            // server that says nothing, and call a cursor that did not move stalled rather than the end.
+            const next = continuationOf(response, cursor, added.length > 0);
+            setMayHaveOlder(next.mayHaveOlder);
+            setStalled(next.stalled);
+            setOlderThan(next.olderThan);
+            // Past the default window now, so its door is spent.
+            setEarlierThan(undefined);
         } catch (error) {
             if (!owns()) return;
             console.error('Failed to load older history:', error);
@@ -336,6 +378,11 @@ const MyHistoryPage = () => {
             if (owns()) setLoadingOlder(false);
         }
     };
+
+    // A stalled first page has no cursor to retry from, so it is read again; a stalled older page re-asks its own.
+    const retryStalled = () => void (olderThan ? loadOlder(olderThan) : readFirst(false));
+    // Offered only once the default window has nothing further and the server named its floor.
+    const earlierDoor = !mayHaveOlder && !stalled ? earlierThan : undefined;
 
     // Read at render from the rows themselves rather than held in state: the far edge changes
     // whenever a page lands, and a second copy of it is a second thing to keep in step.
@@ -346,10 +393,12 @@ const MyHistoryPage = () => {
 
     const visibleRows = filterRowsForTab(rows, tab);
 
-    // The window is part of the claim: always a date the server's search can be traced to.
+    // The window is part of the claim: always a date the server's search can be traced to. A stall
+    // still has more behind it, so it names the oldest loaded row rather than a floor.
+    const searched = { mayHaveOlder: mayHaveOlder || stalled, olderThan, earlierThan, oldest: oldestRowDate };
     const windowLine = (
         <p className="my-history-range">
-            {describeHistoryWindow({ mayHaveOlder, olderThan, oldest: oldestRowDate })}
+            {describeHistoryWindow(searched)}
         </p>
     );
 
@@ -361,12 +410,40 @@ const MyHistoryPage = () => {
                 <button
                     type="button"
                     className="my-history-link my-history-older"
-                    onClick={() => void loadOlder()}
-                    disabled={loadingOlder}
+                    onClick={() => void loadOlder(olderCursor())}
+                    disabled={loadingOlder || refreshing}
                 >
                     {loadingOlder && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
                     {loadingOlder ? 'Loading older activity…' : 'Show older activity'}
                 </button>
+            )}
+            {stalled && (
+                <div className="my-history-stalled">
+                    <p className="my-history-stalled-line ak-field-help">{STALLED_HISTORY_LINE}</p>
+                    <button
+                        type="button"
+                        className="my-history-link my-history-older"
+                        onClick={retryStalled}
+                        disabled={loadingOlder || refreshing}
+                    >
+                        {loadingOlder && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
+                        {loadingOlder ? 'Trying again…' : 'Try again'}
+                    </button>
+                </div>
+            )}
+            {earlierDoor && (
+                <div className="my-history-earlier">
+                    <p className="my-history-earlier-line ak-field-help">{describeEarlierDoor(searched)}</p>
+                    <button
+                        type="button"
+                        className="my-history-link my-history-older"
+                        onClick={() => void loadOlder(earlierDoor)}
+                        disabled={loadingOlder || refreshing}
+                    >
+                        {loadingOlder && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
+                        {loadingOlder ? 'Searching earlier activity…' : SEARCH_EARLIER_LABEL}
+                    </button>
+                </div>
             )}
             {olderError && (
                 <p className="my-history-older-error ak-status-line ak-status-line--error" role="alert">
@@ -536,8 +613,15 @@ const MyHistoryPage = () => {
         // whether a session ended deliberately.
         if (row.kind === 'visit') return <Stethoscope className="my-history-icon" aria-hidden="true" />;
         if (row.kind === 'reminder') return <Bell className="my-history-icon" aria-hidden="true" />;
+        if (row.kind === 'conference') return <Users className="my-history-icon" aria-hidden="true" />;
+        if (row.kind === 'joinAttempt') return <VideoOff className="my-history-icon" aria-hidden="true" />;
         if (row.kind === 'session') {
             return row.entityName === 'Signed in'
+                ? <LogIn className="my-history-icon" aria-hidden="true" />
+                : <LogOut className="my-history-icon" aria-hidden="true" />;
+        }
+        if (row.kind === 'proxySession') {
+            return row.accessSession === 'start'
                 ? <LogIn className="my-history-icon" aria-hidden="true" />
                 : <LogOut className="my-history-icon" aria-hidden="true" />;
         }
@@ -569,7 +653,7 @@ const MyHistoryPage = () => {
                     <button
                         type="button"
                         className="my-history-link"
-                        onClick={() => void refresh()}
+                        onClick={() => void readFirst(false)}
                         disabled={refreshing}
                     >
                         {refreshing && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
@@ -582,25 +666,53 @@ const MyHistoryPage = () => {
                 <p className="my-history-lag ak-field-help">Something you just did can take a minute to appear here.</p>
             </div>
 
+            {/* A failed Refresh keeps what was shown, and says it may no longer be current. */}
+            {refreshError && (
+                <p className="my-history-stale ak-status-line ak-status-line--error" role="alert">
+                    The latest activity could not be loaded, so what is shown may be out of date. Choose Refresh to try again.
+                </p>
+            )}
+
             {/* Two DIFFERENT emptinesses: an empty TAB is "not in this view"; an empty RECORD means
-                nobody touched your data, which must only be said when it is true. */}
-            {rows.length === 0 ? (
+                nobody touched your data in the window searched, and only that window is claimed. */}
+            {rows.length === 0 && (mayHaveOlder || stalled) ? (
                 <div className="my-history-list ak-card ak-card--panel">
-                    <EmptyState className="my-history-empty" size="compact" title="No activity on your record in the last 90 days" />
+                    {/* Nothing in the window searched is not nothing on the record: the server may hold
+                        older activity, so the window is said and older activity loads from here. */}
+                    {windowLine}
+                    <EmptyState
+                        className="my-history-empty"
+                        size="compact"
+                        title="No activity in this period"
+                        description={mayHaveOlder ? <>Choose <b>Show older activity</b> to look further back.</> : undefined}
+                    />
+                    {olderControl}
+                </div>
+            ) : rows.length === 0 ? (
+                <div className="my-history-list ak-card ak-card--panel">
+                    <EmptyState
+                        className="my-history-empty"
+                        size="compact"
+                        title={describeEmptyWindow(searched)}
+                        description={earlierDoor ? <>Choose <b>{SEARCH_EARLIER_LABEL}</b> to look further back.</> : undefined}
+                    />
+                    {olderControl}
                 </div>
             ) : visibleRows.length === 0 ? (
                 <div className="my-history-list ak-card ak-card--panel">
                     {/* A tab filters the pages loaded so far, so while older pages exist its "nothing"
                         covers only the window searched: that window is said, and older activity loads
                         from here rather than only under All. */}
-                    {mayHaveOlder && windowLine}
+                    {(mayHaveOlder || stalled || earlierDoor) && windowLine}
                     <EmptyState
                         className="my-history-empty"
                         size="compact"
                         title="Nothing in this view"
                         description={mayHaveOlder
                             ? <>Nothing in the activity loaded so far. Choose <b>Show older activity</b> to look further back.</>
-                            : <>Choose <b>All</b> to see your full history.</>}
+                            : stalled || earlierDoor
+                                ? <>Nothing in the activity loaded so far.</>
+                                : <>Choose <b>All</b> to see your full history.</>}
                     />
                     {olderControl}
                 </div>
@@ -624,7 +736,7 @@ const MyHistoryPage = () => {
                             {actorSeparator(row)}{describeRow(row)}{' '}
                             <span className="my-history-when">
                                 · {formatTimeRange(row)}
-                                {/* Only a proxy access-end row carries a duration. */}
+                                {/* Only the end of a helper's session carries a length. */}
                                 {formatSessionDuration(row.durationMs) ? ` · lasted ${formatSessionDuration(row.durationMs)}` : ''}
                                 {row.organizationName ? ` · ${row.organizationName}` : ''}
                             </span>

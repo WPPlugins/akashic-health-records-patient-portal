@@ -9,6 +9,7 @@ import {
   IValueSet,
 } from "../../services";
 import { usePhotoUploadService } from "../../services/PhotoUploadService";
+import type { SaveTransport } from '../../utils/saveOperation';
 import {
   useFhirDevices,
   useFhirDocumentReferences,
@@ -23,6 +24,7 @@ import { InputControl } from '../ui/input-control';
 import { DOCUMENT_NEEDS_FILE } from '../../utils/documentNeedsFile';
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { Plus, Trash2, FileText, Edit } from "lucide-react";
+import { FILED_ORIGINAL_FILE_NOTE } from "../../utils/records/filedOriginal";
 import { formatFileSize } from "../../utils/formatFileSize";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../ui/tabs";
 import {
@@ -44,6 +46,10 @@ interface FhirDocumentReferenceProps {
   practice?: boolean;
   // The container already says "Document Details" (a sheet or modal title), so the form doesn't again.
   titled?: boolean;
+  // An outside original filed from Records: its file is kept as received, so nothing here replaces or removes it.
+  fileLocked?: boolean;
+  // Staff filing: each pick is uploaded under the opening's filing, in its own slot (services/DocumentFilingService.tsx).
+  filing?: { upload: (file: File, slotId: string, transport?: Partial<SaveTransport>) => Promise<{ key: string }> };
 }
 
 export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
@@ -53,6 +59,8 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
   enableInlineActions = true,
   practice = false,
   titled = false,
+  fileLocked = false,
+  filing,
 }) => {
   const { control, setValue, getValues, formState: { errors } } = useFormContext();
   const { userRole, USER_ROLES } = useAuthServiceContext();
@@ -105,18 +113,29 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
     return intent;
   };
   const contentValues = useWatch({ control, name: "content" }) as any[] | undefined;
+  // A content row keeps its slot while it stays in the form; removing it drops the slot, reordering keeps it.
+  const slotIdsRef = useRef(new WeakMap<object, string>());
+  const slotIdOf = (slot: object) => {
+    const known = slotIdsRef.current.get(slot);
+    if (known) return known;
+    const minted = crypto.randomUUID();
+    slotIdsRef.current.set(slot, minted);
+    return minted;
+  };
 
   // A document's file is uploaded and scanned like any other, then named by key: for the patient the document is
   // about, or for the practice when it is about nobody. Some browsers leave a Word file's type blank.
-  const uploadDocumentFile = useCallback(async (file: File): Promise<{ key: string; contentType: string }> => {
+  const uploadDocumentFile = useCallback(async (file: File, slotId: string, transport: Partial<SaveTransport>): Promise<{ key: string; contentType: string }> => {
     const name = file.name.toLowerCase();
     const contentType = file.type || (name.endsWith('.docx')
       ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       : name.endsWith('.doc') ? 'application/msword' : name.endsWith('.pdf') ? 'application/pdf' : '');
     const typed = contentType === file.type ? file : new File([file], file.name, { type: contentType });
-    const { key } = await uploadDocument(typed, isRoot ? undefined : patientState?.id);
+    const { key } = filing
+      ? await filing.upload(typed, slotId, transport)
+      : await uploadDocument(typed, isRoot ? undefined : patientState?.id, { transport });
     return { key, contentType };
-  }, [isRoot, patientState?.id, uploadDocument]);
+  }, [filing, isRoot, patientState?.id, uploadDocument]);
 
   useEffect(() => {
     const loadValueSets = async () => {
@@ -290,10 +309,14 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
 
           <TabsContent value="content">
             <div className="space-y-4">
+              {fileLocked && (
+                <p className="text-sm text-ink-muted" data-testid="filed-original-file-note">{FILED_ORIGINAL_FILE_NOTE}</p>
+              )}
               {contentFieldArray.fields.map((field: any, index) => (
                 <Card key={field.id}>
                   <CardHeader className="flex flex-row items-center justify-between">
                     <CardTitle className="text-base">Document {index + 1}</CardTitle>
+                    {!fileLocked && (
                     <Button
                       variant="ghost"
                       size="icon"
@@ -303,6 +326,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                     >
                       <Trash2 className={`h-4 w-4 ${disabled ? "text-muted-foreground" : "text-destructive"}`} />
                     </Button>
+                    )}
                   </CardHeader>
                   <CardContent className="pt-2">
                     {/*
@@ -332,20 +356,22 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                       type="file"
                       accept="application/pdf,.doc,.docx"
                       className="hidden"
-                      disabled={disabled}
+                      disabled={disabled || fileLocked}
                       ref={(el) => { fileInputsRef.current[index] = el; }}
                       onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (e.target.value) e.target.value = '';
-                        if (!file || disabled) return;
+                        if (!file || disabled || fileLocked) return;
                         const opening = openingRef.current;
                         const slot = getValues(`content.${index}`);
                         if (!opening || !slot || typeof slot !== 'object') return;
                         const intent = nextIntent(slot);
                         const live = () => openingRef.current === opening && getValues(`content.${index}`) === slot
                           && slotIntentRef.current.get(slot) === intent;
+                        // A pick no longer live sends nothing more: not its filing, its upload link or its bytes.
+                        const transport = { admit: () => { if (!live()) throw new Error('This file was replaced or its form closed.'); } };
                         try {
-                          const { key, contentType } = await uploadDocumentFile(file);
+                          const { key, contentType } = await uploadDocumentFile(file, slotIdOf(slot), transport);
                           if (!live()) return;
                           setValue(`content.${index}.attachment`, {
                             contentType,
@@ -355,12 +381,16 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                             creation: new Date().toISOString(),
                           }, { shouldDirty: true, shouldValidate: true });
                         } catch (err) {
+                          if (!live()) return;
                           console.error('Error processing file:', err);
                         }
                       }}
                     />
 
-                    {!contentValues?.[index]?.attachment ? (
+                    {!contentValues?.[index]?.attachment && fileLocked ? (
+                      // A filed original with no file on record: nothing here may supply one.
+                      <p className="text-sm text-ink-muted" data-testid="filed-original-no-file">No file is on record for this original.</p>
+                    ) : !contentValues?.[index]?.attachment ? (
                       /* Empty state - choose file */
                       <button
                         type="button"
@@ -388,6 +418,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                               : contentValues[index].attachment.contentType}
                           </p>
                         </div>
+                        {!fileLocked && (
                         <div className="flex items-center gap-1">
                           <Button
                             type="button"
@@ -415,6 +446,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                             <Trash2 className={`h-4 w-4 ${disabled ? "text-muted-foreground" : "text-destructive"}`} />
                           </Button>
                         </div>
+                        )}
                       </div>
                     )}
                   </CardContent>
@@ -423,6 +455,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
               {noFileSlot && (
                 <DismissibleAlert status="error">{noFileSlot}</DismissibleAlert>
               )}
+              {!fileLocked && (
               <Button
                 variant="outline"
                 onClick={addContent}
@@ -431,6 +464,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
               >
                 <Plus className="mr-2 h-5 w-5" /> Add Document
               </Button>
+              )}
             </div>
           </TabsContent>
 

@@ -40,7 +40,13 @@ export type SessionEndReason =
   | 'access-ended'
   /** Just joined a practice, and their access there was not ready before the join wait ran out. */
   | 'join-not-ready'
-  | 'agreement-declined';
+  | 'agreement-declined'
+  /** Signed out here, but the browser could not record it for its other tabs. */
+  | 'signout-unconfirmed'
+  /** A renewal may have rotated the token and its result could not be kept, so it is not spent again. */
+  | 'renewal-unknown'
+  /** The browser would not keep the sign-in at all. */
+  | 'credential-storage';
 
 const SENTENCES: Record<SessionEndReason, string> = {
   // Unchanged wording, deliberately: this sentence was already on screen and is the one arm of this
@@ -68,6 +74,12 @@ const SENTENCES: Record<SessionEndReason, string> = {
   // A decline is the person's own choice, but it still ends the session, so sign-in says what happened.
   'agreement-declined':
     'You were signed out because you declined an Akashic agreement. It will be shown again the next time you sign in.',
+  'signout-unconfirmed':
+    'You are signed out here, but other tabs on this browser could not be told. Close them, or sign out there too.',
+  'renewal-unknown':
+    'Your session could not be renewed on this browser, so it was not used again. Sign in again to continue.',
+  'credential-storage':
+    'This browser would not keep your sign-in. Allow site storage for this page, reload, and sign in again.',
 };
 
 /** Not a throw: a browser that refuses storage must still be able to sign somebody out. */

@@ -25,7 +25,7 @@ import "./DiagnosticsPage.css";
 const tubeOf = (row: OrderableRow) => [row.container, row.volume].filter(Boolean).join(" · ");
 
 const TestCatalogue = ({ declaration }: { declaration: DiagnosticsDeclaration }) => {
-    const { orderables, loading, error, reload, addTest, saveTest } = useDiagnosticCatalogue();
+    const { orderables, loading, error, reload, addTest, saveTest, latestRow } = useDiagnosticCatalogue();
     const [target, setTarget] = useState<EditorTarget>();
 
     const kinds = declaredKinds(declaration);
@@ -94,8 +94,11 @@ const TestCatalogue = ({ declaration }: { declaration: DiagnosticsDeclaration })
                                     ].filter(Boolean).join(" · ") || "No tube and no results recorded"}
                                 </p>
                                 <div className="diagnostics-row-actions">
+                                    {/* A test read without its edition cannot be saved against, so it waits for the next read. */}
                                     <Button
                                         className="btn btn-blue-ghost"
+                                        disabled={!row.versionId}
+                                        title={row.versionId ? undefined : "Reload the catalogue to edit this test"}
                                         onClick={() => setTarget({ mode: "edit", row })}
                                     >
                                         <Pencil className="h-4 w-4" />
@@ -132,6 +135,7 @@ const TestCatalogue = ({ declaration }: { declaration: DiagnosticsDeclaration })
                 onClose={() => setTarget(undefined)}
                 addTest={addTest}
                 saveTest={saveTest}
+                latestRow={latestRow}
             />
         </div>
     );

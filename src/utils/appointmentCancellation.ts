@@ -177,6 +177,13 @@ export const wasDeclinedByPractice = (appointment: Appointment | undefined): boo
       && coding.code === DECLINED_REQUEST,
   );
 
+/** What a cancelled visit says at the desk: declined or cancelled, then its recorded reason when there is one. */
+export const cancellationExplanation = (appointment: Appointment): string => {
+  const reason = appointment.cancelationReason?.text
+    || appointment.cancelationReason?.coding?.find((coding) => coding.display)?.display;
+  return (wasDeclinedByPractice(appointment) ? "Request declined" : "Cancelled") + (reason ? ": " + reason : "");
+};
+
 /**
  * Did this cancellation come from the patient's own act - their Cancel, or their refusal of an
  * agreement? The patient was there when it happened, so nothing should tell them the practice did it.

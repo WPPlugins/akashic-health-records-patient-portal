@@ -15,15 +15,21 @@ import { useFhirProcedureBroadcast, useFhirProcedures, useFhirProcedureTargetedB
 import { resolveProcedureAuthorReference } from '../../../../utils/messaging/requestCorrection';
 import { useAuthServiceContext, useProcedureServiceContext } from '../../../../services';
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const Procedures = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { getProcedureDisplay } = useProcedureServiceContext();
     const { loading, error, clearError, proceduresList, attempted } = useFhirProcedures();
     const [selectedProcedure, setSelectedProcedure] = useState<Procedure | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own procedures under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(proceduresList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedProcedure(null); });
 
     useFhirProcedureBroadcast();
     useFhirProcedureTargetedBroadcast({
@@ -59,7 +65,8 @@ const Procedures = () => {
     const isPatient = Boolean(userRole)
         && [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
 
-    const { requestCorrection, error: correctionError } = useRequestRecordCorrection();
+    const { requestCorrection, error: correctionError, recovery: correctionRecovery } = useRequestRecordCorrection(
+        selectedProcedure ? resolveProcedureAuthorReference(selectedProcedure) : undefined);
     const handleRequestCorrection = async (note: string) => {
         if (!selectedProcedure) return { ok: false };
         const label = formatFhirCodeableConcept(selectedProcedure.code) || 'this procedure';
@@ -74,7 +81,7 @@ const Procedures = () => {
      * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
      * came back refused. A refusal that arrives after the typing has already spent the work.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'Procedure',
         viewerIsStaff: Boolean(userRole)
             && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -128,9 +135,10 @@ const Procedures = () => {
                     <AppSpinner/>
                 ) : (
                     <ScrollableTab>
-                        {proceduresList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {proceduresList.map((procedure: Procedure) => {
+                                {practiceView.shown.map((procedure: Procedure) => {
                                     const displayTitle = getProcedureDisplay(procedure);
                                     const category = procedure.category ? formatFhirCodeableConcept(procedure.category) : '';
 
@@ -190,6 +198,7 @@ const Procedures = () => {
                     }}
                     onRequestCorrection={isPatient ? handleRequestCorrection : undefined}
                     correctionError={correctionError}
+                    correctionRecovery={correctionRecovery}
                 />
             )}
         </div>

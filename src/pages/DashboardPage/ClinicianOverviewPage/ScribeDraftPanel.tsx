@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, TriangleAlert, Plus, X, Loader2 } from 'lucide-react';
-import { useScribeServiceContext, type ScribeDraft } from '../../../services/ScribeService';
+import { useScribeServiceContext, type ScribeDraft, type ScribeNoteOutcome } from '../../../services/ScribeService';
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import {
     appendWithheldSentence,
@@ -9,6 +9,23 @@ import {
     type WithheldSentence,
 } from '../../../services/scribe/renderDraftNote';
 import { SCRIBE_DRAFT_RETENTION_DAYS, daysUntilDraftExpiry } from '../../../services/scribe/draftRetentionPolicy';
+
+/**
+ * Why the draft has no note, said from what became of the request: one with no answer is not a failure,
+ * and one never made is neither. Drafts from before outcomes were recorded keep the failure wording.
+ */
+const missingNoteCopy = (outcome: ScribeNoteOutcome | undefined, hasTranscript: boolean): string => {
+    if (outcome === 'unconfirmed') {
+        return hasTranscript ? "We couldn't confirm the generated note. You can review the transcript."
+            : "We couldn't confirm the generated note, and no transcript is available. Write your note below.";
+    }
+    if (outcome === 'not-sent') {
+        return hasTranscript ? 'The note was not drafted from this recording. The transcript is below; write your note from it.'
+            : 'The note was not drafted from this recording, and no transcript is available. Write your note below.';
+    }
+    if (!hasTranscript) return 'The note could not be drafted from this recording, and no transcript is available. Write your note below.';
+    return 'The recording was transcribed, but the note could not be drafted from it. The transcript is below; write your note from it.';
+};
 
 /**
  * S6 - the review surface for a generated draft.
@@ -53,7 +70,8 @@ interface Props {
     encounterId?: string;
     /** Current editor text, so a withheld-sentence insert appends rather than replaces. */
     noteText: string;
-    onInsert: (nextText: string) => void;
+    /** The recording the inserted text came from travels with it, so the editor knows which draft it used. */
+    onInsert: (nextText: string, jobId: string) => void;
     /**
  * E2 - a draft with grounded text is available for this encounter.
  *
@@ -61,7 +79,7 @@ interface Props {
  * owns the note text and the "has this draft already been merged" answer - and that answer has to
  * outlive this component, which unmounts every time the practitioner juggles encounters.
  */
-    onDraftReady: (jobId: string, draftText: string) => void;
+    onDraftReady: (jobId: string, draftText: string, createdAtMs?: number) => void;
     /**
  * When audio was last sent for this encounter, or null. Arms the wait below.
  *
@@ -72,8 +90,8 @@ interface Props {
  * **replaces the draft that was about to appear.**
  */
     pendingSince?: number | null;
-    /** The draft was already in the note when the visit was reopened. */
-    restored?: boolean;
+    /** The draft was already in the note when the visit was reopened; `held` when it was deliberately not added. */
+    restored?: boolean | 'held';
 }
 
 /**
@@ -279,7 +297,7 @@ export const ScribeDraftPanel: React.FC<Props> = ({
 
     useEffect(() => {
         if (!draft || !rendered.text.trim()) return;
-        onDraftReadyRef.current(draft.jobId, rendered.text);
+        onDraftReadyRef.current(draft.jobId, rendered.text, draft.createdAtMs);
     }, [draft, rendered.text]);
 
     useEffect(() => {
@@ -289,9 +307,10 @@ export const ScribeDraftPanel: React.FC<Props> = ({
     }, [draft]);
 
     const insertWithheld = useCallback((sentence: WithheldSentence, key: string) => {
-        onInsert(appendWithheldSentence(noteText, sentence));
+        if (!draft) return;
+        onInsert(appendWithheldSentence(noteText, sentence), draft.jobId);
         setInserted((previous) => new Set(previous).add(key));
-    }, [noteText, onInsert]);
+    }, [draft, noteText, onInsert]);
 
     if (loading) {
         return (
@@ -374,7 +393,8 @@ export const ScribeDraftPanel: React.FC<Props> = ({
                     {hasText && <Check className="w-4 h-4 shrink-0" />}
                     {!hasText
                         ? (hasTranscript ? 'Recording transcribed' : 'Recording processed')
-                        : restored ? 'Your saved draft is restored' : 'Recording draft added to your note'}
+                        : restored === 'held' ? 'Recording draft kept, not added to your note'
+                            : restored ? 'Your saved draft is restored' : 'Recording draft added to your note'}
                 </strong>
                 <button
                     type="button"
@@ -393,11 +413,7 @@ export const ScribeDraftPanel: React.FC<Props> = ({
             {draft.noteGenerationFailed && (
                 <div className="flex items-start gap-2 text-xs text-amber-ink">
                     <TriangleAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                    <span>
-                        {hasTranscript
-                            ? 'The recording was transcribed, but the note could not be drafted from it. The transcript is below; write your note from it.'
-                            : 'The note could not be drafted from this recording, and no transcript is available. Write your note below.'}
-                    </span>
+                    <span>{missingNoteCopy(draft.noteOutcome, hasTranscript)}</span>
                 </div>
             )}
 

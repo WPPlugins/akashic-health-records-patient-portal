@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import DemoEntranceBanner from './DemoEntranceBanner';
 import DemoRoleSwitch, { DemoVisitRoleContext } from './DemoRoleSwitch';
 import { environment } from '../../environments/environment';
@@ -8,6 +8,8 @@ import { startDemoOperation, type DemoOperation } from '../../services/demoAllow
 import { DEMO_ENDED_EVENT, claimDemoTab, clearDemoTab, releaseDemoTab, type DemoTabSession } from '../../services/demoTab';
 import { demoEntranceUrl } from '../../utils/demoEntrance';
 import { discardDemoKey } from '../../utils/dpopKeyStore';
+import { DEMO_EXIT_EVENT } from '../../services/demoExit';
+import DemoExitLink from './DemoExitLink';
 
 type VisitState = 'checking' | 'admitted' | 'none' | 'copy' | 'ended' | 'left' | 'unavailable';
 
@@ -18,6 +20,7 @@ const Notice = ({ title, text, children }: { title: string; text: string; childr
         <div className="flex flex-wrap gap-4">
             {children}
             <a href={demoEntranceUrl()} className="btn btn-blue-ghost inline-flex">Go to the demo entrance</a>
+            <DemoExitLink />
         </div>
     </main>
 );
@@ -45,12 +48,25 @@ const DemoVisit = ({
     const prefix = environment.localStoragePrefix;
     const [state, setState] = useState<VisitState>(session && store ? 'checking' : 'none');
     const [attempt, setAttempt] = useState(0);
+    const exiting = useRef(false);
+    const checking = useRef<DemoOperation | null>(null);
+
+    useEffect(() => {
+        const leave = () => {
+            exiting.current = true;
+            checking.current?.cancel();
+            setState('left');
+        };
+        window.addEventListener(DEMO_EXIT_EVENT, leave);
+        return () => window.removeEventListener(DEMO_EXIT_EVENT, leave);
+    }, []);
 
     useEffect(() => {
         if (!session || !store || state !== 'checking') return;
         // One allowance from the start of the check, settled whatever the lock, key store or server do.
         let live = true;
-        const operation = startDemoOperation(session.tabId, DEMO_STANDING_BUDGET_MS, () => live);
+        const operation = startDemoOperation(session.tabId, DEMO_STANDING_BUDGET_MS, () => live && !exiting.current);
+        checking.current = operation;
         void (async () => {
             let next: VisitState;
             try {
@@ -68,7 +84,7 @@ const DemoVisit = ({
             } catch {
                 next = 'unavailable';
             }
-            if (live) setState(next);
+            if (live && !exiting.current) setState(next);
         })();
         return () => {
             live = false;
@@ -78,7 +94,7 @@ const DemoVisit = ({
 
     // A refused tab drops its own copy of the visit and lets go of it; nothing else is touched.
     useEffect(() => {
-        if (!store || (state !== 'none' && state !== 'copy' && state !== 'ended' && state !== 'left')) return;
+        if (exiting.current || !store || (state !== 'none' && state !== 'copy' && state !== 'ended' && state !== 'left')) return;
         clearDemoTab(prefix, store);
         // Only the tab that held the visit takes its key; a copy shares the record with the tab that holds it.
         if (session && (state === 'ended' || state === 'left')) void discardDemoKey(session.tabId).catch(() => undefined);
@@ -111,7 +127,7 @@ const DemoVisit = ({
             <DemoEntranceBanner />
             {shown === 'admitted' && session && <DemoRoleSwitch role={session.role} />}
             {shown === 'admitted' && session && <DemoVisitRoleContext.Provider value={session.role}>{children}</DemoVisitRoleContext.Provider>}
-            {shown === 'checking' && <main className="px-4 py-8" role="status">Opening your demo visit</main>}
+            {shown === 'checking' && <main className="space-y-4 px-4 py-8"><p role="status">Opening your demo visit</p><DemoExitLink /></main>}
             {shown === 'none' && <Notice title="No demo visit is open in this tab" text="Each demo visit stays in the tab it was opened in. Choose a role to start one." />}
             {shown === 'copy' && <Notice title="This demo visit is open in another tab" text="A demo visit belongs to the tab it was opened in. Choose a role to start a new one here." />}
             {shown === 'ended' && <Notice title="Your demo visit has ended" text="The demo clinic has been closed. Choose a role to start a new visit." />}

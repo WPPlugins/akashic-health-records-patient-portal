@@ -45,18 +45,28 @@ export interface AuthorityGrant {
      * Only a `current` grant carries its tier and flags. `none` is a managed link never given a grant: the
      * assist-only floor, at generation 0. `pending` is a decision still being written and `unavailable` one that
      * could not be read (or a link this list does not hold); neither is shown as what the person may do, and
-     * neither is a base to change from. Absent means current, from a server that predates it.
+     * neither is a base to change from. `ended` is a guardianship past the child's majority: permanent, with no
+     * tier, and never a base to change from either. Absent means current, from a server that predates it.
      */
     state?: AuthorityGrantState;
+    /** Why a link has ended; only with `state: 'ended'`. */
+    reason?: 'guardianship-ended';
 }
 
-export type AuthorityGrantState = 'current' | 'none' | 'pending' | 'unavailable';
+export type AuthorityGrantState = 'current' | 'none' | 'pending' | 'unavailable' | 'ended';
 
 /** A grant in force, with its tier: what may be shown and changed from. */
 export const isCurrentGrant = (grant: AuthorityGrant): boolean => !grant.state || grant.state === 'current';
 
-/** A decision that is known: a grant in force, or a link known to have none. Pending and unreadable are not. */
+/** A decision that is known: a grant in force, or a link known to have none. Pending, unreadable and ended are not. */
 export const isSettledGrant = (grant: AuthorityGrant): boolean => isCurrentGrant(grant) || grant.state === 'none';
+
+/** A guardianship that has ended: it grants nothing, and no read will make it current again. */
+export const isEndedGrant = (grant: AuthorityGrant): boolean => grant.state === 'ended';
+
+/** Whether the list says this link has ended. */
+export const endedFor = (grants: readonly AuthorityGrant[] | null | undefined, relatedPersonId: string | undefined): boolean =>
+    Boolean(grants?.some((grant) => grant.relatedPersonId === relatedPersonId && isEndedGrant(grant)));
 
 export interface AuthorityGrantsResponse {
     grants: AuthorityGrant[];

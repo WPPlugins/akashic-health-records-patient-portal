@@ -4,6 +4,8 @@ import { environment } from "../environments/environment.ts";
 import { relayServerFailure } from "../utils/fetchFailureMessage";
 import { isSaveRetired, SaveRetiredError } from "../utils/saveOperation";
 import { onViewerChange } from "../utils/writeThroughHold";
+import { readReferralContacts } from "../utils/referralContactHistory";
+import type { ReferralContactAttempt } from "../services/ReferralWorkbenchService";
 import {
   isReferralState,
   type ReferralDirection,
@@ -22,6 +24,7 @@ import {
  * detail hanging off each referral. This hook does not enrich it. A queue is not a record.
  */
 export interface ReferralQueueRow {
+  contacts?: ReferralContactAttempt[];
   taskId?: string;
   /** Typed in here and not yet matched to a patient, so it has no order or Task; it opens the match step. */
   loggedReferralId?: string;
@@ -110,6 +113,7 @@ const toFax = (raw?: { pages?: unknown; document?: unknown }): ReferralFax | und
 
 export interface ReferralQueueResponse {
   referrals?: {
+    contacts?: unknown;
     taskId?: string;
     loggedReferralId?: string;
     fax?: { pages?: unknown; document?: unknown };
@@ -146,6 +150,7 @@ export interface ReferralQueueResponse {
  * control can act on.
  */
 export const toRow = (raw: NonNullable<ReferralQueueResponse["referrals"]>[number]): ReferralQueueRow => ({
+  contacts: readReferralContacts(raw.contacts),
   taskId: raw.taskId,
   loggedReferralId: raw.loggedReferralId,
   ...(toFax(raw.fax) ? { fax: toFax(raw.fax) } : {}),
@@ -193,6 +198,9 @@ export const directionOf = (
 /** What a quiet re-read came to: listed, a read to try again, or a refusal that retrying will not fix. */
 export type QueueRefresh = "read" | "retry" | "refused";
 
+/** How long a quiet re-read may take before it is cancelled and its callers are told to try again. */
+export const QUIET_READ_DEADLINE_MS = 20_000;
+
 const refusedOutright = (err: unknown) => [401, 403].includes((err as { status?: number })?.status ?? 0);
 
 // `enabled`: false when the server has said this person does not work referrals; nothing is read then.
@@ -222,7 +230,7 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
 
   // Every outcome, a failure too, retires the reads started before it, and is applied in the same step
   // that checks it is still the newest in this practice.
-  const read = useCallback(async (asLoad: boolean) => {
+  const read = useCallback(async (asLoad: boolean, controller = new AbortController()) => {
     if (!enabledRef.current) return "disabled" as const;
     const ticket = ++started.current;
     const inScope = scope.current;
@@ -230,14 +238,14 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
     if (asLoad) lastLoad.current = ticket;
     const settleLoading = () => { if (asLoad && lastLoad.current === ticket) setLoading(false); };
     // Admitted for this scope only: checked before the request is prepared and again just before it is sent.
-    const controller = new AbortController();
     inFlight.current.add(controller);
     const admit = () => { if (inScope !== scope.current || !enabledRef.current) throw new SaveRetiredError(); };
     try {
       const response = await get<ReferralQueueResponse>(`${environment.fhirBaseApi}/referral/queue`, {
         admit, signal: controller.signal, organizationId: practice.current,
       });
-      if (!newest()) {
+      // A read cancelled at its deadline publishes nothing, whether or not a newer read has answered yet.
+      if (!newest() || controller.signal.aborted) {
         if (inScope === scope.current) settleLoading();
         return "stale" as const;
       }
@@ -282,15 +290,42 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
     await read(true);
   }, [read]);
 
-  /** Asks again without the loading state; a failed read keeps the list that is on screen. */
+  /** Asks again without the loading state; a failed read keeps the list that is on screen. One read per call. */
   const refresh = useCallback(async (): Promise<QueueRefresh> => {
     const outcome = await read(false);
     if (outcome === "refused" || outcome === "disabled") return "refused";
     return outcome === "read" ? "read" : "retry";
   }, [read]);
 
+  // A background re-read already under way in this scope answers every background caller that asks meanwhile: an
+  // arrival poll, a return to the page and another tab's claim landing together make one read, not three.
+  const quiet = useRef<{ inScope: number; answer: Promise<QueueRefresh>; deadline: () => void }>();
+
+  /**
+   * The background re-read: shared while one is under way, and bounded. A read that has not answered by its
+   * deadline is cancelled and answers "retry", so it never holds the shared entry for good, and if it answers later
+   * anyway it publishes nothing. An explicit `refresh` is never folded into it.
+   */
+  const refreshQuietly = useCallback((): Promise<QueueRefresh> => {
+    if (quiet.current?.inScope === scope.current) return quiet.current.answer;
+    const controller = new AbortController();
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">((resolve) => { deadline = setTimeout(() => resolve("late"), QUIET_READ_DEADLINE_MS); });
+    const answer = Promise.race([read(false, controller), late]).then((outcome): QueueRefresh => {
+      clearTimeout(deadline);
+      if (outcome === "late") controller.abort();
+      if (quiet.current?.answer === answer) quiet.current = undefined;
+      if (outcome === "refused" || outcome === "disabled") return "refused";
+      return outcome === "read" ? "read" : "retry";
+    });
+    quiet.current = { inScope: scope.current, answer, deadline: () => clearTimeout(deadline) };
+    return answer;
+  }, [read]);
+
   // A new scope: every read started before it is cancelled and lands nowhere, and the list it showed is cleared.
   const startScope = useCallback(() => {
+    quiet.current?.deadline();
+    quiet.current = undefined;
     scope.current += 1;
     applied.current = started.current;
     inFlight.current.forEach((controller) => controller.abort());
@@ -310,11 +345,13 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
     const stopWatching = onViewerChange(startScope);
     return () => {
       stopWatching();
+      quiet.current?.deadline();
+      quiet.current = undefined;
       scope.current += 1;
       inFlight.current.forEach((controller) => controller.abort());
       inFlight.current.clear();
     };
   }, [startScope, organizationId, enabled]);
 
-  return { rows, loading, error, truncated, refused, reload: load, refresh, organizationId };
+  return { rows, loading, error, truncated, refused, reload: load, refresh, refreshQuietly, organizationId };
 };

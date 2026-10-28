@@ -6,7 +6,7 @@ import type { AgreementAnswerEligibility } from '../services/OrgAuthorizationSer
  *
  * - The tier on their row.
  * - `'none'` once their list has ANSWERED without the link: it was revoked or removed. That is a refusal,
- *   and it never widens what is offered. Walked 2026-10-09: an assist-only helper's open document showed
+ *   and it never widens what is offered. Seen in a walk: an assist-only helper's open document showed
  *   Edit, Delete and Add for two seconds after the patient revoked them, because an absent row read as an
  *   unknown tier and unknown fails open.
  * - `undefined` while unknown: no answer yet, or the read failed. That is what fails open, below.
@@ -30,7 +30,7 @@ export const proxyStanding = (
  * a list of capabilities - but it is written down because the screen that asks it must agree with the
  * server, and the server's answer is a 403 that arrives after the patient has typed every answer.
  *
- * WALKED 2026-09-14: an assist-only related person opened a questionnaire for their partner, answered
+ * SEEN IN A WALK: an assist-only related person opened a questionnaire for their partner, answered
  * it, pressed Submit, and only then learned they could not. The tier was knowable before the form
  * rendered - it is on the patient's own Family & caregivers screen - so the work was thrown away for
  * want of one read.

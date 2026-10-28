@@ -1,0 +1,10 @@
+/* The version group takes its content width as basis so a narrow row wraps the date under it
+   instead of squeezing the badge under the calendar icon; it still grows to fill a wide row. */
+.fhir-history-row__version {
+    flex: 1 1 auto;
+}
+
+/* The calendar icon stays with its date and keeps its size when the date's line is short of room. */
+.fhir-history-row__date svg {
+    flex-shrink: 0;
+}

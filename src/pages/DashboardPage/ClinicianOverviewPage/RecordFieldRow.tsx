@@ -1,8 +1,9 @@
 import React from 'react';
-import { useFormContext } from 'react-hook-form';
+import { useFormContext, useFormState } from 'react-hook-form';
 import { FhirValueSetSearch } from '../../../components';
 import UcumUnitSearch from '../../../components/UcumUnitSearch/UcumUnitSearch';
 import { readPair, BLOOD_PRESSURE } from '../../../utils/pairedObservation';
+import { instantsAtWallTime, isRealDay, toLocalDateTimeInput, utcOffsetLabel, wallTimeOf } from '../../../utils/dateUtils';
 import { useValueSetServiceContext } from '../../../services';
 import type { ComposedField } from '../../../utils/composeRecordForm';
 import { NoteTermOffer } from './NoteTermOffer';
@@ -27,11 +28,18 @@ import { NoteTermOffer } from './NoteTermOffer';
 interface Props {
     composed: ComposedField;
     disabled?: boolean;
+    /** The note gave no time, so this one started at now. */
+    startedAtNow?: boolean;
+    /** What the note gave for this time when it was not a date and time. */
+    unreadTime?: string;
 }
 
-export const RecordFieldRow: React.FC<Props> = ({ composed, disabled }) => {
+export const RecordFieldRow: React.FC<Props> = ({ composed, disabled, startedAtNow, unreadTime }) => {
     const { field, band } = composed;
-    const { register, watch, setValue } = useFormContext();
+    const { register, watch, setValue, getFieldState } = useFormContext();
+    // Answered by the clinician in this proposal's form (typed, cleared, Now, or the repeated hour): the started-at-now
+    // explanation was about the untouched default, so it goes once the time is theirs.
+    const timeAnswered = getFieldState(field.name, useFormState({ name: field.name })).isTouched;
     const { valueSetUrls } = useValueSetServiceContext();
 
     // Required AND still empty. A required field the note filled sits in the first band and is not
@@ -115,7 +123,7 @@ export const RecordFieldRow: React.FC<Props> = ({ composed, disabled }) => {
                 <label htmlFor={id} className="mb-0.5 block text-xs text-muted-foreground">
                     {field.label}
                 </label>
-                <div className="flex items-start gap-2">
+                <div className="record-quantity flex items-start gap-2">
                     {pair && (
                         <>
                             {BLOOD_PRESSURE.halves.map((half, index) => (
@@ -137,7 +145,7 @@ export const RecordFieldRow: React.FC<Props> = ({ composed, disabled }) => {
                                             index === 0 ? `${next}/${other}` : `${other}/${next}`,
                                         );
                                     }}
-                                    className="block w-full min-w-0 rounded-[5px] border border-input bg-background px-2.5 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                                    className="record-quantity__value block w-full min-w-0 rounded-[5px] border border-input bg-background px-2.5 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                                 />
                             ))}
                         </>
@@ -151,14 +159,14 @@ export const RecordFieldRow: React.FC<Props> = ({ composed, disabled }) => {
                         {...register(`${field.name}.value`)}
                         placeholder={owed ? '—' : ''}
                         className={[
-                            'block w-full min-w-0 rounded-[5px] border bg-background px-2.5 py-2 text-sm text-foreground',
+                            'record-quantity__value block w-full min-w-0 rounded-[5px] border bg-background px-2.5 py-2 text-sm text-foreground',
                             'focus:outline-none focus:ring-2 focus:ring-ring',
                             owed
                                 ? 'border-warning bg-amber-soft placeholder:text-warning'
                                 : 'border-input',
                         ].join(' ')}
                     />
-                    <div className="w-40 shrink-0">
+                    <div className="record-quantity__unit">
                         <UcumUnitSearch
                             label=""
                             context={`${field.name}.unit`}
@@ -189,6 +197,199 @@ export const RecordFieldRow: React.FC<Props> = ({ composed, disabled }) => {
                     </p>
                 )}
             </div>
+        );
+    }
+
+    if (field.shape === 'dateTime' && field.dayAllowed) {
+        // A record's own date: the day, and its time only if somebody knows it. A day alone is filed as that day, never
+        // as a midnight or a now nobody gave; with a time it is one moment, and which one when the clocks repeat an hour.
+        const held = watch(field.name);
+        const day = isRealDay(held) ? held : undefined;
+        const shown = day ? '' : wallTimeOf(held);
+        const dateShown = day ?? shown.slice(0, 10);
+        const timeShown = shown.slice(11);
+        const moments = shown ? instantsAtWallTime(shown) : [];
+        const pinned = shown && held !== shown ? new Date(held as string).getTime() : undefined;
+        const clock = shown.slice(11, 16);
+        const box = (warn: boolean) => [
+            'block w-full min-w-0 rounded-[5px] border bg-background px-2.5 py-2 text-sm text-foreground',
+            'focus:outline-none focus:ring-2 focus:ring-ring',
+            warn ? 'border-warning bg-amber-soft' : 'border-input',
+        ].join(' ');
+
+        return (
+            <div>
+                <div className="flex flex-wrap items-end gap-2">
+                    <div className="min-w-0 flex-1">
+                        <label htmlFor={id} className="mb-0.5 block text-xs text-muted-foreground">
+                            {field.label}
+                        </label>
+                        <input
+                            id={id}
+                            type="date"
+                            disabled={disabled}
+                            value={dateShown}
+                            onChange={(event) => {
+                                const next = event.target.value;
+                                setValue(field.name, next && timeShown ? `${next}T${timeShown}` : next, { shouldDirty: true, shouldTouch: true });
+                            }}
+                            className={box(owed)}
+                        />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                        <label htmlFor={`${id}-time`} className="mb-0.5 block text-xs text-muted-foreground">
+                            Time, if known
+                        </label>
+                        <input
+                            id={`${id}-time`}
+                            type="time"
+                            disabled={disabled || !dateShown}
+                            value={timeShown}
+                            onChange={(event) => {
+                                const next = event.target.value;
+                                setValue(field.name, next ? `${dateShown}T${next}` : dateShown, { shouldDirty: true, shouldTouch: true });
+                            }}
+                            className={box(false)}
+                        />
+                    </div>
+                </div>
+                {moments.length === 2 && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                        <p>{clock} happens twice here as the clocks go back. Which one?</p>
+                        <div className="mt-1 flex flex-wrap gap-2">
+                            {moments.map((moment, index) => (
+                                <button
+                                    key={moment.getTime()}
+                                    type="button"
+                                    className="btn btn-blue-ghost-sm"
+                                    disabled={disabled}
+                                    aria-pressed={pinned === moment.getTime()}
+                                    onClick={() => setValue(field.name, moment.toISOString(), { shouldDirty: true, shouldTouch: true })}
+                                >
+                                    {index === 0 ? 'The first' : 'The second'} ({utcOffsetLabel(moment)})
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
+                {shown && moments.length === 0 && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                        {clock} does not happen on this day here: the clocks go forward. Enter another time, or none.
+                    </p>
+                )}
+                {unreadTime !== undefined && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                        The note gave {unreadTime ? `"${unreadTime}"` : 'a value'}, which is not a date. Enter the date, and the time if known.
+                    </p>
+                )}
+            </div>
+        );
+    }
+
+    if (field.shape === 'dateTime') {
+        // When it was taken: the held moment at its local time, with Now, and which one when the clocks repeat an hour.
+        const held = watch(field.name);
+        const shown = wallTimeOf(held);
+        const moments = shown ? instantsAtWallTime(shown) : [];
+        const pinned = shown && held !== shown ? new Date(held as string).getTime() : undefined;
+        const clock = shown.slice(11, 16);
+
+        return (
+            <div>
+                <label htmlFor={id} className="mb-0.5 block text-xs text-muted-foreground">
+                    {field.label}
+                </label>
+                <div className="flex items-center gap-2">
+                    <input
+                        id={id}
+                        type="datetime-local"
+                        disabled={disabled}
+                        value={shown}
+                        onChange={(event) => setValue(field.name, event.target.value, { shouldDirty: true, shouldTouch: true })}
+                        className={[
+                            'block w-full min-w-0 rounded-[5px] border bg-background px-2.5 py-2 text-sm text-foreground',
+                            'focus:outline-none focus:ring-2 focus:ring-ring',
+                            owed ? 'border-warning bg-amber-soft' : 'border-input',
+                        ].join(' ')}
+                    />
+                    <button
+                        type="button"
+                        className="btn btn-blue-ghost-sm shrink-0"
+                        disabled={disabled}
+                        onClick={() => setValue(field.name, toLocalDateTimeInput(new Date()), { shouldDirty: true, shouldTouch: true })}
+                    >
+                        Now
+                    </button>
+                </div>
+                {moments.length === 2 && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                        <p>{clock} happens twice here as the clocks go back. Which one?</p>
+                        <div className="mt-1 flex flex-wrap gap-2">
+                            {moments.map((moment, index) => (
+                                <button
+                                    key={moment.getTime()}
+                                    type="button"
+                                    className="btn btn-blue-ghost-sm"
+                                    disabled={disabled}
+                                    aria-pressed={pinned === moment.getTime()}
+                                    onClick={() => setValue(field.name, moment.toISOString(), { shouldDirty: true, shouldTouch: true })}
+                                >
+                                    {index === 0 ? 'The first' : 'The second'} ({utcOffsetLabel(moment)})
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
+                {shown && moments.length === 0 && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                        {clock} does not happen on this day here: the clocks go forward. Enter another time.
+                    </p>
+                )}
+                {unreadTime !== undefined && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                        The note gave {unreadTime ? `"${unreadTime}"` : 'a value'}, which is not a date and time.{' '}
+                        {field.name === 'effectiveDateTime' ? 'Enter when it was taken.' : 'Enter the date and time.'}
+                    </p>
+                )}
+                {startedAtNow && !timeAnswered && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                        The note did not say when; this started at now.
+                    </p>
+                )}
+            </div>
+        );
+    }
+
+    if (field.shape === 'choice') {
+        /*
+            ONE OF ITS ANSWERS, PICKED BY THE CLINICIAN, AND NONE UNTIL THEN. Each answer is the value it files - a
+            vaccine's source is `true` or `false` - so it is held as that boolean, never a string or an unticked box
+            that would read as `false`. Nothing is picked at first: the note may not answer it (`noteMayFill`).
+        */
+        const held = watch(field.name);
+
+        return (
+            <fieldset
+                className={[
+                    'rounded-[5px] border px-2.5 py-2',
+                    owed ? 'border-warning bg-amber-soft' : 'border-input',
+                ].join(' ')}
+                disabled={disabled}
+            >
+                <legend className="px-1 text-xs text-muted-foreground">{field.label}</legend>
+                {(field.choices ?? []).map((choice) => (
+                    <label key={String(choice.value)} className="flex items-start gap-2 py-1 text-sm text-foreground">
+                        <input
+                            type="radio"
+                            name={id}
+                            checked={held === choice.value}
+                            onChange={() => setValue(field.name, choice.value, { shouldDirty: true })}
+                            className="mt-0.5"
+                        />
+                        <span>{choice.label}</span>
+                    </label>
+                ))}
+            </fieldset>
         );
     }
 

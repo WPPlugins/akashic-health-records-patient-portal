@@ -1,3 +1,4 @@
+import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import type { SaveTransport } from '../utils/saveOperation';
 import { asRecordChanged, ifMatch, isRecordChanged, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
@@ -18,7 +19,8 @@ import {
 } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
-import { useHttpService } from './HttpService.tsx';
+import { HttpError, UnreadableWriteAnswerError, useHttpService } from './HttpService.tsx';
+import { ENCOUNTER_OPERATION_HEADER, isPrepareVisitAnswer, PREPARE_VISIT_OPERATION, type PrepareVisitAnswer } from '../utils/prepareVisit';
 import { useAppointmentServiceContext } from './AppointmentService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { formatFhirCodeableConcept } from '../utils/fhirCodeableConcept.tsx';
@@ -29,6 +31,7 @@ import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedR
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
+import { decodeVisitStartProof, isVisitStartOperationId, isVisitStartRuntimeScope, VisitStartScopeUnconfirmedError, type VisitStartProof } from '../utils/visitStartOperation';
 
 const API_URL = environment.fhirBaseApi;
 
@@ -44,7 +47,7 @@ const initiatorHeaders = (initiator: ReadInitiator) =>
     initiator === 'background' ? { headers: { 'x-request-initiator': 'background-refresh' } } : {};
 
 export const useEncounterService = () => {
-    const { get, post, put, delete: del } = useHttpService();
+    const { get, post, put, delete: del, writeWithHeaders } = useHttpService();
     const { patientState } = usePatientServiceContext();
     const {
         transformToCodeableConcept,
@@ -110,7 +113,7 @@ export const useEncounterService = () => {
      * no human asked for it. Default is `user`, so a caller that says nothing is recorded the way every
      * read is recorded today: a missed call site is the behaviour we already have, not a new hole.
      */
-    const fetchEncounters = useCallback(async ({ patient, appointment, initiator = 'user', organizationId, transport }: { patient?: Patient | undefined, appointment?: Appointment | undefined, initiator?: ReadInitiator, organizationId?: string, transport?: SaveTransport }): Promise<Bundle<Encounter>> => {
+    const fetchEncounters = useCallback(async ({ patient, appointment, initiator = 'user', organizationId, transport }: { patient?: Patient | undefined, appointment?: Appointment | undefined, initiator?: ReadInitiator, organizationId?: string, transport?: SaveTransport }, options?: ReadOptions): Promise<Bundle<Encounter>> => {
         const bundle = await fetchAllPagesAsBundle<Encounter>((pageParam) => {
             const params = new URLSearchParams();
             params.append('_count', searchPageSize('100'));
@@ -138,7 +141,7 @@ export const useEncounterService = () => {
 
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Encounter>>(`${API_URL}/Encounter?${params.toString()}`, { ...initiatorHeaders(initiator), organizationId, ...transport });
+            return get<Bundle<Encounter>>(`${API_URL}/Encounter?${params.toString()}`, withRead({ ...initiatorHeaders(initiator), organizationId, ...transport }, options));
         });
         return overlayHeldBundle('Encounter', bundle, (resource) => patient
             ? refersToPatient(resource, patient.id)
@@ -236,16 +239,88 @@ export const useEncounterService = () => {
         return get<Encounter>(`${API_URL}/Encounter/${id}`, { ...transport });
     }, [get]);
 
-    const fetchEncounterHistory = useCallback(async (id: string): Promise<Bundle<Encounter>> => {
-        return get<Bundle<Encounter>>(`${API_URL}/Encounter/${id}/_history`);
+    const fetchEncounterHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Encounter>> => {
+        return get<Bundle<Encounter>>(`${API_URL}/Encounter/${id}/_history`, options);
     }, [get]);
 
-    const createEncounter = useCallback(async (encounter: Encounter, transport?: SaveTransport): Promise<Encounter> => {
+    // A visit created already under way names its start operation, so a resend of the same start is answered with the
+    // visit the server already wrote rather than creating a second one.
+    const readVisitStartScope = useCallback(async (patientId: string, transport?: SaveTransport): Promise<string> => {
+        if (!/^[A-Za-z0-9.-]{1,64}$/.test(patientId)) throw new Error('Original visit patient unavailable');
+        transport?.admit();
+        const response = await get<unknown>(`${API_URL}/Encounter?subject=${encodeURIComponent(patientId)}&_visit-start-scope=1`, { ...transport });
+        transport?.admit();
+        if (!response || typeof response !== 'object' || Array.isArray(response)) throw new Error('Original visit scope unavailable');
+        const { version, scope } = response as Record<string, unknown>;
+        if (version !== 1 || !isVisitStartRuntimeScope(scope) || Object.keys(response).sort().join() !== 'scope,version') throw new Error('Original visit scope unavailable');
+        transport?.admit();
+        return scope;
+    }, [get]);
+
+    const createEncounter = useCallback(async (
+        encounter: Encounter, transport?: SaveTransport, operationId?: string, runtimeScope?: string, viewReference?: Record<string, string>,
+    ): Promise<Encounter> => {
+        let proof: VisitStartProof | undefined;
+        if (operationId !== undefined || runtimeScope !== undefined) {
+            if (!isVisitStartOperationId(operationId) || !isVisitStartRuntimeScope(runtimeScope)
+                || encounter.resourceType !== 'Encounter' || encounter.status !== 'in-progress'
+                || !/^Patient\/[A-Za-z0-9.-]{1,64}$/.test(encounter.subject?.reference ?? '')
+                || !/^Organization\/[A-Za-z0-9.-]{1,64}$/.test(encounter.serviceProvider?.reference ?? '')) throw new Error('Original visit scope unavailable');
+            proof = { version: 1, operationId, scope: runtimeScope };
+        }
         let params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(encounter.subject) as string);
 
-        return post<Encounter>(`${API_URL}/Encounter?${params.toString()}`, encounter, { ...transport });
+        transport?.admit();
+        let response: unknown;
+        try {
+            response = await post<unknown>(`${API_URL}/Encounter?${params.toString()}`, proof ? { ...encounter, visitStart: proof } : encounter,
+                { ...(operationId ? { headers: { [OPERATION_ID_HEADER]: operationId, ...viewReference } } : {}), ...transport });
+        } catch (error) {
+            transport?.admit();
+            const failure = error as { status?: unknown; body?: { code?: unknown } } | null | undefined;
+            const scopeHeld = proof && failure?.status === 409 && failure.body?.code === 'VISIT_START_SCOPE_UNCONFIRMED';
+            transport?.admit();
+            if (scopeHeld) throw new VisitStartScopeUnconfirmedError();
+            throw error;
+        }
+        transport?.admit();
+        if (!proof) return response as Encounter;
+        if (!response || typeof response !== 'object' || Array.isArray(response)) throw new UnreadableWriteAnswerError();
+        const { visitStart, ...resource } = response as Record<string, unknown>;
+        const retained = decodeVisitStartProof(visitStart, proof.operationId);
+        const result = resource as unknown as Encounter;
+        const valid = retained && retained.scope === proof.scope && result.resourceType === 'Encounter' && /^[A-Za-z0-9.-]{1,64}$/.test(result.id ?? '')
+            && result.subject?.reference === encounter.subject?.reference && result.serviceProvider?.reference === encounter.serviceProvider?.reference;
+        transport?.admit();
+        if (!valid) throw new UnreadableWriteAnswerError();
+        return result;
+    }, [post, extractReferenceId]);
+
+    // PREPARE A VIDEO VISIT: the server proves the record is the open booking's and says so with a typed answer. A
+    // typed refusal comes back as the answer; a 2xx without one, and any other failure, is thrown for the caller to
+    // treat as unknown (the visit may have been written), never as entered.
+    const prepareVisit = useCallback(async (
+        encounter: Encounter,
+        options: { adoptUnproved?: boolean; knownRecords?: string[]; transport?: SaveTransport } = {},
+    ): Promise<PrepareVisitAnswer> => {
+        const params = new URLSearchParams();
+        params.append('subject', extractReferenceId(encounter.subject) as string);
+        const body = {
+            ...encounter,
+            ...(options.adoptUnproved ? { adoptUnproved: true } : {}),
+            ...(options.knownRecords?.length ? { knownRecords: options.knownRecords } : {}),
+        };
+        try {
+            const answer = await post<unknown>(`${API_URL}/Encounter?${params.toString()}`, body,
+                { headers: { [ENCOUNTER_OPERATION_HEADER]: PREPARE_VISIT_OPERATION }, ...options.transport });
+            if (isPrepareVisitAnswer(answer) && answer.result === 'entered') return answer;
+            throw new HttpError(502, 'The visit was answered without saying what happened');
+        } catch (error) {
+            if (error instanceof HttpError && isPrepareVisitAnswer(error.body) && error.body.result !== 'entered') return error.body;
+            throw error;
+        }
     }, [post, extractReferenceId]);
 
     /**
@@ -261,19 +336,27 @@ export const useEncounterService = () => {
  */
     // CONDITIONAL: written only over `basedOn`, the version the editor opened on or the decision was made on. A
     // refusal is a RecordChangedError: 412 another write landed first, 428 no version named.
+    // A saved Finish whose appointment the server could not close yet still answers with the visit;
+    // `onSettlementPending` is told so, and only its caller decides whether it may still say so.
     const updateEncounter = useCallback(async (
         encounter: Encounter,
         basedOn: string | undefined,
-        options?: { reopenReason?: string; transport?: SaveTransport },
+        options?: EncounterWriteOptions,
     ): Promise<Encounter> => {
         if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
         const reason = options?.reopenReason?.trim();
-        return put<Encounter>(
-            `${API_URL}/Encounter/${encounter.id}`,
-            encounter,
-            { headers: { ...ifMatch(basedOn), ...(reason ? { 'x-reopen-reason': reason } : {}) }, ...options?.transport },
-        ).catch((error: unknown) => { throw asRecordChanged(error); });
-    }, [put]);
+        const url = `${API_URL}/Encounter/${encounter.id}`;
+        const request = {
+            headers: { ...ifMatch(basedOn), ...(reason ? { 'x-reopen-reason': reason } : {}), ...(options?.operationId ? { [OPERATION_ID_HEADER]: options.operationId } : {}), ...(options?.operationId ? options.viewReference : {}) },
+            ...options?.transport,
+        };
+        const settlementPending = options?.onSettlementPending;
+        if (!settlementPending) return put<Encounter>(url, encounter, request).catch((error: unknown) => { throw asRecordChanged(error); });
+        const written = await writeWithHeaders<Encounter>('PUT', url, encounter, request)
+            .catch((error: unknown) => { throw asRecordChanged(error); });
+        if (written.header(APPOINTMENT_SETTLEMENT_HEADER) === 'pending') settlementPending();
+        return written.data;
+    }, [put, writeWithHeaders]);
 
     /**
      * One decision about a visit, made on the visit as stored now (see EncounterChange): read, the one change
@@ -284,7 +367,7 @@ export const useEncounterService = () => {
     const changeEncounter = useCallback(async (
         id: string,
         change: EncounterChange,
-        options?: { reopenReason?: string; transport?: SaveTransport },
+        options?: EncounterWriteOptions,
     ): Promise<Encounter> => {
         for (let attempt = 1; ; attempt += 1) {
             const current = await readEncounter(id, options?.transport);
@@ -610,6 +693,7 @@ export const useEncounterService = () => {
     };
 
     return {
+        readVisitStartScope,
         // WHO THE CACHED LIST IS FOR, so a consumer can ask whether it belongs to the patient on
         // screen rather than trusting an app-wide context with no patient in its name.
         cachedForPatientId: cacheOwner.ownerId,
@@ -630,6 +714,7 @@ export const useEncounterService = () => {
         readEncounter,
         fetchEncounterHistory,
         createEncounter,
+        prepareVisit,
         updateEncounter,
         changeEncounter,
         deleteEncounter,
@@ -640,6 +725,23 @@ export const useEncounterService = () => {
         getEncounterDisplay
     };
 };
+
+export const APPOINTMENT_SETTLEMENT_HEADER = 'X-Appointment-Settlement';
+export const SETTLEMENT_PENDING_MESSAGE = 'Visit finished; appointment update pending.';
+
+/** The visit start a write is, kept by the caller and resent unchanged on a retry. */
+export const OPERATION_ID_HEADER = 'X-Operation-Id';
+
+export interface EncounterWriteOptions {
+    reopenReason?: string;
+    /** Names the visit start this write is; only a write that starts the visit uses it. */
+    operationId?: string;
+    /** The original view this start names, sent only with its operation. */
+    viewReference?: Record<string, string>;
+    transport?: SaveTransport;
+    /** The visit was saved finished, and closing its appointment is left to the server's own settlement. */
+    onSettlementPending?: () => void;
+}
 
 const EncounterServiceContext = createContext<ReturnType<typeof useEncounterService> | undefined>(undefined);
 

@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import type { SaveTransport } from '../utils/saveOperation';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
@@ -17,6 +18,8 @@ import {
 import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { useHttpService } from './HttpService.tsx';
+import type { ConditionSource, ContentClass, ContentClassResult } from '../utils/conditionContentClass';
+import type { SelfReport } from '../utils/selfReport';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
@@ -65,6 +68,7 @@ export const useConditionService = () => {
         transformToFhirAge,
         transformFromFhirAge,
         createReferenceObject,
+        formatDate,
         formatDateTime,
         formatDateTimeForInput,
         formatDateTimeForDisplay,
@@ -142,7 +146,7 @@ export const useConditionService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchConditions = useCallback(async (patient: Patient): Promise<Bundle<Condition>> => {
+    const fetchConditions = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<Condition>> => {
         return overlayHeldBundle('Condition', await fetchAllPagesAsBundle<Condition>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -150,7 +154,7 @@ export const useConditionService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Condition>>(`${API_URL}/Condition?${params.toString()}`);
+            return get<Bundle<Condition>>(`${API_URL}/Condition?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<Condition>;
     }, [get]);
 
@@ -210,8 +214,8 @@ export const useConditionService = () => {
         return get<Condition>(`${API_URL}/Condition/${id}`, { ...transport });
     }, [get, conditionsList]);
 
-    const fetchConditionHistory = useCallback(async (id: string): Promise<Bundle<Condition>> => {
-        return get<Bundle<Condition>>(`${API_URL}/Condition/${id}/_history`);
+    const fetchConditionHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Condition>> => {
+        return get<Bundle<Condition>>(`${API_URL}/Condition/${id}/_history`, options);
     }, [get]);
 
     /**
@@ -275,8 +279,33 @@ export const useConditionService = () => {
         return created;
     }, [post, extractReferenceId, linkDiagnosisToItsEncounter]);
 
-    // CONDITIONAL: written only over `basedOn`, the version the editor opened on (or reviewed), never the version
-    // echoed in the body. A refusal is a RecordChangedError: 412 another write landed first, 428 no version named.
+    // Native routes validate authorship and the stated source against the edition the editor names.
+    const createOwnCondition = useCallback(async (patientId: string, entry: Condition, source: ConditionSource, transport?: SaveTransport): Promise<Condition> => {
+        const created = await post<Condition>(`${environment.orgAuthorizationApi}/native-condition?subject=${encodeURIComponent(`Patient/${patientId}`)}`,
+            { entry, source }, { ...transport });
+        try {
+            transport?.admit();
+            await linkDiagnosisToItsEncounter(created, transport);
+        } catch (cause) {
+            throw new DiagnosisVisitLinkError(created, cause);
+        }
+        return created;
+    }, [post, linkDiagnosisToItsEncounter]);
+    // A patient's own report of a condition goes to the self-report route as its code and status only; the server names
+    // the concept from its terminology and records where the patient said it came from.
+    const recordOwnConditionReport = useCallback((patientId: string, report: Extract<SelfReport, { type: 'condition' }>, transport?: SaveTransport) =>
+        post<Condition>(`${environment.orgAuthorizationApi}/self-report?subject=${encodeURIComponent(`Patient/${patientId}`)}`, report, { ...transport }),
+    [post]);
+    const editOwnCondition = useCallback((id: string, expectedVersion: string, entry: Condition, source: ConditionSource, transport?: SaveTransport) => {
+        if (!expectedVersion) return Promise.reject(new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true));
+        return put<Condition>(`${environment.orgAuthorizationApi}/Condition/${encodeURIComponent(id)}/native-edit`,
+            { expectedVersion, entry, source }, { ...transport })
+            .catch((error: unknown) => { throw asRecordChanged(error); });
+    }, [put]);
+    const classifyCondition = useCallback((id: string, expectedVersion: string, contentClass: ContentClass, assertionId: string, transport?: SaveTransport) =>
+        put<ContentClassResult>(`${environment.orgAuthorizationApi}/Condition/${encodeURIComponent(id)}/content-assertion`,
+            { expectedVersion, class: contentClass, assertionId }, { ...transport }), [put]);
+
     const updateCondition = useCallback(async (condition: Condition, basedOn: string | undefined, transport?: SaveTransport): Promise<Condition> => {
         if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
         return put<Condition>(`${API_URL}/Condition/${condition.id}`, condition, { headers: ifMatch(basedOn), ...transport })
@@ -354,7 +383,7 @@ export const useConditionService = () => {
             ...((meta || conditionProfile) && { meta: { ...meta, ...(conditionProfile && { profile: [conditionProfile] }) } }),
             ...(patient && { subject: createReferenceObject('Patient', patient.id as string, formatFhirHumanName(patient.name)) }),
             ...(recorder && { recorder: createReferenceObject(recorder.resourceType, recorder.id as string, formatFhirHumanName(recorder.name)) }),
-            //...((asserter || practitioner) && { asserter: practitioner ? practitionerReference: asserter }),
+            ...(asserter && { asserter }),
             ...(encounterState && { encounter: createReferenceObject('Encounter', encounterState?.id as string, getEncounterDisplay(encounterState)) }),
             ...(encounter && { encounter: encounter }),
             ...(clinicalStatus && { clinicalStatus: transformToCodeableConcept(clinicalStatus) }),
@@ -438,7 +467,7 @@ export const useConditionService = () => {
         else if (abatementRange) abatementType = 'range';
         else if (abatementString) abatementType = 'string';
 
-        let formData = {
+        const formData = {
             meta: meta,
             conditionProfileSlug: meta?.profile?.find(profile => profile.startsWith(usCoreConditionProfilePrefix + '/'))?.replace(usCoreConditionProfilePrefix + '/', '') || '',
             clinicalStatus: transformFromCodeableConcept(clinicalStatus),
@@ -475,11 +504,11 @@ export const useConditionService = () => {
         };
 
         if (onsetPeriod) {
-            formData = addPeriodControlsIfApplicable(formData, condition, 'onsetPeriod');
+            addPeriodControlsIfApplicable(formData, condition, 'onsetPeriod');
         }
 
         if (abatementPeriod) {
-            formData = addPeriodControlsIfApplicable(formData, condition, 'abatementPeriod');
+            addPeriodControlsIfApplicable(formData, condition, 'abatementPeriod');
         }
 
         return formData;
@@ -597,6 +626,10 @@ export const useConditionService = () => {
         updateCondition,
         deleteCondition,
         archiveCondition,
+        createOwnCondition,
+        recordOwnConditionReport,
+        editOwnCondition,
+        classifyCondition,
 
         transformToFhirCondition,
         transformFromFhirCondition,

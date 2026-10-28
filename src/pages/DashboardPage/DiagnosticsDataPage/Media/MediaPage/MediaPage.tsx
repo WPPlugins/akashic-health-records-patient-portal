@@ -20,6 +20,7 @@ import {
     useValueSetServiceContext
 } from '../../../../../services';
 import { usePhotoUploadService } from '../../../../../services/PhotoUploadService';
+import { mediaChangeableHere, mediaRefusalCopy } from '../../../../../services/MediaService';
 import {
     AppHeader,
     AppSpinner,
@@ -33,7 +34,7 @@ import FhirAnnotation from '../../../../../components/FhirAnnotation/FhirAnnotat
 const EditMediaPage: React.FC = () => {
     const navigate = useNavigate();
     const { mediaId } = useParams<{ mediaId: string }>();
-    const { currentUser, getUserType } = useAuthServiceContext();
+    const { wpOrganization } = useAuthServiceContext();
     const { patientState } = usePatientServiceContext();
     const { uploadDocument, getPresignedDownloadUrl } = usePhotoUploadService();
     const {
@@ -64,6 +65,8 @@ const EditMediaPage: React.FC = () => {
     const [bodySiteOptions, setBodySiteOptions] = useState<IValueSet[]>([]);
 
     const isNew = mediaId === 'new';
+    // Another practice's Media, or one whose creator or version cannot be proved, is viewable but not changeable here.
+    const readOnly = !isNew && !!media && !mediaChangeableHere(media, wpOrganization?.current?.id);
     const spacerMargin = '24px';
 
     useEffect(() => {
@@ -203,9 +206,11 @@ const EditMediaPage: React.FC = () => {
             if (isNew) {
                 result = await createMedia(transformToFhirMedia(data, patientState));
             } else {
+                // The edition the user opened, so a change made since is refused rather than overwritten.
                 result = await updateMedia({
                     id: media?.id,
-                    ...transformToFhirMedia(data, patientState)
+                    ...transformToFhirMedia(data, patientState),
+                    meta: { versionId: media?.meta?.versionId },
                 });
             }
 
@@ -214,7 +219,7 @@ const EditMediaPage: React.FC = () => {
             navigate(-1);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} media:`, err);
-            setError(`Failed to ${isNew ? 'create' : 'update'} media. Please try again.`);
+            setError(mediaRefusalCopy(err) ?? `Failed to ${isNew ? 'create' : 'update'} media. Please try again.`);
         } finally {
             setSubmitting(false);
             setShouldReload(true);
@@ -288,15 +293,18 @@ const EditMediaPage: React.FC = () => {
     const handleDeleteMedia = async () => {
         if (!media) return;
 
+        // A refused or unanswered removal stays on this page and says so; only a removal the server confirmed leaves it.
         try {
             await deleteMedia(media);
-        } catch (error) {
-            console.error('Failed to delete media:', error);
-        } finally {
-            setShouldReload(true);
+        } catch (deleteError) {
+            console.error('Failed to delete media:', deleteError);
             setShowDeleteModal(false);
-            navigate(-1);
+            setError(mediaRefusalCopy(deleteError) ?? 'The media could not be removed. Reload it to see whether it is still there.');
+            return;
         }
+        setShouldReload(true);
+        setShowDeleteModal(false);
+        navigate(-1);
     };
 
     if (loading) {
@@ -309,13 +317,15 @@ const EditMediaPage: React.FC = () => {
         <FormProvider {...methods}>
             <form onSubmit={handleSubmit(onSubmit)}>
                 <AppHeader showBackButton={true}>
-                    <button className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
-                            disabled={submitting}
-                            type="submit">
-                        <Check />
-                        Save
-                    </button>
-                    {!isNew && (
+                    {!readOnly && (
+                        <button className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
+                                disabled={submitting}
+                                type="submit">
+                            <Check />
+                            Save
+                        </button>
+                    )}
+                    {!isNew && !readOnly && (
                         <button type="button"
                                 className="btn btn-red"
                                 onClick={() => setShowDeleteModal(true)}>
@@ -335,6 +345,14 @@ const EditMediaPage: React.FC = () => {
                     </>
                 )}
 
+                {readOnly && (
+                    <>
+                        <p role="status">Added by another practice, or its practice or version cannot be confirmed. You can view it; only the practice that added it can change or remove it.</p>
+                        <Spacer margin={spacerMargin}/>
+                    </>
+                )}
+
+                <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0">
                 <ProfileLayoutContainer>
                     <Card>
                         <CardBody>
@@ -908,6 +926,7 @@ const EditMediaPage: React.FC = () => {
                         </CardBody>
                     </Card>
                 </ProfileLayoutContainer>
+                </fieldset>
 
                 {/* Delete Confirmation Modal */}
                 {showDeleteModal && (

@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -68,7 +69,7 @@ export const useEpisodeOfCareService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchEpisodeOfCares = useCallback(async (patient: Patient, organization: Organization | null): Promise<Bundle<EpisodeOfCare>> => {
+    const fetchEpisodeOfCares = useCallback(async (patient: Patient, organization: Organization | null, options?: ReadOptions): Promise<Bundle<EpisodeOfCare>> => {
         return overlayHeldBundle('EpisodeOfCare', await fetchAllPagesAsBundle<EpisodeOfCare>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -78,7 +79,7 @@ export const useEpisodeOfCareService = () => {
             if (organization?.id) params.append('organization', organization.id);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<EpisodeOfCare>>(`${API_URL}/EpisodeOfCare?${params.toString()}`);
+            return get<Bundle<EpisodeOfCare>>(`${API_URL}/EpisodeOfCare?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)
             && (!organization?.id || resource.managingOrganization?.reference === `Organization/${organization.id}`)) as Bundle<EpisodeOfCare>;
     }, [get]);
@@ -138,8 +139,8 @@ export const useEpisodeOfCareService = () => {
         return get<EpisodeOfCare>(`${API_URL}/EpisodeOfCare/${id}`);
     }, [get, episodesOfCareList]);
 
-    const fetchEpisodeOfCareHistory = useCallback(async (id: string): Promise<Bundle<EpisodeOfCare>> => {
-        return get<Bundle<EpisodeOfCare>>(`${API_URL}/EpisodeOfCare/${id}/_history`);
+    const fetchEpisodeOfCareHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<EpisodeOfCare>> => {
+        return get<Bundle<EpisodeOfCare>>(`${API_URL}/EpisodeOfCare/${id}/_history`, options);
     }, [get]);
 
     const createEpisodeOfCare = useCallback(async (episodeOfCare: EpisodeOfCare): Promise<EpisodeOfCare> => {

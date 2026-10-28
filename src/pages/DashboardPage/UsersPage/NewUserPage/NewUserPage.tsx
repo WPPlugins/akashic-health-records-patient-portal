@@ -18,12 +18,21 @@ import StaffRoleAssignmentFields from '../../../../components/StaffRoleAssignmen
 import { Check } from 'lucide-react';
 import type { PractitionerNpiMatch } from '../../../../services/PractitionerService.tsx';
 import { HttpError } from '../../../../services/HttpService.tsx';
-import { useClinicianInvitationService } from '../../../../services/ClinicianInvitationService.tsx';
+import { useClinicianInvitationService, type InvitationOutcome, type NewClinicianInvitation } from '../../../../services/ClinicianInvitationService.tsx';
+import {
+    heldInvitationOperation, heldInvitationNotice, heldOperationId, holdInvitationOperation, newInvitationOperationId, invitationOperationHolder, invitationOutcomeNotice,
+    invitationOutcomeUnknown, releaseInvitationOperation, retainInvitationReceipt, requestDigest, TRACKING_REFUSED,
+} from '../../../../utils/staff/invitationOutcome';
+import { isSaveRetired, useSaveScope } from '../../../../utils/saveOperation';
 import { useFhirPractitioners } from '../../../../hooks';
 import { getStaffCreationBlockers } from '../../../../utils/organizationSetup';
 import { useFhirLocations } from '../../../../hooks/useFhirLocations';
 import { onlySites } from '../../../../utils/roomLocation';
 import { defaultRoleLocationPatch } from '../../../../utils/locationAssignments';
+import { readOperatingScope } from '../../../../utils/operatingScope';
+import ConfirmPracticeOffice from '../../../../components/ReceivingOffice/ConfirmPracticeOffice';
+import { HeldInvitationHelp } from '../../../../components/SetupHelpWidget/HeldInvitationHelp';
+import type { Location } from 'fhir/r4';
 import {
     STAFF_WORKSPACES,
     type StaffRoleOption,
@@ -241,17 +250,27 @@ const NewUserPage = () => {
     const presetPrimaryRoleCode = state?.presetPrimaryRoleCode;
     const presetRole = presetPrimaryRoleCode ? getOrgRoleByCode(presetPrimaryRoleCode) : undefined;
     const { USER_ROLES, wpOrganization } = useAuthServiceContext();
-    const { activeWorkspace } = useStaffPermissionServiceContext();
+    const { activeWorkspace, canManage } = useStaffPermissionServiceContext();
     const {
         findExistingByNpi,
         findExistingByContact
     } = usePractitionerServiceContext();
     const { transformToFhirPractitionerRole } = usePractitionerRoleServiceContext();
-    const { createInvitation } = useClinicianInvitationService();
+    const { createInvitation, checkInvitationOperation } = useClinicianInvitationService();
+    // This opening of the page, and the one invitation press from it whose answer is not known yet: pressing Save
+    // again repeats that same press rather than starting another, and Check reads what it did.
+    const opening = useRef(newInvitationOperationId());
+    const frozen = useRef<{ operationId: string; request: NewClinicianInvitation; digest: string; holder: string } | undefined>(undefined);
+    const inFlight = useRef(false);
+    const [unresolved, setUnresolved] = useState<string | undefined>(() => heldOperationId(invitationOperationHolder('create')));
+    const [checking, setChecking] = useState(false);
+    const saveScope = useSaveScope(wpOrganization.current?.id);
     const [submitting, setSubmitting] = useState(false);
     const [success, setSuccess] = useState<string | undefined>();
     const [error, setError] = useState<string | undefined>();
     const [existingStaffId, setExistingStaffId] = useState<string | undefined>();
+    // An invitation the server held names a reference for help, under the press that was held.
+    const [heldHelp, setHeldHelp] = useState<{ reference: string; opening: string } | undefined>();
     const errorRef = useRef<HTMLDivElement | null>(null);
 
     // THE REFUSAL HAS TO MOVE THE EYE, NOT MERELY EXIST SOMEWHERE ON THE PAGE.
@@ -421,9 +440,21 @@ const NewUserPage = () => {
     // phase 3), which does not depend on anything having loaded in a browser.
     const { locationsList, loading: locationsLoading } = useFhirLocations();
     const orgSites = onlySites(locationsList);
+    // A receiving practice places new staff at an office a person confirmed for this practice: never one chosen for
+    // them, never none, and never another practice's after switching.
+    const receiving = readOperatingScope(wpOrganization.current) === 'receiving';
+    const [confirmedOffice, setConfirmedOffice] = useState<{ practiceId: string; office: Location }>();
+    const office = receiving && confirmedOffice && confirmedOffice.practiceId === wpOrganization.current?.id
+        ? confirmedOffice.office
+        : undefined;
+    // Leaving the practice ends the confirmation: coming back to it asks again.
+    const officePracticeId = wpOrganization.current?.id;
+    useEffect(() => {
+        setConfirmedOffice((held) => (held && held.practiceId !== officePracticeId ? undefined : held));
+    }, [officePracticeId]);
     const organizationSetupMissingItems = getStaffCreationBlockers(
         wpOrganization.current,
-        locationsLoading ? 1 : orgSites.length,
+        receiving || locationsLoading ? 1 : orgSites.length,
     );
     const organizationSetupComplete = organizationSetupMissingItems.length === 0;
 
@@ -531,84 +562,195 @@ const NewUserPage = () => {
             return;
         }
 
+        // One press at a time, decided before anything awaits: a second press in the same turn joins the first.
+        if (inFlight.current) return;
+        inFlight.current = true;
+
+        const {
+            email,
+            firstname,
+            lastname,
+            prefix,
+            suffix,
+            workspaces,
+            defaultWorkspace,
+            ...rest
+        } = data;
+
+        // - the personal fields are split off HERE, and the split is exported so it can
+        // be tested. Whatever remains goes to transformToFhirPractitionerRole below, and a personal
+        // mobile reaching an org-scoped PractitionerRole is precisely the leak this work prevents.
+        const { npi, personalMobile, roleFields: withoutUser } = splitPersonalFields(rest);
+
+        // Admin guardrail: a non-admin actor cannot assign the Admin workspace to a new staff member.
+        const adminFormValue = getWorkspaceFormValue(STAFF_WORKSPACES.ADMIN);
+        const safeWorkspaces: string[] = isAdminActor
+            ? workspaces
+            : (workspaces ?? []).filter((workspace: string) => workspace !== adminFormValue);
+        const safeDefaultWorkspace = (!isAdminActor && defaultWorkspace === adminFormValue)
+            ? (safeWorkspaces[0] ?? '')
+            : defaultWorkspace;
+
+        // Reconcile role <-> workspace BOTH directions: the form lists Organization roles above
+        // Workspaces, so a role-first pick must also assign its required workspace, not just
+        // workspace-first picks assigning their required role (Admin is never in this coupling,
+        // so the guardrail above cannot be bypassed by reconciliation).
+        const { codings: reconciledCode, workspaceFormKeys: reconciledWorkspaces } =
+            reconcileRolesAndWorkspaces(withoutUser.code ?? [], safeWorkspaces);
+
+        // An invitation, not a staff member: nothing joins the practice, and nobody gets access, until
+        // the person accepts. The server re-checks the role it will bind.
+        const request = {
+            kind: 'staff' as const,
+            email,
+            firstname,
+            lastname,
+            ...(npi?.trim() && { npi: npi.trim() }),
+            ...(personalMobile?.trim() && { personalMobile: personalMobile.trim() }),
+            practitionerRole: transformToFhirPractitionerRole({
+                ...withoutUser,
+                code: reconciledCode,
+                workspaces: reconciledWorkspaces,
+                defaultWorkspace: safeDefaultWorkspace,
+                // - DEFAULT, DON'T ASK. A single-site practice should not have to think
+                // about this, and the alternative is not "no location" but "every location", because
+                // that is what an empty array means everywhere in the product.
+                // Only when the form supplied nothing. A location the admin actually chose always
+                // wins - this fills a blank, it never overrides an answer.
+                ...(office
+                    ? { location: [{ reference: `Location/${office.id}`, display: office.name }] }
+                    : defaultRoleLocationPatch(withoutUser.location, orgSites)),
+                // 🔻 `?? undefined` and not a non-null assertion. `submitBlockReason` above already
+                // refused when there is no organization, but TypeScript cannot see a narrowing through
+                // a function boundary — and an assertion here would silence the compiler on a fact it
+                // genuinely cannot check, which is the wrong trade for one keystroke. Converting the
+                // null is honest and costs nothing: the transform's own parameter is optional.
+            }, wpOrganization.current ?? undefined),
+        };
+        const digest = requestDigest(request);
+
+        // A press whose answer is not known is repeated only as it was first sent; anything else waits for it.
+        const holder = invitationOperationHolder('create');
+        const pending = frozen.current;
+        const held = heldInvitationOperation(holder);
+        if (pending && pending.holder !== holder) {
+            inFlight.current = false;
+            reportRefusal('This invitation belongs to the earlier signed-in person and practice. Return there to check it.');
+            return;
+        }
+        if (pending && pending.digest !== digest) {
+            inFlight.current = false;
+            reportRefusal('This invitation has changed since the invitation whose result is not known. Check that one first, or put its details back to send it again exactly as it was.');
+            return;
+        }
+        if (!pending && held === 'unreadable') {
+            inFlight.current = false;
+            reportRefusal(TRACKING_REFUSED);
+            return;
+        }
+        if (!pending && typeof held === 'object') {
+            inFlight.current = false;
+            setUnresolved(held.operationId);
+            reportRefusal('An earlier invitation from this tab was not confirmed. Check the earlier invitation first, or start a new invitation instead.');
+            return;
+        }
+        const operationId = pending?.operationId ?? newInvitationOperationId();
+        const sent = pending?.request ?? request;
+        if (!pending && !holdInvitationOperation(holder, { operationId, opening: opening.current })) {
+            inFlight.current = false;
+            reportRefusal(TRACKING_REFUSED);
+            return;
+        }
+
         setSubmitting(true);
         setSuccess(undefined);
         setError(undefined);
         setExistingStaffId(undefined);
+        setHeldHelp(undefined);
+        const save = saveScope.start();
 
         try {
-            const {
-                email,
-                firstname,
-                lastname,
-                prefix,
-                suffix,
-                workspaces,
-                defaultWorkspace,
-                ...rest
-            } = data;
-
-            // - the personal fields are split off HERE, and the split is exported so it can
-            // be tested. Whatever remains goes to transformToFhirPractitionerRole below, and a personal
-            // mobile reaching an org-scoped PractitionerRole is precisely the leak this work prevents.
-            const { npi, personalMobile, roleFields: withoutUser } = splitPersonalFields(rest);
-
-            // Admin guardrail: a non-admin actor cannot assign the Admin workspace to a new staff member.
-            const adminFormValue = getWorkspaceFormValue(STAFF_WORKSPACES.ADMIN);
-            const safeWorkspaces: string[] = isAdminActor
-                ? workspaces
-                : (workspaces ?? []).filter((workspace: string) => workspace !== adminFormValue);
-            const safeDefaultWorkspace = (!isAdminActor && defaultWorkspace === adminFormValue)
-                ? (safeWorkspaces[0] ?? '')
-                : defaultWorkspace;
-
-            // Reconcile role <-> workspace BOTH directions: the form lists Organization roles above
-            // Workspaces, so a role-first pick must also assign its required workspace, not just
-            // workspace-first picks assigning their required role (Admin is never in this coupling,
-            // so the guardrail above cannot be bypassed by reconciliation).
-            const { codings: reconciledCode, workspaceFormKeys: reconciledWorkspaces } =
-                reconcileRolesAndWorkspaces(withoutUser.code ?? [], safeWorkspaces);
-
-            // An invitation, not a staff member: nothing joins the practice, and nobody gets access, until
-            // the person accepts. The server re-checks the role it will bind.
-            const { invitation, existing } = await createInvitation({
-                kind: 'staff',
-                email,
-                firstname,
-                lastname,
-                ...(npi?.trim() && { npi: npi.trim() }),
-                ...(personalMobile?.trim() && { personalMobile: personalMobile.trim() }),
-                practitionerRole: transformToFhirPractitionerRole({
-                    ...withoutUser,
-                    code: reconciledCode,
-                    workspaces: reconciledWorkspaces,
-                    defaultWorkspace: safeDefaultWorkspace,
-                    // - DEFAULT, DON'T ASK. A single-site practice should not have to think
-                    // about this, and the alternative is not "no location" but "every location", because
-                    // that is what an empty array means everywhere in the product.
-                    // Only when the form supplied nothing. A location the admin actually chose always
-                    // wins - this fills a blank, it never overrides an answer.
-                    ...defaultRoleLocationPatch(withoutUser.location, orgSites),
-                    // 🔻 `?? undefined` and not a non-null assertion. `submitBlockReason` above already
-                    // refused when there is no organization, but TypeScript cannot see a narrowing through
-                    // a function boundary — and an assertion here would silence the compiler on a fact it
-                    // genuinely cannot check, which is the wrong trade for one keystroke. Converting the
-                    // null is honest and costs nothing: the transform's own parameter is optional.
-                }, wpOrganization.current ?? undefined),
-            });
-
-            navigate('..', {
-                relative: 'path',
-                state: { invitedName: `${invitation.firstname} ${invitation.lastname}`.trim(), alreadyInvited: existing },
-            });
+            const outcome = await createInvitation(sent, { operationId, ...(typeof held === 'object' && held.receipt?.invitationId && { originalInvitationId: held.receipt.invitationId }), transport: save.transport });
+            save.admit();
+            settle(holder, operationId, outcome, `${firstname} ${lastname}`.trim(), { request: sent, digest });
         } catch (error: any) {
+            if (isSaveRetired(error) || !save.belongs()) return;
+            if (invitationOutcomeUnknown(error)) {
+                frozen.current = { operationId, request: sent, digest, holder };
+                setUnresolved(operationId);
+                reportRefusal('We could not confirm whether the invitation was saved or sent. Check it before doing anything else; pressing Save again repeats this same invitation and sends no second one.');
+                return;
+            }
+            // A refusal is an answer: this press saved and sent nothing, so it need not be checked.
+            const refusal = error instanceof HttpError
+                ? error.body as { reason?: string; practitionerId?: string; recovery?: { reference?: unknown } } | undefined
+                : undefined;
+            if (refusal?.reason !== 'operation-mismatch') {
+                releaseInvitationOperation(holder, operationId);
+                if (frozen.current?.operationId === operationId) frozen.current = undefined;
+                setUnresolved(undefined);
+            }
             console.error('Failed to create staff member:', error);
-            const refusal = error instanceof HttpError ? error.body as { reason?: string; practitionerId?: string } | undefined : undefined;
             if (refusal?.reason === 'already-staff') setExistingStaffId(refusal.practitionerId);
+            if (refusal?.reason === 'invitation-claim-held' && typeof refusal.recovery?.reference === 'string') {
+                setHeldHelp({ reference: refusal.recovery.reference, opening: operationId });
+            }
             reportRefusal(describeWriteFailure(error, `Failed to create staff member`));
         } finally {
-            setSubmitting(false);
+            inFlight.current = false;
+            if (save.belongs()) setSubmitting(false);
         }
+    };
+
+    // An answer that says what happened: the press is done, and the staff list says it in the same words.
+    const settle = (holder: string, operationId: string, outcome: InvitationOutcome, name: string, sent?: { request: NewClinicianInvitation; digest: string }) => {
+        retainInvitationReceipt(holder, operationId, outcome.receipt);
+        if (outcome.receipt.save !== 'saved') {
+            if (sent) frozen.current = { operationId, ...sent, holder };
+            setUnresolved(operationId);
+            reportRefusal(invitationOutcomeNotice(outcome, name || 'this person').text);
+            return;
+        }
+        releaseInvitationOperation(holder, operationId);
+        frozen.current = undefined;
+        setUnresolved(undefined);
+        const invitedName = outcome.invitation ? `${outcome.invitation.firstname} ${outcome.invitation.lastname}`.trim() : name;
+        navigate('..', {
+            relative: 'path',
+            state: { invitedName, alreadyInvited: outcome.existing, outcome: { receipt: outcome.receipt, existing: outcome.existing } },
+        });
+    };
+
+    // Reads what the unresolved press did, through its own transport. It sends, saves and rotates nothing.
+    const checkUnresolved = async () => {
+        const operationId = unresolved;
+        if (!operationId) return;
+        setChecking(true);
+        const save = saveScope.start();
+        try {
+            const outcome = await save.step(() => checkInvitationOperation(operationId, { transport: save.transport }));
+            retainInvitationReceipt(invitationOperationHolder('create'), operationId, outcome.receipt);
+            if (outcome.receipt.save === 'saved') {
+                settle(invitationOperationHolder('create'), operationId, outcome, '');
+            } else {
+                reportRefusal('Still not confirmed. The invitation may yet have been saved, so check again in a moment or look for it in the staff list.');
+            }
+        } catch (error) {
+            if (isSaveRetired(error) || !save.belongs()) return;
+            reportRefusal('The invitation could not be checked just now. Try Check again in a moment.');
+        } finally {
+            if (save.belongs()) setChecking(false);
+        }
+    };
+
+    // A deliberate choice to stop waiting on the unresolved press. The server keeps whatever it did; a new
+    // invitation to the same address finds and reuses it rather than making a second.
+    const startOver = () => {
+        const operationId = unresolved;
+        if (operationId) releaseInvitationOperation(invitationOperationHolder('create'), operationId);
+        frozen.current = undefined;
+        setUnresolved(undefined);
+        setError(undefined);
     };
 
     if (!organizationSetupComplete) {
@@ -618,6 +760,26 @@ const NewUserPage = () => {
                 <DismissibleAlert status="warning">
                     Complete primary organization information before adding staff. Missing: {organizationSetupMissingItems.join(', ')}.
                 </DismissibleAlert>
+            </>
+        );
+    }
+
+    if (receiving && !office) {
+        return (
+            <>
+                <AppHeader showBackButton={true} backLabel="Staff" />
+                <h1 className="ak-page-title">Add staff</h1>
+                <p className="ak-page-title__sub">First confirm the office your staff work from.</p>
+                <div className="ak-page-body">
+                    <ConfirmPracticeOffice
+                        canManage={canManage('organization')}
+                        timezoneHelp="Schedules use this time zone. Patients see appointment times in their own time zone, with a notice when the two differ."
+                        onConfirmed={(confirmed) => {
+                            const practiceId = wpOrganization.current?.id;
+                            if (practiceId) setConfirmedOffice({ practiceId, office: confirmed });
+                        }}
+                    />
+                </div>
             </>
         );
     }
@@ -654,6 +816,21 @@ const NewUserPage = () => {
                     </>
                 )}
 
+                {unresolved && !error && (
+                    <>
+                        <DismissibleAlert status="warning">
+                            {heldInvitationNotice()}
+                            <button type="button" className="btn btn-blue" disabled={checking} onClick={() => void checkUnresolved()}>
+                                Check the invitation
+                            </button>
+                            <button type="button" className="btn btn-blue-ghost" disabled={checking} onClick={startOver}>
+                                Start a new invitation instead
+                            </button>
+                        </DismissibleAlert>
+                        <Spacer margin={spacerMargin}/>
+                    </>
+                )}
+
                 {error && (
                     <>
                         {/* Scrolled to rather than merely rendered. The alert sits above a long
@@ -664,9 +841,15 @@ const NewUserPage = () => {
                         <div ref={errorRef}>
                             <DismissibleAlert status="error" onDismiss={() => setError(undefined)}>
                                 <div className="whitespace-pre-line">{error}</div>
+                                {heldHelp && <HeldInvitationHelp reference={heldHelp.reference} opening={heldHelp.opening} />}
                                 {existingStaffId && (
                                     <button type="button" className="btn btn-blue" onClick={() => navigate(`../${existingStaffId}`, { relative: 'path' })}>
                                         Open their staff record
+                                    </button>
+                                )}
+                                {unresolved && (
+                                    <button type="button" className="btn btn-blue" disabled={checking} onClick={() => void checkUnresolved()}>
+                                        Check the invitation
                                     </button>
                                 )}
                             </DismissibleAlert>

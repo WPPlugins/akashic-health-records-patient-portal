@@ -44,6 +44,13 @@ export interface VisitTeamRef {
     name: string;
 }
 
+/** One of the patient's collaboration teams a visit can invite from, with its own eligible members. */
+export interface VisitInvitationTeam {
+    teamId: string;
+    name: string;
+    eligibleMembers: { ref: string; class?: VisitInviteeClass }[];
+}
+
 /**
  * What an invitee sees of one invitation (contract section 6): the same shape on the discovery list, the invitation
  * read, the respond result and the calendar row.
@@ -64,6 +71,18 @@ export interface VisitInviteeProjection {
     reservation?: VisitReservation;
     /** The caller's own reason, when they declined with one. */
     declineReason?: string;
+    /** Who hosts the visit; `display` is null when the server could not read a name. Only beside a confirmed team. */
+    host?: VisitHost | null;
+    /** The other people the visit has actually invited and how each answered. Read-only; only beside a confirmed team. */
+    attendees?: VisitAttendee[];
+}
+
+export interface VisitHost { display: string | null }
+
+/** One other invitee, as the server lets an invitee see them: a name (or none it could read) and a saved answer. */
+export interface VisitAttendee {
+    display: string | null;
+    response: 'accepted' | 'declined' | 'awaiting';
 }
 
 export interface VisitInviteeView {
@@ -98,6 +117,12 @@ export interface VisitInvitationView {
     /** What THIS caller still has to decide on. Drives the "N awaiting your approval" prompt. */
     awaitingYourApproval: string[];
     /**
+     * The name of each person awaiting this caller's approval, read by the server for that decision only: the caller's
+     * own read of somebody from outside their practice is refused. Absent from an older server; a ref with no name
+     * here keeps the panel's own lookup and neutral label.
+     */
+    approvalNames?: Record<string, string>;
+    /**
  * The checklist source: members of the patient's collaboration teams who may be proposed.
  *
  * Computed server-side by the SAME allowlist the write path applies, so the checklist can never
@@ -106,12 +131,24 @@ export interface VisitInvitationView {
  * endpoint discloses.
  */
     eligibleMembers: { ref: string; class?: VisitInviteeClass }[];
+    /**
+     * The visit's bound team: the first Ask names the one team a visit invites from (TEAM_REQUIRED), and every
+     * later Ask is from it. Absent until then.
+     */
+    teamId?: string;
+    /**
+     * The patient's available collaboration teams, each with exactly its own eligible members (the same rule as
+     * the write). The panel offers only the team in use; absent on an older server.
+     */
+    teams?: VisitInvitationTeam[];
     /** Present only when `party === 'invitee'` - the caller's OWN invitation, and nothing else. */
     yourInvitation?: { ref: string; response?: VisitInvitationResponse };
     /** Visit timing, so an invitee can answer "do you want to join?" - unanswerable without a when. */
     start?: string;
     end?: string;
     appointmentStatus?: string;
+    /** Whether the visit is a video visit, by the rule the write refuses an Ask with. Absent from an older server. */
+    modality?: 'telehealth' | 'in-person' | 'unknown';
     /** Team video slice 0 fields (absent on an older server). */
     revision?: string;
     timeChangedSinceAnswer?: boolean;
@@ -121,6 +158,9 @@ export interface VisitInvitationView {
     /** The caller's own hold, when they are an invitee. */
     reservation?: VisitReservation;
     declineReason?: string;
+    /** The invitee's read-only view of who hosts and who else is invited (see `VisitInviteeProjection`). */
+    host?: VisitHost | null;
+    attendees?: VisitAttendee[];
 }
 
 /**

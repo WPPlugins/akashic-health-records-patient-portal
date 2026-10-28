@@ -27,12 +27,14 @@
 //
 // Pure presentation, like everything else in this folder: no SDK, no transport, no fetch. The media lives
 // in `ChimeCallSession`, which is why the call is untouched by anything this component does.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { useFollowNewest } from './useFollowNewest';
 import type { Communication, Patient, Practitioner } from 'fhir/r4';
 import clsx from 'clsx';
 import { toast } from 'sonner';
 import { describeServerRefusal } from '../../utils/serverRefusalMessage';
+import { namedSend } from '../../utils/messaging/sendOperation';
+import { MAY_HAVE_BEEN_SENT } from '../../hooks/useHeldSendOperations';
 import { Lock, MessageSquare, NotebookPen, SendHorizontal, Stethoscope, StickyNote, Upload, Users, X, type LucideIcon } from 'lucide-react';
 import { useAuthServiceContext } from '../../services/AuthService';
 import { useVideoServiceContext } from '../../services/VideoService';
@@ -52,6 +54,7 @@ import { isVideoPrevisit } from '../../utils/videoPrevisit';
 // hooks now import the module) rather than by softening the claim - a transitive barrel import is the same
 // cost as a direct one, and a rule that only holds one level deep is not a rule.
 import { useEncounterRoomThreadMessages } from '../../hooks/useEncounterRoomThreadMessages';
+import { useRoomSelfReference } from '../../hooks/useRoomSelfReference';
 import { useCollaborationTeamThreadMessages } from '../../hooks/useCollaborationTeamThreadMessages';
 import {
     isEncounterRoomThreadId,
@@ -72,6 +75,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 // included. A note-only reimplementation is exactly how the "Private - org only, not shown to the
 // patient" distinction gets quietly lost, and this surface is the one a PATIENT can be sitting in.
 import { ScribeRecordingScope } from '../../services/scribe/ScribeRecordingOwner';
+import { useViewerEpoch } from '../../services/scribe/recordingDisposition';
 import { ScribeRecordingBar } from '../../pages/DashboardPage/ClinicianOverviewPage/ScribeRecorderPanel';
 import { EncounterDocumentation } from '../../pages/DashboardPage/ClinicianOverviewPage/EncounterDocumentation';
 import { EncounterChartPanel } from '../../pages/DashboardPage/ClinicianOverviewPage/EncounterChartPanel';
@@ -96,10 +100,13 @@ import { parseParticipantReference } from './participantIdentity';
 import { resolveMeetingLayout, LADDER_WIDE_MIN, meetingWindowRect } from './meetingLadder';
 import { MeetingBarPanelsContext, type MeetingBarPanels } from './meetingBarPanels';
 import { threadUnreadCount, withReadReceipts } from '../../utils/messaging/readReceipts';
+import { acknowledgeOnce, createReceiptLedger, unconfirmedOf } from '../../utils/messaging/receiptLedger';
 // The composer's unsent text, held OUTSIDE the component the ladder is free to unmount. See the header
 // of that file: the medium/narrow rungs mount only the ACTIVE panel body, so a `useState` in the composer
 // was losing a mid-typed clinical message on every tab switch, resize across a rung, and minimise/restore.
-import { clearComposerDraft, readComposerDraft, writeComposerDraft } from './meetingComposerDrafts';
+import { clearComposerDraft, composerDraftRevision, readComposerDraft, writeComposerDraft } from './meetingComposerDrafts';
+import { useScopedSendRecovery, type ScopedSendRecovery } from '../../hooks/useScopedSendRecovery';
+import EarlierSendCheck from '../messages/EarlierSendCheck';
 import { VideoTileGrid } from './VideoTileGrid';
 import { ShownRecordStage } from './ShownRecordStage';
 import type { ShownItemSummary } from './shareableRecordItem';
@@ -240,7 +247,7 @@ interface MeetingThreadPanelProps {
  * the OPPOSITE direction to the defect it was written for: `await undefined` is falsy, so every
  * SUCCESSFUL send would look failed and the text would be restored into the composer - one Enter away
  * from being sent to the visit twice. Pinned by "does NOT restore a message that was already sent". */
-    onSend: (text: string) => Promise<boolean>;
+    onSend: (text: string, owns: () => boolean) => Promise<MeetingSendResult>;
     /**
  * A refusal to show INLINE, above the composer, where the person who just pressed Send is looking.
  *
@@ -252,6 +259,8 @@ interface MeetingThreadPanelProps {
  * raised from the ordinary Messages page in the same session DID render - so it is this tree.
  */
     refusal?: string | null;
+    /** An earlier send here not yet confirmed: Check it before another is sent. */
+    recovery?: ScopedSendRecovery;
     placeholder: string;
     /** WHICH thread this panel composes into - the key the composer's unsent text is remembered under.
  * `null` for a context whose thread id could not be derived, which is also a context `onSend` drops:
@@ -260,10 +269,17 @@ interface MeetingThreadPanelProps {
     threadId: string | null;
     /** Saves this reader’s receipts once the thread is on screen; the panel mounts only while it is shown. */
     onRead?: (updated: Communication[]) => Promise<void>;
+    /** A receipt of this reader's was not confirmed: the messages are fine, only "read" may not be recorded. */
+    receiptsUnconfirmed?: boolean;
+    /** Sends those unconfirmed receipts once more, at the reader's request. */
+    onRetryReceipts?: () => void;
     /** Not admitted to the room yet: nothing has been read, so nothing is claimed about it. */
     waiting?: boolean;
     /** The server said this viewer is not in the conversation, as opposed to the read failing. */
     refused?: boolean;
+    /** The room's entitlement has not caught up with the meeting yet (`room:'pending'`, or a 503
+ * `ROOM_PUBLICATION_PENDING` read). The call stays usable; only the conversation is still arriving. */
+    pending?: boolean;
     /** One explicit read again after a failed or refused read; never repeated on its own. */
     onRetry?: () => void;
 }
@@ -277,7 +293,7 @@ interface MeetingThreadPanelProps {
  * reused rather than re-invented here): a failed read must never render as "no messages", which
  * would be a false statement about the visit's record - the viewer cannot tell "could not load" from
  * "nobody has said anything" unless the two are spelled differently on screen. */
-const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused = false, onRetry, selfReference, onSend, refusal, placeholder, threadId, onRead }: MeetingThreadPanelProps) => {
+const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused = false, pending = false, onRetry, selfReference, onSend, refusal, recovery, placeholder, threadId, onRead, receiptsUnconfirmed = false, onRetryReceipts }: MeetingThreadPanelProps) => {
     useEffect(() => {
         if (!onRead || !selfReference) return;
         const updated = withReadReceipts(messages, selfReference, new Date().toISOString());
@@ -293,7 +309,19 @@ const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused
                 Messages open once you have joined the visit.
             </p>
         )}
-        {!waiting && <ResourceListStatus
+        {/* The call stays usable while the room entitlement catches up - this is not a failure, so it
+            never goes through `ResourceListStatus`, which would report it as one. */}
+        {!waiting && pending && (
+            <div data-testid="meeting-thread-pending" className="m-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                <span>The visit chat is still being set up.</span>
+                {onRetry && (
+                    <button type="button" className="btn btn-blue-ghost-sm" disabled={loading} onClick={onRetry}>
+                        {loading ? 'Checking…' : 'Check again'}
+                    </button>
+                )}
+            </div>
+        )}
+        {!waiting && !pending && <ResourceListStatus
             loading={loading}
             error={error}
             isEmpty={messages.length === 0}
@@ -322,6 +350,12 @@ const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused
         {error && onRetry && !loading && (
             <div className="mx-2 mb-2">
                 <Button type="button" variant="outline" size="sm" onClick={onRetry}>Try again</Button>
+            </div>
+        )}
+        {receiptsUnconfirmed && onRetryReceipts && !waiting && !error && (
+            <div className="mx-2 mb-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground" role="status">
+                <span>Your read receipt could not be confirmed, so the sender may not see that you read the latest messages.</span>
+                <Button type="button" variant="outline" size="sm" onClick={onRetryReceipts}>Try again</Button>
             </div>
         )}
         {/* Never rendered alongside the failure banner above — `ResourceListStatus` already refuses to
@@ -361,7 +395,8 @@ const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused
                 {refusal}
             </p>
         )}
-        <MeetingMessageComposer threadId={threadId} onSend={onSend} placeholder={placeholder} />
+        {recovery && <div className="mx-2 mb-1"><EarlierSendCheck recovery={recovery} /></div>}
+        <MeetingMessageComposer threadId={threadId} onSend={onSend} placeholder={placeholder} blocked={recovery?.waits} onOpening={recovery?.reopen} />
     </div>
     );
 };
@@ -382,13 +417,28 @@ const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused
  * component's render body is a NEW function identity every render, which React remounts rather than
  * updates - that would wipe whatever the user was mid-typing on every unrelated re-render this
  * window gets (a message arriving, presence changing, the phase ticking over). */
-const MeetingMessageComposer = ({ threadId, onSend, placeholder }: {
+type MeetingSendResult = 'sent' | 'failed' | 'retired';
+let meetingComposerOpenings = 0;
+const MeetingMessageComposer = ({ threadId, onSend, placeholder, blocked = false, onOpening }: {
     threadId: string | null;
-    /** Resolves `true` when the message reached the record. A `false` means the text is NOT saved anywhere
- * and the composer must give it back - see `submit`. */
-    onSend: (text: string) => Promise<boolean>;
+    /** `sent` when the message reached the record; `failed` when the text must be given back - see `submit`;
+ * `retired` when the send no longer belongs to what is on screen, which then changes nothing. */
+    /** `owns` is this composer opening; the parent publishes nothing for a send once it is false. */
+    onSend: (text: string, owns: () => boolean) => Promise<MeetingSendResult>;
     placeholder: string;
+    /** An earlier send here is unconfirmed; nothing new goes until it is checked. */
+    blocked?: boolean;
+    onOpening?: () => () => void;
 }) => {
+    // This opening of the composer on this thread. Never reused: a switch away and back, an unmount or a reopen
+    // starts a new one, so a late answer for an earlier opening touches neither the box nor the stored draft.
+    const opening = useRef(0);
+    useLayoutEffect(() => {
+        meetingComposerOpenings += 1;
+        opening.current = meetingComposerOpenings;
+        const retireRecovery = onOpening?.();
+        return () => { opening.current = -1; retireRecovery?.(); };
+    }, [threadId, onOpening]);
     const [value, setValue] = useState(() => readComposerDraft(threadId));
     // RE-SEEDED WHEN THE COMPOSER IS POINTED AT A DIFFERENT THREAD WITHOUT UNMOUNTING - the case
     // conference does exactly that when the practitioner-aside toggle flips, and carrying the team draft
@@ -409,7 +459,9 @@ const MeetingMessageComposer = ({ threadId, onSend, placeholder }: {
     };
     const submit = async () => {
         const text = value.trim();
-        if (!text) return;
+        if (!text || blocked) return;
+        const sentFrom = { opening: opening.current, threadId, revision: composerDraftRevision(threadId) };
+        const owns = () => opening.current === sentFrom.opening;
         // OPTIMISTIC: the composer empties the instant Enter is pressed, so the message visibly leaves.
         // THE DRAFT IS DELIBERATELY *NOT* CLEARED HERE. Until the send resolves, the store holds the
         // only copy of that text - which is what makes the "Please try again" toast a retry the
@@ -417,11 +469,15 @@ const MeetingMessageComposer = ({ threadId, onSend, placeholder }: {
         // unmounted (going to look at the note at the `tabs` rung) while the send is still in flight.
         // Note `setValue` is used rather than `change`, precisely so the store is left alone.
         setValue('');
-        if (await onSend(text)) {
-            // In the record now: nothing left to restore, and the map holds no PHI it does not need to.
-            clearComposerDraft(threadId);
+        const result = await onSend(text, owns);
+        if (result === 'retired' || !owns()) return;
+        if (result === 'sent') {
+            // In the record now: nothing left to restore, and the map holds no PHI it does not need to -
+            // unless it was written again since, in which case that newer text is the draft.
+            if (composerDraftRevision(sentFrom.threadId) === sentFrom.revision) clearComposerDraft(sentFrom.threadId);
             return;
         }
+        if (composerDraftRevision(sentFrom.threadId) !== sentFrom.revision) return;
         // The send failed. Give the text back - but NEVER over the top of something newer: the send is
         // asynchronous and the practitioner may have started typing the next message while it was in
         // flight. Whatever they typed most recently wins, and the store already agrees with it.
@@ -437,7 +493,7 @@ const MeetingMessageComposer = ({ threadId, onSend, placeholder }: {
                 placeholder={placeholder}
                 aria-label="Message"
             />
-            <Button type="button" size="icon-sm" onClick={submit} disabled={!value.trim()} aria-label="Send message">
+            <Button type="button" size="icon-sm" onClick={submit} disabled={!value.trim() || blocked} aria-label="Send message">
                 <SendHorizontal className="h-4 w-4" />
             </Button>
         </div>
@@ -895,6 +951,7 @@ export const MeetingWindow = () => {
         shown, showFromRecord, stopShowing,
     } = useVideoServiceContext();
     const { currentUser, currentOrganization } = useAuthServiceContext();
+    const viewerEpoch = useViewerEpoch();
     const { active, notesLocation, setNotesLocation } = useActiveEncounterContext();
     // Task 9 - the participants LIST is opened from the count, not shown by default: the fetches it
     // triggers (one per unresolved `externalUserId`) are worth paying only once a viewer actually asks
@@ -1102,19 +1159,43 @@ export const MeetingWindow = () => {
     const [asideMode, setAsideMode] = useState(false);
 
     const { createCommunicationForThread, createCommunication, getCurrentUserReference, saveCommunicationBundle } = useCommunicationServiceContext();
-    const selfReference = getCurrentUserReference();
+    // P9: the room (receipts, "mine") is room-only identity; ordinary messaging elsewhere keeps
+    // `getCurrentUserReference()` untouched.
+    const selfReference = useRoomSelfReference(getCurrentUserReference());
     const roomThreadRefetch = roomThread.refetch;
     const beginRoomWork = roomThread.begin;
+    // The same receipt is written once while it is out and once confirmed, whatever copies of the list arrive
+    // meanwhile; one the save did not return waits for an explicit retry (utils/messaging/receiptLedger).
+    const [roomReceipts] = useState(createReceiptLedger);
+    // The ledger is not state; a settled save re-renders so an unconfirmed receipt is offered, or its offer goes.
+    const [, receiptsSettled] = useReducer((n: number) => n + 1, 0);
+    useEffect(() => {
+        if (selfReference) roomReceipts.retry(selfReference);
+    }, [call.sessionId, selfReference, roomReceipts]);
     const markRoomThreadRead = useCallback(async (updated: Communication[]) => {
-        const work = beginRoomWork();
+        if (!selfReference) return;
+        let work: ReturnType<typeof beginRoomWork> | undefined;
+        const { sent, failed } = await acknowledgeOnce(roomReceipts, selfReference, updated, (receipts) => {
+            work = beginRoomWork();
+            return saveCommunicationBundle(receipts);
+        });
+        if (failed.length) console.error('Failed to save visit read receipts:', failed.map((message) => message.id));
+        if (sent.length) receiptsSettled();
+        if (sent.length === 0 || !work?.owns()) return;
         try {
-            await saveCommunicationBundle(updated);
-            if (!work.owns()) return;
             await roomThreadRefetch();
         } catch (error) {
-            console.error('Failed to save visit read receipts:', error);
+            console.error('Failed to read the visit thread after its receipts:', error);
         }
-    }, [saveCommunicationBundle, roomThreadRefetch, beginRoomWork]);
+    }, [selfReference, roomReceipts, saveCommunicationBundle, roomThreadRefetch, beginRoomWork]);
+    // Offered for the lines on screen only, so a receipt that landed after all, read back, is not offered again.
+    const unconfirmedReceipts = selfReference ? unconfirmedOf(roomReceipts, selfReference, roomThread.messages) : [];
+    const roomAdmitted = !roomThread.waiting && !roomThread.refused;
+    const retryRoomReceipts = useCallback(() => {
+        if (!selfReference || !roomAdmitted || unconfirmedReceipts.length === 0) return;
+        roomReceipts.retry(selfReference, unconfirmedReceipts);
+        void markRoomThreadRead(withReadReceipts(unconfirmedReceipts, selfReference, new Date().toISOString()));
+    }, [selfReference, roomAdmitted, unconfirmedReceipts, roomReceipts, markRoomThreadRead]);
 
 
     // RETURNS WHETHER THE TEXT REACHED THE RECORD, and the composer keeps its draft until it does. A
@@ -1133,6 +1214,9 @@ export const MeetingWindow = () => {
  * mid-visit can miss entirely, and the only thing that makes it stale is trying again.
  */
     const [sendRefusal, setSendRefusal] = useState<Record<string, string | null>>({});
+    const roomRecovery = useScopedSendRecovery('meeting-room', roomThreadId ? `room:${roomThreadId}` : undefined);
+    const teamSendThreadId = asideMode ? teamAsideThreadId : teamPublicThreadId;
+    const teamRecovery = useScopedSendRecovery('meeting-team', teamSendThreadId ? `team:${teamSendThreadId}` : undefined);
     const noteRefusal = (threadId: string | null, message: string | null) => {
         if (!threadId) return;
         setSendRefusal((current) => ({ ...current, [threadId]: message }));
@@ -1144,52 +1228,74 @@ export const MeetingWindow = () => {
     const teamRefusalThreadId = asideMode ? teamAsideThreadId : teamPublicThreadId;
     const teamRefusal = teamRefusalThreadId ? sendRefusal[teamRefusalThreadId] : null;
 
-    const handleSendRoomMessage = async (text: string): Promise<boolean> => {
-        if (!roomThreadId) return false;
+    /** What the window says about a send that did not confirm; a refusal keeps it held for Check too. */
+    const noteHeldSend = (threadId: string, result: { state: 'held'; error: unknown; unsure: boolean } | { state: 'not-sent'; reason: string }) => {
+        if (result.state === 'not-sent') {
+            noteRefusal(threadId, result.reason);
+            toast.error('The message was not sent', { position: 'top-right' });
+            return;
+        }
+        if (result.unsure) {
+            noteRefusal(threadId, 'Message not confirmed. ' + MAY_HAVE_BEEN_SENT);
+            toast.error('Message not confirmed', { position: 'top-right' });
+            return;
+        }
+        // INLINE FIRST, and the toast stays as well rather than instead. The inline notice is the
+        // one that is guaranteed to be on screen in this transformed window; the toast is still
+        // right for a practitioner whose eye is on the video rather than the panel.
+        noteRefusal(threadId, describeServerRefusal(result.error, 'That message was not sent'));
+        toast.error('Could not send the message. Check it before sending again.', { position: 'top-right' });
+    };
+
+    const handleSendRoomMessage = async (text: string, owns?: () => boolean): Promise<MeetingSendResult> => {
+        if (!roomThreadId || roomRecovery.waits) return 'failed';
         const sender = currentUser?.fhir as Practitioner | Patient | undefined;
-        if (!sender?.id) return false;
+        if (!sender?.id) return 'failed';
+        // The send belongs to the room opening it was pressed in; a later one is not told about it.
+        const attempt = roomRecovery.begin(undefined, owns);
+        const send = roomThread.begin();
         const built = createCommunicationForThread(text, roomThreadId, sender, []);
         noteRefusal(roomThreadId, null);
-        // The send belongs to the room opening it was pressed in; a later one is not told about it.
-        const send = roomThread.begin();
-        try {
-            const sent = await createCommunication(built);
-            if (send.owns()) roomThread.appendOptimistic(sent);
-            return true;
-        } catch (failure) {
-            if (!send.owns()) return false;
-            // INLINE FIRST, and the toast stays as well rather than instead. The inline notice is the
-            // one that is guaranteed to be on screen in this transformed window; the toast is still
-            // right for a practitioner whose eye is on the video rather than the panel.
-            noteRefusal(roomThreadId, describeServerRefusal(failure, 'That message was not sent'));
-            toast.error('Could not send the message. Try again.', { position: 'top-right' });
-            return false;
+        const result = await roomRecovery.run(attempt, `room:${roomThreadId}|${text}`,
+            (operation, leaving) => {
+                leaving();
+                return createCommunication(namedSend(built, operation), operation);
+            });
+        if (result.state === 'retired' || !send.owns()) return 'retired';
+        if (result.state === 'sent') {
+            roomThread.appendOptimistic(result.value);
+            return 'sent';
         }
+        noteHeldSend(roomThreadId, result);
+        return 'failed';
     };
 
     // Practitioner-only by construction - `collabteam#` contexts never carry a patient/related-person
     // viewer - so casting to `Practitioner` here mirrors `CollaborationTeamsPanel`'s own
     // `handleTeamSend` rather than inventing a broader cast this context can never need.
-    const handleSendTeamMessage = async (text: string): Promise<boolean> => {
-        const threadId = asideMode ? teamAsideThreadId : teamPublicThreadId;
-        if (!threadId) return false;
+    const handleSendTeamMessage = async (text: string, owns?: () => boolean): Promise<MeetingSendResult> => {
+        const threadId = teamSendThreadId;
+        if (!threadId || teamRecovery.waits) return 'failed';
         const sender = currentUser?.fhir as Practitioner | undefined;
-        if (!sender?.id) return false;
-        const built = createCommunicationForThread(text, threadId, sender, []);
+        if (!sender?.id) return 'failed';
+        // Taken at the press: switching to the other half of the conference retires this send's opening.
+        const attempt = teamRecovery.begin(undefined, owns);
         const target = asideMode ? collabAsideThread : collabPublicThread;
+        const built = createCommunicationForThread(text, threadId, sender, []);
         noteRefusal(threadId, null);
-        try {
-            target.appendOptimistic(await createCommunication(built));
-            return true;
-        } catch (failure) {
-            // The same treatment, and not an adjacent tidy-up: this is the identical silence one
-            // function down, in the same window, through the same shared panel. Fixing one and leaving
-            // the other would mean passing the notice for one call site and not the other, which is
-            // how two derivations of one rule start.
-            noteRefusal(threadId, describeServerRefusal(failure, 'That message was not sent'));
-            toast.error('Could not send the message. Try again.', { position: 'top-right' });
-            return false;
+        const result = await teamRecovery.run(attempt, `team:${threadId}|${text}`,
+            (operation, leaving) => {
+                leaving();
+                return createCommunication(namedSend(built, operation), operation);
+            });
+        if (result.state === 'retired') return 'retired';
+        if (result.state === 'sent') {
+            target.appendOptimistic(result.value);
+            return 'sent';
         }
+        // The same treatment as the room, through the same shared panel.
+        noteHeldSend(threadId, result);
+        return 'failed';
     };
 
     // EXACTLY ONE NOTE EDITOR IS LIVE AT A TIME - three sites over one three-valued state, each
@@ -1335,13 +1441,19 @@ export const MeetingWindow = () => {
                             error={roomThread.error}
                             waiting={roomThread.waiting}
                             refused={roomThread.refused}
+                            pending={roomThread.pending || (call.room === 'pending' && !roomThread.decided)}
+
+
                             onRetry={() => { void roomThread.refetch(); }}
                             selfReference={selfReference}
                             onSend={handleSendRoomMessage}
+                            recovery={roomRecovery}
                             refusal={roomThreadId ? sendRefusal[roomThreadId] : null}
                             placeholder="Message everyone in this visit…"
                             threadId={roomThreadId}
                             onRead={markRoomThreadRead}
+                            receiptsUnconfirmed={unconfirmedReceipts.length > 0}
+                            onRetryReceipts={retryRoomReceipts}
                         />
                     )}
                     {/* ⛔ THE DISCLOSURE BOUNDARY, RENDERED: the aside toggle and its thread exist
@@ -1373,6 +1485,7 @@ export const MeetingWindow = () => {
                                 error={asideMode ? collabAsideThread.error : collabPublicThread.error}
                                 selfReference={selfReference}
                                 onSend={handleSendTeamMessage}
+                                recovery={teamRecovery}
                                 refusal={teamRefusal}
                                 placeholder={asideMode ? 'Message practitioners only…' : 'Message the team…'}
                                 // The aside and the team chat are SEPARATE drafts. One composer serves
@@ -1436,7 +1549,7 @@ export const MeetingWindow = () => {
             {/* The recording outlives the panel bodies this window's rungs unmount; see ScribeRecordingOwner. */}
             <ScribeRecordingScope
                 enabled={ownsNote && notesLocation === 'meeting'}
-                ownerKey={[currentUser?.fhir?.id, currentOrganization?.id, patient?.id, active?.encounter?.id].join('|')}
+                ownerKey={[viewerEpoch, currentUser?.fhir?.id, currentOrganization?.id, patient?.id, active?.encounter?.id].join('|')}
                 patientId={patient?.id}
                 encounterId={active?.encounter?.id}
                 encounterStatus={active?.encounter?.status}

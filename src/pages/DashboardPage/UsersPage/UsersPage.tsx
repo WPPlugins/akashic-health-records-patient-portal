@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invitationOutcomeNotice, type InvitationResult } from "../../../utils/staff/invitationOutcome";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   useAuthServiceContext,
@@ -47,6 +48,7 @@ import {
 } from "../../../utils/staffRoleCatalog.ts";
 import { getProviderReadiness } from "../../../utils/practitionerBookingReadiness";
 import { useStaffBookabilityContext } from "../../../hooks/useStaffBookabilityContext";
+import { useServiceCatalogueBasis } from "../../../hooks/useServiceCatalogueBasis";
 import { onlySites } from "../../../utils/roomLocation";
 import { isOrgWideRole } from "../../../utils/locationAssignments";
 import { getCognitoUsername } from "../../../utils/cognitoIdentity.ts";
@@ -72,7 +74,18 @@ const ALL_FILTER_VALUE = "__all__";
 
 const UsersPage = () => {
   const navigate = useNavigate();
-  const { state: arrival } = useLocation() as { state?: { invitedName?: string; alreadyInvited?: boolean } };
+  const { state: arrival } = useLocation() as { state?: { invitedName?: string; alreadyInvited?: boolean; outcome?: InvitationResult } };
+  // What the Add Staff press did, in its own words: a missing result is never read as "sent".
+  const arrivalNotice = arrival?.invitedName
+    ? invitationOutcomeNotice(arrival.outcome ?? {
+      // An older page navigated here only once the invitation was saved; it said nothing of the email.
+      existing: Boolean(arrival.alreadyInvited),
+      receipt: {
+        operationId: "", save: "saved", standing: arrival.alreadyInvited ? "reused" : "created",
+        send: { state: arrival.alreadyInvited ? "not-requested" : "unconfirmed" },
+      },
+    }, arrival.invitedName)
+    : undefined;
   const { userRole, USER_ROLES, getCognitoGroup, wpOrganization, currentUser } = useAuthServiceContext();
   const { canManage } = useStaffPermissionServiceContext();
   const { loading, error, practitionersList, loadPractitioners } = useFhirPractitioners();
@@ -84,9 +97,12 @@ const UsersPage = () => {
   // Readiness derives from the same resolver the patient booking flow uses. No catalog is passed on purpose:
   // this is a list page and pulling the HealthcareService catalog here would add a fetch to it. Service names
   // fall back to the schedule actor's display, which is all the badge needs.
+  // The badge stands on the verified catalogue the owner already holds; without one it says booking is not checked.
+  const serviceBasis = useServiceCatalogueBasis();
   const bookabilityCtx = useStaffBookabilityContext({
     practitioners: practitionersList,
     locationCount: locationsList?.length ?? 0,
+    serviceBasis,
   });
   //: there is no staff seat gate here any more. Non-clinician staff are FREE and
   // UNCAPPED; billing is per CLINICIAN, first free. This read used to be
@@ -570,12 +586,10 @@ const UsersPage = () => {
         </>
       )}
 
-      {arrival?.invitedName && (
+      {arrivalNotice && (
         <>
-          <DismissibleAlert status="success">
-            {arrival.alreadyInvited
-              ? `${arrival.invitedName} already has an invitation waiting, so nothing new was sent.`
-              : `Invitation sent to ${arrival.invitedName}. They join your staff when they accept.`}
+          <DismissibleAlert status={arrivalNotice.tone}>
+            {arrivalNotice.text}
           </DismissibleAlert>
           <Spacer margin="4" />
         </>
@@ -886,6 +900,8 @@ const UsersPage = () => {
                         if (lacksClinicianSeat) {
                           words.push('No clinician seat');
                           tone = 'attention';
+                        } else if (schedulesLoaded && readiness.isProvider && readiness.basis !== 'confirmed') {
+                          words.push(readiness.basis === 'checking' ? 'Checking booking' : 'Booking not checked');
                         } else if (schedulesLoaded && readiness.isProvider && !readiness.staffBookable) {
                           words.push('Can’t take appointments');
                           tone = 'attention';
@@ -894,7 +910,7 @@ const UsersPage = () => {
                           words.push('Profile incomplete');
                           tone = 'attention';
                         }
-                        if (schedulesLoaded && readiness.isProvider && readiness.staffBookable) {
+                        if (schedulesLoaded && readiness.isProvider && readiness.staffBookable && readiness.basis === 'confirmed') {
                           words.push(readiness.patientSelfBookable ? 'Patients can book' : 'Staff-booking only');
                           if (tone === 'plain' && readiness.patientSelfBookable) tone = 'done';
                         }

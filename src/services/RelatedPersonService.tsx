@@ -16,6 +16,7 @@ import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { IValueSet } from './ValueSetService.tsx';
 import { useHttpService } from './HttpService.tsx';
+import { INVITATION_MAIL_HEADER, invitationMailOf, type InvitationMail } from './invitationMail';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { v4 as uuidv4 } from 'uuid';
 import { usePatientServiceContext } from './PatientService.tsx';
@@ -25,6 +26,7 @@ import type { ProofingStatusValue } from './ProofingService.tsx';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
+import type { SaveTransport } from '../utils/saveOperation';
 
 const API_URL = environment.fhirIdentityApi;
 
@@ -88,6 +90,19 @@ export interface PendingInvitation {
     grantScope?: InvitedAuthorityScope;
     /** Present when a staff-witnessed guardian declaration made this invitation; absent for an ordinary one. */
     origin?: GuardianInvitationOrigin;
+    /**
+     * Whether it can be accepted now. `ended`: a guardianship of someone who has since turned 18, shown but never
+     * offered. `unavailable`: that could not be checked, so it is not offered until checked again. Absent from an
+     * older server, which never refused on this.
+     */
+    acceptability?: 'eligible' | 'ended' | 'unavailable';
+}
+
+/** One invitation's current state, for its own invitee. `accepted` is what the link records, not that access works. */
+export interface InvitationStatus {
+    relatedPersonId: string;
+    state: 'pending' | 'accepted' | 'closed' | 'ended' | 'unavailable';
+    canAccept: boolean;
 }
 
 export interface CaregiverInviteDeclineResponse {
@@ -97,7 +112,7 @@ export interface CaregiverInviteDeclineResponse {
 }
 
 export const useRelatedPersonService = () => {
-    const { get, post, put, delete: del } = useHttpService();
+    const { get, post, put, delete: del, writeWithHeaders } = useHttpService();
     const { patientState } = usePatientServiceContext();
     const {
         unpackBundle,
@@ -238,14 +253,20 @@ export const useRelatedPersonService = () => {
     // pending caregiver links (they are the invitee, not the inviting patient) via the caller-scoped
     // `my-pending-invitations` route - a distinct list endpoint, not a patient-scoped RelatedPerson
     // search (those are keyed on RelatedPerson.patient, which points at the INVITER, not the invitee).
-    const fetchMyPendingInvitations = useCallback(async (): Promise<PendingInvitation[]> => {
-        return get<PendingInvitation[]>(`${API_URL}/RelatedPerson/my-pending-invitations`);
+    // `transport`: the banner's opening; nothing is sent, nor any answer kept, for one that has moved on.
+    const fetchMyPendingInvitations = useCallback(async (transport?: SaveTransport): Promise<PendingInvitation[]> => {
+        return get<PendingInvitation[]>(`${API_URL}/RelatedPerson/my-pending-invitations`, { ...transport });
+    }, [get]);
+
+    // What one invitation stands at now: read after an answer was lost, a reopened banner or a wait that ran out.
+    const readInvitationStatus = useCallback(async (id: string, transport?: SaveTransport): Promise<InvitationStatus> => {
+        return get<InvitationStatus>(`${API_URL}/RelatedPerson/my-pending-invitations?invitation=${encodeURIComponent(id)}`, { ...transport });
     }, [get]);
 
     // Activates a pending caregiver link the caller was invited onto. Only the invitee (the caller,
     // via their own home Patient) can accept - enforced entirely server-side; this is a thin POST.
-    const acceptCaregiverInvite = useCallback(async (id: string): Promise<RelatedPerson> => {
-        return post<RelatedPerson>(`${API_URL}/RelatedPerson/${id}/accept`, {});
+    const acceptCaregiverInvite = useCallback(async (id: string, transport?: SaveTransport): Promise<RelatedPerson> => {
+        return post<RelatedPerson>(`${API_URL}/RelatedPerson/${id}/accept`, {}, { ...transport });
     }, [post]);
 
     /**
@@ -260,19 +281,13 @@ export const useRelatedPersonService = () => {
      * Returns the instant the refusal was recorded. A repeat call is refused with a 409 rather than
      * re-dating the answer - it was given once.
      */
-    const declineCaregiverInvite = useCallback(async (id: string): Promise<CaregiverInviteDeclineResponse> => {
-        return post<CaregiverInviteDeclineResponse>(`${API_URL}/RelatedPerson/${id}/decline`, {});
+    const declineCaregiverInvite = useCallback(async (id: string, transport?: SaveTransport): Promise<CaregiverInviteDeclineResponse> => {
+        return post<CaregiverInviteDeclineResponse>(`${API_URL}/RelatedPerson/${id}/decline`, {}, { ...transport });
     }, [post]);
 
     // `transport`: the opening this request belongs to, when a caller has one. Its admission is checked before the
     // answer is published to this shared list, so a retired opening publishes nothing.
-    const createRelatedPerson = useCallback(async (relatedPerson: any, transport?: { admit: () => void; signal: AbortSignal; organizationId?: string }): Promise<RelatedPerson> => {
-        const params = new URLSearchParams();
-
-        params.append('patient', extractReferenceId(relatedPerson.patient) as string);
-
-        const createdRelatedPerson = await post<RelatedPerson>(`${API_URL}/RelatedPerson?${params.toString()}`, relatedPerson, { ...transport });
-
+    const noteCreated = useCallback((createdRelatedPerson: RelatedPerson) => {
         if (createdRelatedPerson?.resourceType === 'RelatedPerson' && createdRelatedPerson.id) {
             setRelatedPersonsList(prev => {
                 const exists = prev.some(existingPerson => existingPerson.id === createdRelatedPerson.id);
@@ -301,9 +316,31 @@ export const useRelatedPersonService = () => {
         } else {
             setShouldReload(true);
         }
+    }, []);
 
+    const createRelatedPerson = useCallback(async (relatedPerson: any, transport?: { admit: () => void; signal: AbortSignal; organizationId?: string }): Promise<RelatedPerson> => {
+        const params = new URLSearchParams();
+
+        params.append('patient', extractReferenceId(relatedPerson.patient) as string);
+
+        const createdRelatedPerson = await post<RelatedPerson>(`${API_URL}/RelatedPerson?${params.toString()}`, relatedPerson, { ...transport });
+        noteCreated(createdRelatedPerson);
         return createdRelatedPerson;
-    }, [post, extractReferenceId]);
+    }, [post, extractReferenceId, noteCreated]);
+
+    /**
+     * The same create, also reading what the server said about the invitation's email. That answer travels beside the
+     * link, never on it: the RelatedPerson is the server's resource as returned.
+     */
+    const inviteRelatedPerson = useCallback(async (relatedPerson: any, transport?: { admit: () => void; signal: AbortSignal; organizationId?: string }): Promise<{ relatedPerson: RelatedPerson; mail: InvitationMail | undefined }> => {
+        const params = new URLSearchParams();
+
+        params.append('patient', extractReferenceId(relatedPerson.patient) as string);
+
+        const { data, header } = await writeWithHeaders<RelatedPerson>('POST', `${API_URL}/RelatedPerson?${params.toString()}`, relatedPerson, { ...transport });
+        noteCreated(data);
+        return { relatedPerson: data, mail: invitationMailOf(header(INVITATION_MAIL_HEADER)) };
+    }, [writeWithHeaders, extractReferenceId, noteCreated]);
 
     const updateRelatedPerson = useCallback(async (relatedPerson: RelatedPerson): Promise<RelatedPerson> => {
         const relatedPersonId = relatedPerson.id;
@@ -496,9 +533,11 @@ export const useRelatedPersonService = () => {
         fetchRelatedPersonHistory,
         fetchRelatedPersonIdentity,
         fetchMyPendingInvitations,
+        readInvitationStatus,
         acceptCaregiverInvite,
         declineCaregiverInvite,
         createRelatedPerson,
+        inviteRelatedPerson,
         updateRelatedPerson,
         deleteRelatedPerson,
 

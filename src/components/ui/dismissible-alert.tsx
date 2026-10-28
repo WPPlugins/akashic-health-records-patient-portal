@@ -64,11 +64,11 @@ export function DismissibleAlert({
     return (
         <Alert
             variant={VARIANT_FOR_STATUS[status]}
-            className={className}
+            className={cn(onDismiss && "ak-notice--dismissible", className)}
         >
             <AlertDescription
                 data-testid="dismissible-alert-body"
-                className={cn("whitespace-pre-line", onDismiss && "pr-7")}
+                className="whitespace-pre-line"
             >
                 {children}
             </AlertDescription>
@@ -77,7 +77,7 @@ export function DismissibleAlert({
                     type="button"
                     aria-label="Dismiss"
                     onClick={onDismiss}
-                    className="absolute right-3 top-3 rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="ak-notice__dismiss rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                     <X className="size-4" />
                 </button>

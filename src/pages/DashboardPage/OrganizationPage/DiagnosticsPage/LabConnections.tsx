@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-    AlertCircle, Building2, KeyRound, ListChecks, Loader2, Pencil, Plus, Power, PowerOff, SlidersHorizontal,
+    AlertCircle, Building2, FileInput, KeyRound, ListChecks, Loader2, Pencil, Plus, Power, PowerOff, SlidersHorizontal,
 } from "lucide-react";
 import { Button } from "../../../../components/ui/button.tsx";
 import { Badge } from "../../../../components/ui/badge.tsx";
@@ -16,6 +16,8 @@ import LabConnectionEditor, { type ConnectionTarget } from "./LabConnectionEdito
 import LabProfileEditor, { type ProfileTarget } from "./LabProfileEditor.tsx";
 import LabCredentialsDialog, { type CredentialsTarget } from "./LabCredentialsDialog.tsx";
 import LabTestCodesDialog, { type TestCodesTarget } from "./LabTestCodesDialog.tsx";
+import LabResultReturnDialog, { type ResultReturnTarget } from "./LabResultReturnDialog.tsx";
+import { returnWords } from "./labResultReturnWords.ts";
 import "./DiagnosticsPage.css";
 
 // The laboratories this practice sends to.
@@ -29,20 +31,36 @@ import "./DiagnosticsPage.css";
 // sent through it -- and the account number is exactly what they need when that laboratory rings
 // about work sent last year. A switched-off one stays on the list, greyed and marked.
 //
-// IT SENDS NOTHING YET, and the screen says so rather than implying otherwise. This is where a
-// connection is described; the engine that turns an order into a laboratory's own format is a
-// separate piece, and a screen that let a practice believe orders were flowing would be worse than
-// one that admits they are not.
+// Each laboratory says where its orders go, from the server's own answer: electronically, or on paper and why.
 
 const transportLabel = (connection: LabConnection) =>
     LAB_CONNECTION_TYPES.find((each) => each.id === connection.connectionType)?.label;
+
+/** What the server does with this laboratory's orders. A laboratory on Akashic is reached in-network and needs no line. */
+const sendWords = (connection: LabConnection): string | undefined => {
+    const transport = LAB_CONNECTION_TYPES.find((each) => each.id === connection.connectionType);
+    if (!transport || transport.id === AKASHIC_LAB_CONNECTION) return undefined;
+    if (!transport.sends) return `Orders go on paper: Akashic does not send over ${transport.label} yet.`;
+    if (connection.electronic) return "Orders for paired tests go to it electronically.";
+    if (connection.active === false) return "Orders go on paper while it is switched off.";
+    if (!connection.address?.trim()) return "Orders go on paper until it has an address.";
+    // No decision in the answer is unknown, never paper.
+    if (connection.electronic === undefined || connection.credentialsConfigured === undefined) {
+        return "Whether its orders go electronically could not be read just now.";
+    }
+    if (!connection.credentialsConfigured) return "Orders go on paper until a sign-in is saved.";
+    return "Orders go on paper.";
+};
 
 const reviewedCount = (connection: LabConnection) =>
     (connection.testMappings ?? []).filter((each) => each.reviewedAt).length;
 
 const LabConnections = () => {
-    const { connections, loading, error, accountsUnreadable, reload, addConnection, saveConnection, saveProfile, saveTestMappings, setActive, saveCredentials, removeCredentials } =
-        useLabConnections();
+    const {
+        connections, loading, error, accountsUnreadable, reload, addConnection, saveConnection, saveProfile, saveTestMappings, setActive,
+        saveCredentials, removeCredentials, saveAccountParameter, checkResultReturn, readResults,
+    } = useLabConnections();
+    const [returning, setReturning] = useState<ResultReturnTarget>();
 
     const [target, setTarget] = useState<ConnectionTarget>();
     const [describing, setDescribing] = useState<ProfileTarget>();
@@ -140,6 +158,12 @@ const LabConnections = () => {
                                             : undefined,
                                     ].filter(Boolean).join(" · ")}
                                 </p>
+                                {sendWords(connection) ? (
+                                    <p className="diagnostics-row-detail">{sendWords(connection)}</p>
+                                ) : null}
+                                {returnWords(connection) ? (
+                                    <p className="diagnostics-row-detail">{returnWords(connection)}</p>
+                                ) : null}
                                 <div className="diagnostics-row-actions">
                                     <Button
                                         className="btn btn-blue-ghost"
@@ -178,6 +202,15 @@ const LabConnections = () => {
                                             ? "Sign-in not checked"
                                             : connection.credentialsConfigured ? "Sign-in saved" : "Add a sign-in"}
                                     </Button>
+                                    {returnWords(connection) ? (
+                                        <Button
+                                            className="btn btn-blue-ghost"
+                                            onClick={() => setReturning({ connection })}
+                                        >
+                                            <FileInput className="h-4 w-4" />
+                                            Results
+                                        </Button>
+                                    ) : null}
                                     <Button
                                         className="btn btn-blue-ghost"
                                         disabled={switching === connection.id}
@@ -197,8 +230,8 @@ const LabConnections = () => {
                 )}
 
                 <p className="diagnostics-note">
-                    Recording a laboratory prints its account number on the requisition. Sending orders
-                    electronically is not switched on yet.
+                    Recording a laboratory prints its account number on the requisition. Each one above says
+                    whether its orders go electronically or on paper.
                 </p>
                 <div className="diagnostics-setup__footer">
                     <Button className="btn btn-blue-ghost" onClick={() => setTarget({ mode: "add" })}>
@@ -232,6 +265,16 @@ const LabConnections = () => {
                 onClose={() => setSigningIn(undefined)}
                 saveCredentials={saveCredentials}
                 removeCredentials={removeCredentials}
+            />
+
+            <LabResultReturnDialog
+                target={returning}
+                connections={connections}
+                onClose={() => setReturning(undefined)}
+                saveAccountParameter={saveAccountParameter}
+                checkResultReturn={checkResultReturn}
+                readResults={readResults}
+                reload={reload}
             />
         </div>
     );

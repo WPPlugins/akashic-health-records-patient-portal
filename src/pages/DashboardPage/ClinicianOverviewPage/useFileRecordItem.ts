@@ -37,6 +37,8 @@ export interface FileRecordItemContext {
     practitioner?: Practitioner;
     /** The filing this belongs to: retired, nothing more is sent and the chart is not asked again. */
     operation?: SaveOperation;
+    /** A reading is filed under this operation id, the same on every resend of that filing. */
+    operationId?: string;
 }
 
 const REFRESH_ATTEMPTS = 6;
@@ -67,7 +69,7 @@ export const useFileRecordItem = () => {
     return useCallback(async (
         kind: CataloguedKind,
         values: Record<string, unknown>,
-        { patient, encounter, practitioner, operation }: FileRecordItemContext,
+        { patient, encounter, practitioner, operation, operationId }: FileRecordItemContext,
     ): Promise<void> => {
         const send = <R,>(create: (transport?: SaveTransport) => Promise<R>): Promise<R> =>
             (operation ? operation.step(() => create(operation.transport), true) : create(undefined));
@@ -108,12 +110,17 @@ export const useFileRecordItem = () => {
                 ));
                 break;
 
-            case 'observation':
-                created = await send((transport) => observation.createObservation(
+            case 'observation': {
+                if (!operationId) throw new Error('A reading is filed only under its operation id.');
+                const filed = await send((transport) => observation.createObservationOnce(
                     observation.transformToFhirObservation(values, patient, encounter),
+                    operationId,
                     transport,
                 ));
+                // Saved but not shown to this clinician now: filed all the same, with no id to wait for.
+                created = 'resourceType' in filed ? filed : undefined;
                 break;
+            }
 
             case 'procedure':
                 created = await send((transport) => procedure.createProcedure(

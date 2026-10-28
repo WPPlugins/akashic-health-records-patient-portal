@@ -25,6 +25,13 @@
  * workstation. Nothing clinical goes anywhere near browser storage. Same rule the note drafts carry.
  */
 const drafts = new Map<string, string>();
+// Bumped on every write, so an answer that arrives later can tell whether the draft it was sent from is still the one held.
+const revisions = new Map<string, number>();
+
+/** How many times `threadId`'s draft has been written; a send captures it and clears only an unchanged draft. */
+export function composerDraftRevision(threadId: string | null | undefined): number {
+  return threadId ? revisions.get(threadId) ?? 0 : 0;
+}
 
 /** The unsent text for `threadId`, or `''`. A `null` id (a context whose thread cannot be named) has no
  * draft by construction - such a thread cannot be sent to either. */
@@ -36,6 +43,7 @@ export function readComposerDraft(threadId: string | null | undefined): string {
  * nothing to remember, and the less PHI-shaped text sitting in this map the better. */
 export function writeComposerDraft(threadId: string | null | undefined, text: string): void {
   if (!threadId) return; // nothing to key on - a draft with no thread is not worth remembering
+  revisions.set(threadId, composerDraftRevision(threadId) + 1);
   if (!text) {
     drafts.delete(threadId);
     return;

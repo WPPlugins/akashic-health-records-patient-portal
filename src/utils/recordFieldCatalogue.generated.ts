@@ -76,7 +76,7 @@ export const RECORD_FIELD_CATALOGUE: Record<CataloguedKind, readonly RecordField
     diet: [
         { name: "status", label: "Status", shape: "code", valueSet: "requestStatus", required: true },
         { name: "intent", label: "Intent", shape: "code", valueSet: "requestIntent", required: true },
-        { name: "dateTime", label: "Date and time the nutrition order was requested", shape: "text", required: true },
+        { name: "dateTime", label: "When the nutrition order was requested", shape: "dateTime", dayAllowed: true, required: true },
         { name: "allergyIntolerance", label: "List of the patient's food and nutrition-related allergies and intolerances", shape: "unfileable", list: true },
         { name: "encounter", label: "The encounter associated with this nutrition order", shape: "unfileable" },
         { name: "oralDiet.type", label: "Type of oral diet or diet restrictions that describe what can be consumed orally", shape: "codeableConcept", valueSet: "dietType", list: true },
@@ -96,8 +96,9 @@ export const RECORD_FIELD_CATALOGUE: Record<CataloguedKind, readonly RecordField
         { name: "status", label: "Status", shape: "code", valueSet: "immunizationStatus", required: true },
         { name: "statusReason", label: "Reason not done", shape: "codeableConcept", valueSet: "immunizationStatusReason" },
         { name: "manufacturer", label: "Manufacturer", shape: "codeableConcept", valueSet: "mvxManufacturer" },
-        { name: "occurrenceDateTime", label: "Vaccine administration date", shape: "text", required: true },
-        { name: "reportOrigin", label: "Source of a secondarily reported record", shape: "codeableConcept", valueSet: "immunizationOrigin" },
+        { name: "occurrenceDateTime", label: "Vaccine administration date", shape: "dateTime", dayAllowed: true, required: true },
+        { name: "primarySource", label: "Where this vaccine information comes from", shape: "choice", choices: [{ value: true, label: "From the person or provider who gave the vaccine" }, { value: false, label: "Reported by the patient, family or another source" }], required: true },
+        { name: "reportOrigin", label: "Source of a secondarily reported record", shape: "codeableConcept", valueSet: "immunizationOrigin", onlyWhen: { name: "primarySource", equals: false } },
         { name: "encounter", label: "Encounter immunization was part of", shape: "unfileable" },
         { name: "location", label: "Where immunization occurred", shape: "unfileable" },
         { name: "site", label: "Body site vaccine was administered", shape: "codeableConcept", valueSet: "immunizationSite" },
@@ -147,6 +148,7 @@ export const RECORD_FIELD_CATALOGUE: Record<CataloguedKind, readonly RecordField
         { name: "code", label: "What was observed", shape: "codeableConcept", valueSet: "observationCodes", required: true },
         { name: "category", label: "Classification of type of observation", shape: "codeableConcept", valueSet: "observationCategory", list: true, required: true },
         { name: "effectiveType", label: "Clinically relevant time/time-period for observation", shape: "choiceSelector" },
+        { name: "effectiveDateTime", label: "When it was taken", shape: "dateTime", required: true },
         { name: "effectivePeriod", label: "Clinically relevant period for observation", shape: "unfileable" },
         { name: "effectiveTiming", label: "When the observation applies", shape: "unfileable" },
         { name: "encounter", label: "Healthcare event during which this observation is made", shape: "unfileable" },
@@ -171,7 +173,7 @@ export const RECORD_FIELD_CATALOGUE: Record<CataloguedKind, readonly RecordField
         { name: "category", label: "Classification of the procedure", shape: "codeableConcept", valueSet: "procedureCategory" },
         { name: "status", label: "Status", shape: "code", valueSet: "eventStatus", required: true },
         { name: "performedType", label: "When the procedure was performed", shape: "choiceSelector", required: true },
-        { name: "performedDateTime", label: "Performed Date", shape: "text", conditional: true },
+        { name: "performedDateTime", label: "Performed Date", shape: "dateTime", conditional: true, dayAllowed: true },
         { name: "performedPeriod", label: "Performed Period", shape: "unfileable" },
         { name: "performedString", label: "Performed Description", shape: "text", conditional: true },
         { name: "performedRange", label: "Performed Range", shape: "unfileable" },
@@ -204,8 +206,8 @@ export const RECORD_FIELD_CATALOGUE: Record<CataloguedKind, readonly RecordField
     // src/components/FhirVisionPrescription/FhirVisionPrescription.tsx
     vision: [
         { name: "status", label: "Status", shape: "code", valueSet: "fmStatus", required: true },
-        { name: "created", label: "Response creation date", shape: "text", required: true },
-        { name: "dateWritten", label: "When prescription was authorized", shape: "text", required: true },
+        { name: "created", label: "Response creation date", shape: "dateTime", dayAllowed: true, required: true },
+        { name: "dateWritten", label: "When prescription was authorized", shape: "dateTime", dayAllowed: true, required: true },
         { name: "encounter", label: "Created during encounter / admission / stay", shape: "unfileable" },
     ],
 };

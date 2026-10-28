@@ -4,61 +4,108 @@ import { Enums, annotation } from '@cornerstonejs/tools';
 import { toStored } from './annotationKeying.ts';
 import type { StoredAnnotation, StoredAnnotationState } from './annotationKeying.ts';
 import type { WadoRsFrame } from './healthImagingToWadoRs.ts';
+import type { AnnotationEdition, OwnedAnnotationRequest, SaveAnswer, SavedAnnotations } from '../../services/ImagingAnnotationService.tsx';
+import { useOptionalAuthServiceContext } from '../../services/AuthService.tsx';
+import { SaveRetiredError, isSaveRetired } from '../../utils/saveOperation';
+import { onViewerChange, viewerEpoch } from '../../utils/writeThroughHold';
 
 // A single drag on a measurement tool emits dozens of ANNOTATION_MODIFIED events; writing one save
 // per event would be dozens of HealthLake writes for one measurement. 1s of quiet after the last
 // edit is the signal that the practitioner has actually stopped adjusting it.
 const DEBOUNCE_MS = 1000;
 
-// A FAILED SAVE MUST NEVER LOSE WORK. This hook holds no buffer of its own - the measurement
-// state lives in Cornerstone's own annotation manager the whole time, read fresh on every flush.
-// A rejected save only moves `status` to 'error' and stops; it never clears anything, and the very
-// next edit (or the next pagehide/visibilitychange) reads Cornerstone again and retries with
-// whatever is current. Treat any change here that clears state on failure as a regression.
+/**
+ * Why saving is paused, with nothing written over what is saved. `load`: the saved measurements could not be read.
+ * `changed`: another window or session saved first. `unknown`: a save may or may not have landed.
+ */
+export type AutosaveHold = 'load' | 'changed' | 'unknown';
+
+// A FAILED SAVE MUST NEVER LOSE WORK. The measurement state lives in Cornerstone the whole time, read fresh on
+// every save, and nothing here clears it. A save is made over the edition this view last saw: its own accepted
+// save advances that edition, and nothing else does. A refusal, an unknown outcome or an unreadable load holds
+// saving (and so promotion) until the practitioner checks or reloads - never an automatic rebase or retry.
 export const useAnnotationAutosave = (options: {
-    // Not read by this hook: the caller's `save` closure already targets a specific study (e.g.
-    // `(state) => saveAnnotations(studyId, state)`), so there is nothing for this hook to do with
-    // the id itself. Kept in the options bag because callers naturally have it alongside the rest.
+    // Not read by this hook: the caller's `save` closure already targets a specific study.
     studyId: string;
     frames: WadoRsFrame[];
     enabled: boolean;
-    save: (state: StoredAnnotationState) => Promise<void>;
-    // WHAT THE LOAD-TIME fromStored COULD NOT RESOLVE (SOPInstanceUID absent from the
-    // current frames - a series that failed to import). Cornerstone never held these annotations,
-    // so getAllAnnotations() can never reproduce them; every flush must merge them back into
-    // `toStored`'s output or the first save after such a load silently erases them, even though
-    // a load-time drop is meant to stay recoverable.
+    // The edition this view loaded: null for nothing saved yet; 'loading' until the read answers; 'failed' when it
+    // could not be read, which holds saving rather than reading as nothing saved.
+    loadedEdition: AnnotationEdition | null | 'loading' | 'failed';
+    save: (state: StoredAnnotationState, basedOn: AnnotationEdition | null, owned: OwnedAnnotationRequest) => Promise<SaveAnswer>;
+    // GET only, for Check saved measurements.
+    read: (owned: OwnedAnnotationRequest) => Promise<SavedAnnotations>;
+    // WHAT THE LOAD-TIME fromStored COULD NOT RESOLVE (SOPInstanceUID absent from the current frames). Cornerstone
+    // never held these, so every save merges them back or the first one silently erases them.
     unresolved: StoredAnnotation[];
-    // RESOLVES FALSE RATHER THAN REJECTING, and that is not a style preference. Four callers fire
-    // this hook's own flush as `void flush()` — the debounce timer, pagehide, visibilitychange and
-    // the unmount cleanup — none of which has anywhere to put a rejection, so a throwing flush would
-    // surface as an unhandled rejection on every ordinary failed save. A caller that needs to know
-    // whether the save landed (promotion does: it reads the value out of the SAVED document) gets a
-    // boolean it must actually look at.
-}): { status: 'idle' | 'saving' | 'error'; flush: () => Promise<boolean> } => {
-    const { frames, enabled, save, unresolved } = options;
+}): {
+    status: 'idle' | 'saving' | 'error' | 'held';
+    hold: AutosaveHold | undefined;
+    dirty: boolean;
+    flush: () => Promise<AnnotationEdition | null>;
+    checkSaved: () => Promise<void>;
+    promotionRequest: () => { owned: OwnedAnnotationRequest; belongs: () => boolean };
+} => {
+    const { frames, enabled, save, read, unresolved, loadedEdition } = options;
 
-    const [status, setStatus] = useState<'idle' | 'saving' | 'error'>('idle');
+    // THIS OPENING'S OWNER: the person signed in and the practice when it mounted. A save is sent only while both
+    // still hold, and its answer is published only while they do and the view is still here. One mount is one
+    // opening - the viewer keys the viewport per study and reload.
+    const practiceRef = useOptionalAuthServiceContext()?.wpOrganization;
+    const owner = useRef<{ epoch: number; practice: string | undefined; controller: AbortController } | null>(null);
+    if (!owner.current) owner.current = { epoch: viewerEpoch(), practice: practiceRef?.current?.id, controller: new AbortController() };
+    const belongs = useCallback(() => {
+        const mine = owner.current!;
+        return viewerEpoch() === mine.epoch && practiceRef?.current?.id === mine.practice && !mine.controller.signal.aborted;
+    }, [practiceRef]);
+    const owned = useCallback((): OwnedAnnotationRequest => ({
+        admit: () => { if (!belongs()) throw new SaveRetiredError(); },
+        signal: owner.current!.controller.signal,
+        organizationId: owner.current!.practice,
+    }), [belongs]);
+    const mounted = useRef(true);
+    // A promotion is this view's own act: unlike the closing save, it is never sent for a view that has closed.
+    const promotions = useRef(new AbortController());
+    useEffect(() => {
+        mounted.current = true;
+        const mine = new AbortController();
+        promotions.current = mine;
+        const stop = onViewerChange(() => owner.current?.controller.abort());
+        return () => { mounted.current = false; mine.abort(); stop(); };
+    }, []);
+    const publishes = useCallback(() => mounted.current && belongs(), [belongs]);
 
-    // "Latest value" refs so the subscriptions set up once per enabled-lifetime (see the effect
-    // below) never call back into a `frames`/`save` that were only current on the render that
-    // mounted them - a debounced flush firing seconds later must read the CURRENT stack and save
-    // through the CURRENT callback, not a stale closure.
+    const [status, setStatus] = useState<'idle' | 'saving' | 'error' | 'held'>(loadedEdition === 'failed' ? 'held' : 'idle');
+    const [hold, setHold] = useState<AutosaveHold | undefined>(loadedEdition === 'failed' ? 'load' : undefined);
+    const [dirty, setDirty] = useState(false);
+
+    // The edition the next save names, and why saving is held. Refs, so a save already queued reads the newest.
+    const basedOnRef = useRef<AnnotationEdition | null | 'loading'>(loadedEdition === 'failed' ? 'loading' : loadedEdition);
+    const holdRef = useRef<AutosaveHold | undefined>(loadedEdition === 'failed' ? 'load' : undefined);
+    // The save whose outcome is not known: exactly what it sent, over exactly which edition.
+    const unknownRef = useRef<{ state: StoredAnnotationState; basedOn: AnnotationEdition | null } | null>(null);
+    const holdWith = useCallback((reason: AutosaveHold) => {
+        holdRef.current = reason;
+        if (!mounted.current) return;
+        setHold(reason);
+        setStatus('held');
+    }, []);
+
     const framesRef = useRef(frames);
     framesRef.current = frames;
     const saveRef = useRef(save);
     saveRef.current = save;
+    const readRef = useRef(read);
+    readRef.current = read;
     const unresolvedRef = useRef(unresolved);
     unresolvedRef.current = unresolved;
 
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // Tracks whether an edit has happened since the last flush attempt. Only unmount reads this -
-    // pagehide/visibilitychange/the debounce timer all flush unconditionally, same as before - but
-    // unmount is the flush path that actually gets used on an ordinary in-app route change (see the
-    // effect's cleanup below), and firing a save on EVERY viewer close, including ones where the
-    // practitioner touched nothing, would be a save on every close rather than a save of real work.
+    // An edit since the last flush attempt; only unmount reads it, so closing a view nobody touched saves nothing.
     const pendingRef = useRef(false);
+    // Edits counted, so a save that lands is "clean" only if nothing was drawn while it was out.
+    const editsRef = useRef(0);
 
     const clearTimer = useCallback(() => {
         if (timerRef.current !== null) {
@@ -67,44 +114,61 @@ export const useAnnotationAutosave = (options: {
         }
     }, []);
 
-    // The save that is currently reading Cornerstone and writing, and the one waiting behind it.
-    // See `flush` below for why a second save is never allowed to run alongside the first.
-    const runningRef = useRef<Promise<boolean> | null>(null);
-    const queuedRef = useRef<Promise<boolean> | null>(null);
+    const runningRef = useRef<Promise<AnnotationEdition | null> | null>(null);
+    const queuedRef = useRef<Promise<AnnotationEdition | null> | null>(null);
+    // What the queued save will send: the newest capture asked for while another save was out.
+    const queuedStateRef = useRef<{ state: StoredAnnotationState; edits: number } | null>(null);
 
-    // Reads Cornerstone's live annotation state directly - never a copy this hook keeps itself -
-    // and saves it. Safe to call from more than one trigger (debounce timer, pagehide,
-    // visibilitychange, unmount): a failure here leaves Cornerstone's state completely untouched,
-    // so whichever trigger fires next simply tries again against whatever is current then.
-    const runSave = useCallback(async (): Promise<boolean> => {
-        setStatus('saving');
-
-        // M1: getAllAnnotations()/toStored() MUST BE INSIDE THIS try. Both used to run before it
-        // - a throw from either (e.g. a shape Cornerstone or toStored didn't expect) escaped
-        // `void flush()` as an unhandled rejection: `status` was already left at 'saving' from
-        // above in the old ordering, or 'idle' if this ran before that line moved, either way with
-        // nothing catching it - autosave dies silently with no "Not saved" indicator ever shown.
+    // This opening's drawings as they are now, built synchronously: the viewport clears Cornerstone as it closes,
+    // and another view may fill it, so nothing may be read from it later on this opening's behalf.
+    const capture = useCallback((): { state: StoredAnnotationState; edits: number } | null => {
         try {
             const liveAnnotations = annotation.state.getAllAnnotations() as unknown[];
-            const { state } = toStored(liveAnnotations, framesRef.current, unresolvedRef.current);
-
-            await saveRef.current(state);
-            setStatus('idle');
-
-            return true;
+            return { state: toStored(liveAnnotations, framesRef.current, unresolvedRef.current).state, edits: editsRef.current };
         } catch {
-            setStatus('error');
-
-            return false;
+            return null;
         }
     }, []);
 
-    const start = useCallback((): Promise<boolean> => {
-        const run = runSave();
+    // Saves exactly the captured state over the edition current when it runs: its predecessor's accepted one.
+    const runSave = useCallback(async (captured: { state: StoredAnnotationState; edits: number }): Promise<AnnotationEdition | null> => {
+        const basedOn = basedOnRef.current;
+        if (holdRef.current || basedOn === 'loading' || !belongs()) return null;
+        if (mounted.current) setStatus('saving');
+        const { state } = captured;
+
+        let answer: SaveAnswer;
+        try {
+            const given: SaveAnswer | undefined = await saveRef.current(state, basedOn, owned());
+            // An answer that says nothing is not "saved": the write may or may not have landed.
+            answer = given && typeof given === 'object' && 'kind' in given ? given : { kind: 'unknown' };
+        } catch (error) {
+            // Retired before it was sent: nothing was written and nothing is published.
+            if (isSaveRetired(error)) return null;
+            answer = { kind: 'unknown' };
+        }
+        if (!belongs()) return null;
+
+        if (answer.kind === 'saved') {
+            basedOnRef.current = answer.edition;
+            if (mounted.current) {
+                setStatus('idle');
+                if (editsRef.current === captured.edits) setDirty(false);
+            }
+            return answer.edition;
+        }
+        if (answer.kind === 'changed') holdWith('changed');
+        else if (answer.kind === 'unknown') {
+            unknownRef.current = { state, basedOn };
+            holdWith('unknown');
+        } else if (mounted.current) setStatus('error');
+        return null;
+    }, [owned, belongs, holdWith]);
+
+    const start = useCallback((captured: { state: StoredAnnotationState; edits: number }): Promise<AnnotationEdition | null> => {
+        const run = runSave(captured);
 
         runningRef.current = run;
-        // Registered before any queued starter chains onto the same promise, so by the time that
-        // starter runs this slot is already clear for it to claim.
         void run.then(() => {
             if (runningRef.current === run) runningRef.current = null;
         });
@@ -112,51 +176,101 @@ export const useAnnotationAutosave = (options: {
         return run;
     }, [runSave]);
 
-    // SINGLE-FLIGHT, AND NOT AS AN OPTIMISATION. Two saves in flight at once race to be the last
-    // write to land, and the loser's contents are what survive: a debounced save that read a caliper
-    // at one length can finish AFTER a later save that read it at another, leaving the stored
-    // document holding the earlier figure while the screen shows the later one. Autosave alone could
-    // absorb that - the next edit rewrites everything - but promoting a measurement reads its value
-    // out of that stored document and charts it, so a stale document becomes a charted number that
-    // is not the number that was measured, which is the one guarantee promotion exists to give.
-    //
-    // A caller therefore waits for the running save and then gets a FRESH read of Cornerstone, never
-    // the running save's answer: only a read taken after that write completed can be guaranteed to
-    // be at least as new as the moment the caller asked. Two callers arriving while one save is
-    // already queued share that queued save, because it has not read anything yet either.
-    const flush = useCallback((): Promise<boolean> => {
+    // SINGLE-FLIGHT, AND NOT AS AN OPTIMISATION: two saves racing leave whichever landed last, and promotion charts
+    // that. A caller arriving while a save is out joins the one queued save, which sends the newest capture once the
+    // running save has answered, over the edition it admitted. Resolves the edition its own save admitted, or null.
+    const flush = useCallback((): Promise<AnnotationEdition | null> => {
         clearTimer();
+        // Held, or not yet loaded: nothing is written, and the edit stays pending for when saving may resume.
+        if (holdRef.current || basedOnRef.current === 'loading') return Promise.resolve(null);
         pendingRef.current = false;
 
-        if (queuedRef.current) return queuedRef.current;
+        const captured = capture();
+        if (!captured) {
+            if (mounted.current) setStatus('error');
+            return Promise.resolve(null);
+        }
+
+        if (queuedRef.current) {
+            queuedStateRef.current = captured;
+            return queuedRef.current;
+        }
 
         const running = runningRef.current;
 
-        if (!running) return start();
+        if (!running) return start(captured);
 
+        queuedStateRef.current = captured;
         const queued = running.then(() => {
-            // No longer standing in for a later caller: from here on it is reading live state, so
-            // anyone arriving now needs their own read.
             if (queuedRef.current === queued) queuedRef.current = null;
+            const next = queuedStateRef.current ?? captured;
+            queuedStateRef.current = null;
 
-            return start();
+            return start(next);
         });
 
         queuedRef.current = queued;
 
         return queued;
-    }, [clearTimer, start]);
+    }, [clearTimer, start, capture]);
 
-    const scheduleFlush = useCallback(() => {
-        pendingRef.current = true;
+    const scheduleAgain = useCallback(() => {
+        if (holdRef.current) return;
         clearTimer();
         timerRef.current = setTimeout(() => { void flush(); }, DEBOUNCE_MS);
     }, [clearTimer, flush]);
 
+    const scheduleFlush = useCallback(() => {
+        pendingRef.current = true;
+        editsRef.current += 1;
+        setDirty(true);
+        scheduleAgain();
+    }, [scheduleAgain]);
+
+    // GET only. A saved payload equal to what the unknown save sent settles it and adopts that edition - which does
+    // not prove which save wrote it. The edition it was made over, unchanged, means it did not land. Anything else
+    // is somebody else's save, and stays held as changed.
+    const checkSaved = useCallback(async (): Promise<void> => {
+        const unknown = unknownRef.current;
+        if (holdRef.current !== 'unknown' || !unknown) return;
+        let current: SavedAnnotations;
+        try {
+            current = await readRef.current(owned());
+        } catch {
+            return;
+        }
+        if (!publishes() || holdRef.current !== 'unknown') return;
+        const sameAsSent = current.edition !== null && JSON.stringify(current.annotations) === JSON.stringify(unknown.state);
+        const untouched = current.edition === null
+            ? unknown.basedOn === null
+            : unknown.basedOn !== null && current.edition.documentId === unknown.basedOn.documentId && current.edition.versionId === unknown.basedOn.versionId;
+        if (!sameAsSent && !untouched) {
+            holdWith('changed');
+            return;
+        }
+        basedOnRef.current = sameAsSent ? current.edition : unknown.basedOn;
+        unknownRef.current = null;
+        holdRef.current = undefined;
+        setHold(undefined);
+        setStatus('idle');
+        if (pendingRef.current) void flush();
+    }, [owned, flush, publishes, holdWith]);
+
+    // The load answers once. An edition or a known absence is adopted only if nothing has replaced it; a read that
+    // failed holds saving, so nothing is written over measurements this view never saw.
     useEffect(() => {
-        // A patient must never trigger a write. The endpoint refuses them anyway, but a viewer
-        // that subscribes and fires doomed requests on every render is its own bug - so when
-        // disabled, this subscribes to nothing at all, not even the flush-on-hide listeners.
+        if (loadedEdition === 'loading') return;
+        if (loadedEdition === 'failed') {
+            if (!holdRef.current) holdWith('load');
+            return;
+        }
+        if (basedOnRef.current !== 'loading' || holdRef.current) return;
+        basedOnRef.current = loadedEdition;
+        if (pendingRef.current) scheduleAgain();
+    }, [loadedEdition, holdWith, scheduleAgain]);
+
+    useEffect(() => {
+        // A patient must never trigger a write, so a disabled hook subscribes to nothing at all.
         if (!enabled) return;
 
         const handleVisibilityChange = (): void => {
@@ -171,9 +285,7 @@ export const useAnnotationAutosave = (options: {
         eventTarget.addEventListener(Enums.Events.ANNOTATION_MODIFIED, scheduleFlush);
         eventTarget.addEventListener(Enums.Events.ANNOTATION_REMOVED, scheduleFlush);
 
-        // THE WINDOW BETWEEN FINISHING A MEASUREMENT AND CLOSING THE TAB IS EXACTLY WHEN WORK IS
-        // LOST. These bypass the debounce entirely rather than waiting for it - pagehide can fire
-        // with no further JS turns guaranteed afterward.
+        // THE WINDOW BETWEEN FINISHING A MEASUREMENT AND CLOSING THE TAB IS EXACTLY WHEN WORK IS LOST.
         window.addEventListener('pagehide', handlePageHide);
         document.addEventListener('visibilitychange', handleVisibilityChange);
 
@@ -186,21 +298,23 @@ export const useAnnotationAutosave = (options: {
             window.removeEventListener('pagehide', handlePageHide);
             document.removeEventListener('visibilitychange', handleVisibilityChange);
 
-            // THE FLUSH PATH THAT ACTUALLY GETS USED. `pagehide` does not fire on an in-app route
-            // change - clicking back to the study list, the ordinary way to leave a viewer - so this
-            // is the only trigger that covers the common case, not an edge case alongside the other
-            // two. Gated on pendingRef: an unmount with no edit since the last flush must not fire a
-            // save of unchanged state on every ordinary close.
+            // THE FLUSH PATH THAT ACTUALLY GETS USED: an in-app route change fires no pagehide. It saves this
+            // opening's own state, over its own edition, as its own owner - and publishes nothing once unmounted.
             if (pendingRef.current) void flush();
         };
     }, [enabled, scheduleFlush, clearTimer, flush]);
 
-    // `flush` is returned as well as used internally because saving is no longer only a background
-    // concern. Anything that reads the SAVED annotation document - promoting a measurement into the
-    // chart does - has to make the pending debounce land first, and has to be able to tell whether it
-    // did. Note that it is deliberately NOT gated on `pendingRef`: that flag is cleared at the START
-    // of every flush, including one that then fails, so a caller skipping the write because "nothing
-    // is pending" could be skipping it against a document that is stale precisely because the last
-    // save did not land.
-    return { status, flush };
+    const promotionRequest = useCallback(() => {
+        const live = () => mounted.current && belongs() && !promotions.current.signal.aborted;
+        return {
+            owned: {
+                admit: () => { if (!live()) throw new SaveRetiredError(); },
+                signal: promotions.current.signal,
+                organizationId: owner.current!.practice,
+            },
+            belongs: live,
+        };
+    }, [belongs]);
+
+    return { status, hold, dirty, flush, checkSaved, promotionRequest };
 };

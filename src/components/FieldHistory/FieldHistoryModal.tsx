@@ -1,7 +1,11 @@
 import { formatDate, formatDateTime } from '../../utils/dateUtils';
 import type { FieldTimeline, FieldTimelineEntry } from '../../utils/fieldHistory/buildFieldTimeline';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
+import { Button } from '../ui/button';
+import type { FieldAttribution } from './FieldHistoryProvider';
 import './FieldHistoryModal.css';
+
+export const ATTRIBUTION_INCOMPLETE = 'Some change details could not be loaded. The values shown are still available.';
 
 export interface FieldHistoryModalProps {
     /** The field's display label - used as the dialog title. */
@@ -11,6 +15,21 @@ export interface FieldHistoryModalProps {
     onClose: () => void;
     /** `list`: the patient profile's plain list of values, each with when and who. */
     layout?: 'timeline' | 'list';
+    /** What the record's attribution read covered; an incomplete one is said, with a retry. */
+    attribution?: FieldAttribution;
+}
+
+/** Said when not every change detail was read: the values stand, and the read can be tried again. */
+function AttributionNotice({ attribution }: { attribution?: FieldAttribution }) {
+    if (attribution?.state !== 'incomplete') return null;
+    return (
+        <div className="ak-field-help flex flex-col items-start gap-2" role="status">
+            <p>{ATTRIBUTION_INCOMPLETE}</p>
+            <Button type="button" variant="outline" size="sm" disabled={attribution.retrying} onClick={attribution.retry}>
+                {attribution.retrying ? 'Trying again' : 'Try again'}
+            </Button>
+        </div>
+    );
 }
 
 // FHIR `date` (YYYY, YYYY-MM, or YYYY-MM-DD) vs `dateTime`/`instant` (has a `T` time component).
@@ -111,7 +130,9 @@ function FieldHistoryListRow({ entry }: { entry: FieldTimelineEntry }) {
         ? entry.who
         : entry.whoConfidence === 'refused'
             ? 'we could not read who made this change'
-            : 'unknown';
+            : entry.whoConfidence === 'incomplete'
+                ? 'who made this change could not be loaded'
+                : 'unknown';
     return (
         <li className="field-history__row">
             <p className="field-history__value">{formatEntryValue(entry.value)}</p>
@@ -139,7 +160,9 @@ function FieldHistoryEntryRow({ entry }: { entry: FieldTimelineEntry }) {
         ? `changed by ${entry.who} on ${when}`
         : entry.whoConfidence === 'refused'
             ? `changed on ${when} \u2014 we could not read who made this change`
-            : `changed by unknown on ${when}`;
+            : entry.whoConfidence === 'incomplete'
+                ? `changed on ${when}; who made this change could not be loaded`
+                : `changed by unknown on ${when}`;
 
     return (
         <li className="relative border-l-2 border-border pl-4">
@@ -157,7 +180,7 @@ function FieldHistoryEntryRow({ entry }: { entry: FieldTimelineEntry }) {
  * `timeline.entries` is already newest-first (guaranteed by `buildFieldTimeline`, which iterates
  * `_history` versions in that same order) -- rendered as given, no re-sort.
  */
-export function FieldHistoryModal({ label, timeline, open, onClose, layout = 'timeline' }: FieldHistoryModalProps) {
+export function FieldHistoryModal({ label, timeline, open, onClose, layout = 'timeline', attribution }: FieldHistoryModalProps) {
     const hasChanges = timeline.changed && timeline.entries.length > 0;
 
     if (layout === 'list') {
@@ -175,6 +198,7 @@ export function FieldHistoryModal({ label, timeline, open, onClose, layout = 'ti
                             Every value this field has held, newest first.
                         </DialogDescription>
                     </DialogHeader>
+                    <AttributionNotice attribution={attribution} />
                     {hasChanges ? (
                         <ol className="field-history__list">
                             {timeline.entries.map((entry, index) => (
@@ -205,6 +229,7 @@ export function FieldHistoryModal({ label, timeline, open, onClose, layout = 'ti
                         don&apos;t see the most recent version immediately, this is expected behavior.
                     </DialogDescription>
                 </DialogHeader>
+                <AttributionNotice attribution={attribution} />
 
                 {hasChanges ? (
                     <ol className="flex flex-col gap-3">

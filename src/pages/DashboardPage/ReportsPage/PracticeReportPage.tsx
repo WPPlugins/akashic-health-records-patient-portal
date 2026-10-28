@@ -17,6 +17,7 @@ import {
 } from './practiceReport';
 import { chartTableOf, definitionOf, type ReportDefinition, type ReportMeasure, type Tone } from './reportDefinitions';
 import './ReportsPage.css';
+import { EmptyState } from '../../../components/ui/empty-state';
 
 const UP = String.fromCharCode(0x2191);
 const DOWN = String.fromCharCode(0x2193);
@@ -228,7 +229,7 @@ const PracticeReportPage = () => {
                             </thead>
                             <tbody>
                                 {current.rows.length === 0 ? (
-                                    <tr><td colSpan={definition.table.columns.length + 1}>{definition.table.empty}</td></tr>
+                                    <tr><td colSpan={definition.table.columns.length + 1}><EmptyState size="compact" title={definition.table.empty} /></td></tr>
                                 ) : current.rows.map((row) => (
                                     <tr key={row.key}>
                                         <td>

@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -81,7 +82,7 @@ export const useProcedureService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchProcedures = useCallback(async (patient: Patient): Promise<Bundle<Procedure>> => {
+    const fetchProcedures = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<Procedure>> => {
         return overlayHeldBundle('Procedure', await fetchAllPagesAsBundle<Procedure>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -89,7 +90,7 @@ export const useProcedureService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Procedure>>(`${API_URL}/Procedure?${params.toString()}`);
+            return get<Bundle<Procedure>>(`${API_URL}/Procedure?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<Procedure>;
     }, [get, currentUser]);
 
@@ -152,8 +153,8 @@ export const useProcedureService = () => {
         return get<Procedure>(`${API_URL}/Procedure/${id}`);
     }, [get, proceduresList]);
 
-    const fetchProcedureHistory = useCallback(async (id: string): Promise<Bundle<Procedure>> => {
-        return get<Bundle<Procedure>>(`${API_URL}/Procedure/${id}/_history`);
+    const fetchProcedureHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Procedure>> => {
+        return get<Bundle<Procedure>>(`${API_URL}/Procedure/${id}/_history`, options);
     }, [get]);
 
     const createProcedure = useCallback(async (procedure: Procedure, transport?: SaveTransport): Promise<Procedure> => {

@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -74,7 +75,7 @@ export const useVisionPrescriptionService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchVisionPrescriptions = useCallback(async (patient: Patient): Promise<Bundle<VisionPrescription>> => {
+    const fetchVisionPrescriptions = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<VisionPrescription>> => {
         return overlayHeldBundle('VisionPrescription', await fetchAllPagesAsBundle<VisionPrescription>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -82,7 +83,7 @@ export const useVisionPrescriptionService = () => {
             params.append('patient', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<VisionPrescription>>(`${API_URL}/VisionPrescription?${params.toString()}`);
+            return get<Bundle<VisionPrescription>>(`${API_URL}/VisionPrescription?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<VisionPrescription>;
     }, [get]);
 
@@ -139,8 +140,8 @@ export const useVisionPrescriptionService = () => {
         return get<VisionPrescription>(`${API_URL}/VisionPrescription/${id}`);
     }, [get, visionPrescriptionsList]);
 
-    const fetchVisionPrescriptionHistory = useCallback(async (id: string): Promise<Bundle<VisionPrescription>> => {
-        return get<Bundle<VisionPrescription>>(`${API_URL}/VisionPrescription/${id}/_history`);
+    const fetchVisionPrescriptionHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<VisionPrescription>> => {
+        return get<Bundle<VisionPrescription>>(`${API_URL}/VisionPrescription/${id}/_history`, options);
     }, [get]);
 
     const createVisionPrescription = useCallback(async (visionPrescription: VisionPrescription, transport?: SaveTransport): Promise<VisionPrescription> => {

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import type { SaveOperation } from '../../../../utils/saveOperation';
 import type { Goal, Observation, Task } from 'fhir/r4';
 import { HeartPulse, UserRoundPen } from 'lucide-react';
 import { GoalRowCard } from './GoalRowCard';
@@ -31,7 +32,11 @@ interface Props {
      * reading against the activity that asked for it. A second way in from here would let a patient log
      * outside the activity, leaving the activity still owed and the plan's own history incomplete.
      */
-    onLogReading?: (value: number) => Promise<void> | void;
+    onLogReading?: (value: number, opening?: SaveOperation) => Promise<void> | void;
+    /** Starts this detail's opening: choosing another goal or leaving this one retires a reading not yet sent. */
+    startOpening?: () => SaveOperation;
+    /** An earlier logged reading still to be settled: shown above the form, and nothing more is logged until it is. */
+    readingNotice?: React.ReactNode;
     /** The readings are still being read. */
     readingsLoading?: boolean;
     /** The readings could not be read, so no list is not the same as no readings. */
@@ -45,12 +50,18 @@ interface Props {
 }
 
 export const GoalDetail: React.FC<Props> = ({
-    goal, row, source, observations, tasks, onLogReading, readingsLoading = false, readingsFailed = false,
+    goal, row, source, observations, tasks, onLogReading, startOpening, readingNotice, readingsLoading = false, readingsFailed = false,
     variant = 'sheet',
 }) => {
     const pane = variant === 'pane';
     const [value, setValue] = useState('');
     const [busy, setBusy] = useState(false);
+    const opening = useRef<SaveOperation>();
+    useEffect(() => {
+        const mine = startOpening?.();
+        opening.current = mine;
+        return () => mine?.retire();
+    }, [startOpening]);
 
     const history = goalHistory(goal, observations, tasks ?? []);
     const readings = chartableReadings(goal, observations);
@@ -68,14 +79,16 @@ export const GoalDetail: React.FC<Props> = ({
 
     const log = async (event: React.FormEvent) => {
         event.preventDefault();
-        if (!onLogReading || unusable || busy) return;
+        if (!onLogReading || unusable || busy || readingNotice) return;
 
         setBusy(true);
         try {
-            await onLogReading(Number(value));
+            const mine = opening.current;
+            await onLogReading(Number(value), mine);
+            if (mine && !mine.belongs()) return;
             setValue('');
         } finally {
-            setBusy(false);
+            if (!opening.current || opening.current.belongs()) setBusy(false);
         }
     };
 
@@ -85,6 +98,7 @@ export const GoalDetail: React.FC<Props> = ({
             <div className={pane ? 'ak-card ak-card--panel ak-gl-pane__card' : 'space-y-4'}>
             <GoalRowCard row={row} source={source} chart={chart} />
 
+            {onLogReading && readingNotice}
             {onLogReading && (
                 <form className="flex items-end gap-2" onSubmit={log}>
                     <div className="flex-1">
@@ -95,7 +109,7 @@ export const GoalDetail: React.FC<Props> = ({
                             className="ak-field mt-1"
                             onChange={(event) => setValue(event.target.value)} />
                     </div>
-                    <button type="submit" className="btn btn-green-sm" disabled={unusable || busy}>Log it</button>
+                    <button type="submit" className="btn btn-green-sm" disabled={unusable || busy || Boolean(readingNotice)}>Log it</button>
                 </form>
             )}
             </div>

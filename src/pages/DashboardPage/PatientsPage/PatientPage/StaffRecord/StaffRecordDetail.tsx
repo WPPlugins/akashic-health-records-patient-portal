@@ -239,7 +239,7 @@ const VisitBody = ({ event, patientId, onSelect }: { event: RecordEvent; patient
             ))}
             {detail.vitals.length > 0 && (
                 <>
-                    <Heading>Vitals that day</Heading>
+                    <Heading>Vitals linked to this visit</Heading>
                     {detail.vitals.map((vital) => (
                         <div key={vital.id} className="chart-record-line">
                             <span>{vital.label}</span>

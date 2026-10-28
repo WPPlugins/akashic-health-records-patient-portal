@@ -4,6 +4,8 @@ import { environment } from '../environments/environment.ts';
 import { measurementFigure } from '../utils/measurementFigure.ts';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { HttpError, useHttpService } from './HttpService.tsx';
+import type { AnnotationEdition, OwnedAnnotationRequest } from './ImagingAnnotationService.tsx';
+import { isSaveRetired } from '../utils/saveOperation.ts';
 
 // Two different API Gateway hosts are involved here, and mixing them up does not fail loudly.
 //
@@ -54,11 +56,136 @@ export interface PromotionRequest {
 // call names a measurement - a network failure or a refusal unrelated to any one entry has none to
 // name - so the field stays optional rather than being invented.
 export class PromotionRefusalError extends Error {
-    constructor(message: string, readonly annotationUid?: string) {
+    constructor(message: string, readonly annotationUid?: string, readonly code?: string) {
         super(message);
         this.name = 'PromotionRefusalError';
     }
 }
+
+// The nine wire states a promotion effect can carry (contract §4) - never a value, never an
+// attribution, only what happened to one measurement's write.
+export type PromotionClinicalState =
+    | 'not-dispatched' | 'admission-unknown' | 'unknown'
+    | 'charted' | 'amended' | 'unchanged'
+    | 'refused' | 'superseded' | 'conflict';
+
+export type PromotionEvidenceState = 'none' | 'pending' | 'owed';
+
+export interface PromotionEffect {
+    annotationUid: string;
+    clinical: PromotionClinicalState;
+    evidence: PromotionEvidenceState;
+    // Present, and non-empty, on `not-dispatched` - the token that authorises Continue. Absent only in
+    // an answer to a named recovery, where it means the operation was proved never admitted.
+    withdrawal?: string;
+}
+
+export interface PromotionOperationStatus {
+    operation: string;
+    effects: PromotionEffect[];
+}
+
+// Every non-refusal outcome of a promotion attempt, never void and never a thrown refusal.
+export type PromotionResult =
+    | { kind: 'settled'; operation: string; effects: PromotionEffect[] }
+    | { kind: 'incomplete'; operation: string; effects: PromotionEffect[] }
+    | { kind: 'unknown'; operation: string }
+    | { kind: 'retired' };
+
+const ALLOWED_CLINICAL: PromotionClinicalState[] = [
+    'not-dispatched', 'admission-unknown', 'unknown', 'charted', 'amended', 'unchanged', 'refused', 'superseded', 'conflict'
+];
+const ALLOWED_EVIDENCE: PromotionEvidenceState[] = ['none', 'pending', 'owed'];
+const TERMINAL_CLINICAL: PromotionClinicalState[] = ['charted', 'amended', 'unchanged'];
+
+// Structural validation only - never trusted from the wire without it, since a 200 that is
+// contradictory or malformed must read as `unknown`, never as a settled success.
+const isValidEffect = (effect: unknown, recovery = false): effect is PromotionEffect => {
+    if (typeof effect !== 'object' || effect === null) return false;
+
+    const candidate = effect as Record<string, unknown>;
+
+    if (typeof candidate.annotationUid !== 'string') return false;
+    if (typeof candidate.clinical !== 'string' || !ALLOWED_CLINICAL.includes(candidate.clinical as PromotionClinicalState)) return false;
+    if (typeof candidate.evidence !== 'string' || !ALLOWED_EVIDENCE.includes(candidate.evidence as PromotionEvidenceState)) return false;
+
+    const hasWithdrawal = typeof candidate.withdrawal === 'string' && candidate.withdrawal.length > 0;
+
+    if (candidate.withdrawal !== undefined && !hasWithdrawal) return false;
+    if (candidate.clinical === 'not-dispatched' && !hasWithdrawal && !recovery) return false;
+
+    return true;
+};
+
+const isSettledEnvelope = (body: unknown, operation: string): body is { operation: string; effects: PromotionEffect[] } => {
+    if (typeof body !== 'object' || body === null) return false;
+
+    const candidate = body as Record<string, unknown>;
+
+    if (candidate.operation !== operation) return false;
+    if (!Array.isArray(candidate.effects)) return false;
+
+    // Unchanged writes nothing and so owes no evidence; charted and amended always owe it.
+    return candidate.effects.every(effect => isValidEffect(effect)
+        && TERMINAL_CLINICAL.includes(effect.clinical)
+        && (effect.clinical === 'unchanged' || effect.evidence === 'owed'));
+};
+
+const isIncompleteEnvelope = (body: unknown, operation: string, recovery = false): body is { operation: string; effects: PromotionEffect[] } => {
+    if (typeof body !== 'object' || body === null) return false;
+
+    const candidate = body as Record<string, unknown>;
+
+    if (candidate.operation !== operation) return false;
+    if (!Array.isArray(candidate.effects)) return false;
+
+    return candidate.effects.every(effect => isValidEffect(effect, recovery));
+};
+
+const isOperationsEnvelope = (body: unknown): body is { operations: PromotionOperationStatus[] } => {
+    if (typeof body !== 'object' || body === null) return false;
+
+    const candidate = body as Record<string, unknown>;
+
+    if (!Array.isArray(candidate.operations)) return false;
+
+    return candidate.operations.every(op => {
+        if (typeof op !== 'object' || op === null) return false;
+
+        const entry = op as Record<string, unknown>;
+
+        return typeof entry.operation === 'string' && Array.isArray(entry.effects) && entry.effects.every(effect => isValidEffect(effect));
+    });
+};
+
+const decodeSettled = (body: unknown, operation: string): PromotionResult =>
+    isSettledEnvelope(body, operation)
+        ? { kind: 'settled', operation, effects: (body as { effects: PromotionEffect[] }).effects }
+        : { kind: 'unknown', operation };
+
+// Retired only when the owner itself withdrew the request (admit refused it, or its signal fired).
+// Any other failure of a request still owned - network, unreadable answer - may have written: unknown.
+const decodeError = (error: unknown, operation: string, owned?: OwnedAnnotationRequest, recovery = false): PromotionResult => {
+    if (error instanceof HttpError) {
+        const body = error.body as { message?: string; annotationUid?: string; code?: string } | undefined;
+
+        if (error.status === 409 && body?.code === 'PROMOTION_INCOMPLETE') {
+            return isIncompleteEnvelope(body, operation, recovery)
+                ? { kind: 'incomplete', operation, effects: (body as { effects: PromotionEffect[] }).effects }
+                : { kind: 'unknown', operation };
+        }
+
+        if (isRefusalStatus(error.status) && typeof body?.message === 'string') {
+            throw new PromotionRefusalError(body.message, body.annotationUid, body.code);
+        }
+
+        return { kind: 'unknown', operation };
+    }
+
+    if (isSaveRetired(error) || owned?.signal?.aborted) return { kind: 'retired' };
+
+    return { kind: 'unknown', operation };
+};
 
 // A REFUSAL IS A DECISION THE SERVER MADE, AND EVERY ONE THIS ROUTE MAKES IS A 4xx. A server failure
 // is not one, and it cannot be told apart by the body: the shared error handler renders every
@@ -213,19 +340,41 @@ export const useImagingMeasurementService = () => {
     // A refusal is rethrown as PromotionRefusalError rather than left as the generic HttpError the
     // shared post() helper raises, so a caller can read the offending annotationUid as its own field
     // instead of having to parse it back out of a flattened message string.
-    const promoteMeasurements = useCallback(async (studyId: string, measurements: PromotionRequest[]): Promise<void> => {
+    // `basedOn` is the saved edition the viewer's flush admitted: the server charts that edition's values and no later one.
+    const promoteMeasurements = useCallback(async (
+        studyId: string, measurements: PromotionRequest[], basedOn: AnnotationEdition, operation: string, owned?: OwnedAnnotationRequest,
+    ): Promise<PromotionResult> => {
         try {
-            await post<unknown>(measurementsUrl(studyId), { measurements });
+            const body = await post<unknown>(measurementsUrl(studyId), { operation, measurements, basedOn }, owned);
+            return decodeSettled(body, operation);
         } catch (error) {
-            if (error instanceof HttpError && isRefusalStatus(error.status)) {
-                const body = error.body as { message?: string; annotationUid?: string } | undefined;
+            return decodeError(error, operation, owned);
+        }
+    }, [post]);
 
-                if (typeof body?.message === 'string') {
-                    throw new PromotionRefusalError(body.message, body.annotationUid);
-                }
-            }
+    // GET-only: the caller's own unresolved operations for this study, never a write. Rejects a body it
+    // cannot read: an empty list would clear holds on work whose outcome was never proved.
+    const promotionStatus = useCallback(async (studyId: string, owned?: OwnedAnnotationRequest): Promise<{ operations: PromotionOperationStatus[] }> => {
+        const body = owned ? await get<unknown>(measurementsUrl(studyId), owned) : await get<unknown>(measurementsUrl(studyId));
 
-            throw error;
+        if (!isOperationsEnvelope(body)) throw new Error('Promotion status came back in a form this viewer cannot read.');
+
+        return body;
+    }, [get]);
+
+    // Carries forward exactly the not-dispatched tokens for one operation - the server refuses a
+    // stale or mismatched token rather than re-planning. Effects with no token name uids only: a
+    // read-only named recovery, answered for that operation, and fenced if it was never admitted.
+    const continuePromotion = useCallback(async (
+        studyId: string, operation: string, effects: { annotationUid: string; withdrawal?: string }[], owned?: OwnedAnnotationRequest
+    ): Promise<PromotionResult> => {
+        const recovery = effects.every(effect => effect.withdrawal === undefined);
+
+        try {
+            const body = await post<unknown>(measurementsUrl(studyId), { operation, continue: true, effects }, owned);
+            return decodeSettled(body, operation);
+        } catch (error) {
+            return decodeError(error, operation, owned, recovery);
         }
     }, [post]);
 
@@ -266,6 +415,12 @@ export const useImagingMeasurementService = () => {
             bundle: await get<Bundle<Observation>>(chartedObservationUrl(patientId, annotationUid))
         })));
 
+        // A page that names a next page was not read to its end, so its silence is not "not charted".
+        if (results.some(({ bundle }) => (bundle.link ?? []).some((link) => link.relation === 'next'))) {
+            console.error(`fetchPromotedMeasurements: a chart-status search for study ${studyId} did not fit one page; refusing to report it as complete`);
+            throw new Error('Could not confirm which measurements are already charted; chart status is unavailable.');
+        }
+
         if (results.some(({ bundle }) => hasOperationOutcome(bundle))) {
             console.error(`fetchPromotedMeasurements: HealthLake ignored a search parameter for study ${studyId}; refusing to report an unfiltered chart-state result`);
             throw new Error('Could not confirm which measurements are already charted; chart status is unavailable.');
@@ -290,5 +445,5 @@ export const useImagingMeasurementService = () => {
         });
     }, [get, readPractitionerName]);
 
-    return { promoteMeasurements, fetchPromotedMeasurements };
+    return { promoteMeasurements, fetchPromotedMeasurements, promotionStatus, continuePromotion };
 };

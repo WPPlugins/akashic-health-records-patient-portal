@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AlertCircle, Inbox, Loader2, Plus } from "lucide-react";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import {
@@ -22,9 +22,11 @@ import {
   type RefusedRequisition,
 } from "../../../hooks/useInboundRequisitions.ts";
 import { formatDate, formatDateTime } from "../../../utils/dateUtils";
-import { relayServerFailure } from "../../../utils/fetchFailureMessage";
+import { mayHaveBeenWritten, relayServerFailure } from "../../../utils/fetchFailureMessage";
+import { newOperationId } from "../../../hooks/useHeldLabResults";
 import MatchRequisitionDialog from "./MatchRequisitionDialog.tsx";
 import ReviewOrderDialog from "./ReviewOrderDialog.tsx";
+import { testTermsOf } from "./requisitionTestTerms.ts";
 import RefuseRequisitionDialog, { REASONS } from "./RefuseRequisitionDialog.tsx";
 import RequisitionContactDialog, { describeContact, failureWording } from "./RequisitionContactDialog.tsx";
 import "./InboundRequisitionsPage.css";
@@ -56,7 +58,7 @@ const BLANK = {
 const InboundRequisitionsPage = () => {
   const { canManage } = useStaffPermissionServiceContext();
   const {
-    requisitions, refused, refusedUnreadable, refusedPartial, refusedWindowDays, loading, error, reload, log, match, accept, refuse, recordContact, findCandidates,
+    requisitions, requisitionsPartial, refused, refusedUnreadable, refusedPartial, refusedWindowDays, loading, error, reload, log, match, accept, refuse, recordContact, findCandidates,
   } = useInboundRequisitions();
 
   const mayWrite = canManage("diagnostics");
@@ -67,6 +69,8 @@ const InboundRequisitionsPage = () => {
   const [kind, setKind] = useState<"laboratory" | "imaging">("laboratory");
   const [busy, setBusy] = useState(false);
   const [logError, setLogError] = useState<string>();
+  // An entry whose answer was lost keeps its operation, so logging the same paper again cannot store it twice.
+  const unsettled = useRef<{ operationId: string; request: string }>();
   const [matching, setMatching] = useState<InboundRequisition>();
   const [reviewing, setReviewing] = useState<InboundRequisition>();
   const [refusing, setRefusing] = useState<InboundRequisition>();
@@ -101,22 +105,34 @@ const InboundRequisitionsPage = () => {
   const submit = async () => {
     setBusy(true);
     setLogError(undefined);
+    const requisition = {
+      from: paper.from.trim(),
+      patientName: paper.patientName.trim(),
+      ...(paper.npi.trim() ? { npi: paper.npi.trim() } : {}),
+      ...(paper.test.trim() ? { test: paper.test.trim() } : {}),
+      ...(kind === "imaging" ? { kind: "imaging" as const } : {}),
+      ...(paper.patientBirthDate.trim() ? { patientBirthDate: paper.patientBirthDate.trim() } : {}),
+      ...(paper.theirOrderCode.trim() ? { theirOrderCode: paper.theirOrderCode.trim() } : {}),
+      ...(paper.note.trim() ? { note: paper.note.trim() } : {}),
+    };
+    const request = JSON.stringify(requisition);
+    const attempt = unsettled.current?.request === request ? unsettled.current : { operationId: newOperationId(), request };
+    unsettled.current = attempt;
     try {
-      await log({
-        from: paper.from.trim(),
-        patientName: paper.patientName.trim(),
-        ...(paper.npi.trim() ? { npi: paper.npi.trim() } : {}),
-        ...(paper.test.trim() ? { test: paper.test.trim() } : {}),
-        ...(kind === "imaging" ? { kind: "imaging" as const } : {}),
-        ...(paper.patientBirthDate.trim() ? { patientBirthDate: paper.patientBirthDate.trim() } : {}),
-        ...(paper.theirOrderCode.trim() ? { theirOrderCode: paper.theirOrderCode.trim() } : {}),
-        ...(paper.note.trim() ? { note: paper.note.trim() } : {}),
-      });
+      await log(requisition, attempt.operationId);
+      unsettled.current = undefined;
       close();
       await reload();
     } catch (failure) {
       console.error("Error logging an inbound requisition:", failure);
-      setLogError(relayServerFailure(failure, "That could not be saved. Nothing was recorded."));
+      // Only a server's definite refusal settles the entry; any other failure may have stored it.
+      const refused = typeof (failure as { status?: unknown } | null)?.status === "number" && !mayHaveBeenWritten(failure);
+      if (!refused) {
+        setLogError("This may have been saved; the answer was lost. Log it again unchanged to finish; it will not be stored twice.");
+      } else {
+        unsettled.current = undefined;
+        setLogError(relayServerFailure(failure, "That could not be saved. Nothing was recorded."));
+      }
     } finally {
       setBusy(false);
     }
@@ -269,13 +285,22 @@ const InboundRequisitionsPage = () => {
           <Loader2 className="h-4 w-4 animate-spin" />
           Loading what has arrived…
         </p>
-      ) : error ? null : requisitions.length === 0 ? (
+      ) : error ? null : requisitions.length === 0 && !requisitionsPartial ? (
         <EmptyState
           icon={Inbox}
           title="Nothing waiting"
           description="Fax and phone requisitions wait here until someone identifies the patient."
         />
       ) : (
+        <>
+        {/* A partial list never reads as everything waiting: some requisitions may not be shown. */}
+        {requisitionsPartial ? (
+          <p className="ak-field-help" role="status">
+            {requisitions.length === 0
+              ? "What is waiting could not all be read; requisitions may be waiting that are not shown. Try again shortly."
+              : `Showing ${requisitions.length} requisitions; this list is incomplete. Requisitions not shown are still waiting.`}
+          </p>
+        ) : null}
         <div className="ak-card-list">
         {requisitions.map((requisition) => (
           <div key={requisition.requisitionId} className="ak-card inbound-card">
@@ -295,6 +320,9 @@ const InboundRequisitionsPage = () => {
                         .filter(Boolean)
                         .join(" · ")}
                     </p>
+                    {testTermsOf(requisition) ? (
+                      <p className="ak-card__meta">{testTermsOf(requisition)}</p>
+                    ) : null}
                     <p className="ak-card__meta">
                       {`Order received from ${requisition.from} · Akashic organization`}
                       {requisition.receivedAt ? ` · Received ${formatDateTime(requisition.receivedAt)}` : ""}
@@ -339,6 +367,7 @@ const InboundRequisitionsPage = () => {
           Patient matching is a deliberate staff decision. Logging a requisition alone does not select or create a patient record.
         </p>
         </div>
+        </>
       )}
       {!loading && refusedUnreadable ? (
         <Alert variant="destructive">

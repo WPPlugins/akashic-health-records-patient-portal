@@ -1,4 +1,4 @@
-import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
+import { useState, useCallback, createContext, useContext, ReactNode, useRef } from 'react';
 import { overlayHeldBundle, writtenSince } from '../utils/writeThroughHold';
 import { useCacheOwner } from '../utils/cacheOwner';
 import {
@@ -58,18 +58,17 @@ export const useMedicationService = () => {
     const [unsaved, setUnsaved] = useState<boolean>(false);
 
     const [medicationsBundle, setMedicationsBundle] = useState<Bundle<Medication> | null>(null);
-    const medicationsBundleRef = useRef<Bundle<Medication> | null>(null);
+    // When the catalogue now held was asked for: set only by a published read, so a write since it reloads.
     const lastFetchTimeRef = useRef<number>(0);
+    // The catalogue as published, read by the cache check: the state a callback closed over may be an older one.
+    const publishedRef = useRef<Bundle<Medication> | null>(null);
     const cacheOwner = useCacheOwner('Medication', () => {
         setLastUpserted(null);
         setMedicationsBundle(null);
         setMedicationsList([]);
+        publishedRef.current = null;
         lastFetchTimeRef.current = 0;
     });
-
-    useEffect(() => {
-        lastFetchTimeRef.current = medicationsBundleRef;
-    }, [medicationsBundleRef]);
 
     const fetchMedications = useCallback(async (): Promise<Bundle<Medication>> => {
         // The whole Medication catalogue with no bound stated at all. This is the read a prescriber's
@@ -90,8 +89,9 @@ export const useMedicationService = () => {
         const cacheAge = now - lastFetchTimeRef.current;
         const cacheFresh = cacheAge < 5 * 60 * 1000;
 
-        if (!forceReload && !shouldReload && !writtenSince('Medication', lastFetchTimeRef.current) && medicationsBundle && cacheFresh && cacheOwner.isCurrentFor('viewer')) {
-            return medicationsBundle;
+        const held = publishedRef.current;
+        if (!forceReload && !shouldReload && !writtenSince('Medication', lastFetchTimeRef.current) && held && cacheFresh && cacheOwner.isCurrentFor('viewer')) {
+            return held;
         }
 
         const operation = cacheOwner.begin();
@@ -115,6 +115,7 @@ export const useMedicationService = () => {
 
 
         if (!cacheOwner.publishes(operation)) return cacheOwner.answerFor(operation, bundle);
+        publishedRef.current = bundle;
         setMedicationsBundle(bundle);
         setMedicationsList(entries);
         setLastUpserted(null);

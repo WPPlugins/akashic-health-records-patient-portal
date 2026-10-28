@@ -1,4 +1,5 @@
 import type { Location, Organization } from "fhir/r4";
+import type { EntitlementsUnavailable } from "../services/BillingContext";
 import { normalizeFhirAddress } from "./fhirAddress";
 import { isSiteLocation } from "./roomLocation";
 import { locationTimeZoneOf } from "./practiceTimezone";
@@ -15,7 +16,7 @@ import type { PortalPageState, PortalPageType } from "./wpAdminApi";
 export const ORGANIZATION_SERVICES_REVIEWED_EXTENSION_URL =
   "https://akashichealthrecords.com/fhir/extensions/services-reviewed";
 
-export type SetupStepId = "owner" | "baa" | "location" | "contact" | "services" | "clinician" | "coordinator" | "routing";
+export type SetupStepId = "owner" | "msa" | "baa" | "location" | "contact" | "services" | "clinician" | "coordinator" | "routing";
 
 // checking: the read has not answered. unavailable: it failed. Neither counts as done or as todo.
 export type SetupStepState = "done" | "todo" | "checking" | "unavailable";
@@ -29,6 +30,8 @@ export type SetupFacts = {
   agencyEnrolled: SetupFact;
   ownerAssigned: SetupFact;
   baaActive: SetupFact;
+  /** The owner's MSA acceptance; "none" while no MSA is published. A page that does not read it leaves it out. */
+  msaAccepted?: SetupFact | "none";
   primaryLocationReady: SetupFact;
   contactReady: boolean;
   servicesReviewed: boolean;
@@ -52,21 +55,30 @@ export const hidesUntilOperating = (scope: "full" | "receiving" | undefined, id:
 const stateOf = (fact: SetupFact): SetupStepState =>
   fact === "checking" ? "checking" : fact === undefined ? "unavailable" : fact ? "done" : "todo";
 
+// The MSA comes before the first BAA. It is a step only where the page read it and an MSA is published.
+const msaStep = (facts: SetupFacts): SetupStep[] =>
+  !("msaAccepted" in facts) || facts.msaAccepted === "none" ? [] : [{ id: "msa", state: stateOf(facts.msaAccepted as SetupFact) }];
+
 export const buildSetupSteps = (facts: SetupFacts): SetupStep[] => {
   if (facts.operatingScope === "receiving") {
     // Identity, then the owner and the agreement they sign, then who works referrals and where they land.
+    // The office address comes before the coordinator: staff are only added under a practice with an address
+    // and a site, so without it the coordinator step leads to a staff page that cannot be used.
     const owner: SetupStep[] = facts.agencyEnrolled === false
       ? []
       : [{ id: "owner", state: facts.agencyEnrolled === true ? stateOf(facts.ownerAssigned) : facts.ownerAssigned === false ? "todo" : "unavailable" }];
     return [
       { id: "contact", state: stateOf(facts.contactReady) },
       ...owner,
+      ...msaStep(facts),
       { id: "baa", state: stateOf(facts.baaActive) },
+      { id: "location", state: stateOf(facts.primaryLocationReady) },
       { id: "coordinator", state: stateOf(facts.coordinatorAssigned) },
       { id: "routing", state: stateOf(Boolean(facts.routingChosen)) },
     ];
   }
   const steps: SetupStep[] = [
+    ...msaStep(facts),
     { id: "baa", state: stateOf(facts.baaActive) },
     { id: "location", state: stateOf(facts.primaryLocationReady) },
     { id: "contact", state: stateOf(facts.contactReady) },
@@ -166,7 +178,7 @@ export type AddressGate = "checking" | "failed" | "choose" | "claimed";
 export const addressGate = (claimed: boolean | "checking" | undefined): AddressGate =>
   claimed === true ? "claimed" : claimed === false ? "choose" : claimed === "checking" ? "checking" : "failed";
 
-export type PracticeStatusRead = "checking" | "ready" | "failed" | "denied";
+export type PracticeStatusRead = "checking" | "ready" | "failed" | "denied" | "noPractice";
 
 // The capability statuses read the practice lists and billing. A refused billing read is its own
 // state: retrying will not help, and nothing billing-derived may read as working.
@@ -174,8 +186,9 @@ export const practiceStatusRead = (reads: {
   listError: boolean;
   listsLoaded: boolean;
   billingChecked: boolean;
-  billingUnavailable: "denied" | "failed" | null;
+  billingUnavailable: EntitlementsUnavailable;
 }): PracticeStatusRead => {
+  if (reads.billingUnavailable === "noPractice") return "noPractice";
   if (reads.billingUnavailable === "denied") return "denied";
   if (reads.listError || reads.billingUnavailable === "failed") return "failed";
   return reads.listsLoaded && reads.billingChecked ? "ready" : "checking";

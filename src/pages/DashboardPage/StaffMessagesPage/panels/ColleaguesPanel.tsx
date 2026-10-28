@@ -1,3 +1,4 @@
+import { useChatSendRecovery } from '../../../../hooks/useChatSendRecovery';
 import { scannedPhotoSrc } from '../../../../utils/fhirPhoto';
 import React, { useState, useEffect } from 'react';
 import { colleagueRoleLine } from '../../../../utils/staff/colleagueRoleLine';
@@ -17,7 +18,6 @@ import {
 } from '../../../../services';
 import { Chat, FhirCommunicationRequestDisplay } from '../../../../components';
 import { formatFhirHumanName } from '../../../../utils/fhirHumanName.tsx';
-import { getFhirPhotoUrl } from '../../../../utils/fhirPhoto.ts';
 import { useFhirCommunicationRequestTargetedBroadcast, useFhirPractitioners, useCommunicationManager, useNeedsReply, useInboxThreads } from '../../../../hooks';
 import { CardContent } from '../../../../components/ui/card';
 import { Skeleton } from '../../../../components/ui/skeleton';
@@ -41,6 +41,8 @@ import {
     WITHHELD_COLLEAGUE_NAME,
     WITHHELD_COLLEAGUE_REASON,
 } from '../../../../utils/staff/withheldColleague';
+import { namedSend, type SendOperation } from "../../../../utils/messaging/sendOperation";
+import type { SaveTransport } from '../../../../utils/saveOperation';
 
 interface ColleaguesPanelProps {
     initialOpenRequestId?: string;
@@ -56,6 +58,8 @@ interface ColleaguesPanelProps {
 }
 
 export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenRequestId, initialOpenWith, standalone = false, view, paneOnly = false, onBack, onClose }) => {
+    // Chat holds each named send for a full reload and settles what a reload left.
+    const sendRecovery = useChatSendRecovery();
     const desk = view !== undefined || paneOnly;
     // Each open takes a ticket; a thread that arrives for an older ticket is not shown.
     const openTicket = React.useRef(0);
@@ -63,6 +67,7 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
     const { list: practitionersList, status: colleagueStatus, retry: retryColleagues } = useColleagueDirectory({ refreshOnMount: true });
     const {
         saveCommunicationBundle,
+        readCommunications,
         createCommunication,
         // The write's own result goes on screen - see the note at the send.
         addCommunicationToState,
@@ -274,7 +279,7 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
      * the directory was ever needed for, and a reference without a display is still a valid
      * reference - the server resolves the recipient from the id.
      */
-    const handleSendMessage = async (message: string, attachment?: Attachment, references?: Reference[]) => {
+    const handleSendMessage = async (message: string, attachment?: Attachment, references?: Reference[], send?: SendOperation) => {
         if ((!message.trim() && !attachment && (!references || references.length === 0)) || !selectedChat) {
             return;
         }
@@ -308,7 +313,7 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
 
             // Same reasoning as the patient panel beside it. A colleague thread races the same
             // index; it has simply been luckier, which is not a property to rely on.
-            addCommunicationToState(await createCommunication(transformedCommunication));
+            addCommunicationToState(await createCommunication(namedSend(transformedCommunication, send), send));
         } catch (sendError: unknown) {
             console.error('Error sending message:', sendError);
             // Chat marks the bubble failed, keeps the words and gives the server's reason only when
@@ -317,11 +322,12 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
         }
     };
 
-    const handleUpdateMessages = async (updatedMessages: Communication[]) => {
+    const handleUpdateMessages = async (updatedMessages: Communication[], transport?: SaveTransport): Promise<Communication[]> => {
         try {
-            await saveCommunicationBundle(updatedMessages);
+            return await saveCommunicationBundle(updatedMessages, transport);
         } catch (updateError: unknown) {
             console.error('Failed to update message receipt status:', updateError);
+            return [];
         }
     };
 
@@ -757,8 +763,10 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
             conversationOrganizationName={currentOrganization?.name}
             conversationRoleLabel={conversationRoleLabel}
             participantCount={2}
-            onSendMessage={handleSendMessage}
+            onSendMessage={(message, attachment, send) => handleSendMessage(message, attachment, undefined, send)}
+            sendRecovery={sendRecovery}
             onUpdateMessages={handleUpdateMessages}
+            onReadMessages={readCommunications}
             onClose={handleCloseChat}
             // Back on a phone returns to the list with this conversation still chosen.
             onBack={paneOnly ? onBack : () => setShowConversationMobile(false)}

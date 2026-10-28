@@ -2,6 +2,7 @@
 
 import * as React from "react"
 
+import { cn } from "../../lib/utils"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs"
 
 /**
@@ -57,7 +58,8 @@ function TabPanel({
 
   return (
     <Tabs value={value} onValueChange={setValue} className={className} data-slot="tab-panel">
-      <TabsList variant={variant} className={listClassName}>
+      {/* A form's strip wraps inside its sheet: on a phone a row of tabs wider than the sheet would scroll the form sideways. */}
+      <TabsList variant={variant} className={cn("flex-wrap", listClassName)}>
         {tabs.map((t) => (
           <TabsTrigger key={t.name} value={t.name} disabled={t.disabled}>
             {t.title}

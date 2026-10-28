@@ -39,3 +39,22 @@
 #akashic-health-records-patient-portal-root details[open] > .record-overlay__more .record-overlay__chevron {
     transform: rotate(180deg);
 }
+
+/* A measurement's values and its unit share one line where they fit. On a narrow overlay the unit moves below them
+   rather than squeezing a blood pressure's two numbers until they clip; each number keeps a readable width. */
+#akashic-health-records-patient-portal-root .record-quantity {
+    flex-wrap: wrap;
+}
+#akashic-health-records-patient-portal-root .record-quantity__value {
+    flex: 1 1 6rem;
+    min-width: 6rem;
+}
+/* A blood pressure's single value box is hidden behind its two numbers; `.block` otherwise outranks the hidden
+   attribute and leaves an empty third box in the row. */
+#akashic-health-records-patient-portal-root .record-quantity__value[hidden] {
+    display: none;
+}
+#akashic-health-records-patient-portal-root .record-quantity__unit {
+    flex: 0 0 10rem;
+    max-width: 100%;
+}

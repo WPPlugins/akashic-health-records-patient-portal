@@ -95,6 +95,8 @@ export function Spinner({ className }: { className?: string }) {
 interface SnapshotChartProps {
     /** The reconstructed / resolved per-type results to render as sections + rows. */
     results: SnapshotTypeResult[];
+    /** A staff reader: a reading's detail shows what the patient said about where it came from. */
+    staffReader?: boolean;
     /** Optional banner rendered above the sections (e.g. an integrity or historical notice). */
     banner?: ReactNode;
     /** Trailing text for the per-section empty-state, e.g. `as of 7/16/2026` or `in this anchor`. */
@@ -171,6 +173,7 @@ export function SnapshotChart({
     headingLevel = 3,
     discloseTruncatedTypes = false,
     showWrittenText = false,
+    staffReader = false,
 }: SnapshotChartProps) {
     // A tag name from a number, so the level is data rather than six copies of the same JSX. React
     // treats a lowercase string as an intrinsic element, which is exactly what `h3`/`h4` are.
@@ -391,42 +394,57 @@ export function SnapshotChart({
                 </p>
             )}
 
-            {/* Read-only detail modals — mirror FhirHistory's render-all-gated pattern. */}
-            <FhirConditionDisplay
-                condition={selected?.resource as Condition}
-                isOpen={showModal && selected?.resourceType === 'Condition'}
-                onClose={closeModal}
-            />
-            <FhirAllergyIntoleranceDisplay
-                allergyIntolerance={selected?.resource as AllergyIntolerance}
-                isOpen={showModal && selected?.resourceType === 'AllergyIntolerance'}
-                onClose={closeModal}
-            />
-            <FhirProcedureDisplay
-                procedure={selected?.resource as Procedure}
-                isOpen={showModal && selected?.resourceType === 'Procedure'}
-                onClose={closeModal}
-            />
-            <FhirAdverseEventDisplay
-                adverseEvent={selected?.resource as AdverseEvent}
-                isOpen={showModal && selected?.resourceType === 'AdverseEvent'}
-                onClose={closeModal}
-            />
-            <FhirClinicalImpressionDisplay
-                clinicalImpression={selected?.resource as ClinicalImpression}
-                isOpen={showModal && selected?.resourceType === 'ClinicalImpression'}
-                onClose={closeModal}
-            />
-            <FhirDetectedIssueDisplay
-                detectedIssue={selected?.resource as DetectedIssue}
-                isOpen={showModal && selected?.resourceType === 'DetectedIssue'}
-                onClose={closeModal}
-            />
-            <FhirFamilyMemberHistoryDisplay
-                familyMemberHistory={selected?.resource as FamilyMemberHistory}
-                isOpen={showModal && selected?.resourceType === 'FamilyMemberHistory'}
-                onClose={closeModal}
-            />
+            {/* Read-only detail modals: only the selected record's own display is drawn, so a closing or other-type
+                selection never hands a display a record it is not about. */}
+            {selected?.resourceType === 'Condition' && (
+                <FhirConditionDisplay
+                    condition={selected.resource as Condition}
+                    isOpen={showModal && selected?.resourceType === 'Condition'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'AllergyIntolerance' && (
+                <FhirAllergyIntoleranceDisplay
+                    allergyIntolerance={selected.resource as AllergyIntolerance}
+                    isOpen={showModal && selected?.resourceType === 'AllergyIntolerance'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'Procedure' && (
+                <FhirProcedureDisplay
+                    procedure={selected.resource as Procedure}
+                    isOpen={showModal && selected?.resourceType === 'Procedure'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'AdverseEvent' && (
+                <FhirAdverseEventDisplay
+                    adverseEvent={selected.resource as AdverseEvent}
+                    isOpen={showModal && selected?.resourceType === 'AdverseEvent'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'ClinicalImpression' && (
+                <FhirClinicalImpressionDisplay
+                    clinicalImpression={selected.resource as ClinicalImpression}
+                    isOpen={showModal && selected?.resourceType === 'ClinicalImpression'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'DetectedIssue' && (
+                <FhirDetectedIssueDisplay
+                    detectedIssue={selected.resource as DetectedIssue}
+                    isOpen={showModal && selected?.resourceType === 'DetectedIssue'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'FamilyMemberHistory' && (
+                <FhirFamilyMemberHistoryDisplay
+                    familyMemberHistory={selected.resource as FamilyMemberHistory}
+                    isOpen={showModal && selected?.resourceType === 'FamilyMemberHistory'}
+                    onClose={closeModal}
+                />
+            )}
             {/* These displays draw only a sheet's contents, so the sheet is ours to open. */}
             <Sheet
                 open={showModal && SHEET_BODY_TYPES.has(selected?.resourceType ?? '')}
@@ -434,121 +452,166 @@ export function SnapshotChart({
                     if (!open) closeModal();
                 }}
             >
-                <SheetContent className="sm:max-w-[700px] sm:min-w-[700px] w-4/4">
-                    <FhirObservationDisplay
-                        observation={selected?.resource as Observation}
-                        isOpen={showModal && selected?.resourceType === 'Observation'}
-                        onClose={closeModal}
-                    />
-                    <FhirMedicationStatementDisplay
-                        medicationStatement={selected?.resource as MedicationStatement}
-                        isOpen={showModal && selected?.resourceType === 'MedicationStatement'}
-                        onClose={closeModal}
-                    />
-                    <FhirMedicationRequestDisplay
-                        medicationRequest={selected?.resource as MedicationRequest}
-                        isOpen={showModal && selected?.resourceType === 'MedicationRequest'}
-                        onClose={closeModal}
-                    />
-                    <FhirDeviceDisplay
-                        device={selected?.resource as Device}
-                        isOpen={showModal && selected?.resourceType === 'Device'}
-                        onClose={closeModal}
-                    />
-                    <FhirDeviceRequestDisplay
-                        deviceRequest={selected?.resource as DeviceRequest}
-                        isOpen={showModal && selected?.resourceType === 'DeviceRequest'}
-                        onClose={closeModal}
-                    />
-                    <FhirDeviceUseStatementDisplay
-                        deviceUseStatement={selected?.resource as DeviceUseStatement}
-                        isOpen={showModal && selected?.resourceType === 'DeviceUseStatement'}
-                        onClose={closeModal}
-                        readOnly={true}
-                    />
-                    <FhirCarePlanDisplay
-                        carePlan={selected?.resource as CarePlan}
-                        isOpen={showModal && selected?.resourceType === 'CarePlan'}
-                        onClose={closeModal}
-                    />
-                    <FhirCareTeamDisplay
-                        careTeam={selected?.resource as CareTeam}
-                        isOpen={showModal && selected?.resourceType === 'CareTeam'}
-                        onClose={closeModal}
-                    />
-                    <FhirGoalDisplay
-                        goal={selected?.resource as Goal}
-                        isOpen={showModal && selected?.resourceType === 'Goal'}
-                        onClose={closeModal}
-                    />
-                    <FhirNutritionOrderDisplay
-                        nutritionOrder={selected?.resource as NutritionOrder}
-                        isOpen={showModal && selected?.resourceType === 'NutritionOrder'}
-                        onClose={closeModal}
-                    />
-                    <FhirRiskAssessmentDisplay
-                        riskAssessment={selected?.resource as RiskAssessment}
-                        isOpen={showModal && selected?.resourceType === 'RiskAssessment'}
-                        onClose={closeModal}
-                    />
-                    <FhirVisionPrescriptionDisplay
-                        visionPrescription={selected?.resource as VisionPrescription}
-                        isOpen={showModal && selected?.resourceType === 'VisionPrescription'}
-                        onClose={closeModal}
-                    />
-                    <FhirTaskDisplay
-                        task={selected?.resource as Task}
-                        isOpen={showModal && selected?.resourceType === 'Task'}
-                        onClose={closeModal}
-                    />
+                <SheetContent className="ak-panel gap-0 sm:max-w-[700px] sm:min-w-[700px]">
+                    {selected?.resourceType === 'Observation' && (
+                        <FhirObservationDisplay
+                            observation={selected.resource as Observation}
+                            isOpen={showModal && selected?.resourceType === 'Observation'}
+                            onClose={closeModal}
+                            showReportedSource={staffReader}
+                        />
+                    )}
+                    {selected?.resourceType === 'MedicationStatement' && (
+                        <FhirMedicationStatementDisplay
+                            medicationStatement={selected.resource as MedicationStatement}
+                            isOpen={showModal && selected?.resourceType === 'MedicationStatement'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'MedicationRequest' && (
+                        <FhirMedicationRequestDisplay
+                            medicationRequest={selected.resource as MedicationRequest}
+                            isOpen={showModal && selected?.resourceType === 'MedicationRequest'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'Device' && (
+                        <FhirDeviceDisplay
+                            device={selected.resource as Device}
+                            isOpen={showModal && selected?.resourceType === 'Device'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'DeviceRequest' && (
+                        <FhirDeviceRequestDisplay
+                            deviceRequest={selected.resource as DeviceRequest}
+                            isOpen={showModal && selected?.resourceType === 'DeviceRequest'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'DeviceUseStatement' && (
+                        <FhirDeviceUseStatementDisplay
+                            deviceUseStatement={selected.resource as DeviceUseStatement}
+                            isOpen={showModal && selected?.resourceType === 'DeviceUseStatement'}
+                            onClose={closeModal}
+                            readOnly={true}
+                        />
+                    )}
+                    {selected?.resourceType === 'CarePlan' && (
+                        <FhirCarePlanDisplay
+                            carePlan={selected.resource as CarePlan}
+                            isOpen={showModal && selected?.resourceType === 'CarePlan'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'CareTeam' && (
+                        <FhirCareTeamDisplay
+                            careTeam={selected.resource as CareTeam}
+                            isOpen={showModal && selected?.resourceType === 'CareTeam'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'Goal' && (
+                        <FhirGoalDisplay
+                            goal={selected.resource as Goal}
+                            isOpen={showModal && selected?.resourceType === 'Goal'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'NutritionOrder' && (
+                        <FhirNutritionOrderDisplay
+                            nutritionOrder={selected.resource as NutritionOrder}
+                            isOpen={showModal && selected?.resourceType === 'NutritionOrder'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'RiskAssessment' && (
+                        <FhirRiskAssessmentDisplay
+                            riskAssessment={selected.resource as RiskAssessment}
+                            isOpen={showModal && selected?.resourceType === 'RiskAssessment'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'VisionPrescription' && (
+                        <FhirVisionPrescriptionDisplay
+                            visionPrescription={selected.resource as VisionPrescription}
+                            isOpen={showModal && selected?.resourceType === 'VisionPrescription'}
+                            onClose={closeModal}
+                        />
+                    )}
+                    {selected?.resourceType === 'Task' && (
+                        <FhirTaskDisplay
+                            task={selected.resource as Task}
+                            isOpen={showModal && selected?.resourceType === 'Task'}
+                            onClose={closeModal}
+                        />
+                    )}
                 </SheetContent>
             </Sheet>
-            <FhirMedicationAdministrationDisplay
-                medicationAdministration={selected?.resource as MedicationAdministration}
-                isOpen={showModal && selected?.resourceType === 'MedicationAdministration'}
-                onClose={closeModal}
-            />
-            <FhirMedicationDispenseDisplay
-                medicationDispense={selected?.resource as MedicationDispense}
-                isOpen={showModal && selected?.resourceType === 'MedicationDispense'}
-                onClose={closeModal}
-            />
-            <FhirImmunizationDisplay
-                immunization={selected?.resource as Immunization}
-                isOpen={showModal && selected?.resourceType === 'Immunization'}
-                onClose={closeModal}
-            />
-            <FhirImmunizationEvaluationDisplay
-                immunizationEvaluation={selected?.resource as ImmunizationEvaluation}
-                isOpen={showModal && selected?.resourceType === 'ImmunizationEvaluation'}
-                onClose={closeModal}
-            />
-            <FhirImmunizationRecommendationDisplay
-                immunizationRecommendation={selected?.resource as ImmunizationRecommendation}
-                isOpen={showModal && selected?.resourceType === 'ImmunizationRecommendation'}
-                onClose={closeModal}
-            />
-            <FhirEncounterDisplay
-                encounter={selected?.resource as Encounter}
-                isOpen={showModal && selected?.resourceType === 'Encounter'}
-                visitNote={visitNote}
-                onClose={closeModal}
-            />
-            <FhirEpisodeOfCareDisplay
-                episodeOfCare={selected?.resource as EpisodeOfCare}
-                isOpen={showModal && selected?.resourceType === 'EpisodeOfCare'}
-                onClose={closeModal}
-            />
-            <FhirDocumentReferenceDisplay
-                documentReference={selected?.resource as DocumentReference}
-                isOpen={showModal && selected?.resourceType === 'DocumentReference'}
-                onClose={closeModal}
-            />
-            <FhirQuestionnaireResponseDisplay
-                questionnaireResponse={selected?.resource as QuestionnaireResponse}
-                isOpen={showModal && selected?.resourceType === 'QuestionnaireResponse'}
-                onClose={closeModal}
-            />
+            {selected?.resourceType === 'MedicationAdministration' && (
+                <FhirMedicationAdministrationDisplay
+                    medicationAdministration={selected.resource as MedicationAdministration}
+                    isOpen={showModal && selected?.resourceType === 'MedicationAdministration'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'MedicationDispense' && (
+                <FhirMedicationDispenseDisplay
+                    medicationDispense={selected.resource as MedicationDispense}
+                    isOpen={showModal && selected?.resourceType === 'MedicationDispense'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'Immunization' && (
+                <FhirImmunizationDisplay
+                    immunization={selected.resource as Immunization}
+                    isOpen={showModal && selected?.resourceType === 'Immunization'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'ImmunizationEvaluation' && (
+                <FhirImmunizationEvaluationDisplay
+                    immunizationEvaluation={selected.resource as ImmunizationEvaluation}
+                    isOpen={showModal && selected?.resourceType === 'ImmunizationEvaluation'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'ImmunizationRecommendation' && (
+                <FhirImmunizationRecommendationDisplay
+                    immunizationRecommendation={selected.resource as ImmunizationRecommendation}
+                    isOpen={showModal && selected?.resourceType === 'ImmunizationRecommendation'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'Encounter' && (
+                <FhirEncounterDisplay
+                    encounter={selected.resource as Encounter}
+                    isOpen={showModal && selected?.resourceType === 'Encounter'}
+                    visitNote={visitNote}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'EpisodeOfCare' && (
+                <FhirEpisodeOfCareDisplay
+                    episodeOfCare={selected.resource as EpisodeOfCare}
+                    isOpen={showModal && selected?.resourceType === 'EpisodeOfCare'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'DocumentReference' && (
+                <FhirDocumentReferenceDisplay
+                    documentReference={selected.resource as DocumentReference}
+                    isOpen={showModal && selected?.resourceType === 'DocumentReference'}
+                    onClose={closeModal}
+                />
+            )}
+            {selected?.resourceType === 'QuestionnaireResponse' && (
+                <FhirQuestionnaireResponseDisplay
+                    questionnaireResponse={selected.resource as QuestionnaireResponse}
+                    isOpen={showModal && selected?.resourceType === 'QuestionnaireResponse'}
+                    onClose={closeModal}
+                />
+            )}
         </>
     );
 }

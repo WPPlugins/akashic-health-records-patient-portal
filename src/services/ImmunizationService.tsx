@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -21,6 +22,7 @@ import { usePatientServiceContext } from './PatientService.tsx';
 import { formatFhirCodeableConcept } from '../utils/fhirCodeableConcept.tsx';
 import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedResource';
 import { statusLabel } from '../utils/fhirStatusVocabulary';
+import { formatDate as formatDisplayDate, formatTimeOfDay } from '../utils/dateUtils';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
@@ -81,7 +83,7 @@ export const useImmunizationService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchImmunizations = useCallback(async (patient: Patient): Promise<Bundle<Immunization>> => {
+    const fetchImmunizations = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<Immunization>> => {
         return overlayHeldBundle('Immunization', await fetchAllPagesAsBundle<Immunization>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -89,7 +91,7 @@ export const useImmunizationService = () => {
             params.append('patient', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Immunization>>(`${API_URL}/Immunization?${params.toString()}`);
+            return get<Bundle<Immunization>>(`${API_URL}/Immunization?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<Immunization>;
     }, [get]);
 
@@ -147,8 +149,8 @@ export const useImmunizationService = () => {
         return get<Immunization>(`${API_URL}/Immunization/${id}`);
     }, [get, immunizationsList]);
 
-    const fetchImmunizationHistory = useCallback(async (id: string): Promise<Bundle<Immunization>> => {
-        return get<Bundle<Immunization>>(`${API_URL}/Immunization/${id}/_history`);
+    const fetchImmunizationHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Immunization>> => {
+        return get<Bundle<Immunization>>(`${API_URL}/Immunization/${id}/_history`, options);
     }, [get]);
 
     const createImmunization = useCallback(async (immunization: Immunization, transport?: SaveTransport): Promise<Immunization> => {
@@ -207,7 +209,9 @@ export const useImmunizationService = () => {
         const usCoreImmunizationProfile: string = 'http://hl7.org/fhir/us/core/StructureDefinition/us-core-immunization';
         const patientReference: Reference = createReferenceObject('Patient', patient.id as string, formatFhirHumanName(patient.name));
         const transformedReasonReference = transformToReferenceCollection(reasonReference);
-        const transformedPerformer: ProcedurePerformer[] = performer.map((p: any) => {
+        // An absent list is no entries, not an error: a vaccine filed from the note offers no performer or education,
+        // and the resource leaves out an empty list either way.
+        const transformedPerformer: ProcedurePerformer[] = (performer ?? []).map((p: any) => {
             const transformedPerformerActor: Reference[] = transformToReferenceCollection(p.actor);
 
             if (transformedPerformerActor.length === 0) {
@@ -226,7 +230,7 @@ export const useImmunizationService = () => {
             return null;
         }).filter(Boolean);
 
-        const transformedEducation: ImmunizationEducation[] = education.map((e: any) => {
+        const transformedEducation: ImmunizationEducation[] = (education ?? []).map((e: any) => {
             const educationItem: ImmunizationEducation = {
                 ...(e.documentType && { documentType: e.documentType }),
                 ...(e.reference && { reference: e.reference }),
@@ -393,9 +397,16 @@ export const useImmunizationService = () => {
         const statusText = statusLabel(immunization.status);
         const status = statusText ? ` · ${statusText}` : '';
 
+        // A DISPLAY DATE, NOT THE STORED ONE. `formatDateTime` from the FHIR service writes the wire value, so the row
+        // title read "(2026-10-15T14:00:00.000Z)". An instant reads in local time as the details view does, a day as
+        // that day, and a year or month as it was recorded rather than as a guessed day.
         let dateSuffix = '';
-        if (immunization.occurrenceDateTime) {
-            dateSuffix = ` (${formatDateTime(immunization.occurrenceDateTime)})`;
+        const at = immunization.occurrenceDateTime;
+        if (at) {
+            const shown = at.includes('T')
+                ? `${formatDisplayDate(at)}, ${formatTimeOfDay(at)}`
+                : /^\d{4}-\d{2}-\d{2}$/.test(at) ? formatDisplayDate(at) : at;
+            dateSuffix = ` (${shown})`;
         } else if (immunization.occurrenceString) {
             dateSuffix = ` (${immunization.occurrenceString})`;
         }

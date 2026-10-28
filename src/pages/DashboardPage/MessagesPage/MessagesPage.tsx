@@ -1,3 +1,4 @@
+import { useChatSendRecovery } from '../../../hooks/useChatSendRecovery';
 import { scannedPhotoSrc } from '../../../utils/fhirPhoto';
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -106,10 +107,17 @@ import { ProvidersListStatus } from "./ProvidersListStatus";
 import { InboxAvatar, InboxRow } from "./InboxRow";
 import { buildPatientProviderGroups, organizationLogoOf } from "../../../utils/patientProviderGroups";
 import { describeBlockedAction } from "../../../utils/fetchFailureMessage";
+import { isSaveRetired } from "../../../utils/saveOperation";
+import { namedSend, type SendOperation } from "../../../utils/messaging/sendOperation";
+import { rankThreadListing, rowsNoticeFor } from "../../../utils/messaging/threadListingNotice";
+import { ThreadListingNotice } from "../../../components/messages/ThreadListingNotice";
+import type { SaveTransport } from '../../../utils/saveOperation';
 
 const NOT_READY_TO_SEND = "This conversation is not ready to send yet. Please try again in a moment.";
 
 const MessagesPage: React.FC = () => {
+  // Chat holds each named send for a full reload and settles what a reload left.
+  const sendRecovery = useChatSendRecovery();
   const { currentUser, actingAs, getCognitoGroup, USER_ROLES, currentOrganization } = useAuthServiceContext();
   // The practices this patient belongs to, whichever one they are signed into - the same hook My
   // providers and the practice switcher read, so a practice named on those screens is named on this one.
@@ -128,12 +136,15 @@ const MessagesPage: React.FC = () => {
     addCommunicationToState,
     createCommunicationForThread,
     saveCommunicationBundle,
+    readCommunications,
     messagingIdentity,
-    // A listing that could not be read is not an empty inbox - see the note at the empty state.
-    threadListingFailed,
     // A helper's listing the server refused, and the messaging grant on their link when it could be read.
     threadListingRefused,
     refusedMessagingGrant,
+    // A no-practice helper whose grant is still being read, or could not be read: not "none yet".
+    helperGrantState,
+    // The listing answer for THIS viewer/link/practice and viewing lifetime only - see `rankThreadListing`.
+    threadListingState,
   } = useCommunicationServiceContext();
   const { extractReferenceId, createReferenceObject } = useFhirServiceContext();
   const { fetchPractitioner } = usePractitionerServiceContext();
@@ -166,7 +177,18 @@ const MessagesPage: React.FC = () => {
     clearError: clearCommunicationError,
     openDirectThread,
     openFrontDeskThread,
+    // The inbox refresh Try again triggers, on a listing that is not known-complete.
+    loadCommunicationData,
   } = useCommunicationManager();
+
+  // One ranking the list below reads from, so the search term never changes which notice applies -
+  // see `rankThreadListing`. Retried the same way everywhere: a fresh read for this scope.
+  const listingRank = rankThreadListing({
+    state: threadListingState,
+    refused: threadListingRefused,
+    helperGrantState,
+  });
+  const retryListing = () => void loadCommunicationData(true);
 
   const [selectedCommunicationRequest, setSelectedCommunicationRequest] =
     useState<CommunicationRequest | null>(null);
@@ -199,6 +221,11 @@ const MessagesPage: React.FC = () => {
   const [selectedTeam, setSelectedTeam] = useState<
     (CollaborationTeam & { members: TeamMembership[] }) | null
   >(null);
+  // The open team as the inbox knows it now. The selection says which team; its own copy is from when it was opened.
+  const currentTeam = React.useMemo(
+    () => (selectedTeam ? teams.find((team) => team.teamId === selectedTeam.teamId) ?? selectedTeam : null),
+    [teams, selectedTeam],
+  );
   const [privatePeer, setPrivatePeer] = useState<{ memberRef: string; name?: string } | null>(null);
 
   /**
@@ -210,11 +237,11 @@ const MessagesPage: React.FC = () => {
    */
   const teamRosterNames = React.useMemo<Record<string, string | undefined>>(() => {
     const names: Record<string, string | undefined> = {};
-    for (const member of selectedTeam?.members ?? []) {
+    for (const member of currentTeam?.members ?? []) {
       if (member.displayName) names[member.memberRef] = member.displayName;
     }
     return names;
-  }, [selectedTeam]);
+  }, [currentTeam]);
 
   const [searchParams] = useSearchParams();
 
@@ -958,6 +985,8 @@ const MessagesPage: React.FC = () => {
         setActiveTab("inbox");
       }
     } catch (openError: unknown) {
+      // Retired with the practice or person it was opened for: nothing is selected, said or offered again.
+      if (isSaveRetired(openError)) return;
       console.error("Error opening practitioner chat:", openError);
       // A REFUSAL IS NOT A FAILURE, AND "PLEASE TRY AGAIN" IS ADVICE THAT CANNOT WORK.
       //
@@ -1025,6 +1054,7 @@ const MessagesPage: React.FC = () => {
       setShowConversationMobile(true);
       setActiveTab("inbox");
     } catch (openError: unknown) {
+      if (isSaveRetired(openError)) return;
       console.error("Error opening front desk chat:", openError);
       // Same reasoning as the practitioner thread above. The pool thread is reached by the same
       // helper acting for the same patient, so it meets the same refusals.
@@ -1122,6 +1152,7 @@ const MessagesPage: React.FC = () => {
     message: string,
     attachment?: Attachment,
     references?: Reference[],
+    send?: SendOperation,
   ) => {
     // - THIS GUARD USED TO THROW A PATIENT'S MESSAGE AWAY AND REPORT SUCCESS.
     // It required a named `practitioner`, and a POOL thread has none by design. So a patient wrote to the
@@ -1203,7 +1234,7 @@ const MessagesPage: React.FC = () => {
       // `addCommunicationToState` already existed and already does this: it derives the thread from the
       // message, is idempotent by id so the live channel and the next open cannot double it, and lifts the
       // conversation to the top of the list. Only the broadcast hook was calling it.
-      addCommunicationToState(await createCommunication(transformedCommunication));
+      addCommunicationToState(await createCommunication(namedSend(transformedCommunication, send), send));
     } catch (sendError: unknown) {
       console.error("Error sending message:", sendError);
       // RETHROW, and this half is not optional - shipping the send without it is worse than shipping
@@ -1214,11 +1245,12 @@ const MessagesPage: React.FC = () => {
     }
   };
 
-  const handleUpdateMessages = async (updatedMessages: Communication[]) => {
+  const handleUpdateMessages = async (updatedMessages: Communication[], transport?: SaveTransport): Promise<Communication[]> => {
     try {
-      await saveCommunicationBundle(updatedMessages);
+      return await saveCommunicationBundle(updatedMessages, transport);
     } catch (updateError: unknown) {
       console.error("Failed to update message receipt status:", updateError);
+      return [];
     }
   };
 
@@ -1290,7 +1322,7 @@ const MessagesPage: React.FC = () => {
     setShowConversationMobile(true);
   };
 
-  const handleTeamSend = async (text: string, attachment?: Attachment) => {
+  const handleTeamSend = async (text: string, attachment?: Attachment, send?: SendOperation) => {
     if (!selectedTeam || (!text.trim() && !attachment)) return;
 
     const self = currentUser?.fhir as Patient; // Patient or RelatedPerson resource
@@ -1308,7 +1340,7 @@ const MessagesPage: React.FC = () => {
 
     // Thrown on to the chat, which keeps the typed message and marks it failed; swallowing it here
     // left a refused send looking delivered.
-    const saved = await createCommunication(built);
+    const saved = await createCommunication(namedSend(built, send), send);
     appendOptimistic(saved);
   };
 
@@ -1413,23 +1445,56 @@ const MessagesPage: React.FC = () => {
  * AND NOT WHILE THE TEAMS ARE STILL ARRIVING. Latching on an empty list would leave the tab open
  * on nothing, with the team the patient actually asked for landing a moment later and no longer
  * anything to open it.
+ *
+ * THE TAB ONCE, THE TEAM WHEN IT ARRIVES. A settled list can still predate the team (one just
+ * created), so the tab is switched once per team asked for and the team is opened when a list
+ * carries it. Leaving the tab or opening another team first gives up the wait, and an address
+ * without a team forgets both, so asking again opens it again.
  */
-  const appliedTeamParam = useRef<string | undefined>(undefined);
+  const tabAppliedFor = useRef<string | undefined>(undefined);
+  const selectionAppliedFor = useRef<string | undefined>(undefined);
   useEffect(() => {
     const teamId = searchParams.get("teamId");
-    if (!teamId || appliedTeamParam.current === teamId || teamsLoading) return;
+    if (!teamId) {
+      tabAppliedFor.current = undefined;
+      selectionAppliedFor.current = undefined;
+      return;
+    }
+    if (teamsLoading) return;
 
-    appliedTeamParam.current = teamId;
-    setActiveTab("collaboration_teams");
+    if (tabAppliedFor.current !== teamId) {
+      tabAppliedFor.current = teamId;
+      selectionAppliedFor.current = undefined;
+      setActiveTab("collaboration_teams");
+    }
+    if (selectionAppliedFor.current === teamId) return;
 
     // Only open a team that EXISTS. A team the patient is not on has no row here, and selecting
     // nothing leaves them on the tab with its own empty state, which is the honest answer.
     const team = teams.find((candidate) => candidate.teamId === teamId);
     if (team) {
+      selectionAppliedFor.current = teamId;
       setSelectedTeam(team);
       setShowConversationMobile(true);
     }
   }, [searchParams, teams, teamsLoading]);
+
+  // The patient's own move while the asked-for team is still on its way - to another tab, or into
+  // another team - ends the wait for it, tab and team both, even before the first list has arrived.
+  const tabBefore = useRef(activeTab);
+  const teamBefore = useRef(selectedTeam?.teamId);
+  useEffect(() => {
+    const movedTab = activeTab !== tabBefore.current && activeTab !== "collaboration_teams";
+    const openedTeam = !!selectedTeam && selectedTeam.teamId !== teamBefore.current;
+    tabBefore.current = activeTab;
+    teamBefore.current = selectedTeam?.teamId;
+    const asked = searchParams.get("teamId");
+    if (!asked || selectionAppliedFor.current === asked) return;
+    if (movedTab || (openedTeam && selectedTeam?.teamId !== asked)) {
+      tabAppliedFor.current = asked;
+      selectionAppliedFor.current = asked;
+    }
+  }, [activeTab, selectedTeam, searchParams]);
 
   useEffect(() => {
     return () => {
@@ -1503,6 +1568,8 @@ const MessagesPage: React.FC = () => {
   // tab is where you FOUND it; the selection is what you are reading.
   const activeTeamId = selectedTeam?.teamId ?? null;
   const selectedTeamRefusal = teams.find((team) => team.teamId === activeTeamId)?.messagingRefusal;
+  // Closed as the inbox knows it now, not as it was when the thread was opened.
+  const selectedTeamClosed = currentTeam?.status === "dissolved";
   // A private 1:1 with one member, opened from the team's Conversation details. The patient who owns the team
   // offers it, as themselves; the server decides who may read and send.
   const selfFhir = currentUser?.fhir as Patient | undefined;
@@ -1525,7 +1592,7 @@ const MessagesPage: React.FC = () => {
     // Team conversations count too: a patient whose only messages are in a team is not empty.
     // A refusal is settled: retrying it is refused again, so it says no access and offers nothing to retry. Why is
     // named only from the grant on the helper's own link, never assumed from the refusal.
-    if (inboxEntries.length === 0 && threadListingRefused && !searchTerm) {
+    if (inboxEntries.length === 0 && listingRank === 'refused') {
       return (
         <div className="my-auto pt-[100px]">
           <EmptyState
@@ -1540,14 +1607,53 @@ const MessagesPage: React.FC = () => {
       );
     }
 
-    if (inboxEntries.length === 0 && threadListingFailed && !searchTerm) {
+    if (inboxEntries.length === 0 && listingRank === 'pending') {
       return (
         <div className="my-auto pt-[100px]">
           <EmptyState
             icon={MessageSquareText}
-            title="We could not load your messages"
-            description="This is not the same as having none. Refresh to try again."
+            title="Checking your access to these messages"
+            description="This takes a moment."
+            data-testid="patient-inbox-checking"
+          />
+        </div>
+      );
+    }
+
+    if (inboxEntries.length === 0 && listingRank === 'unknown') {
+      return (
+        <div className="my-auto pt-[100px]">
+          <EmptyState
+            icon={MessageSquareText}
+            title="Checking for new conversations"
+            data-testid="patient-inbox-loading"
+          />
+        </div>
+      );
+    }
+
+    if (inboxEntries.length === 0 && listingRank === 'failed') {
+      return (
+        <div className="my-auto pt-[100px]">
+          <EmptyState
+            icon={MessageSquareText}
+            title="We couldn't load your conversations"
+            description="This is not the same as having none."
+            action={<Button variant="outline" onClick={retryListing}>Try again</Button>}
             data-testid="patient-inbox-unavailable"
+          />
+        </div>
+      );
+    }
+
+    if (inboxEntries.length === 0 && listingRank === 'partial') {
+      return (
+        <div className="my-auto pt-[100px]">
+          <EmptyState
+            icon={MessageSquareText}
+            title="Some conversations could not be loaded."
+            action={<Button variant="outline" onClick={retryListing}>Try again</Button>}
+            data-testid="patient-inbox-partial"
           />
         </div>
       );
@@ -1594,8 +1700,16 @@ const MessagesPage: React.FC = () => {
     // THE DOOR STAYS once there are conversations: it used to live only in the empty state, so a patient
     // with any thread had no way to start one with the desk.
     const noFrontDeskAnywhere = practiceStaff.length > 0 && orgIdsWithFrontDesk.size === 0;
+    const rowsNotice = rowsNoticeFor(listingRank);
     return (
       <div className="ahr-inbox-list">
+        {rowsNotice && (
+          <ThreadListingNotice
+            text={rowsNotice.text}
+            onRetry={rowsNotice.retry ? retryListing : undefined}
+            data-testid="patient-inbox-notice"
+          />
+        )}
         {!searchTerm && (
           <div className="ahr-inbox-door flex justify-end pb-2">
             <Button variant="outline" onClick={openFrontDeskDoor}>
@@ -2412,11 +2526,13 @@ const MessagesPage: React.FC = () => {
                 participants={[{ name: 'You' }, { name: privatePeer.name }]}
                 privateWithName={privatePeer.name ?? ""}
                 onUpdateMessages={handleUpdateMessages}
+                onReadMessages={readCommunications}
                 requestId={privateThreadId}
-                readOnly={selectedTeam.status === "dissolved" || !!selectedTeamRefusal}
+                readOnly={selectedTeamClosed || !!selectedTeamRefusal}
                 readOnlyReason={selectedTeamRefusal}
                 senderNameByReference={teamRosterNames}
                 onSendMessage={handleTeamSend}
+                sendRecovery={sendRecovery}
                 onClose={() => setPrivatePeer(null)}
               />
             </div>
@@ -2433,7 +2549,7 @@ const MessagesPage: React.FC = () => {
             isGroupThread
             groupName={selectedTeam.name}
             participantCount={
-              1 + selectedTeam.members.filter((member) => member.state === "active").length
+              1 + (currentTeam ?? selectedTeam).members.filter((member) => member.state === "active").length
             }
             // ACTIVE MEMBERS PLUS THE PATIENT - the same set the count above is of, because two
             // derivations of one roster eventually disagree with each other on the same screen.
@@ -2446,7 +2562,7 @@ const MessagesPage: React.FC = () => {
               // The reader's own row. 'You' rather than their name: this is their own screen,
               // and the thread already labels their own messages that way.
               { name: 'You' },
-              ...selectedTeam.members
+              ...(currentTeam ?? selectedTeam).members
                 .filter((member) => member.state === "active")
                 // A member with a resource reference can be messaged privately; an invite-only one cannot.
                 .map((member) => ({
@@ -2471,13 +2587,15 @@ const MessagesPage: React.FC = () => {
             // that is derived from the open thread rather than from a receipt. This is what makes it
             // stay gone afterwards.
             onUpdateMessages={handleUpdateMessages}
+            onReadMessages={readCommunications}
             // Each conversation keeps its own draft; without a key every team shared one.
             requestId={buildCollabTeamThreadId(selectedTeam.teamId)}
             // Read live from the inbox: the viewer's links may land after the team was selected.
-            readOnly={selectedTeam.status === "dissolved" || !!selectedTeamRefusal}
+            readOnly={selectedTeamClosed || !!selectedTeamRefusal}
             readOnlyReason={selectedTeamRefusal}
             senderNameByReference={teamRosterNames}
             onSendMessage={handleTeamSend}
+            sendRecovery={sendRecovery}
             onClose={() => setSelectedTeam(null)}
           />
         ) : (
@@ -2487,8 +2605,10 @@ const MessagesPage: React.FC = () => {
             messages={currentChatMessages}
             patient={patient}
             practitioner={practitioner as Practitioner}
-            onSendMessage={handleSendMessage}
+            onSendMessage={(message, attachment, send) => handleSendMessage(message, attachment, undefined, send)}
+            sendRecovery={sendRecovery}
             onUpdateMessages={handleUpdateMessages}
+            onReadMessages={readCommunications}
             // The open thread, so a draft typed to one person or practice never shows in another.
             requestId={selectedCommunicationRequest?.id}
             onClose={handleCloseChat}

@@ -1,5 +1,6 @@
 import type { Observation, PractitionerRole } from 'fhir/r4';
 import { holdsClinicianSeat } from './clinicianEnabled';
+import { LAPSED_SEAT_REASON, practitionerIdOfRole, seatCapacityAdmits, type SeatStanding } from './seatStanding';
 
 /**
  * MAY THIS VIEWER EDIT THIS RECORD - asked before the form is drawn, not after they typed.
@@ -97,6 +98,8 @@ export const writeNeedsClinicianSeat = (
 };
 
 export interface RecordEditContext {
+    /** The seat standing the caller subscribed to (useSeatStanding), so a change of standing renders again. */
+    seatStanding: SeatStanding | null;
     /** The resource type the editor would write. */
     resourceType: string;
     /** The stored resource, when there is one. A new record has none and the rule still applies. */
@@ -132,7 +135,11 @@ export interface RecordEditDecision {
 export const mayEditRecord = (context: RecordEditContext): RecordEditDecision => {
     if (!context.viewerIsStaff) return { mayEdit: true };
     if (!writeNeedsClinicianSeat(context.resourceType, context.resource)) return { mayEdit: true };
-    if (holdsClinicianSeat(context.practitionerRoles)) return { mayEdit: true };
+    if (holdsClinicianSeat(context.practitionerRoles)) {
+        // While the practice is lapsed a seat flag is configuration kept for a restore; only the free seat writes.
+        const viewer = (context.practitionerRoles ?? []).map(practitionerIdOfRole).find(Boolean);
+        return seatCapacityAdmits(viewer, context.seatStanding) ? { mayEdit: true } : { mayEdit: false, reason: LAPSED_SEAT_REASON };
+    }
 
     return { mayEdit: false, reason: CLINICIAN_SEAT_REQUIRED_REASON };
 };

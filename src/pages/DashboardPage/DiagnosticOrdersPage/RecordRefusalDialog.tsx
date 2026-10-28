@@ -13,6 +13,8 @@ import { Input } from "../../../components/ui/input.tsx";
 import { Label } from "../../../components/ui/label.tsx";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
+import { useAdmission } from "../../../hooks/useAdmission.ts";
+import { ActWithdrawn } from "./ActWithdrawn.tsx";
 import {
   ORDER_REFUSAL_REASONS,
   REFUSAL_NEXT_STEPS,
@@ -40,12 +42,18 @@ const RecordRefusalDialog = ({
   row,
   onClose,
   onRecorded,
+  withdrawn,
 }: {
   row?: DiagnosticOrderQueueRow;
   onClose: () => void;
   onRecorded: () => void;
+  /** The caller may no longer make this write: the dialog stays readable and closable, and cannot send. */
+  withdrawn?: boolean;
 }) => {
   const { record } = useRecordOrderRefusal();
+  const admitted = useAdmission(!withdrawn);
+  // Only a caller following a changing answer passes `withdrawn`; any other sends as it always has.
+  const admission = withdrawn === undefined ? ([] as const) : ([admitted] as const);
 
   const [reasonCode, setReasonCode] = useState("");
   const [nextStep, setNextStep] = useState("");
@@ -73,7 +81,7 @@ const RecordRefusalDialog = ({
         nextStep,
         theirCode: theirCode.trim() || undefined,
         theirMessage: theirMessage.trim() || undefined,
-      });
+      }, ...admission);
       onRecorded();
       onClose();
     } catch (failure) {
@@ -160,9 +168,10 @@ const RecordRefusalDialog = ({
         </div>
 
         <p className="ak-field-help">Recording the next step does not itself resend or cancel the order.</p>
+        {withdrawn ? <ActWithdrawn /> : null}
 
         <DialogFooter>
-          <Button className="btn btn-green" disabled={busy || !reasonCode || !nextStep} onClick={() => void submit()}>
+          <Button className="btn btn-green" disabled={busy || !reasonCode || !nextStep || withdrawn} onClick={() => void submit()}>
             {busy ? "Recording…" : "Record refusal"}
           </Button>
         </DialogFooter>

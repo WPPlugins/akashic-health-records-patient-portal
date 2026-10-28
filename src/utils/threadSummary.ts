@@ -33,13 +33,19 @@ const textOf = (c: Communication): string => c.payload?.find((p) => p.contentStr
  * without it the behaviour is exactly what it was.
  */
 // On a pool thread the patient writes to the office, so whoever answered stays unnamed, as in the thread.
-export interface PreviewOptions { othersUnnamed?: boolean }
+// `unnamedAuthor` is a reference the row itself does not name (withheld, unreadable or still loading): a message
+// it sent is previewed without the stored display, so the line under the row cannot name whom the row withholds.
+// Matched by reference only; every other author keeps their name.
+export interface PreviewOptions { othersUnnamed?: boolean; unnamedAuthor?: string }
 
 const previewOf = (last: Communication | undefined, selfRef?: string | null, options?: PreviewOptions): string => {
   if (!last) return '';
-  const senderName = selfRef && last.sender?.reference === selfRef
+  const author = last.sender?.reference;
+  const senderName = selfRef && author === selfRef
     ? 'You'
-    : options?.othersUnnamed ? undefined : last.sender?.display?.trim();
+    : options?.othersUnnamed || (options?.unnamedAuthor && author === options.unnamedAuthor)
+      ? undefined
+      : last.sender?.display?.trim();
   return `${senderName ? `${senderName}: ` : ''}${textOf(last)}`;
 };
 
@@ -85,11 +91,12 @@ export const summarizeThread = (
   messages: Communication[],
   selfRef: string | null,
   hasReadReceipt: (message: Communication, ref: string) => boolean,
+  options?: PreviewOptions,
 ): ThreadSummary => {
   if (messages.length === 0) return { preview: '', timestamp: 0, unread: 0 };
   const sorted = [...messages].sort((a, b) => sentMs(a) - sentMs(b));
   const last = sorted[sorted.length - 1];
-  const preview = previewOf(last, selfRef);
+  const preview = previewOf(last, selfRef, options);
   const unread = !selfRef
     ? 0
     : messages.filter((m) => m.sender?.reference !== selfRef && !hasReadReceipt(m, selfRef)).length;

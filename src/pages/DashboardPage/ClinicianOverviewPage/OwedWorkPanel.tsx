@@ -1,11 +1,15 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { FileSearch, FileText, MessageSquare, X } from 'lucide-react';
-import type { ScribeDraftSummary } from '../../../services/ScribeService';
+import type { ScribeDraftSummary, ScribeNoteOutcome } from '../../../services/ScribeService';
 import type { OverviewMessageRow } from '../../../utils/overviewMessageFeed';
 import type { PatientNameResolution } from '../../../hooks/useAppointmentPatientNames';
 import type { ResultAwaitingReview } from '../../../hooks/useResultsAwaitingReview';
 import { daysUntilExpiry } from './owedWork';
 import { RowPriority } from '../../../components/ui/row-meta';
+import type { SendOperation } from '../../../utils/messaging/sendOperation';
+import { MAY_HAVE_BEEN_SENT } from '../../../hooks/useHeldSendOperations';
+import { useScopedSendRecovery } from '../../../hooks/useScopedSendRecovery';
+import EarlierSendCheck from '../../../components/messages/EarlierSendCheck';
 
 /**
  * The panel an owed row BORROWS -.
@@ -44,7 +48,7 @@ interface Props {
     returnToName?: string;
     onClose: () => void;
     onOpenDraft: (draft: ScribeDraftSummary) => void;
-    onSendReply: (row: OverviewMessageRow, text: string) => Promise<void>;
+    onSendReply: (row: OverviewMessageRow, text: string, send?: SendOperation) => Promise<void>;
     /**
  * - the other way out. Optional, because the drafts panel shares this component and has
  * no conversation to dismiss; a missing handler hides the control rather than rendering a dead one.
@@ -57,6 +61,12 @@ const PANEL_TITLE: Record<OwedPanelKind, string> = {
     messages: 'Messages awaiting your reply',
     results: 'Results to review',
 };
+
+/** The queue's word for a draft without its note, from what became of the request; older drafts keep the failure wording. */
+const missingNoteSuffix = (outcome: ScribeNoteOutcome | undefined): string =>
+    outcome === 'unconfirmed' ? ' · the note could not be confirmed'
+        : outcome === 'not-sent' ? ' · no note was drafted'
+            : ' · the note could not be generated';
 
 const expiryLabel = (draft: ScribeDraftSummary, nowMs: number): string => {
     const days = daysUntilExpiry(draft, nowMs);
@@ -73,29 +83,41 @@ const expiryLabel = (draft: ScribeDraftSummary, nowMs: number): string => {
  */
 const ReplyBox: React.FC<{
     row: OverviewMessageRow;
-    onSend: (text: string) => Promise<void>;
+    onSend: (text: string, send: SendOperation) => Promise<void>;
     onDismiss?: () => Promise<void>;
 }> = ({ row, onSend, onDismiss }) => {
     const [text, setText] = useState('');
     const [sending, setSending] = useState(false);
-    const [failed, setFailed] = useState(false);
+    const [failed, setFailed] = useState<string>();
+    // Its opening ends on a row change, a viewer change or unmount; a late answer then publishes nothing here.
+    const recovery = useScopedSendRecovery('overview-reply', `thread:${row.threadRef.threadId}`);
+    // Bumped on every keystroke: an answer clears only the draft it was sent from.
+    const revision = useRef(0);
     const [dismissing, setDismissing] = useState(false);
     const [dismissFailed, setDismissFailed] = useState(false);
 
     const send = async () => {
-        if (!text.trim() || sending) return;
+        if (!text.trim() || sending || recovery.waits) return;
+        const attempt = recovery.begin();
+        const words = text;
+        const drafted = revision.current;
         setSending(true);
-        setFailed(false);
-        try {
-            await onSend(text);
-            // Cleared ONLY on success. A silently-lost reply makes a clinician believe the patient was
-            // answered, and the patient waits on a message that was never sent.
-            setText('');
-        } catch {
-            setFailed(true);
-        } finally {
-            setSending(false);
+        setFailed(undefined);
+        const result = await recovery.run(attempt, `thread:${row.threadRef.threadId}|${words}`, (operation, leaving) => {
+            leaving();
+            return onSend(words, operation);
+        });
+        if (result.state === 'retired') return;
+        setSending(false);
+        // Cleared ONLY on success. A silently-lost reply makes a clinician believe the patient was
+        // answered, and the patient waits on a message that was never sent.
+        if (result.state === 'sent') {
+            if (revision.current === drafted) setText('');
+            return;
         }
+        setFailed(result.state === 'not-sent' ? result.reason
+            : result.unsure ? 'That reply was not confirmed. ' + MAY_HAVE_BEEN_SENT
+                : 'That reply did not send. Your text is still here. Check it before sending again.');
     };
 
     /**
@@ -123,14 +145,18 @@ const ReplyBox: React.FC<{
             <textarea
                 rows={3}
                 value={text}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => {
+                    revision.current += 1;
+                    setText(event.target.value);
+                }}
                 placeholder={`Reply to ${row.counterpartyName ?? row.patientName ?? 'this conversation'}…`}
                 aria-label={`Reply to ${row.title}`}
                 className="w-full resize-y rounded-md border border-border bg-background px-3 py-2 text-sm"
             />
+            <EarlierSendCheck recovery={recovery} />
             {failed && (
                 <p className="mt-1 text-xs font-semibold text-destructive dark:text-red-300">
-                    That reply did not send. Your text is still here — please try again.
+                    {failed}
                 </p>
             )}
             {dismissFailed && (
@@ -156,7 +182,7 @@ const ReplyBox: React.FC<{
                 <button
                     type="button"
                     className="btn btn-blue"
-                    disabled={!text.trim() || sending}
+                    disabled={!text.trim() || sending || recovery.waits}
                     onClick={() => void send()}
                 >
                     {sending ? 'Sending…' : 'Send reply'}
@@ -236,7 +262,7 @@ export const OwedWorkPanel: React.FC<Props> = ({
                                         </span>
                                         <span className="block text-xs text-muted-foreground">
                                             {new Date(draft.createdAtMs).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
-                                            {draft.noteGenerationFailed && ' · the note could not be generated'}
+                                            {draft.noteGenerationFailed && missingNoteSuffix(draft.noteOutcome)}
                                         </span>
                                     </span>
                                     <span className="shrink-0 text-xs font-semibold text-warning dark:text-amber-300">
@@ -265,7 +291,7 @@ export const OwedWorkPanel: React.FC<Props> = ({
                             {openRowKey === row.key && (
                                 <ReplyBox
                                     row={row}
-                                    onSend={(text) => onSendReply(row, text)}
+                                    onSend={(text, send) => onSendReply(row, text, send)}
                                     onDismiss={onDismiss ? () => onDismiss(row) : undefined}
                                 />
                             )}

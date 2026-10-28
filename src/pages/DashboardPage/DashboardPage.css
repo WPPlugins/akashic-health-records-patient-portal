@@ -80,6 +80,15 @@
     color: var(--primary);
 }
 
+#akashic-health-records-patient-portal-root .ahr-nav-me > a:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+#akashic-health-records-patient-portal-root .ak-patient-nav .ahr-nav-me > a:focus-visible {
+    outline-color: var(--primary-foreground);
+}
+
 #akashic-health-records-patient-portal-root .ak-patient-nav .ahr-nav-me__name {
     font-size: 15px;
 }

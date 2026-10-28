@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useHttpService } from "../services/HttpService.tsx";
 import { environment } from "../environments/environment.ts";
 import { relayServerFailure } from "../utils/fetchFailureMessage";
@@ -25,12 +25,14 @@ import { relayServerFailure } from "../utils/fetchFailureMessage";
 // links it, and the link is never switched to or from a transport afterwards.
 export const AKASHIC_LAB_CONNECTION = "akashic";
 
+// `sends`: whether Akashic sends orders over the transport at all. The others are recorded for the requisition, and
+// the server puts their orders on paper.
 export const LAB_CONNECTION_TYPES = [
-  { id: AKASHIC_LAB_CONNECTION, label: "On Akashic", note: "Another practice on Akashic. Its NPI is all it takes; Akashic names it." },
-  { id: "hl7v2-mllp", label: "HL7 v2 over MLLP", note: "A host and port. What most laboratories run." },
-  { id: "hl7-fhir-rest", label: "FHIR REST", note: "A base URL. Newer laboratories and reference labs." },
-  { id: "secure-email", label: "Secure email", note: "An address. Common with smaller laboratories." },
-  { id: "direct-project", label: "Direct", note: "A Direct address, if the laboratory uses one." },
+  { id: AKASHIC_LAB_CONNECTION, label: "On Akashic", sends: true, note: "Another practice on Akashic. Its NPI is all it takes; Akashic names it." },
+  { id: "hl7v2-mllp", label: "HL7 v2 over MLLP", sends: false, note: "A host and port. Akashic does not send over it yet, so orders go on paper." },
+  { id: "hl7-fhir-rest", label: "FHIR REST", sends: true, note: "A base URL. Orders for paired tests are sent once a sign-in is saved." },
+  { id: "secure-email", label: "Secure email", sends: false, note: "An address. Akashic does not send over it yet, so orders go on paper." },
+  { id: "direct-project", label: "Direct", sends: false, note: "A Direct address. Akashic does not send over it yet, so orders go on paper." },
 ] as const;
 
 export type LabConnectionType = (typeof LAB_CONNECTION_TYPES)[number]["id"];
@@ -106,8 +108,25 @@ export interface LabConnection {
   electronic?: boolean;
   /** How this laboratory wants an order said, if the practice has described it. */
   profile?: LabProfile;
-  /** Our tests paired with their order codes. Configuration readers only. */
+  /** Our tests paired with their order codes. Diagnostics readers get only reviewed ones, with no reviewer. */
   testMappings?: LabTestMapping[];
+  /** What the laboratory's own server says about returning results. Configuration readers only. */
+  resultReturn?: ResultReturnView;
+}
+
+export type ResultReturnGap =
+  | "capability-statement" | "fhir-r4" | "report-read" | "report-search" | "search-based-on"
+  | "search-last-updated" | "result-read" | "account-scope-unconfirmed" | "account-parameter";
+
+export interface ResultReturnView {
+  state: "not-applicable" | "unchecked" | "unavailable" | "unsupported" | "supported";
+  accountParameter?: string;
+  checkedAt?: string;
+  missing?: ResultReturnGap[];
+  reason?: string;
+  ready: boolean;
+  /** How the last read of the practice's own account went, at this address and parameter. */
+  lastRead?: { at: string; outcome: "read" | "partial" | "unavailable"; reason?: string };
 }
 
 export interface LabTestMapping {
@@ -179,18 +198,38 @@ export const useLabConnections = () => {
   // The practice's account numbers and sign-ins could not be read, so neither is stated.
   const [accountsUnreadable, setAccountsUnreadable] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // A write's confirmed answer outranks any list read begun before it, which can still show the row as it was; and
+  // only the newest list read is published.
+  const writes = useRef(0);
+  const confirmedAt = useRef(new Map<string, number>());
+  const loads = useRef(0);
+  const confirmed = useCallback((id: string) => {
+    writes.current += 1;
+    confirmedAt.current.set(id, writes.current);
+  }, []);
+
+  // A quiet reload keeps the list on screen, so a dialog open over it stays open.
+  const load = useCallback(async (quiet = false) => {
+    const mine = ++loads.current;
+    const since = writes.current;
+    if (!quiet) setLoading(true);
     setError(undefined);
     try {
       const response = await get<{ connections?: LabConnection[]; accountsUnreadable?: boolean }>(ENDPOINT);
-      setConnections(response?.connections ?? []);
+      if (mine !== loads.current) return;
+      const newer = (id: string | undefined) => (confirmedAt.current.get(id ?? "") ?? 0) > since;
+      setConnections((current) => {
+        const listed = (response?.connections ?? []).map((row) => (newer(row.id) ? current.find((each) => each.id === row.id) ?? row : row));
+        const kept = current.filter((each) => newer(each.id) && !listed.some((row) => row.id === each.id));
+        return [...listed, ...kept].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
+      });
       setAccountsUnreadable(response?.accountsUnreadable === true);
     } catch (failure) {
+      if (mine !== loads.current) return;
       console.error("Error loading laboratory connections:", failure);
       setError(relayServerFailure(failure, "Could not load the laboratories. Please try again."));
     } finally {
-      setLoading(false);
+      if (mine === loads.current) setLoading(false);
     }
   }, [get]);
 
@@ -201,11 +240,12 @@ export const useLabConnections = () => {
   /** Whatever comes back replaces the row it matches, or joins the list. Sorted as the server sorts. */
   const absorb = useCallback((connection: LabConnection | undefined) => {
     if (!connection?.id) return;
+    confirmed(connection.id);
     setConnections((current) => {
       const without = current.filter((each) => each.id !== connection.id);
       return [...without, connection].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
     });
-  }, []);
+  }, [confirmed]);
 
   const addConnection = useCallback(async (draft: LabConnectionDraft) => {
     const akashic = draft.connectionType === AKASHIC_LAB_CONNECTION;
@@ -255,24 +295,46 @@ export const useLabConnections = () => {
     return response?.connection;
   }, [put, absorb]);
 
-  const markCredentials = useCallback((id: string, configured: boolean) => {
+  // The answer's own sending decision replaces the list's, which the change made stale; none in it means unknown.
+  const markCredentials = useCallback((id: string, answer: { credentialsConfigured?: boolean; electronic?: boolean } | undefined) => {
+    confirmed(id);
     setConnections((current) => current.map((each) => (
-      each.id === id ? { ...each, credentialsConfigured: configured } : each
+      each.id === id ? { ...each, credentialsConfigured: answer?.credentialsConfigured === true, electronic: answer?.electronic } : each
     )));
-  }, []);
+  }, [confirmed]);
 
   const saveCredentials = useCallback(async (id: string, credentials: LabCredentials) => {
-    const response = await put<{ credentialsConfigured?: boolean }>(`${ENDPOINT}/${id}/credentials`, credentials);
-    markCredentials(id, response?.credentialsConfigured === true);
+    const response = await put<{ credentialsConfigured?: boolean; electronic?: boolean }>(`${ENDPOINT}/${id}/credentials`, credentials);
+    markCredentials(id, response);
   }, [put, markCredentials]);
 
   const removeCredentials = useCallback(async (id: string) => {
-    const response = await put<{ credentialsConfigured?: boolean }>(`${ENDPOINT}/${id}/credentials`, { remove: true });
-    markCredentials(id, response?.credentialsConfigured === true);
+    const response = await put<{ credentialsConfigured?: boolean; electronic?: boolean }>(`${ENDPOINT}/${id}/credentials`, { remove: true });
+    markCredentials(id, response);
   }, [put, markCredentials]);
+
+  /** The search parameter that limits the laboratory's reports to this practice's account; null clears it. */
+  const saveAccountParameter = useCallback(async (id: string, parameter: string | null) => {
+    const response = await put<{ connection?: LabConnection }>(`${ENDPOINT}/${id}`, { resultAccountParameter: parameter });
+    absorb(response?.connection);
+  }, [put, absorb]);
+
+  /** Asks for the laboratory to be read. The answer is recorded later, so this says only whether it was asked. */
+  const checkResultReturn = useCallback(async (id: string): Promise<boolean> => {
+    // Served by the clinical stack, not beside the other laboratory routes.
+    const response = await post<{ queued?: boolean }>(`${environment.fhirClinicalApi}/lab-connection/${id}/result-return-check`, {});
+    return response?.queued === true;
+  }, [post]);
+
+  /** Asks for the laboratory's reports to be read now. Only queued: what it returns is filed or held later. */
+  const readResults = useCallback(async (id: string): Promise<boolean> => {
+    const response = await post<{ queued?: boolean }>(`${environment.fhirClinicalApi}/lab-connection/${id}/result-read`, {});
+    return response?.queued === true;
+  }, [post]);
 
   return {
     connections, loading, error, accountsUnreadable, reload: load,
     addConnection, saveConnection, saveProfile, saveTestMappings, setActive, saveCredentials, removeCredentials,
+    saveAccountParameter, checkResultReturn, readResults,
   };
 };

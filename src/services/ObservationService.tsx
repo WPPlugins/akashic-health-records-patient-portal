@@ -1,5 +1,7 @@
-import { isHeld, overlayHeldBundle, writtenSince } from '../utils/writeThroughHold';
+import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
+import { holdWrite, isHeld, overlayHeldBundle, startWrite, writtenSince } from '../utils/writeThroughHold';
 import type { SaveTransport } from '../utils/saveOperation';
+import type { SelfReport } from '../utils/selfReport';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -7,7 +9,8 @@ import {
     Observation,
     Patient,
     ObservationComponent,
-    Encounter
+    Encounter,
+    Resource
 } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
@@ -21,6 +24,7 @@ import { statusLabel } from '../utils/fhirStatusVocabulary';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
+import { observationOperationUrl, operationStandingOf, type OperationStanding, type WithheldSave } from '../utils/observationOperation';
 
 const API_URL = environment.fhirClinicalApi;
 
@@ -486,7 +490,7 @@ export const useObservationService = () => {
     }, [patientState, cacheOwner.release]);
 
 
-    const fetchObservations = useCallback(async (patient: Patient, transport?: SaveTransport): Promise<Bundle<Observation>> => {
+    const fetchObservations = useCallback(async (patient: Patient, transport?: SaveTransport, options?: ReadOptions): Promise<Bundle<Observation>> => {
         const bundle = await fetchAllPagesAsBundle<Observation>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -494,7 +498,7 @@ export const useObservationService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Observation>>(`${API_URL}/Observation?${params.toString()}`, { ...transport });
+            return get<Bundle<Observation>>(`${API_URL}/Observation?${params.toString()}`, withRead({ ...transport }, options));
         });
 
         // Held writes back in front of the search, scoped to the patient being read - this service is a
@@ -557,19 +561,54 @@ export const useObservationService = () => {
         return get<Observation>(`${API_URL}/Observation/${id}`, { ...transport });
     }, [get, observationsList]);
 
-    const fetchObservationHistory = useCallback(async (id: string): Promise<Bundle<Observation>> => {
-        return get<Bundle<Observation>>(`${API_URL}/Observation/${id}/_history`);
+    const fetchObservationHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Observation>> => {
+        return get<Bundle<Observation>>(`${API_URL}/Observation/${id}/_history`, options);
     }, [get]);
 
-    const createObservation = useCallback(async (observation: Observation, transport?: SaveTransport): Promise<Observation> => {
-        let params = new URLSearchParams();
+    // One save, named by `operationId` and sent unchanged on every retry of it, so a resend is never a second reading.
+    // A saved reading this viewer may not see now answers WithheldSave: saved all the same.
+    const createObservationOnce = useCallback(async (observation: Observation, operationId: string, transport?: SaveTransport): Promise<Observation | WithheldSave> =>
+        post<Observation | WithheldSave>(`${API_URL}/Observation?subject=${encodeURIComponent(extractReferenceId(observation.subject) as string)}`, observation,
+            { headers: { 'X-Operation-Id': operationId }, ...transport }),
+    [post, extractReferenceId]);
 
-        params.append('subject', extractReferenceId(observation.subject) as string);
+    /** Where one earlier save stands, for this viewer only. A 404 is no operation of theirs under that id. */
+    const fetchObservationOperation = useCallback(async (operationId: string, patientId: string, transport?: SaveTransport): Promise<OperationStanding> => {
+        try {
+            return operationStandingOf(await get<unknown>(observationOperationUrl(API_URL, operationId, patientId), { ...transport }));
+        } catch (error) {
+            if ((error as { status?: unknown } | null)?.status === 404) return { state: 'unknown' };
+            throw error;
+        }
+    }, [get]);
 
-        const created = await post<Observation>(`${API_URL}/Observation?${params.toString()}`, observation, { ...transport });
+    /**
+     * Finishes a pending save with what the server admitted for it, never what an editor now holds. A fenced save is
+     * resumed only by presenting the continuation its status handed out.
+     */
+    const finishObservationOperation = useCallback(async (operationId: string, patientId: string, transport?: SaveTransport, continuation?: string): Promise<Observation | WithheldSave> =>
+        post<Observation | WithheldSave>(observationOperationUrl(API_URL, operationId, patientId), continuation ? { continuation } : undefined,
+            { headers: { 'X-Operation-Id': operationId }, ...transport }),
+    [post]);
 
-        return created;
-    }, [post, extractReferenceId]);
+    // A patient's own report about themself goes to its route as typed fields; the server builds the record and records
+    // where the patient said it came from. Only the patient reporting for themself is offered this.
+    const recordSelfReport = useCallback(async (patientId: string, report: SelfReport, transport?: SaveTransport): Promise<Resource> =>
+        post<Resource>(`${environment.orgAuthorizationApi}/self-report?subject=${encodeURIComponent(`Patient/${patientId}`)}`, report, { ...transport }),
+    [post]);
+
+    // The patient changing their own report: typed fields again, to the edit of that report, only over the version they
+    // were shown. A refusal for a changed record is a RecordChangedError, as the ordinary update's.
+    // The saved version is held for the viewer who saved it: a patient with no practice gets no broadcast, so the next
+    // read takes it over a search that has not caught up, and the next edit opens on it.
+    const editSelfReport = useCallback(async (observationId: string, report: SelfReport, basedOn: string | undefined, transport?: SaveTransport): Promise<Resource> => {
+        if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
+        const startedIn = startWrite();
+        const saved = await put<Resource>(`${environment.orgAuthorizationApi}/Observation/${encodeURIComponent(observationId)}/self-report`, report, { headers: ifMatch(basedOn), ...transport })
+            .catch((error: unknown) => { throw asRecordChanged(error); });
+        holdWrite(saved as Observation, Date.now(), startedIn);
+        return saved;
+    }, [put]);
 
     // CONDITIONAL: written only over `basedOn`, the version the editor opened on (or reviewed), never the version
     // echoed in the body. A refusal is a RecordChangedError: 412 another write landed first, 428 no version named.
@@ -944,7 +983,11 @@ export const useObservationService = () => {
         fetchObservationsWithPolling,
         fetchObservation,
         fetchObservationHistory,
-        createObservation,
+        createObservationOnce,
+        fetchObservationOperation,
+        finishObservationOperation,
+        recordSelfReport,
+        editSelfReport,
         updateObservation,
         deleteObservation,
         archiveObservation,

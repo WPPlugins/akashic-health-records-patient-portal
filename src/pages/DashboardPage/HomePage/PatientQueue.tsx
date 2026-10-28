@@ -13,6 +13,7 @@ import PatientMessageDialog from "../../../components/messages/PatientMessageDia
 import PatientTaskDialog from "../../../components/tasks/PatientTaskDialog.tsx";
 import PatientReferralDialog from "../../../components/tasks/PatientReferralDialog.tsx";
 import { usePatientHomeReferrals } from "./patientHomeReferrals.ts";
+import type { PatientPacketSummaries } from "../../../hooks/usePatientPacketSummaries.ts";
 
 /**
  * The patient home's ranked queue., design D1/D2/D4, spec §6.
@@ -177,6 +178,7 @@ const Card = ({
           {item.dueLine && (
             <p className="ahr-queue-item-due"><DueLine text={item.dueLine} /></p>
           )}
+          {item.progressLine && <p className="ahr-queue-item-progress">{item.progressLine}</p>}
         </div>
 
         <div className="ahr-queue-item-aside">
@@ -224,10 +226,37 @@ export const PatientQueue = ({
   urgentBannerOffersMessaging = false,
   canMessage = true,
   setupBannerOffersItems = false,
-}: { urgentBannerOffersMessaging?: boolean; setupBannerOffersItems?: boolean; canMessage?: boolean } = {}) => {
-  const tiers = usePatientQueue();
+  packetRead,
+  readerIsHelper = false,
+}: {
+  urgentBannerOffersMessaging?: boolean;
+  setupBannerOffersItems?: boolean;
+  canMessage?: boolean;
+  /** The page's packet read, when a packet form is listed. A packet is grouped only once its summary is known. */
+  packetRead?: PatientPacketSummaries;
+  readerIsHelper?: boolean;
+} = {}) => {
+  const tiers = usePatientQueue(undefined, packetRead?.packets, readerIsHelper);
+  const packetNote = !packetRead ? null : packetRead.failed ? (
+    <p className="ak-status-line" role="note" data-testid="queue-packets-unread">
+      We couldn&rsquo;t check your packets just now, so their forms are listed one by one.
+    </p>
+  ) : !packetRead.complete ? (
+    <p className="ak-status-line" role="note" data-testid="queue-packets-partial">
+      Some packets may not be grouped here. Your Tasks page lists every form.
+    </p>
+  ) : null;
   const queueStatus = usePatientQueueStatus();
+  const tasksNote = queueStatus.incomplete && !queueStatus.failed ? (
+    <div role="status" className="ak-status-line flex flex-wrap items-center gap-2" data-testid="queue-tasks-may-be-incomplete">
+      <span>Your tasks may not show a recent change yet.</span>
+      <button type="button" className="btn btn-blue-ghost" onClick={queueStatus.recheckTasks} disabled={queueStatus.checking}>
+        {queueStatus.checking ? "Checking…" : "Check again"}
+      </button>
+    </div>
+  ) : null;
   const total = queueTotal(tiers);
+  const countSettled = !queueStatus.loading && !queueStatus.failed && !queueStatus.incomplete;
   const [opened, setOpened] = useState<RankedItem>();
   const navigate = useNavigate();
   const { referrals, markBooked, declineInvite } = usePatientHomeReferrals();
@@ -317,6 +346,8 @@ export const PatientQueue = ({
             <p className="ak-status-line py-6">Checking what needs you…</p>
           ) : queueStatus.failed ? (
             <CouldNotCheck className="py-6" />
+          ) : tasksNote ? (
+            <div className="py-6">{tasksNote}</div>
           ) : (
           <EmptyState
             icon={CheckCircle2}
@@ -364,9 +395,17 @@ export const PatientQueue = ({
             2026-09-04. It now reads as one sentence instead of a label and a number.
             Singular is "1 item needs attention", not "1 items need" - the verb moves with the noun, and
             the deck draws both forms. */}
+        {/* The number claims everything waiting, so it is shown only once every read behind the queue has settled.
+            A list that may not show a recent change gives no lower bound either: it may be missing a removal. */}
         <h2 className="ak-section-title">
-          <span className="tabular-nums">{total}</span>{" "}
-          {total === 1 ? "item needs" : "items need"} attention
+          {countSettled ? (
+            <>
+              <span className="tabular-nums">{total}</span>{" "}
+              {total === 1 ? "item needs" : "items need"} attention
+            </>
+          ) : (
+            "Items needing attention"
+          )}
         </h2>
       </div>
 
@@ -376,6 +415,8 @@ export const PatientQueue = ({
       {/* `ahr-queue-list` owns the spacing and the card edge now - see PatientQueue.css. The
           utility gap came off with the border it was compensating for. */}
       {queueStatus.failed && <CouldNotCheck />}
+      {tasksNote}
+      {packetNote}
 
       <div className="ahr-queue-list">
         {tiers.flatMap((tier) => tier.items).map((item) => (

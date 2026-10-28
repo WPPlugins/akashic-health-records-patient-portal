@@ -15,7 +15,8 @@ const isCreate = (provenance: Provenance): boolean =>
 
 /**
  * Who created a resource, from its stored CREATE Provenance, or from the caller's own activity feed
- * when they may not read Provenance. Never the current user and never a field on the resource.
+ * when they may not read Provenance. Never the current user and never a field on the resource, and
+ * never from a read that did not cover the whole attribution.
  */
 export function readRecordCreation(
     result: ResourceHistoryFetchResult,
@@ -29,9 +30,10 @@ export function readRecordCreation(
             && row.resourceType === resourceType
             && row.resourceId === resourceId
             && Boolean(row.actorName));
-        return event ? { who: event.actorName, whenIso: event.recorded, unreadable: false } : { unreadable: true };
+        if (event) return { who: event.actorName, whenIso: event.recorded, unreadable: false };
+        return { unreadable: true };
     }
-    if (result.provenanceUnreadable) {
+    if (result.provenanceUnreadable || result.attribution !== 'complete') {
         return { unreadable: true };
     }
 

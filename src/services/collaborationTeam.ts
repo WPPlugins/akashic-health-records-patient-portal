@@ -69,6 +69,9 @@ export interface TeamMembership {
  */
     requiresPatientAgreement?: boolean;
 
+    /** True for an active clinician who cannot read the record until the patient gives access; the server decides. */
+    awaitingPatientAuthorization?: boolean;
+
     /**
  * Which practice or practices this member is from - the SERVER's answer, and only ever the
  * server's.
@@ -113,7 +116,7 @@ export interface TeamMembership {
     inviteExpiresAt?: string;
     /** The name NPPES holds for that NPI - evidence for a human to sanity-check, never identity proof. */
     nppesName?: string;
-    /** Set once an outside invitation is bound to an account; it changes when the invitation is re-sent. */
+    /** Names one outside invitation; a resend or a fresh invite to the same address is another. */
     invitationGeneration?: string;
     inviteOrigin?: 'external' | 'native' | 'share';
     /** Server-owned: replaced on every write of the row. */
@@ -165,7 +168,12 @@ export interface CollaborationTeam {
     patientDisplay?: string;
     name: string;
     status: TeamStatus;
-    createdByOrganizationId?: string;
+    lifecycleRevision?: number;
+    activationGeneration?: number;
+    lifecycleCleanupOwed?: boolean;
+    lastDecision?: { id: string; action: 'rename' | 'withdraw' | 'rejoin' | 'dissolve' | 'reactivate';
+        basis: number; name?: string; cleanup: 'complete' | 'owed' };
+    createdByOrganizationId?: string | null;
     createdAt: string;
     updatedAt: string;
     lastMessageAt?: string;

@@ -53,8 +53,8 @@ export const useRecordOrderRefusal = () => {
   const { post } = useHttpService();
 
   const record = useCallback(
-    (orderId: string, refusal: OrderRefusal) =>
-      post(`${environment.fhirBaseApi}/diagnostic-order/${orderId}/refusal`, refusal),
+    (orderId: string, refusal: OrderRefusal, admit?: () => void) =>
+      post(`${environment.fhirBaseApi}/diagnostic-order/${orderId}/refusal`, refusal, ...(admit ? [{ admit }] : [])),
     [post],
   );
 

@@ -7,11 +7,11 @@ export interface FieldTimelineEntry {
   whenIso?: string;
   who?: string;
   /**
-   * `approx` - matched to a Provenance by timestamp. `unknown` - no Provenance describes this
-   * version. `refused` - we were not permitted to read the Provenance at all, which is a fact
-   * about permission rather than about the record, and must not be shown as `unknown`.
+   * `approx` - matched to a Provenance by timestamp. `unknown` - no Provenance describes this version. `refused` - we
+   * were not permitted to read the Provenance, a fact about permission, never shown as `unknown`. `incomplete` - the
+   * attribution was not all read, so no author is chosen from the part that was.
    */
-  whoConfidence?: 'approx' | 'unknown' | 'refused';
+  whoConfidence?: 'approx' | 'unknown' | 'refused' | 'incomplete';
 }
 
 export interface FieldTimeline {

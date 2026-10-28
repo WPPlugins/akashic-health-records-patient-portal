@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -74,7 +75,7 @@ export const useDeviceUseStatementService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchDeviceUseStatements = useCallback(async (patient: Patient): Promise<Bundle<DeviceUseStatement>> => {
+    const fetchDeviceUseStatements = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<DeviceUseStatement>> => {
         return overlayHeldBundle('DeviceUseStatement', await fetchAllPagesAsBundle<DeviceUseStatement>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -82,7 +83,7 @@ export const useDeviceUseStatementService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<DeviceUseStatement>>(`${API_URL}/DeviceUseStatement?${params.toString()}`);
+            return get<Bundle<DeviceUseStatement>>(`${API_URL}/DeviceUseStatement?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<DeviceUseStatement>;
     }, [get]);
 
@@ -139,8 +140,8 @@ export const useDeviceUseStatementService = () => {
         return get<DeviceUseStatement>(`${API_URL}/DeviceUseStatement/${id}`);
     }, [get, deviceUseStatementsList]);
 
-    const fetchDeviceUseStatementHistory = useCallback(async (id: string): Promise<Bundle<DeviceUseStatement>> => {
-        return get<Bundle<DeviceUseStatement>>(`${API_URL}/DeviceUseStatement/${id}/_history`);
+    const fetchDeviceUseStatementHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<DeviceUseStatement>> => {
+        return get<Bundle<DeviceUseStatement>>(`${API_URL}/DeviceUseStatement/${id}/_history`, options);
     }, [get]);
 
     const createDeviceUseStatement = useCallback(async (deviceUseStatement: DeviceUseStatement): Promise<DeviceUseStatement> => {

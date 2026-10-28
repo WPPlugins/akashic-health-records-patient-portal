@@ -255,13 +255,16 @@ export const applyReceptionistAppointmentStatus = (
 };
 
 /** Said of a superseded change: neither saved nor unsaved, and the visit as it is now open to a new choice. */
+export const STATUS_CHANGE_UNREADABLE = "We could not read this appointment, so we cannot confirm whether this change was saved.";
+export const STATUS_CHANGE_UNCONFIRMED = "We could not confirm whether this change was saved.";
 export const STATUS_CHANGE_SUPERSEDED = "We could not confirm whether this change was saved before the appointment changed again. It is shown as it is now.";
 
 export type StatusChangeOutcome =
   /** `recovered`: found saved by a re-read, so what the save did beside the visit was never reported. */
   | { state: "saved"; appointment: Appointment; recovered?: boolean }
   | { state: "unsaved" }
-  | { state: "unknown" }
+  /** `unreadable`: the appointment could not be read at all, as opposed to read without the change. */
+  | { state: "unknown"; unreadable?: true }
   /** The visit moved on before the answer was known: whether the change landed first is still unknown. */
   | { state: "superseded"; current: Appointment }
   | { state: "refused"; message: string; changed?: boolean };
@@ -293,7 +296,7 @@ export const checkStatusChange = async ({
     const newer = basedOn && compareVersions(current, { meta: { versionId: basedOn } }) === 1;
     return newer ? { state: "superseded", current } : { state: "unknown" };
   } catch {
-    return { state: "unknown" };
+    return { state: "unknown", unreadable: true };
   }
 };
 

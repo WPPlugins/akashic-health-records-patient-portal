@@ -25,7 +25,7 @@ export const TierChoices = ({ name, value, descriptions, onChange, disabled = fa
     {TIER_ORDER.map((tier) => {
       const id = `${name}-${tier}`;
       return (
-        <div key={tier} className="tier-choice" data-selected={value === tier}>
+        <div key={tier} className="tier-choice" data-selected={value === tier} data-disabled={disabled}>
           <RadioGroupItem id={id} value={tier} className="tier-choice-radio" />
           <label htmlFor={id} className="tier-choice-label">
             <span className="tier-choice-name">{TIER_LABELS[tier]}</span>

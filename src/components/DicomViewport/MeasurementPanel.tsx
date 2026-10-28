@@ -5,7 +5,9 @@ import {
     PromotionRefusalError,
     type AngleType,
     type PromotedMeasurement,
-    type PromotionRequest
+    type PromotionRequest,
+    type PromotionResult,
+    type PromotionOperationStatus
 } from '../../services/ImagingMeasurementService.tsx';
 import type { MeasurementRow } from './measurementRows.ts';
 import {
@@ -46,9 +48,24 @@ export interface MeasurementPanelProps {
     // One entry per measurement, not a bare list of ids: an angle also carries which angle the
     // clinician says it is. That is the single clinical choice this side is allowed to make, and it
     // travels with the measurement it belongs to rather than as a setting on the request, because the
-    // server refuses a type attached to anything that is not an angle.
-    onPromote: (measurements: PromotionRequest[]) => Promise<void>;
+    // server refuses a type attached to anything that is not an angle. Resolves to a PromotionResult
+    // (never void); a `retired` answer publishes nothing.
+    onPromote: (measurements: PromotionRequest[]) => Promise<PromotionResult>;
+    // Operations the server has not yet finished with, read-only - rendered as their own rows
+    // (including a uid with no current drawing) and blocking that uid's own To chart until resolved.
+    outstanding?: PromotionOperationStatus[];
+    // False while what is pending has not been read: an unread status cannot show nothing is pending.
+    promotionStatusAvailable?: boolean;
+    // Carries forward exactly the not-dispatched tokens of one operation.
+    onContinue?: (operation: string, effects: { annotationUid: string; withdrawal: string }[]) => Promise<PromotionResult>;
+    // Re-reads status alone; sends nothing.
+    onCheck?: () => Promise<PromotionStatusOutcome | void>;
+    // Asks the server, by name, what became of one operation whose outcome is unknown - read-only.
+    onRecover?: (operation: string, annotationUids: string[]) => Promise<PromotionResult>;
 }
+
+// What one status read did: `superseded` and `retired` publish nothing, a later read or opening owns the answer.
+export type PromotionStatusOutcome = 'available' | 'unavailable' | 'superseded' | 'retired';
 
 // SHOWN ON THE ROW, NOT INSTEAD OF IT. Dropping unpromotable measurements from this list would read
 // as data loss to the clinician who drew them, and offering them To chart would offer an action that
@@ -94,11 +111,41 @@ const CHART_STATE_UNAVAILABLE =
 const PROMOTE_FAILED =
     'These measurements could not be saved to the chart. Check what is listed as saved before trying again.';
 
+// NEVER "NOT SAVED". A write that was admitted, dispatched without proof, or whose amend attempt is
+// unresolved may already be sitting in the chart - "not saved" would be as wrong as "saved" here.
+const MAY_ALREADY_CHARTED = 'This measurement may already be in the chart. Use Check before trying again.';
+
+// Said on an outstanding row whose write is proved unsent - the one clinical state this panel is
+// allowed to call "not saved", because a withdrawal token only exists for a write that never left.
+const OUTSTANDING_NOT_SAVED = 'Not saved yet.';
+
+const OUTSTANDING_CHARTED = 'Saved to chart.';
+const OUTSTANDING_NOT_TAKEN = 'This attempt did not save it. Check the chart before trying again.';
+
+const PROMOTION_STATUS_UNAVAILABLE =
+    'Pending saves to the chart could not be checked, so saving is turned off until they can be.';
+const CHECK_FAILED = 'What is pending could not be checked. Try Check again before saving.';
+
+const isTerminalGood = (clinical: string): boolean => clinical === 'charted' || clinical === 'amended' || clinical === 'unchanged';
+const isUnresolved = (clinical: string): boolean => clinical === 'unknown' || clinical === 'admission-unknown';
+
+const outstandingWording = (clinical: string): string => {
+    if (isTerminalGood(clinical)) return OUTSTANDING_CHARTED;
+    if (clinical === 'not-dispatched') return OUTSTANDING_NOT_SAVED;
+    if (clinical === 'unknown' || clinical === 'admission-unknown') return MAY_ALREADY_CHARTED;
+    return OUTSTANDING_NOT_TAKEN;
+};
+
 export const MeasurementPanel: React.FC<MeasurementPanelProps> = ({
     rows,
     promoted,
     chartStateAvailable,
-    onPromote
+    onPromote,
+    outstanding,
+    promotionStatusAvailable = true,
+    onContinue,
+    onCheck,
+    onRecover
 }) => {
     // The colons useId emits are stripped because these ids end up in `for`/`id` attribute pairs -
     // the same reason the viewport strips them from its own generated ids.
@@ -176,8 +223,55 @@ export const MeasurementPanel: React.FC<MeasurementPanelProps> = ({
         });
     }, []);
 
+    // Shared by To chart and Continue saving: both answer with the same result union.
+    const consumeResult = useCallback((result: PromotionResult) => {
+        // An answer this panel cannot read proves nothing landed or did not: it may already be charted.
+        if (!result || typeof result !== 'object' || !('kind' in result)) {
+            setPromoteError(MAY_ALREADY_CHARTED);
+        } else if (result.kind === 'retired') {
+            // Publishes nothing: no success, no refusal, no cache change - it never belonged to
+            // what is on screen any more.
+        } else if (result.kind === 'unknown') {
+            setPromoteError(MAY_ALREADY_CHARTED);
+        } else {
+            // settled | incomplete: every effect is read, not only the one just pressed - a mixed
+            // batch answer speaks for every uid it names.
+            const terminal = result.effects.filter(effect => isTerminalGood(effect.clinical)).map(effect => effect.annotationUid);
+
+            if (terminal.length > 0) {
+                setPromotedInSession(current => Array.from(new Set([...current, ...terminal])));
+            }
+
+            if (result.effects.some(effect => effect.clinical === 'not-dispatched')) {
+                setPromoteError(PROMOTE_FAILED);
+            } else if (result.effects.some(effect => effect.clinical === 'unknown' || effect.clinical === 'admission-unknown')) {
+                setPromoteError(MAY_ALREADY_CHARTED);
+            }
+        }
+    }, []);
+
+    const reportFailure = useCallback((error: unknown) => {
+        // Message only, never the error itself: a failed request can carry the study url and the
+        // ids inside it. What the clinician needs is that nothing can be assumed to have landed.
+        console.error(
+            'MeasurementPanel: saving measurements to the chart failed:',
+            error instanceof Error ? error.message : error
+        );
+
+        // A REFUSAL SAYS WHAT IS WRONG AND WITH WHICH MEASUREMENT, and it is read generically:
+        // there are many refusals that name a uid, and recognising particular messages would
+        // leave every other one as an anonymous failure. The message is the server's own fixed
+        // prose and carries no measured value or identity, so it is shown as it stands; anything
+        // this side cannot read as a refusal keeps the generic wording, because a failure of
+        // unknown shape is exactly the case where nothing can be assumed about what landed.
+        const refusal = error instanceof PromotionRefusalError ? error : null;
+
+        setPromoteError(refusal ? refusal.message : PROMOTE_FAILED);
+        setRefusedUid(refusal?.annotationUid ?? null);
+    }, []);
+
     // One measurement per press, as imaging.html draws it: each row carries its own To chart.
-    const promote = useCallback(async (annotationUid: string) => {
+    const promote =useCallback(async (annotationUid: string) => {
         // COMPOSED IN measurementPromotion.ts, NOT HERE, and re-decided from the rows rather than
         // trusted from the button - see promotionRequests there for what it leaves out and why. Null
         // is "this row cannot be sent as it stands"; there is nothing to send either way.
@@ -185,38 +279,65 @@ export const MeasurementPanel: React.FC<MeasurementPanelProps> = ({
 
         if (measurements === null || measurements.length === 0) return;
 
-        const annotationUids = measurements.map(measurement => measurement.annotationUid);
+        setBusy(true);
+        setPromoteError(null);
+        setRefusedUid(null);
+
+        try {
+            consumeResult(await onPromote(measurements));
+        } catch (error) {
+            reportFailure(error);
+        } finally {
+            setBusy(false);
+        }
+    }, [rows, effectiveAngleTypes, onPromote, consumeResult, reportFailure]);
+
+    const continueSaving = useCallback(async (operation: string, tokens: { annotationUid: string; withdrawal: string }[]) => {
+        if (!onContinue) return;
 
         setBusy(true);
         setPromoteError(null);
         setRefusedUid(null);
 
         try {
-            await onPromote(measurements);
-
-            setPromotedInSession(current => Array.from(new Set([...current, ...annotationUids])));
+            consumeResult(await onContinue(operation, tokens));
         } catch (error) {
-            // Message only, never the error itself: a failed request can carry the study url and the
-            // ids inside it. What the clinician needs is that nothing can be assumed to have landed.
-            console.error(
-                'MeasurementPanel: saving measurements to the chart failed:',
-                error instanceof Error ? error.message : error
-            );
-
-            // A REFUSAL SAYS WHAT IS WRONG AND WITH WHICH MEASUREMENT, and it is read generically:
-            // there are many refusals that name a uid, and recognising particular messages would
-            // leave every other one as an anonymous failure. The message is the server's own fixed
-            // prose and carries no measured value or identity, so it is shown as it stands; anything
-            // this side cannot read as a refusal keeps the generic wording, because a failure of
-            // unknown shape is exactly the case where nothing can be assumed about what landed.
-            const refusal = error instanceof PromotionRefusalError ? error : null;
-
-            setPromoteError(refusal ? refusal.message : PROMOTE_FAILED);
-            setRefusedUid(refusal?.annotationUid ?? null);
+            reportFailure(error);
         } finally {
             setBusy(false);
         }
-    }, [rows, effectiveAngleTypes, onPromote]);
+    }, [onContinue, consumeResult, reportFailure]);
+
+    const check = useCallback(async () => {
+        if (!onCheck) return;
+
+        try {
+            const outcome = await onCheck();
+
+            if (outcome === 'unavailable') setPromoteError(CHECK_FAILED);
+            else if (outcome === 'available') setPromoteError(current => current === CHECK_FAILED ? null : current);
+        } catch {
+            setPromoteError(CHECK_FAILED);
+        }
+    }, [onCheck]);
+
+    // An unknown outcome is settled only by the server's answer for that operation, never by a
+    // status read that merely fails to list it.
+    const recover = useCallback(async (operation: string, annotationUids: string[]) => {
+        if (!onRecover) return;
+
+        setBusy(true);
+        setPromoteError(null);
+        setRefusedUid(null);
+
+        try {
+            consumeResult(await onRecover(operation, annotationUids));
+        } catch (error) {
+            reportFailure(error);
+        } finally {
+            setBusy(false);
+        }
+    }, [onRecover, consumeResult, reportFailure]);
 
     // WHAT THIS PANEL IS ENTITLED TO CLAIM ABOUT ONE ROW. While the chart can be read, that is
     // whatever the chart says plus whatever this panel watched land. While it cannot, it is ONLY what
@@ -227,6 +348,14 @@ export const MeasurementPanel: React.FC<MeasurementPanelProps> = ({
     const isCharted = (annotationUid: string): boolean => chartStateAvailable
         ? chartedUids.has(annotationUid)
         : promotedInSession.includes(annotationUid);
+
+    // ANY NAMED EFFECT BLOCKS ITS OWN To chart, whatever changes on screen meanwhile - a value edit,
+    // a close/reopen or a practice switch never clears an outstanding write on its own; only the
+    // server resolving it (and the caller dropping it from `outstanding`) does.
+    const outstandingUids = useMemo(
+        () => new Set((outstanding ?? []).flatMap(op => op.effects.map(effect => effect.annotationUid))),
+        [outstanding]
+    );
 
     const drawnUids = new Set(rows.map(row => row.annotationUid));
 
@@ -249,7 +378,7 @@ export const MeasurementPanel: React.FC<MeasurementPanelProps> = ({
     // and then deleted has no rows at all, and returning the empty state here would hide that chart
     // entry behind the words "no measurements have been drawn" - which is both false about the chart
     // and the exact disappearance the entry is kept for.
-    if (rows.length === 0 && orphanedCharted.length === 0) {
+    if (rows.length === 0 && orphanedCharted.length === 0 && (outstanding ?? []).length === 0) {
         return (
             <section className="ak-card ak-card--panel measurement-panel" aria-labelledby={`${panelId}-title`}>
                 <h3 id={`${panelId}-title`} className="ak-card__title measurement-panel-title">Measurements on this study</h3>
@@ -316,6 +445,7 @@ export const MeasurementPanel: React.FC<MeasurementPanelProps> = ({
         // Offered while the row is not in the chart, or the chart holds something it no longer shows.
         const offered = promotable && (!charted || differs);
         const refused = refusedUid === row.annotationUid;
+        const hasOutstanding = outstandingUids.has(row.annotationUid);
 
         return (
             <li key={row.annotationUid}
@@ -335,7 +465,7 @@ export const MeasurementPanel: React.FC<MeasurementPanelProps> = ({
                             className="btn btn-blue-ghost-sm measurement-panel-to-chart"
                             id={`${rowId}-to-chart`}
                             aria-labelledby={`${rowId}-to-chart ${rowId}`}
-                            disabled={!chartStateAvailable || busy || needsType}
+                            disabled={!chartStateAvailable || !promotionStatusAvailable || busy || needsType || hasOutstanding}
                             onClick={() => { void promote(row.annotationUid); }}>
                         To chart
                     </button>
@@ -425,6 +555,18 @@ export const MeasurementPanel: React.FC<MeasurementPanelProps> = ({
                 <p className="ak-field-help measurement-panel-warning" role="status">{CHART_STATE_UNAVAILABLE}</p>
             )}
 
+            {!promotionStatusAvailable && (
+                <p className="ak-field-help measurement-panel-warning" role="status">{PROMOTION_STATUS_UNAVAILABLE}</p>
+            )}
+
+            {/*  Reachable with nothing listed as pending: a failed first read has no operation row to hang a Check on. */}
+            {!promotionStatusAvailable && onCheck && (
+                <button type="button" className="btn btn-blue-ghost-sm measurement-panel-check"
+                        onClick={() => { void check(); }}>
+                    Check pending saves
+                </button>
+            )}
+
             {promoteError && (
                 <p className="ak-status-line ak-status-line--error measurement-panel-error" role="alert">{promoteError}</p>
             )}
@@ -459,6 +601,51 @@ export const MeasurementPanel: React.FC<MeasurementPanelProps> = ({
             )}
 
             {busy && <Text variant="muted" className="measurement-panel-actions">Saving to chart…</Text>}
+
+            {/*  ONE BLOCK PER OPERATION STILL OUTSTANDING, each with its own Check and - only once
+                there is a token to carry forward - its own Continue saving. A uid with no drawing
+                left to show it against is still listed: deleting a caliper never withdraws a write
+                already under way. */}
+            {(outstanding ?? []).length > 0 && (
+                <>
+                    <h4 className="ak-caption measurement-panel-group">Pending</h4>
+                    <ul className="measurement-panel-list">
+                        {(outstanding ?? []).map(op => {
+                            const unresolved = op.effects.filter(effect => isUnresolved(effect.clinical)).map(effect => effect.annotationUid);
+                            const tokens = op.effects
+                                .filter(effect => effect.clinical === 'not-dispatched' && typeof effect.withdrawal === 'string' && effect.withdrawal.length > 0)
+                                .map(effect => ({ annotationUid: effect.annotationUid, withdrawal: effect.withdrawal as string }));
+
+                            return (
+                                <li key={op.operation} className="measurement-panel-row measurement-panel-row-outstanding">
+                                    <ul className="measurement-panel-list">
+                                        {op.effects.map(effect => (
+                                            <li key={effect.annotationUid}>
+                                                <span className="measurement-panel-uid">{effect.annotationUid}</span>{' '}
+                                                <span className="ak-field-help">
+                                                    {outstandingWording(effect.clinical)}
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    <button type="button" className="btn btn-blue-ghost-sm"
+                                            disabled={busy && unresolved.length > 0 && Boolean(onRecover)}
+                                            onClick={() => { void (unresolved.length > 0 && onRecover ? recover(op.operation, unresolved) : check()); }}>
+                                        Check
+                                    </button>
+                                    {tokens.length > 0 && (
+                                        <button type="button" className="btn btn-blue-ghost-sm"
+                                                disabled={busy}
+                                                onClick={() => { void continueSaving(op.operation, tokens); }}>
+                                            Continue saving
+                                        </button>
+                                    )}
+                                </li>
+                            );
+                        })}
+                    </ul>
+                </>
+            )}
         </section>
     );
 };

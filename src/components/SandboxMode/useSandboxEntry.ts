@@ -6,13 +6,19 @@ import { dpopKeyStore } from '../../utils/dpopKeyStore';
 import { isStaffExperience } from '../../utils/mountContext';
 import { useAuthServiceContext, useHttpService } from '../../services';
 import { prepareSandbox, SandboxNotReadyError, NOT_READY_COPY, RESTORE_INCOMPLETE_COPY } from './prepareSandbox';
-import { refusalCopy, restoreFromLive } from './sandboxLifecycle';
+import {
+    readCustody, writeCustody, clearCustody, createCustodyRecovery, checkUrl, commandUrl, commandRoute, discoveryUrl,
+    newCommand, resumeCommand, heldCopy, terminalCopy, admitDiscovery, freshStartProof, readFence, fenceFreshStart, spendFence, PROTOCOL,
+    FENCE_HELD_COPY, NOT_SENT_COPY, UNSETTLED_COPY, STORAGE_COPY, UNSAVED_COPY, UNREADABLE_COPY,
+    type Custody, type StoredCustody, type V1Observation, type CustodyReadAttempt,
+} from './sandboxLifecycle';
+import { viewerEpoch, writeThroughViewer } from '../../utils/writeThroughHold';
 import { markLanding } from './SandboxLandingNotice';
 import { agreementChanged, type SandboxAgreementCopy } from './sandboxAgreement';
 import { storedSessionId } from '../../services/sessionEndedElsewhere';
 import type { SaveTransport } from '../../utils/saveOperation';
 
-export const RESTORE_STARTED_COPY = 'The restore from live has started. Enter again in a few minutes, once it finishes.';
+export const RESTORE_FINISHED_COPY = 'The restore from live finished. You can enter Sandbox Mode.';
 
 export const ACK_NOT_RECORDED_COPY =
     'We could not record that you agreed, so Sandbox Mode did not open. Nothing has changed. Try again.';
@@ -37,6 +43,18 @@ export const SANDBOX_KEY_REFUSAL =
 // load, and the live mount-context read stops a patient seeing a door even if that value were wrong.
 export const sandboxOffered = (): boolean => environment.sandboxAvailable && isStaffExperience();
 
+type Custodian = {
+    owner: number; epoch: number; practiceId: string; viewerKey: string; current: () => boolean;
+    recovery: ReturnType<typeof createCustodyRecovery>;
+};
+// Only a restore original belongs to entry; a sample-data one is the panel's. An unreadable row could be either, so it holds entry too.
+const restoreCustody = (c: Custodian | null): StoredCustody => {
+    if (!c) return { state: 'none' };
+    const kept = readCustody(c.practiceId, c.viewerKey);
+    return kept.state === 'held' && kept.custody.action !== 'restore' ? { state: 'none' } : kept;
+};
+const retiredError = () => new DOMException('The entry was retired.', 'AbortError');
+
 // The one entry path, shared by the header's mode menu and the dashboard's setup row so the key check
 // cannot be skipped by whichever door somebody used. A practice the sandbox lacks is copied and applied before entry, and a
 // failed preparation refuses and stays on live; `beforeEnter` runs only after it succeeds.
@@ -54,16 +72,27 @@ export const useSandboxEntry = (beforeEnter?: (transport: SaveTransport) => Prom
     const cancelledRef = useRef(false);
     const userRef = useRef(currentUser);
     userRef.current = currentUser;
-    const ownerRef = useRef<{ session: string | null; user: unknown; viewer: string | undefined; practice: string | undefined; id: number }>(
-        { session: storedSessionId(), user: currentUser, viewer: currentUser?.fhir?.id, practice: wpOrganization?.current?.id, id: 1 });
+    type Owner = {
+        session: string | null; user: unknown; viewer: string | undefined; practice: string | undefined;
+        canonical: string | null; epoch: number; id: number;
+    };
+    const ownerRef = useRef<Owner>({
+        session: storedSessionId(), user: currentUser, viewer: currentUser?.fhir?.id, practice: wpOrganization?.current?.id,
+        canonical: writeThroughViewer(), epoch: viewerEpoch(), id: 1,
+    });
+    // The canonical viewer and its epoch are part of the owner: acting as someone else, even with the same sign-in,
+    // user and practice, is another owner, and so is returning to the first viewer after another.
     const liveOwner = useCallback(() => {
         const practice = wpOrganization?.current?.id;
         const user = userRef.current;
         const viewer = user?.fhir?.id;
         const session = storedSessionId();
+        const canonical = writeThroughViewer();
+        const epoch = viewerEpoch();
         const seen = ownerRef.current;
-        if (seen.session !== session || seen.user !== user || seen.viewer !== viewer || seen.practice !== practice) {
-            ownerRef.current = { session, user, viewer, practice, id: seen.id + 1 };
+        if (seen.session !== session || seen.user !== user || seen.viewer !== viewer || seen.practice !== practice
+            || seen.canonical !== canonical || seen.epoch !== epoch) {
+            ownerRef.current = { session, user, viewer, practice, canonical, epoch, id: seen.id + 1 };
         }
         return ownerRef.current.id;
     }, [wpOrganization]);
@@ -72,17 +101,54 @@ export const useSandboxEntry = (beforeEnter?: (transport: SaveTransport) => Prom
     const operationRef = useRef(0);
     const busyRef = useRef(false);
     // Reset on mount too: StrictMode replays mount effects, and a cleanup left true would refuse every entry.
+
+    // A restore original saved in this browser for this practice and viewer is recovered only by its own exact outcome.
+    // Its custodian belongs to one owner and viewer epoch; any change retires it and every answer still owed to it.
+    const custodianRef = useRef<Custodian | null>(null);
+    const custodian = (): Custodian | null => {
+        const id = liveOwner();
+        const practiceId = wpOrganization?.current?.id;
+        const viewerKey = writeThroughViewer();
+        const epoch = viewerEpoch();
+        if (!practiceId || !viewerKey || ownerRef.current.session === null) return null;
+        const kept = custodianRef.current;
+        if (kept?.owner === id && kept.epoch === epoch && kept.practiceId === practiceId && kept.viewerKey === viewerKey) return kept;
+        const current = () => !cancelledRef.current && liveOwner() === id && viewerEpoch() === epoch
+            && writeThroughViewer() === viewerKey && wpOrganization?.current?.id === practiceId;
+        custodianRef.current = { owner: id, epoch, practiceId, viewerKey, current, recovery: createCustodyRecovery(practiceId, viewerKey, current) };
+        return custodianRef.current;
+    };
+    const [stored, setStored] = useState<StoredCustody>(() => restoreCustody(custodian()));
+    const [observation, setObservation] = useState<V1Observation | null>(null);
+    const [checkFailed, setCheckFailed] = useState(false);
+    const checkSeq = useRef({ next: 0, shown: 0 });
+    const resuming = useRef(false);
+    const resumeAbort = useRef<AbortController | null>(null);
     useEffect(() => {
         cancelledRef.current = false;
-        return () => { cancelledRef.current = true; };
+        return () => { cancelledRef.current = true; resumeAbort.current?.abort(); };
     }, []);
     useEffect(() => {
         operationRef.current += 1;
         busyRef.current = false;
+        resuming.current = false;
+        resumeAbort.current?.abort();
+        resumeAbort.current = null;
         setPending(false);
         setRefusal(null);
         setNotice(null);
+        setStored(restoreCustody(custodian()));
+        setObservation(null);
+        setCheckFailed(false);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- custodian reads only refs and live values; the owner is the boundary
     }, [owner]);
+
+    // A held or unreadable restore original keeps the sandbox closed until it is checked to its end.
+    const restoreHeld = (): boolean => {
+        const kept = restoreCustody(custodian());
+        setStored(kept);
+        return kept.state !== 'none';
+    };
 
     const begin = () => {
         const operation = ++operationRef.current;
@@ -113,6 +179,7 @@ export const useSandboxEntry = (beforeEnter?: (transport: SaveTransport) => Prom
             setRefusal(SIGN_IN_AGAIN_COPY);
             return;
         }
+        if (restoreHeld()) return;
         busyRef.current = true;
         const { retired, ownerRetired, ownedPost, ownedGet, record } = begin();
         setPending(true);
@@ -153,12 +220,13 @@ export const useSandboxEntry = (beforeEnter?: (transport: SaveTransport) => Prom
                 sandboxFhirFoundationApi: environment.sandboxFhirFoundationApi,
                 organizationId,
             });
-            if (retired()) return;
+            if (retired() || restoreHeld()) return;
             // Recording the setup step is not a reason to refuse; a failed preparation is. Once it starts,
             // entry is committed: the record can hide the door that opened this sheet, so only the owner is
             // checked after it, never the sheet.
             await beforeEnter?.(record).catch(() => undefined);
-            if (ownerRetired()) return;
+            // A restore original saved while the setup step was recorded keeps the sandbox closed all the same.
+            if (ownerRetired() || restoreHeld()) return;
             if (prepared === 'landing') markLanding(sessionStorage);
             enterSandboxMode(localStorage, reloadPage);
         } catch (error) {
@@ -171,21 +239,155 @@ export const useSandboxEntry = (beforeEnter?: (transport: SaveTransport) => Prom
         }
     };
 
-    // The way out of an incomplete Restore is to finish one; the server decides who may.
+    // A fresh restore is sent only on the live source's own fence proof for the head just read, passed explicitly, and
+    // any original saved in this browser, the panel's included, holds it. A saved original is recovered by Check and Resume.
+    const restoring = useRef(false);
     const restore = async () => {
-        const { retired, ownedPost } = begin();
+        const c = custodian();
+        if (restoring.current || resuming.current) return;
+        // Without a custodian no original could be held, so nothing can confirm a fresh restore is safe to send.
+        if (!c) { setNotice(null); setRefusal(FENCE_HELD_COPY); return; }
+        setStored(restoreCustody(c));
+        if (readCustody(c.practiceId, c.viewerKey).state !== 'none') return;
+        if (c.recovery.holds()) { setRefusal(UNSAVED_COPY); return; }
+        restoring.current = true;
         setPending(true);
+        setRefusal(null);
+        setNotice(null);
+        const admit = () => { if (!c.current()) throw retiredError(); };
         try {
-            await restoreFromLive(ownedPost as never);
-            if (retired()) return;
-            setRefusal(null);
-            setNotice(RESTORE_STARTED_COPY);
-        } catch (error) {
-            if (!retired()) setRefusal(refusalCopy(error));
+            let head: ReturnType<typeof admitDiscovery> = { ok: false };
+            try { head = admitDiscovery(await get(discoveryUrl('restore'), { organizationId: c.practiceId, admit }), c.practiceId, 'source'); } catch { /* not sent */ }
+            if (!c.current()) return;
+            // An unread head cannot be fenced, so nothing can yet confirm that no earlier restore is on its way.
+            if (!head.ok) { setRefusal(FENCE_HELD_COPY); return; }
+            if (head.value.unsettled) { setRefusal(UNSETTLED_COPY); return; }
+            let proof = freshStartProof(readFence(c.practiceId, c.viewerKey, 'restore'), head.value.admissionRevision);
+            if (!proof) {
+                const fenced = await fenceFreshStart((url, body) => post(url, body, { organizationId: c.practiceId, admit }),
+                    c.practiceId, c.viewerKey, 'restore', head.value.admissionRevision, c.current);
+                if (!c.current()) return;
+                if (!fenced.ok) { setRefusal(fenced.copy); return; }
+                proof = fenced.value;
+            }
+            const custody: Custody = {
+                v: 1, protocol: PROTOCOL, requestId: crypto.randomUUID(), action: 'restore', practiceId: c.practiceId, viewerKey: c.viewerKey,
+                admissionRevision: proof.admissionRevision, ...(proof.scopeDigest ? { scopeDigest: proof.scopeDigest } : {}),
+                stage: 'sending', at: new Date().toISOString(),
+            };
+            if (readCustody(c.practiceId, c.viewerKey).state !== 'none' || c.recovery.holds()) { setStored(restoreCustody(c)); return; }
+            try { writeCustody(custody); } catch { setRefusal(STORAGE_COPY); return; }
+            spendFence(c.practiceId, c.viewerKey, 'restore');
+            setStored(restoreCustody(c));
+            const attempt = c.recovery.begin(custody.requestId);
+            if (!attempt) return;
+            let sent = false;
+            try {
+                const body = await post(commandUrl('restore'), newCommand(custody), {
+                    organizationId: c.practiceId, onSend: () => { sent = true; },
+                    admit: () => { if (!c.current() || !c.recovery.owns(attempt)) throw retiredError(); },
+                });
+                settle(body, commandRoute('restore'), attempt, c);
+            } catch {
+                // Only a request that never reached fetch is known unsent; anything later may still arrive.
+                if (!sent) {
+                    clearCustody(custody);
+                    if (c.current()) { setStored(restoreCustody(c)); setRefusal(NOT_SENT_COPY); }
+                }
+            }
         } finally {
-            if (!retired()) setPending(false);
+            restoring.current = false;
+            if (c.current()) setPending(false);
         }
     };
 
-    return { enter, owner, pending, refusal, notice, restore, canRestore: refusal === RESTORE_INCOMPLETE_COPY };
+    // An answer counts only for the original saved now, checked against what it has already proved; a stale, foreign or
+    // contradicting one is dropped whole. Only an exact destination outcome, cleared by exact compare, settles it.
+    const settle = (body: unknown, route: 'destination' | 'source', attempt: CustodyReadAttempt, c: Custodian): boolean => {
+        if (!c.current()) return false;
+        const answer = c.recovery.accept(body, route, attempt);
+        if (!answer || !c.current()) return false;
+        setStored(restoreCustody(c));
+        if (!answer.terminal) {
+            setObservation(answer.observation);
+            return true;
+        }
+        setObservation(null);
+        const copy = terminalCopy(answer.observation);
+        setRefusal(copy);
+        setNotice(copy ? null : RESTORE_FINISHED_COPY);
+        return true;
+    };
+
+    // Reads the saved original's own outcome, from the sandbox first. A Check never enters, reloads or sends the command.
+    const checkRestore = async (): Promise<void> => {
+        const c = custodian();
+        if (!c) return;
+        const kept = restoreCustody(c);
+        setStored(kept);
+        if (kept.state !== 'held') { setObservation(null); setCheckFailed(false); return; }
+        const attempt = c.recovery.begin(kept.custody.requestId);
+        if (!attempt) { setObservation(null); setCheckFailed(true); return; }
+        const seq = ++checkSeq.current.next;
+        const admit = () => { if (!c.current()) throw retiredError(); };
+        const read = async (route: 'destination' | 'source') => {
+            try { return await get(checkUrl(attempt.requestId, route), { organizationId: c.practiceId, admit }); } catch { return undefined; }
+        };
+        const fresh = () => c.current() && seq > checkSeq.current.shown;
+        let shown = settle(await read('destination'), 'destination', attempt, c);
+        if (!shown && fresh()) shown = settle(await read('source'), 'source', attempt, c);
+        if (!fresh()) return;
+        if (shown) checkSeq.current.shown = seq;
+        setCheckFailed(!shown);
+    };
+
+    // Resume resends the saved original's own command, only on its newest saved observation that permits it, and only
+    // while that permission still holds when the request is physically sent. Any answer it cannot admit, or none, leaves
+    // the original held and withdraws Resume until it is checked again.
+    const resumeRestore = async () => {
+        const c = custodian();
+        const shown = observation;
+        if (resuming.current || !c || !shown || !c.recovery.canResume(shown)) return;
+        const live = readCustody(c.practiceId, c.viewerKey);
+        if (live.state !== 'held' || live.custody.action !== 'restore' || live.custody.requestId !== shown.requestId
+            || live.custody.revision !== shown.revision) return;
+        const attempt = c.recovery.begin(live.custody.requestId);
+        if (!attempt) return;
+        resuming.current = true;
+        setPending(true);
+        setRefusal(null);
+        setNotice(null);
+        const controller = new AbortController();
+        resumeAbort.current = controller;
+        let answered = false;
+        try {
+            const body = await post(commandUrl('restore'), resumeCommand(live.custody), {
+                organizationId: c.practiceId, signal: controller.signal,
+                admit: (phase?: 'answer') => {
+                    if (!c.current() || !c.recovery.owns(attempt) || (phase !== 'answer' && !c.recovery.canResume(shown))) throw retiredError();
+                },
+            });
+            answered = settle(body, commandRoute('restore'), attempt, c);
+        } catch {
+            // Sent or not, the original stays held: only its own outcome can say what happened.
+        } finally {
+            if (c.current()) {
+                if (!answered) setObservation((now) => (now === shown ? null : now));
+                setStored(restoreCustody(c));
+                resuming.current = false;
+                setPending(false);
+            }
+        }
+    };
+
+    const c = custodian();
+    const canResume = stored.state === 'held' && !!observation && observation.requestId === stored.custody.requestId
+        && !!c?.recovery.canResume(observation);
+    const restoreStatus = stored.state === 'unreadable' ? UNREADABLE_COPY : stored.state === 'held' ? heldCopy('restore', observation) : null;
+
+    return {
+        enter, owner, pending, refusal, notice, restore, canRestore: refusal === RESTORE_INCOMPLETE_COPY && stored.state === 'none',
+        restoreHeld: stored.state !== 'none', restoreStatus, checkFailed: stored.state === 'held' && checkFailed,
+        canResume, checkRestore, resumeRestore,
+    };
 };

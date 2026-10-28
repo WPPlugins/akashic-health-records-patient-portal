@@ -1,4 +1,4 @@
-import type { RecordsCategory, RecordsManifestSummary } from "../../../services/RecordsReleaseService.tsx";
+import type { RecordsAthenaReceipt, RecordsCategory, RecordsManifestSummary } from "../../../services/RecordsReleaseService.tsx";
 
 // The server's coverage registry decides what a packet holds; these are its labels, and the categories a release offers.
 export const CATEGORY_LABEL: Record<RecordsCategory, string> = {
@@ -60,4 +60,24 @@ export const leftOutReasons = (manifest: RecordsManifestSummary): Array<{ reason
     counts.set(reason, (counts.get(reason) ?? 0) + 1);
   }
   return [...counts].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count);
+};
+
+/**
+ * What an athena attempt's own record says, never more: athena having it is not delivery, delivered needs its proof,
+ * and an unconfirmed, failed or mismatched attempt is said in the server's words. Owed is not settled.
+ */
+export const athenaWords = (receipt: RecordsAthenaReceipt, owed?: string, said?: string): string => {
+  if (owed) return `Not settled yet: ${owed}`;
+  if (receipt.state === "intent") return "Sending to athena: not known yet. It is never sent twice by itself.";
+  if (receipt.state === "submitted") {
+    return receipt.proof === "content-unverified"
+      ? "athena has a document from this send, but its content could not be checked. That is not delivery; attest it once the recipient confirms."
+      : "athena has it; that is not delivery. Read it back to check what athena holds.";
+  }
+  if (receipt.state === "delivered") {
+    if (receipt.proof === "exact") return "Delivered: athena holds exactly the approved packet.";
+    if (receipt.proof === "staff-attested") return "Delivered: confirmed by staff with the recipient.";
+    return "athena's record of this send does not say how it was delivered.";
+  }
+  return said ?? receipt.vendorSaid ?? receipt.refusal ?? `athena's answer for this send is ${receipt.state}. It is never sent twice by itself.`;
 };

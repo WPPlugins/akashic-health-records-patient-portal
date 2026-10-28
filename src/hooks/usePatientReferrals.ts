@@ -30,10 +30,9 @@ export const usePatientReferrals = (patientId: string | undefined, enabled: bool
         setAnsweredFor(patientId);
         setFailedFor(undefined);
       })
-      .catch((failure: unknown) => {
+      .catch(() => {
         if (current) setFailedFor(patientId);
         // The task list still stands without them; the failure is not the patient's to act on.
-        console.warn("Referrals could not be loaded", failure);
       });
 
     return () => { current = false; };

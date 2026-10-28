@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ServiceRequest } from "fhir/r4";
 import { useHttpService } from "../services/HttpService.tsx";
 import { useOptionalWebSocketServiceContext } from "../services/WebSocketService";
 import type { ArchiveReason } from "../utils/archivedResource";
@@ -12,6 +13,15 @@ import {
   type DiagnosticOrderKind,
   type DiagnosticOrderState,
 } from "../utils/diagnosticOrderQueue";
+
+/**
+ * A reread of the queue: the rows the server listed in that read, and, when it was asked after one order the read left
+ * out, that order as read by id (undefined when it could not be read). False when the queue was not read.
+ */
+export type QueueReread = { listed: DiagnosticOrderQueueRow[]; order?: ServiceRequest } | false;
+
+// The rows each read listed, by the merged rows it published, so a caller can tell an answer from a row kept on screen.
+const listedBy = new WeakMap<DiagnosticOrderQueueRow[], DiagnosticOrderQueueRow[]>();
 
 /**
  * The lab queue -- every order this practice is working, across patients.
@@ -113,6 +123,14 @@ export interface DiagnosticOrderQueueRow {
   sentOut?: { laboratory?: string; at?: string };
   /** What the laboratory's system answered, when it was sent electronically. */
   transmission?: { outcome?: string; at?: string };
+  /** The laboratory confirmed this order electronically, so its results can be asked for from there. */
+  labConfirmed?: true;
+  /** Saved to go electronically, but no send has started: its job may never have been queued. */
+  transmissionOwed?: boolean;
+  /** Saved sent to an Akashic laboratory that has not been delivered to yet: the order offers to deliver it. */
+  deliveryOwed?: boolean;
+  /** The server offers this caller the withdrawal: their order, untouched or awaiting an Akashic laboratory's acceptance. */
+  withdrawable?: boolean;
   /** A released outside result: what is known of returning the report version now on file. */
   returned?: ReturnAttempt;
   /** Sent to another Akashic laboratory; each fact is present only once it happened. */
@@ -261,6 +279,7 @@ export interface SentOutAnswer {
   laboratory?: string;
   sentAt?: string;
   akashic?: { laboratory?: string; deliveredAt?: string };
+  transmission?: string;
 }
 
 export interface AkashicRoute {
@@ -302,6 +321,10 @@ interface DiagnosticOrderQueueResponse {
     accession?: string;
     sentOut?: { laboratory?: string; at?: string };
     transmission?: { outcome?: string; at?: string };
+    labConfirmed?: unknown;
+    transmissionOwed?: boolean;
+    deliveryOwed?: boolean;
+    withdrawable?: boolean;
     returned?: ReturnAttempt;
     akashicRoute?: AkashicRoute;
     fromAkashic?: { orderedBy?: string; theirOrderId: string };
@@ -318,7 +341,7 @@ interface DiagnosticOrderQueueResponse {
   }[];
 }
 
-const toRow = (raw: NonNullable<DiagnosticOrderQueueResponse["orders"]>[number]): DiagnosticOrderQueueRow => ({
+export const toRow = (raw: NonNullable<DiagnosticOrderQueueResponse["orders"]>[number]): DiagnosticOrderQueueRow => ({
   taskId: raw.taskId,
   orderId: raw.orderId,
   // An unrecognised kind reads as undefined for the same reason an unrecognised state does: a row
@@ -352,6 +375,10 @@ const toRow = (raw: NonNullable<DiagnosticOrderQueueResponse["orders"]>[number])
   accession: raw.accession,
   sentOut: raw.sentOut,
   transmission: raw.transmission,
+  ...(raw.labConfirmed === true ? { labConfirmed: true as const } : {}),
+  transmissionOwed: raw.transmissionOwed === true ? true : undefined,
+  deliveryOwed: raw.deliveryOwed === true ? true : undefined,
+  withdrawable: raw.withdrawable === true ? true : undefined,
   returned: raw.returned,
   akashicRoute: raw.akashicRoute,
   fromAkashic: raw.fromAkashic,
@@ -525,6 +552,7 @@ export const useDiagnosticOrderQueue = () => {
         opening.settled = read;
         const answered = fresh(opening, response);
         opening.rows = mergeQueueRead(opening.rows, answered, settledAbsence(opening, answered));
+        listedBy.set(opening.rows, answered);
         publish(of, { rows: opening.rows, error: undefined, loading: false });
         return opening.rows;
       } catch (err) {
@@ -548,19 +576,38 @@ export const useDiagnosticOrderQueue = () => {
     if (opening.settled >= opening.started) publish(of, { loading: false });
   }, [openingOf, publish]);
 
-  const load = useCallback(async () => {
+  /** Reads the queue again: what this read listed, before rows the search left out are kept on screen, or false. */
+  const load = useCallback(async (after?: unknown): Promise<QueueReread> => {
     const of = owner;
     publish(of, { loading: true });
     try {
-      await readQueue(of);
+      const rows = await readQueue(of);
+      const listed = rows ? listedBy.get(rows) : undefined;
+      if (!listed) return false;
+      // A withdrawn order leaves the queue, so the order itself is read to tell what became of it.
+      const orderId = typeof after === "string" ? after : undefined;
+      if (!orderId || listed.some((row) => row.orderId === orderId)) return { listed };
+      // Owned like the list read: admitted for this opening before it is sent, cancelled at the same deadline, and
+      // answered only while the opening is still the one on screen.
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => { controller.abort(); resolve(undefined); }, QUEUE_READ_DEADLINE_MS);
+      });
+      const order = await Promise.race([late, get<ServiceRequest>(`${environment.fhirClinicalApi}/ServiceRequest/${encodeURIComponent(orderId)}`, {
+        signal: controller.signal, admit: admitFor(of),
+      }).catch(() => undefined)]).finally(() => clearTimeout(timer));
+      if (!live(of)) return false;
+      return { listed, order: order?.resourceType === "ServiceRequest" && order.id === orderId ? order : undefined };
     } catch (err) {
-      if (isQuiet(err)) return;
+      if (isQuiet(err)) return false;
       console.error("Error loading the lab queue:", err);
       publish(of, { error: failureText(err) });
+      return false;
     } finally {
       settleLoading(of);
     }
-  }, [owner, readQueue, publish, settleLoading]);
+  }, [owner, readQueue, publish, settleLoading, get, admitFor, live]);
 
   /**
    * Re-reads the queue without the loading state and answers with one order's image count, so an
@@ -672,6 +719,7 @@ export const useDiagnosticOrderQueue = () => {
       state: isDiagnosticOrderState(sent.state) ? sent.state : "sent",
       sentOut: { laboratory: sent.laboratory, at: sent.sentAt },
       ...(sent.akashic ? { akashicRoute: { laboratory: sent.akashic.laboratory, deliveredAt: sent.akashic.deliveredAt } } : {}),
+      ...(sent.transmission === "refused" || sent.transmission === "unconfirmed" ? { transmissionOwed: true } : {}),
     };
     openingOf(owner).sentHere.set(orderId, change);
     confirm(owner, orderId, (row) => ({ ...row, ...change }));

@@ -24,6 +24,9 @@ interface GoalModalProps {
     title?: string;
 }
 
+// What the open goal says when it changed and could not be read again; the goals list offers Check again.
+const GOAL_UNCHECKED = 'This goal changed and could not be checked again, so what you see may be out of date. Use Check again on the goals list to read it again.';
+
 export const GoalModal: React.FC<GoalModalProps> = ({
                                                         isOpen,
                                                         onClose,
@@ -106,8 +109,12 @@ export const GoalModal: React.FC<GoalModalProps> = ({
     useFhirGoalTargetedBroadcast({
         goal,
         isOpen,
-        onUpdate: init,
-        onDelete: onClose
+        onUpdate: (next) => {
+            init(next);
+            setError((shown) => (shown === GOAL_UNCHECKED ? undefined : shown));
+        },
+        onDelete: onClose,
+        onUnavailable: () => setError(GOAL_UNCHECKED)
     });
 
     useEffect(() => {

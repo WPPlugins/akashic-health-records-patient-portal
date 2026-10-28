@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -73,7 +74,7 @@ export const useDetectedIssueService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchDetectedIssues = useCallback(async (patient: Patient): Promise<Bundle<DetectedIssue>> => {
+    const fetchDetectedIssues = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<DetectedIssue>> => {
         return overlayHeldBundle('DetectedIssue', await fetchAllPagesAsBundle<DetectedIssue>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -81,7 +82,7 @@ export const useDetectedIssueService = () => {
             params.append('patient', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<DetectedIssue>>(`${API_URL}/DetectedIssue?${params.toString()}`);
+            return get<Bundle<DetectedIssue>>(`${API_URL}/DetectedIssue?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<DetectedIssue>;
     }, [get]);
 
@@ -138,8 +139,8 @@ export const useDetectedIssueService = () => {
         return get<DetectedIssue>(`${API_URL}/DetectedIssue/${id}`);
     }, [get, detectedIssuesList]);
 
-    const fetchDetectedIssueHistory = useCallback(async (id: string): Promise<Bundle<DetectedIssue>> => {
-        return get<Bundle<DetectedIssue>>(`${API_URL}/DetectedIssue/${id}/_history`);
+    const fetchDetectedIssueHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<DetectedIssue>> => {
+        return get<Bundle<DetectedIssue>>(`${API_URL}/DetectedIssue/${id}/_history`, options);
     }, [get]);
 
     const createDetectedIssue = useCallback(async (detectedIssue: DetectedIssue): Promise<DetectedIssue> => {

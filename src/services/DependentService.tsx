@@ -1,7 +1,9 @@
 import type { SaveTransport } from '../utils/saveOperation';
 import { useCallback } from 'react';
 import { environment } from '../environments/environment.ts';
-import { useHttpService } from './HttpService.tsx';
+import { useHttpService, HttpError } from './HttpService.tsx';
+import type { GuardianProducerAnswer } from './guardianProducerRequest';
+import { activationAnswerOf, type ActivationAnswer } from './activationContinuation';
 
 // - the CLIENT half of the minor-child flow.
 //
@@ -22,7 +24,7 @@ import { useHttpService } from './HttpService.tsx';
 
 /** 2a - a login-less minor Patient plus an immediately-active parent proxy, created server-atomically. */
 /** Whose declaration this is: refused before sending once that opening, viewer or practice has moved on. */
-export interface StaffGuardianTransport { admit?: () => void; signal?: AbortSignal; organizationId?: string }
+export interface StaffGuardianTransport { admit?: () => void; onSend?: () => void; signal?: AbortSignal; organizationId?: string }
 
 export const STAFF_GUARDIAN_DECLARATION_VERSION = 1;
 export type StaffGuardianRelationship = 'parent' | 'legal-guardian';
@@ -50,17 +52,15 @@ export interface CreateDependentInput {
  * rather than allowed to fail at the network boundary.
  */
     birthDate: string;
+    /** This request's own id: the same id sent again finishes the same child, never a second one. */
+    requestId: string;
 }
 
-export interface CreateDependentResult {
-    childPatientId: string;
-    relatedPersonId: string;
-}
+/** `complete` carries the child and link; anything else is not finished (see GuardianProducerAnswer). */
+export type CreateDependentResult = GuardianProducerAnswer;
 
-export interface ActivateChildResult {
-    childPatientId: string;
-    activated: boolean;
-}
+export type ActivateChildResult = ActivationAnswer;
+export interface ActivationTransport extends StaffGuardianTransport { check?: boolean; claimId?: string }
 
 /** - the other adult being invited to co-guard this child. The relationship values are
  * the three the server accepts; anything else is a 400 there, so the UI offers exactly these. */
@@ -71,20 +71,19 @@ export interface CoGuardianInvitee {
     firstname: string;
     lastname: string;
     relationship: CoGuardianRelationship;
+    /** This request's own id: the same id sent again finishes the same invitation, never a second one. */
+    requestId: string;
 }
 
-export interface CoGuardianInviteResult {
-    relatedPersonId: string;
-    /** Always 'pending' from the server: the invite creates a PENDING link the invitee must accept -
- * it never grants access on its own, and the UI must not imply that it does. */
-    status: string;
-}
+/** `complete` is a finished invitation: its link waits for the invitee to accept and grants nothing until they do. */
+export type CoGuardianInviteResult = GuardianProducerAnswer;
 
 export const useDependentService = () => {
-    const { post } = useHttpService();
+    const { get, post, fetchWithAuth } = useHttpService();
 
+    // The form's opening owns the send (`transport`): nothing leaves for a form, viewer or practice that has moved on.
     const createDependent = useCallback(
-        (input: CreateDependentInput): Promise<CreateDependentResult> => {
+        (input: CreateDependentInput, transport?: SaveTransport): Promise<CreateDependentResult> => {
             const firstname = input.firstname?.trim();
             const lastname = input.lastname?.trim();
             const birthDate = input.birthDate?.trim();
@@ -96,12 +95,32 @@ export const useDependentService = () => {
                 return Promise.reject(new Error("The child's birth date is required"));
             }
 
+            if (!input.requestId) {
+                return Promise.reject(new Error('A request id is required'));
+            }
+
             return post<CreateDependentResult>(
                 `${environment.fhirGuardianshipApi}/Patient/dependent`,
-                { firstname, lastname, birthDate },
+                { firstname, lastname, birthDate, requestId: input.requestId },
+                { ...transport },
             );
         },
         [post],
+    );
+
+    // How far one of this viewer's own requests got. Read-only: it never finishes or repeats the request.
+    const readDependentRequest = useCallback(
+        (requestId: string, transport?: SaveTransport): Promise<GuardianProducerAnswer> =>
+            get<GuardianProducerAnswer>(`${environment.fhirGuardianshipApi}/Patient/dependent-operation/${encodeURIComponent(requestId)}`, { ...transport }),
+        [get],
+    );
+    const readCoGuardianRequest = useCallback(
+        (childPatientId: string, requestId: string, transport?: SaveTransport): Promise<GuardianProducerAnswer> =>
+            get<GuardianProducerAnswer>(
+                `${environment.fhirGuardianshipApi}/Patient/${encodeURIComponent(childPatientId)}/co-guardian-operation/${encodeURIComponent(requestId)}`,
+                { ...transport },
+            ),
+        [get],
     );
 
     // 2b - bind a NEW login to the child's EXISTING record. Deliberately parent-initiated: a minor
@@ -109,26 +128,33 @@ export const useDependentService = () => {
     // record and full history carry over, because the Cognito user is created with the existing
     // patient_id pre-set rather than minting a fresh Patient.
     const activateChildLogin = useCallback(
-        (childPatientId: string, email: string, transport?: StaffGuardianTransport): Promise<ActivateChildResult> => {
+        async (childPatientId: string, email: string, options: ActivationTransport = {}): Promise<ActivateChildResult> => {
             const childId = childPatientId?.trim();
-            const trimmedEmail = email?.trim();
+            const trimmedEmail = email?.trim().toLowerCase();
 
             // An empty id would collapse the path to `/Patient//activate` and reach a different route
             // entirely - a confusing 404 rather than an obvious failure.
-            if (!childId) {
+            if (!childId || !/^[A-Za-z0-9.-]{1,64}$/.test(childId)) {
                 return Promise.reject(new Error('A child patient id is required'));
             }
             if (!trimmedEmail) {
                 return Promise.reject(new Error("The child's email address is required"));
             }
 
-            return post<ActivateChildResult>(
-                `${environment.fhirGuardianshipApi}/Patient/${childId}/activate`,
-                { email: trimmedEmail },
-                transport ?? {},
-            );
+            const { check = false, claimId, ...transport } = options;
+            if (claimId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(claimId)) throw new Error('The activation reference is invalid');
+            const response = await fetchWithAuth(`${environment.fhirGuardianshipApi}/Patient/${encodeURIComponent(childId)}/activate`, {
+                ...transport, method: 'POST', body: JSON.stringify({ email: trimmedEmail, ...(check ? { check: true } : {}), ...(claimId ? { claimId } : {}) }),
+                headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+            });
+            transport.admit?.();
+            let body: unknown;
+            try { body = await response.json(); } catch { body = undefined; }
+            transport.admit?.();
+            if (!response.ok) throw new HttpError(response.status, 'Activation could not be confirmed', body, response.headers.get('x-amzn-errortype') ?? undefined);
+            return activationAnswerOf(body, response.status, childId, claimId);
         },
-        [post],
+        [fetchWithAuth],
     );
 
     // - invite ANOTHER adult to be a guardian of this child (the third live endpoint,
@@ -153,10 +179,13 @@ export const useDependentService = () => {
             if (!email || !firstname || !lastname) {
                 return Promise.reject(new Error('Their name and email address are required'));
             }
+            if (!invitee.requestId) {
+                return Promise.reject(new Error('A request id is required'));
+            }
 
             return post<CoGuardianInviteResult>(
                 `${environment.fhirGuardianshipApi}/Patient/${childId}/co-guardian`,
-                { email, firstname, lastname, relationship: invitee.relationship },
+                { email, firstname, lastname, relationship: invitee.relationship, requestId: invitee.requestId },
                 transport ?? {},
             );
         },
@@ -271,6 +300,7 @@ export const useDependentService = () => {
 
     return {
         createDependent, activateChildLogin, inviteCoGuardian, recordStaffGuardian,
+        readDependentRequest, readCoGuardianRequest,
         requestDependentSmsCode, verifyDependentSmsCode,
         requestDependentEmailCode, verifyDependentEmailCode,
     };

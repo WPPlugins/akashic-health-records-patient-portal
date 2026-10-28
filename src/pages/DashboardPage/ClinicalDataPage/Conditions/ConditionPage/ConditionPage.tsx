@@ -17,7 +17,7 @@ import { ARCHIVE_ABANDONED, useArchive } from '../../../../../hooks/useArchive';
 import { useEditBaseline } from '../../../../../hooks/useEditBaseline';
 import { isSaveRetired, useSaveScope, outcomeUnknown, TIMED_OUT_MAY_HAVE_SAVED } from '../../../../../utils/saveOperation';
 import { DiagnosisVisitLinkError, DIAGNOSIS_NOT_LINKED_MESSAGE } from '../../../../../services/ConditionService';
-import { onViewerChange } from '../../../../../utils/writeThroughHold';
+import { onViewerChange, viewerEpoch } from '../../../../../utils/writeThroughHold';
 import { StaleRecordNotice } from '../../../../../components/StaleRecordNotice/StaleRecordNotice';
 import { reloadBaseline, saveOverBaseline } from '../../../../../utils/saveOverBaseline';
 import { isRecordChanged } from '../../../../../utils/recordChanged';
@@ -26,16 +26,41 @@ import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
 import { useProxyCannotAddToRecord } from '../../../../../hooks/useProxyCannotAddToRecord';
 import { describeProxyCannotAddToRecord } from '../../../../../utils/proxyFormAuthority';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
+import { isOwnNativeEntry, type ConditionSource } from '../../../../../utils/conditionContentClass';
+import { ConditionContentClassSection, ConditionSourceQuestion, hasPendingConditionClassification, PatientConditionSourceQuestion } from './ConditionAuthorship';
+import type { SelfReportSource } from '../../../../../utils/selfReport';
 
 const EditConditionPage: React.FC = () => {
     const { conditionId } = useParams<{ conditionId: string }>();
     const proxyCannotAdd = useProxyCannotAddToRecord();
     const navigate = useNavigate();
-    const { currentUser, userRole, USER_ROLES } = useAuthServiceContext();
+    const { currentUser, userRole, USER_ROLES, currentOrganization, actingAs } = useAuthServiceContext();
     // Presentation only - the server (Condition handlers) authorizes what a patient may write.
     const isSimple = userRole === USER_ROLES.PATIENT || userRole === USER_ROLES.RELATED_PERSON;
+    const isClinician = userRole === USER_ROLES.PRACTITIONER && currentUser?.fhir?.resourceType === 'Practitioner';
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
     const { patientState, encounterState } = usePatientServiceContext();
+    // The patient themself, on their own record: never someone acting for them.
+    const patientReportsForSelf = userRole === USER_ROLES.PATIENT && !actingAs && currentUser?.fhir?.resourceType === 'Patient'
+        && Boolean(patientState?.id) && currentUser?.fhir?.id === patientState?.id;
+    const editorOwner = JSON.stringify([conditionId, patientState?.id, currentUser?.fhir?.resourceType,
+        currentUser?.fhir?.id, currentOrganization?.id, userRole]);
+    const classificationViewerKey = `${currentUser?.fhir?.id ?? ''}|${currentOrganization?.id ?? ''}|${patientState?.id ?? ''}`;
+    const sourceOpening = useRef({ owner: editorOwner, generation: 0 });
+    if (sourceOpening.current.owner !== editorOwner) {
+        sourceOpening.current = { owner: editorOwner, generation: sourceOpening.current.generation + 1 };
+    }
+    const sourceOwner = `${editorOwner}|${sourceOpening.current.generation}|${viewerEpoch()}`;
+    const [sourceAnswer, setSourceAnswer] = useState<{ owner: string; value: ConditionSource }>();
+    const source = sourceAnswer?.owner === sourceOwner ? sourceAnswer.value : undefined;
+    // The patient answer, held for this opening only, as the clinician answer is.
+    const [reportAnswer, setReportAnswer] = useState<{ owner: string; value: SelfReportSource }>();
+    const reportSource = reportAnswer?.owner === sourceOwner ? reportAnswer.value : undefined;
+    const setReportSource = useCallback((value: SelfReportSource) => setReportAnswer({ owner: sourceOwner, value }), [sourceOwner]);
+    const setSource = useCallback((value: ConditionSource | undefined) => {
+        setSourceAnswer(value === undefined ? undefined : { owner: sourceOwner, value });
+        if (value === undefined) setReportAnswer(undefined);
+    }, [sourceOwner]);
     const {
         cachedForPatientId: conditionsOwner,
         fetchCondition,
@@ -45,6 +70,10 @@ const EditConditionPage: React.FC = () => {
         linkDiagnosisToItsEncounter,
         updateCondition,
         archiveCondition,
+        createOwnCondition,
+        recordOwnConditionReport,
+        editOwnCondition,
+        classifyCondition,
         conditionsList: rawConditionsList,
 
         // US Core Condition profiles
@@ -57,6 +86,12 @@ const EditConditionPage: React.FC = () => {
 
     const [loading, setLoading] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [classifying, setClassifying] = useState(false);
+    const classificationBusy = useRef(false);
+    const setClassificationBusy = useCallback((busy: boolean) => {
+        classificationBusy.current = busy;
+        setClassifying(busy);
+    }, []);
     const [reloading, setReloading] = useState(false);
     // A create whose answer was lost may have filed the diagnosis: it is not offered again from this page.
     const [createUnconfirmed, setCreateUnconfirmed] = useState(false);
@@ -114,6 +149,9 @@ const EditConditionPage: React.FC = () => {
     });
 
     const { handleSubmit, reset } = methods;
+    // A report carries only the concern, its status and when it started: a severity or description makes it ordinary.
+    const watched = methods.watch() as unknown as { note?: Array<{ text?: string }>; severity?: unknown };
+    const reportable = !(Array.isArray(watched.note) ? watched.note : []).some((n) => n?.text?.trim()) && !watched.severity;
     // What a new record starts from: no profile and the base values, never the last record the form held. The
     // bare reset also empties the inputs; a reset to {} would restore the last record, as an empty reset does.
     const startBlank = () => { setConditionProfile(undefined); reset(); reset(baseCondition as never); };
@@ -145,12 +183,17 @@ const EditConditionPage: React.FC = () => {
     const read = useCallback(() => methods.getValues() as Record<string, unknown>, [methods]);
     const write = useCallback((values: Record<string, unknown>) => reset(values as never), [reset]);
     const onFill = useCallback((record: Condition) => {
+        setSource(undefined);
         setCondition(record);
         setConditionProfile((formOf(record) as { conditionProfileSlug?: string }).conditionProfileSlug as string);
-    }, [formOf]);
+    }, [formOf, setSource]);
     // The version the form was opened on: a newer one arriving while the form holds changes is shown beside them,
     // and Save is made only over the version opened or reviewed (see useEditBaseline).
     const baseline = useEditBaseline<Condition, Record<string, unknown>>({ formOf, read, write, onFill });
+    // The signed-in clinician's own native entry at this practice, by the server's evidence on the version shown.
+    const ownEntry = isClinician && Boolean(patientState?.id)
+        && baseline.opening?.subject?.reference === `Patient/${patientState?.id}`
+        && isOwnNativeEntry(baseline.opening, currentUser?.fhir?.id, currentOrganization?.id);
     // The first read opens the record; any later copy of it (a second read, the list's) is an arrival, so it never
     // fills over a draft.
     const init = baseline.arrive;
@@ -166,13 +209,16 @@ const EditConditionPage: React.FC = () => {
         createdFor.current = patientState?.id;
         if (!isNew) return;
         saveScope.renew();
+        setSource(undefined);
         startBlank();
         setCreateUnconfirmed(false);
         setSubmitting(false);
         setError(undefined);
     }, [patientState?.id]);
     // A new record belongs to the patient it is filed for: another patient retires its save at once.
-    const saveScope = useSaveScope(isNew ? `new:${patientState?.id ?? ''}` : conditionId, () => {
+    const saveScope = useSaveScope(editorOwner, () => {
+        setSource(undefined);
+        setClassificationBusy(false);
         baseline.close();
         startBlank();
         setCondition(undefined);
@@ -326,7 +372,8 @@ const EditConditionPage: React.FC = () => {
     }, [patientState, condition, arrive, subscribe, unsubscribe]);
 
     const onSubmit = async (data: any) => {
-        if (proxyCannotAdd) return;
+        if (proxyCannotAdd || classificationBusy.current || (baseline.opening && hasPendingConditionClassification(
+            baseline.opening, classificationViewerKey))) return;
         if (!patientState) {
             setError('Patient information is missing. Please try again.');
             return;
@@ -342,7 +389,22 @@ const EditConditionPage: React.FC = () => {
         try {
             if (isNew) {
                 try {
-                    await operation.step(() => createCondition(transformToFhirCondition(data, patientState, encounterState, currentUser?.fhir), operation.transport), true);
+                    const entry = transformToFhirCondition(data, patientState, encounterState, currentUser?.fhir);
+                    const chosen = entry.code?.coding?.[0];
+                    const report = patientReportsForSelf && reportable ? reportSource : undefined;
+                    if (report && !(chosen?.system && chosen.code)) {
+                        setError('Choose your health concern from the list.');
+                        return;
+                    }
+                    await operation.step(() => (report && chosen?.system && chosen.code
+                        ? recordOwnConditionReport(patientState.id as string, {
+                            type: 'condition', source: report, clinicalStatus: 'active',
+                            code: { system: chosen.system, code: chosen.code, display: chosen.display ?? chosen.code },
+                            ...(entry.onsetDateTime ? { onsetDateTime: entry.onsetDateTime } : {}),
+                        }, operation.transport)
+                        : source && isClinician
+                        ? createOwnCondition(patientState.id as string, entry, source, operation.transport)
+                        : createCondition(entry, operation.transport)), true);
                 } catch (createError) {
                     if (isSaveRetired(createError) || !operation.belongs()) return;
                     // The diagnosis is stored; only its visit link failed. The page becomes that diagnosis, so the
@@ -367,11 +429,14 @@ const EditConditionPage: React.FC = () => {
                 const outcome = await saveOverBaseline<Condition>({
                     baseline,
                     operation,
-                    write: (basedOn, transport) => updateCondition({
-                        id: condition?.id,
-                        ...transformToFhirCondition(data)
-                    }, basedOn, transport),
+                    write: (basedOn, transport) => (ownEntry && source && condition?.id && basedOn
+                        ? editOwnCondition(condition.id, basedOn, { id: condition.id, ...transformToFhirCondition(data) }, source, transport)
+                        : updateCondition({
+                            id: condition?.id,
+                            ...transformToFhirCondition(data)
+                        }, basedOn, transport)),
                 });
+                if (!('retired' in outcome) && !('refused' in outcome)) setSource(undefined);
                 if ('retired' in outcome) return;
                 if ('refused' in outcome) {
                     // A stale opening shows the standard notice with Reload record instead.
@@ -418,14 +483,14 @@ const EditConditionPage: React.FC = () => {
                                 // in-progress signal without pulling in a WP component for it.
                                 <button type="submit"
                                         className="btn btn-green"
-                                        disabled={submitting || Boolean(baseline.stale) || (isNew && createUnconfirmed)}>
+                                        disabled={submitting || classifying || Boolean(baseline.stale) || (isNew && createUnconfirmed)}>
                                     <Check className="size-4" aria-hidden="true"/>
                                     {submitting ? 'Saving…' : 'Save'}
                                 </button>
                             )}
 
                             {!isNew && !proxyCannotAdd && (
-                                <button type="button" className="btn btn-green" onClick={archive.open} disabled={Boolean(baseline.stale)}>
+                                <button type="button" className="btn btn-green" onClick={archive.open} disabled={classifying || Boolean(baseline.stale)}>
                                     Archive
                                 </button>
                             )}
@@ -462,6 +527,29 @@ const EditConditionPage: React.FC = () => {
                         )}
 
                         <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />
+
+                        {patientReportsForSelf && isNew && !proxyCannotAdd && (reportable ? (
+                            <PatientConditionSourceQuestion value={reportSource} onChange={setReportSource} disabled={submitting}/>
+                        ) : (
+                            <p className="mb-4 text-sm text-muted-foreground">A concern with a severity or description is saved as an ordinary record, without where it came from.</p>
+                        ))}
+                        {isClinician && (isNew || ownEntry) && (
+                            <ConditionSourceQuestion value={source} onChange={setSource} editing={!isNew} disabled={submitting}/>
+                        )}
+                        {!isSimple && !isNew && baseline.opening && (
+                            <ConditionContentClassSection
+                                condition={baseline.opening}
+                                viewerKey={classificationViewerKey}
+                                mayClassify={ownEntry && !baseline.stale}
+                                formDirty={methods.formState.isDirty}
+                                classify={classifyCondition}
+                                startOperation={saveScope.start}
+                                readCurrent={(id, transport) => fetchCondition(id, true, transport)}
+                                onBusyChange={setClassificationBusy}
+                                onRecorded={(recorded) => baseline.arrive(recorded)}
+                                onReload={() => void reload()}
+                            />
+                        )}
 
                         <ScrollableTab>
                             <ProfileLayoutContainer>

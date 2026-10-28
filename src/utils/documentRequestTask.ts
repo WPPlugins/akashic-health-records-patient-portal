@@ -1,5 +1,6 @@
-import type { Attachment, DocumentReference, Extension, Reference, Task, TaskOutput } from 'fhir/r4';
+import type { Attachment, DocumentReference, Extension, Reference, Task } from 'fhir/r4';
 import { ORGANIZATION_TAG_SYSTEM } from './carePlanAuthorship';
+
 
 // A custom task that asks the patient for a FILE, and what answering one produces.
 //
@@ -20,6 +21,10 @@ import { ORGANIZATION_TAG_SYSTEM } from './carePlanAuthorship';
 
 export const AKASHIC_TASK_DOCUMENT_REQUEST_EXTENSION =
     'https://akashichealthrecords.com/fhir/extensions/task-document-request';
+
+/** The version of the request the sender opened, sent with a first answer; the server consumes it, never stores it. */
+export const REQUEST_ANSWER_TASK_VERSION_SYSTEM =
+    'https://akashichealthrecords.com/fhir/identifier/request-answer-task-version';
 
 /** What this task asks the patient to send, in the practice's own words. */
 export interface TaskDocumentRequest {
@@ -58,42 +63,6 @@ export const getTaskDocumentRequest = (
 /** Whether the patient should be asked for a file. */
 export const isDocumentRequestTask = (task: { extension?: Extension[] } | undefined): boolean =>
     getTaskDocumentRequest(task) !== undefined;
-
-/**
- * How to find the document a task already produced.
- *
- * ONE TASK, ONE DOCUMENT, AND THE TASK IS WHAT SAYS SO. Answering is two writes and the document
- * goes first; if closing the task then fails, the request stays open and the patient sends again. A
- * second DocumentReference would put two copies of the same letter in the record with nothing saying
- * which is current, so the retry has to find the first one and replace it.
- *
- * IT IS A SEARCH RATHER THAN A DERIVED ID, and that was a correction rather than a preference. The
- * first build named the document `document-${task.id}` and wrote it with a PUT, copying the
- * measurement path where a client-chosen id creates an Observation. `PUT /R4/DocumentReference` is
- * UPDATE-ONLY - its handler reads the existing resource first - so that write 404s on the first
- * send. Measured in the product, and no test caught it: they all asserted the shape of the writes
- * rather than whether the route accepts them.
- *
- * So identity moved to where it already was. `context.related` names the task, `related` is a
- * searchable parameter, and the document that answers this task IS the one pointing back at it.
- */
-export const documentRequestSearch = (task: Task, patientId: string): URLSearchParams => {
-    if (!task.id) {
-        throw new Error('A requested document needs the task that asked for it');
-    }
-
-    if (!patientId) {
-        throw new Error('A requested document search needs the patient whose record it is in');
-    }
-
-    // `subject` is not decoration: the server refuses a DocumentReference search that names no
-    // patient, and that refusal is what stops one patient reading another's documents.
-    //
-    // `_count=1` makes the single result STRUCTURAL rather than merely expected. At most one
-    // document answers a task - that is the invariant this whole search exists to keep - so asking
-    // for one is the honest request, and it is what lets the caller skip paging without guessing.
-    return new URLSearchParams({ subject: patientId, related: `Task/${task.id}`, _count: '1' });
-};
 
 export interface DocumentRequestContext {
     /** When the patient sent it, as an ISO instant. */
@@ -172,8 +141,11 @@ export const buildRequestedDocument = (
 
     return {
         resourceType: 'DocumentReference',
-        // NO ID. The server assigns one on create, and a retry finds this document by the task it
-        // points back at rather than by a name the client chose.
+        // NO ID. The server files the answer under the one id it reserves for this request, so a retry
+        // lands on the same document rather than a second one.
+        ...(task.meta?.versionId && {
+            identifier: [{ system: REQUEST_ANSWER_TASK_VERSION_SYSTEM, value: task.meta.versionId }],
+        }),
         status: 'current',
         // The practice's own words for what it asked for. There is no coding here on purpose: this is
         // whatever that practice calls the thing, and inventing a code for it would assert a meaning
@@ -190,46 +162,6 @@ export const buildRequestedDocument = (
         },
     };
 };
-
-/**
- * What the patient sent, recorded on the task itself.
- *
- * Typed by what was asked for, so a reader knows which request this answers without going back to
- * the task's extensions - the task travels to surfaces the request does not.
- *
- * The document's id is passed in rather than derived, because the server assigns it.
- */
-export const buildDocumentRequestOutput = (task: Task, documentId: string): TaskOutput => {
-    const request = getTaskDocumentRequest(task);
-
-    if (!request) {
-        throw new Error('Only a task that asked for a file can record one');
-    }
-
-    if (!documentId) {
-        throw new Error('A closed file request must name the document it filed');
-    }
-
-    return {
-        type: { text: request.label },
-        valueReference: { reference: `DocumentReference/${documentId}` },
-    };
-};
-
-/**
- * The task, closed, once the document it asked for has been filed under `documentId`.
- *
- * THE ORDER IS STILL THE DESIGN even though it is no longer a list of writes. The document is written
- * first and this is built from the id the server gave it, so it is structurally impossible to close
- * the request before the letter exists - which is the failure that looks like success, a completed
- * request with no document and nothing anywhere saying why. Walked on 2026-09-07: the document write
- * failed, this never ran, and the patient still had the control.
- */
-export const closedDocumentRequestTask = (task: Task, documentId: string): Task => ({
-    ...task,
-    status: 'completed',
-    output: [...(task.output ?? []), buildDocumentRequestOutput(task, documentId)],
-});
 
 /**
  * The extension array to store, with the request set, replaced, or removed.
@@ -254,4 +186,130 @@ export const withDocumentRequestExtension = (
     return trimmed
         ? [...others, { url: AKASHIC_TASK_DOCUMENT_REQUEST_EXTENSION, valueString: trimmed }]
         : others;
+};
+
+export const SAVED_PRIVATE = 'Saved to their record. This document is private in your view.';
+export const ANSWER_ALREADY_SENT = 'A file was already saved for this request, so this one was not sent.';
+export const SAVED_NOT_SETTLED = 'Your file was saved to their record. The request still needs checking.';
+/** Heads a kept send whose request no longer names the file it asked for. */
+export const KEPT_ANSWER_LABEL = 'Your file for this request';
+export const SEND_UNCONFIRMED = 'We could not confirm your file was sent. Check the request before sending it again.';
+export const NOTHING_SAVED_YET = 'No file was saved for this request yet. Choose the file to send.';
+
+
+/** The code a request-answer refusal carries in its body, such as ANSWER_ALREADY_SAVED or NO_SAVED_ANSWER. */
+export const answerRefusalCode = (error: unknown): string | undefined => {
+    const code = (error as { body?: { code?: unknown } } | null | undefined)?.body?.code;
+    return typeof code === 'string' ? code : undefined;
+};
+
+
+/** Why a saved answer did not close its request: the server words for a refusal, otherwise that it needs checking. */
+export const unsettledAnswerText = (error: unknown): string => {
+    const status = (error as { status?: unknown } | null | undefined)?.status;
+    const message = (error as { body?: { message?: unknown } } | null | undefined)?.body?.message;
+    return typeof status === 'number' && status < 500 && typeof message === 'string' && message.trim()
+        ? `Your file was saved to their record, but the request was not closed. ${message}`
+        : SAVED_NOT_SETTLED;
+};
+
+//** The refusal fields a request-answer response carries in its body. */
+const refusalBody = (error: unknown): { code?: unknown; documentState?: unknown } | undefined =>
+    (error as { body?: { code?: unknown; documentState?: unknown } } | null | undefined)?.body;
+
+/** A refusal that says a file is already saved for this request, though the request was not closed. */
+export const refusalSavedAnswer = (error: unknown): boolean => refusalBody(error)?.documentState === 'saved';
+
+/**
+ * A refusal the server gave before any file was sent for this request, so a send this tab made is known not to have
+ * landed. A refusal that says a file is saved, or a lost or failed answer, proves nothing of the kind.
+ */
+export const refusedBeforeSending = (error: unknown): boolean => {
+    const status = (error as { status?: unknown } | null | undefined)?.status;
+    const body = refusalBody(error);
+    if (body?.documentState === 'saved') return false;
+    if (body?.code === 'FILE_NOT_READY') return true;
+    return typeof status === 'number' && status >= 400 && status < 500 && status !== 408
+        && body?.code !== 'ANSWER_ALREADY_SAVED' && body?.code !== 'ANSWER_UNCLEAR';
+};
+
+/** The document the server filed for this request, readable to this viewer: it names this request and patient. */
+export const isFiledAnswer = (body: unknown, task: Task): body is DocumentReference => {
+    const document = body as DocumentReference | null | undefined;
+    return document?.resourceType === 'DocumentReference' && typeof document.id === 'string' && Boolean(document.id)
+        && Boolean(task.for?.reference) && document.subject?.reference === task.for?.reference
+        && (document.context?.related ?? []).some((each) => each.reference === `Task/${task.id}`);
+};
+
+/** The settled request, only when the answer is this request, for this patient and practice, stored completed. */
+export const settledRequestOf = (body: unknown, task: Task): Task | undefined => {
+    const answer = body as { state?: unknown; task?: Task } | null | undefined;
+    const settled = answer?.task;
+    if (answer?.state !== 'completed' || settled?.resourceType !== 'Task' || !task.id || settled.id !== task.id) return undefined;
+    if (settled.status !== 'completed' || settled.for?.reference !== task.for?.reference) return undefined;
+    if (settled.owner?.reference !== task.owner?.reference || requestingOrganizationId(settled) !== requestingOrganizationId(task)) return undefined;
+    return settled;
+};
+
+// A send whose answer the sender may not be able to find again, kept for this tab until its request is settled, so a
+// retry or a reload checks the request instead of sending another file. Keyed to who sends, as whom, at which practice,
+// for which patient and request; it holds no clinical content.
+export type PendingAnswer = 'saved' | 'unknown';
+export interface AnswerScope { key: string; taskId: string }
+const PENDING_PREFIX = 'ahr-request-answer:';
+
+const patientIdOf = (task: Task): string | undefined => {
+    const reference = task.for?.reference;
+    return reference?.startsWith('Patient/') && reference.length > 'Patient/'.length ? reference.slice('Patient/'.length) : undefined;
+};
+
+/** Where a send for this request by this viewer is kept; undefined without a signed-in viewer, a patient or an id. */
+export const answerScopeFor = (task: Task, viewer: string | null | undefined): AnswerScope | undefined => {
+    const patientId = patientIdOf(task);
+    if (!viewer || !patientId || !task.id) return undefined;
+    return { key: `${PENDING_PREFIX}v2|${viewer}|${patientId}|${task.id}`, taskId: task.id };
+};
+
+/** The kept send as stored: its state and the send that kept it, so one send never clears another. */
+export const pendingAnswerMark = (scope: AnswerScope | undefined): string | undefined => {
+    if (!scope) return undefined;
+    try {
+        // The key the request alone once named is never adopted: whose send it was is unknown.
+        sessionStorage.removeItem(PENDING_PREFIX + scope.taskId);
+        return sessionStorage.getItem(scope.key) ?? undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+export const pendingAnswerFor = (scope: AnswerScope | undefined): PendingAnswer | undefined => {
+    const state = pendingAnswerMark(scope)?.split(':')[0];
+    return state === 'saved' || state === 'unknown' ? state : undefined;
+};
+
+/** A new mark for one send. */
+export const newSendMark = (): string => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+
+export const keepPendingAnswer = (scope: AnswerScope | undefined, state: PendingAnswer, send: string): void => {
+    if (!scope) return;
+    try { sessionStorage.setItem(scope.key, state + ':' + send); } catch { /* the server still refuses a second answer */ }
+};
+
+/**
+ * Marks this send's kept hold saved, only while the hold is still this send's own unanswered one: a newer send's hold
+ * is never replaced, and one already let go is never brought back.
+ */
+export const promotePendingAnswer = (scope: AnswerScope | undefined, send: string): void => {
+    if (!scope) return;
+    try {
+        if (sessionStorage.getItem(scope.key) === 'unknown:' + send) sessionStorage.setItem(scope.key, 'saved:' + send);
+    } catch { /* the server still refuses a second answer */ }
+};
+
+/** Forgets the kept send only while it is still the one `mark` names; a newer send keeps its hold. */
+export const forgetPendingAnswer = (scope: AnswerScope | undefined, mark: string | undefined): void => {
+    if (!scope || mark === undefined) return;
+    try {
+        if (sessionStorage.getItem(scope.key) === mark) sessionStorage.removeItem(scope.key);
+    } catch { /* nothing was kept */ }
 };

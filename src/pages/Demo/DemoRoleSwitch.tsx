@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import { DEMO_ROLES, demoEntryUrl, type DemoRole } from '../../utils/demoEntrance';
+import DemoExitLink from './DemoExitLink';
 
 /** The role of the admitted demo visit the app runs in; absent everywhere else. */
 export const DemoVisitRoleContext = createContext<DemoRole | undefined>(undefined);
@@ -22,6 +23,7 @@ const DemoRoleSwitch = ({ role }: { role: DemoRole }) => {
                 </span>
             ))}
             {others.length > 0 && '.'}
+            <span className="ml-3 inline-block"><DemoExitLink>Exit demo</DemoExitLink></span>
         </nav>
     );
 };

@@ -111,6 +111,13 @@
   min-width: 0;
   cursor: pointer;
 }
+/* A choice that cannot be made is drawn as one, not only its small radio. */
+#akashic-health-records-patient-portal-root .tier-choice[data-disabled="true"] {
+  opacity: 0.55;
+}
+#akashic-health-records-patient-portal-root .tier-choice[data-disabled="true"] .tier-choice-label {
+  cursor: not-allowed;
+}
 #akashic-health-records-patient-portal-root .tier-choice-name {
   font-size: 13px;
   font-weight: var(--ak-heading-weight);

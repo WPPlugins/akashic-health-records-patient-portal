@@ -97,8 +97,8 @@ export const ClinicianSeatField = ({
                 calendar first and will not save until those patients have somewhere to go. */}
             {savedEnabled && (
                 <DismissibleAlert status="info">
-                    Removing the seat stops the charge and makes them unbookable. Their booked patients
-                    have to be cancelled or moved first, and the next screen does that.
+                    Removing the seat makes them unbookable. Their booked patients have to be cancelled
+                    or moved first; the next screen does that and explains any change to your bill.
                 </DismissibleAlert>
             )}
 

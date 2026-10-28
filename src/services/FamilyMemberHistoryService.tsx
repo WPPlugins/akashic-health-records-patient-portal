@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -74,7 +75,7 @@ export const useFamilyMemberHistoryService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchFamilyMemberHistories = useCallback(async (patient: Patient): Promise<Bundle<FamilyMemberHistory>> => {
+    const fetchFamilyMemberHistories = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<FamilyMemberHistory>> => {
         return overlayHeldBundle('FamilyMemberHistory', await fetchAllPagesAsBundle<FamilyMemberHistory>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -82,7 +83,7 @@ export const useFamilyMemberHistoryService = () => {
             params.append('patient', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<FamilyMemberHistory>>(`${API_URL}/FamilyMemberHistory?${params.toString()}`);
+            return get<Bundle<FamilyMemberHistory>>(`${API_URL}/FamilyMemberHistory?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<FamilyMemberHistory>;
     }, [get]);
 
@@ -139,8 +140,8 @@ export const useFamilyMemberHistoryService = () => {
         return get<FamilyMemberHistory>(`${API_URL}/FamilyMemberHistory/${id}`);
     }, [get, familyMemberHistoriesList]);
 
-    const fetchFamilyMemberHistoryHistory = useCallback(async (id: string): Promise<Bundle<FamilyMemberHistory>> => {
-        return get<Bundle<FamilyMemberHistory>>(`${API_URL}/FamilyMemberHistory/${id}/_history`);
+    const fetchFamilyMemberHistoryHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<FamilyMemberHistory>> => {
+        return get<Bundle<FamilyMemberHistory>>(`${API_URL}/FamilyMemberHistory/${id}/_history`, options);
     }, [get]);
 
     const createFamilyMemberHistory = useCallback(async (familyMemberHistory: FamilyMemberHistory): Promise<FamilyMemberHistory> => {

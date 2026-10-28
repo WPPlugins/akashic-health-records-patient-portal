@@ -39,6 +39,7 @@ import {
     useRouteAuthorization,
 } from '../../../hooks';
 import { useStaffBookabilityContext } from '../../../hooks/useStaffBookabilityContext';
+import { useServiceCatalogueBasis } from '../../../hooks/useServiceCatalogueBasis';
 import BookabilityPanel from '../../../components/booking/BookabilityPanel';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName.tsx';
 import { getRoleLabel, getStaffScheduleRecord } from '../../../utils/staffScheduleRecord';
@@ -256,9 +257,12 @@ const SchedulesPage = () => {
     // "patients can self-book 3 services here" / "nothing, no hours set".
     // No catalog is passed: service names fall back to the schedule actor's own display, which is written on
     // save, so this adds no fetch to the page.
+    // The block's verdict stands on the verified catalogue: a deleted service no longer counts as offered.
+    const serviceBasis = useServiceCatalogueBasis();
     const bookabilityCtx = useStaffBookabilityContext({
         practitioners: practitionersList,
         locationCount: locationsList?.length ?? 0,
+        serviceBasis,
     });
     const bookabilityScopeInput = useMemo(
         () => ({
@@ -895,11 +899,17 @@ const SchedulesPage = () => {
                 diagnosis here would read as a gate on them (RULINGS, receptionist schedules). */}
             {selectedScheduleId && selectedRecord && !loading && activeWorkspace !== USER_ROLES.RECEPTIONIST && (
                 <div className="ahr-staff-schedules-bookability">
-                    <BookabilityPanel
+                    {serviceBasis.state !== 'complete' && (
+                        <div className="ak-notice flex-wrap" role="status" data-testid="services-unverified">
+                            {serviceBasis.state === 'checking' ? 'Checking available services' : 'Available services could not be verified.'}
+                            {serviceBasis.state === 'unavailable' && <button type="button" className="btn btn-blue ml-2" onClick={() => void serviceBasis.retry()}>Retry</button>}
+                        </div>
+                    )}
+                    {serviceBasis.state === 'complete' && <BookabilityPanel
                         scope={{ kind: 'schedule', scheduleId: selectedScheduleId }}
                         input={bookabilityScopeInput}
                         canManageSection={(section) => canManage(section)}
-                    />
+                    />}
                 </div>
             )}
 

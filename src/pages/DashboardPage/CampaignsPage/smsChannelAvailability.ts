@@ -1,3 +1,4 @@
+import type { CampaignCapabilities } from '../../../services/CampaignService';
 // WHETHER THIS PRACTICE CAN SEND A CAMPAIGN BY TEXT, AND IF NOT, WHICH THING IS MISSING.
 //
 // The composer offered "Also send as a text message" as an ordinary enabled control at a practice with
@@ -21,6 +22,7 @@ export type SmsChannelAvailability =
     | { available: 'unknown' };
 
 export interface SmsChannelInputs {
+    capabilities?: CampaignCapabilities;
     /** The entitlement the server derives. `undefined` when it could not be read. */
     smsPromotionsEnabled: boolean | undefined;
     /** How many SMS add-ons the practice holds. `undefined` when the add-ons could not be read. */
@@ -37,8 +39,13 @@ export interface SmsChannelInputs {
  * means the purchase landed and the registration has not.
  */
 export const smsChannelAvailability = (
-    { smsPromotionsEnabled, smsPromotionsHeld, smsRegistrationApproved }: SmsChannelInputs,
+    { smsPromotionsEnabled, smsPromotionsHeld, smsRegistrationApproved, capabilities }: SmsChannelInputs,
 ): SmsChannelAvailability => {
+    if (!capabilities || capabilities.protocolVersion !== 2) return { available: 'unknown' };
+    if (!capabilities.implementedChannels.includes('sms')) return { available: false, reason: 'Text campaign execution is unavailable.', remedy: 'Keep the saved text and check again later.' };
+    const readiness = capabilities.readiness.sms;
+    if (!readiness || readiness.state === 'unknown') return { available: 'unknown' };
+    if (readiness.state === 'blocked' && readiness.reason !== 'quiet-hours') return { available: false, reason: readiness.reason ?? 'Text campaign execution is not ready.', remedy: 'Resolve the readiness requirement before sending.' };
     if (smsPromotionsEnabled === undefined) return { available: 'unknown' };
     if (smsRegistrationApproved === false && (smsPromotionsHeld ?? 0) > 0) {
         return {

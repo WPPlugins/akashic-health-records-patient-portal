@@ -1,9 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useScribeServiceAvailable, useScribeServiceContext, type ScribePresignResult } from '../ScribeService';
 import { useOptionalVideoServiceContext } from '../VideoService';
 import { useIdleActivityHold } from '../IdleTimeoutService';
 import { encounterContext } from '../video/videoContract';
 import { useScribeRecorder, type ScribeRecorderApi, type ScribeStopOutcome } from './useScribeRecorder';
+import { finishReserved, recordingTarget, registerRecording } from './recordingDisposition';
+import { viewerEpoch, writeThroughViewer } from '../../utils/writeThroughHold';
 
 /**
  * ONE RECORDING, OWNED ABOVE WHATEVER A LAYOUT MAY UNMOUNT.
@@ -81,11 +83,32 @@ function useRecordingSession({ patientId, encounterId, encounterStatus }: Sessio
         callIsThisEncounter && video ? video.getRemoteAudioStream() : null
     ), [callIsThisEncounter, video]);
 
+    // This visit as the viewer who started the owner saw it. Another viewer, or the same one again, is another target,
+    // and the owner retires at that change or at its layout unmount, before its passive cleanup has run.
+    const [born] = useState(() => ({ epoch: viewerEpoch(), viewer: writeThroughViewer() }));
+    const target = useMemo(
+        () => recordingTarget(patientId, encounterId, born.epoch, born.viewer), [patientId, encounterId, born],
+    );
+    const targetRef = useRef(target);
+    targetRef.current = target;
+    const mountedRef = useRef(true);
+    useLayoutEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+    }, []);
+    const alive = useCallback(() => mountedRef.current && viewerEpoch() === born.epoch, [born]);
+
     const sessionCapRef = useRef<() => void>(() => {});
-    const recorder = useScribeRecorder({ encounterStatus, presign, getRemoteAudioStream, onSessionCap: () => sessionCapRef.current() });
+    const recorder = useScribeRecorder({
+        encounterStatus, presign, getRemoteAudioStream, onSessionCap: () => sessionCapRef.current(),
+        mayStart: () => !finishReserved(targetRef.current),
+        alive,
+    });
     // Read through a ref so `finish` stays stable and cannot capture a stale recorder.
     const recorderRef = useRef(recorder);
     recorderRef.current = recorder;
+    // Registered before paint and read live, so a Finish never judges this recording from a stale render.
+    useLayoutEffect(() => registerRecording(() => target, () => recorderRef.current.unsettled()), [target]);
 
     const { phase } = recorder;
     const running = phase !== 'idle' && phase !== 'stopped';

@@ -10,6 +10,7 @@ import {
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { overlayHeldBundle, refersToPatient } from '../utils/writeThroughHold';
 import { searchPageSize } from '../utils/pageSizeOverride';
+import type { SaveTransport } from '../utils/saveOperation';
 
 const API_URL = environment.fhirBaseApi;
 
@@ -53,7 +54,11 @@ interface CreateOrgNoteInput {
     patientId: string;
     body: string;
     visibility: NoteVisibility;
+    operationId: string;
 }
+
+export type PrivateNoteCreateOutcome = { operationId: string; state: 'closed' } | { operationId: string; state: 'committed'; noteId: string; firstCreatedAt: string; current: 'present' | 'deleted' | 'unavailable'; evidencePending?: true; note?: OrgNote };
+export interface PrivateNoteTransport extends SaveTransport { authorId: string; organizationId?: string; bypassOrganization?: boolean }
 
 // ---------------------------------------------------------------------------
 // Basic <-> OrgNote translation (private)
@@ -95,6 +100,50 @@ const basicToOrgNote = (basic: Basic): OrgNote => ({
     visibility: getNoteVisibilityFromBasic(basic),
     createdAt: basic.meta?.lastUpdated,
 });
+
+export function parsePrivateNoteOutcome(raw: unknown, operationId: string, patientId: string, authorId?: string, organizationId?: string, allowNote = true): PrivateNoteCreateOutcome {
+    if (!raw || typeof raw !== 'object') throw new Error('The note save outcome could not be confirmed.');
+    const r = raw as Record<string, unknown>;
+    if (r.operationId !== operationId) throw new Error('The note save outcome could not be confirmed.');
+    if (r.state === 'closed') {
+        if (Object.keys(r).some(k => !['operationId', 'state'].includes(k))) throw new Error('The note save outcome could not be confirmed.');
+        return { operationId, state: 'closed' };
+    }
+    if (Object.keys(r).some(k => !['operationId', 'state', 'noteId', 'firstCreatedAt', 'current', 'currentNote', 'evidencePending'].includes(k)) || ('evidencePending' in r && r.evidencePending !== true) || r.state !== 'committed' || typeof r.noteId !== 'string' || !/^[A-Za-z0-9.-]{1,64}$/.test(r.noteId) ||
+        typeof r.firstCreatedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(r.firstCreatedAt) || !Number.isFinite(Date.parse(r.firstCreatedAt)) ||
+        typeof r.current !== 'string' || !['present', 'deleted', 'unavailable'].includes(r.current)) {
+        throw new Error('The note save outcome could not be confirmed.');
+    }
+    let note: OrgNote | undefined;
+    if (r.currentNote !== undefined) {
+        const basic = r.currentNote as Basic;
+        if (!allowNote || r.current !== 'present' || basic?.resourceType !== 'Basic' || basic.id !== r.noteId ||
+            basic.subject?.reference !== `Patient/${patientId}` || !basic.author?.reference?.startsWith('Practitioner/') || (authorId && basic.author.reference !== `Practitioner/${authorId}`)) {
+            throw new Error('The note save outcome could not be confirmed.');
+        }
+        const proofUrl = 'https://akashichealthrecords.com/fhir/StructureDefinition/private-note-create-proof';
+        const opSystem = 'https://akashichealthrecords.com/fhir/identifier/private-note-create-operation';
+        const body = basic.extension?.filter(e => e.url === NOTE_BODY_EXTENSION_URL) ?? [];
+        const visibility = basic.extension?.filter(e => e.url === NOTE_VISIBILITY_EXTENSION_URL) ?? [];
+        if (basic.extension?.some(e => e.url === proofUrl) || basic.identifier?.some(i => i.system === opSystem) ||
+            body.length !== 1 || typeof body[0]?.valueString !== 'string' || !body[0].valueString.trim() || visibility.length !== 1 ||
+            !basic.meta?.security?.some(c => c.code === 'R') || (authorId && !basic.meta?.tag?.some(t =>
+                t.system === `https://akashichealthrecords.com/fhir/tags/${organizationId ? 'organization' : 'practitionerScope'}` && t.code === (organizationId ?? authorId)))) {
+            throw new Error('The note save outcome could not be confirmed.');
+        }
+        const modes = visibility[0]?.extension?.filter(e => e.url === 'mode') ?? [];
+        const roles = visibility[0]?.extension?.filter(e => e.url === 'roleCode') ?? [];
+        if (modes.length !== 1 || !['me-only', 'all-staff', 'roles'].includes(modes[0]?.valueCode ?? '') ||
+            (!organizationId && authorId && modes[0]?.valueCode !== 'me-only') ||
+            roles.some(r => typeof r.valueString !== 'string' || !r.valueString.trim()) ||
+            (modes[0]?.valueCode === 'roles' ? roles.length === 0 : roles.length > 0)) {
+            throw new Error('The note save outcome could not be confirmed.');
+        }
+        note = basicToOrgNote(basic);
+    }
+    return { operationId, state: 'committed', noteId: r.noteId, firstCreatedAt: r.firstCreatedAt,
+        current: r.current as 'present' | 'deleted' | 'unavailable', ...(r.evidencePending === true ? { evidencePending: true as const } : {}), ...(note ? { note } : {}) };
+}
 
 // ---------------------------------------------------------------------------
 // Visibility translation - category (ORGANIZATION_ROLE_GROUPS) <-> role codes.
@@ -157,16 +206,24 @@ export const useOrgNoteService = () => {
     }, [get, unpackBundle]);
 
     // POST /R4/Basic - body matches ICreateOrgNoteRequest in Basic/post.ts exactly:
-    // { patientId, body, visibility }. `author`, `code`, and `meta.security` are always
+    // { operationId, patientId, body, visibility }. `author`, `code`, and `meta.security` are always
     // server-derived - the client never supplies them.
-    const createNote = useCallback(async (input: CreateOrgNoteInput): Promise<OrgNote> => {
-        const result = await post<Basic>(`${API_URL}/Basic`, {
-            patientId: input.patientId,
-            body: input.body,
-            visibility: input.visibility,
-        });
+    const createNote = useCallback(async (input: CreateOrgNoteInput, transport: PrivateNoteTransport): Promise<PrivateNoteCreateOutcome> => {
+        const { authorId, ...options } = transport;
+        const result = await post<unknown>(`${API_URL}/Basic`, input, options);
+        return parsePrivateNoteOutcome(result, input.operationId, input.patientId, authorId, options.organizationId);
+    }, [post]);
 
-        return basicToOrgNote(result);
+    const checkNoteCreate = useCallback(async (patientId: string, operationId: string, transport: PrivateNoteTransport): Promise<PrivateNoteCreateOutcome> => {
+        const { authorId, ...options } = transport;
+        const params = new URLSearchParams({ operationId, patientId });
+        return parsePrivateNoteOutcome(await get<unknown>(`${API_URL}/Basic?${params}`, options), operationId, patientId, authorId, options.organizationId, false);
+    }, [get]);
+    const closeNoteCreate = useCallback(async (patientId: string, operationId: string, transport: PrivateNoteTransport): Promise<PrivateNoteCreateOutcome> => {
+        const { authorId, ...options } = transport;
+        return parsePrivateNoteOutcome(await post<unknown>(`${API_URL}/Basic`, {
+            operationAction: 'close', operationId, patientId,
+        }, options), operationId, patientId, authorId, options.organizationId, false);
     }, [post]);
 
     // PUT /R4/Basic/{id} - body matches IUpdateOrgNoteRequest in Basic/put.ts exactly:
@@ -190,6 +247,8 @@ export const useOrgNoteService = () => {
     return {
         fetchNotes,
         createNote,
+        checkNoteCreate,
+        closeNoteCreate,
         updateNote,
         deleteNote,
         expandCategoriesToRoleCodes,

@@ -1,4 +1,4 @@
-import type { Schedule } from 'fhir/r4';
+import type { HealthcareService, Schedule } from 'fhir/r4';
 import type { PractitionerWithRoles } from '../../services/PractitionerService';
 import { holdsClinicalRole } from '../staffRoleCatalog';
 import { isClinicianEnabled } from '../clinicianEnabled';
@@ -39,6 +39,8 @@ export function resolveProviderSetupChain(
   entry: PractitionerWithRoles,
   schedulesList: Schedule[],
   ctx: BookabilityContext,
+  /** This practice's whole loaded catalogue, when the caller has it: then only a current active service counts. */
+  catalogue?: HealthcareService[],
 ): ChainLink[] {
   const hasWorkspace = holdsClinicalRole(entry.roles);
 
@@ -52,7 +54,9 @@ export function resolveProviderSetupChain(
   // desync. It is legitimate HERE and nowhere else: this link describes an AUTHORING STEP ("services are
   // assigned to this person"), not whether anything is bookable. The bookability answer is the last link.
   // Do not "simplify" by making this link stand in for bookability; that is the original bug.
-  const servicesAssigned = entry.roles.some((r) => (r.healthcareService ?? []).length > 0);
+  const current = catalogue && new Set(catalogue.filter((s) => s.active !== false).map((s) => s.id));
+  const servicesAssigned = entry.roles.some((r) =>
+    (r.healthcareService ?? []).some((ref) => !current || current.has(ref.reference?.split('/').pop())));
 
   const practitionerId = entry.practitioner.id;
   const own = schedulesList.filter((s) =>

@@ -20,6 +20,7 @@ import {
 import { useAuthServiceContext, useImmunizationServiceContext } from '../../../../services';
 import '../medicationRecords.css';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const Immunizations = () => {
     const navigate = useNavigate();
@@ -28,6 +29,9 @@ const Immunizations = () => {
     const { loading, error, clearError, immunizationsList, attempted } = useFhirImmunizations();
     const [selectedImmunization, setSelectedImmunization] = useState<Immunization | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own immunizations under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(immunizationsList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedImmunization(null); });
 
     useFhirImmunizationBroadcast();
     useFhirImmunizationTargetedBroadcast({
@@ -115,9 +119,10 @@ const Immunizations = () => {
                     <AppSpinner/>
                 ) : (
                     <ScrollableTab>
-                        {immunizationsList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {immunizationsList.map((immunization: Immunization) => {
+                                {practiceView.shown.map((immunization: Immunization) => {
                                     const displayTitle = getImmunizationDisplay(immunization);
                                     const { text: statusText, color: statusColor } = getStatusDisplay(immunization);
                                     const site = formatFhirCodeableConcept(immunization.site);
@@ -135,8 +140,9 @@ const Immunizations = () => {
                                                           style={{ color: statusColor }}/>
                                                 </FlexItem>
                                                 <FlexBlock>
-                                                    <Flex align="center" justify="space-between">
-                                                        <FlexItem>
+                                                    {/* Wraps: on a narrow row Edit moves below the whole title rather than being squeezed past the card's edge. */}
+                                                    <Flex align="center" justify="space-between" wrap>
+                                                        <FlexItem className="ahr-record-row__main">
                                                             <Text className="ahr-record-row__title">
                                                                 {displayTitle}
                                                             </Text>
@@ -158,7 +164,7 @@ const Immunizations = () => {
                                                             <Text variant="muted" className="ahr-record-row__line"><SourcePractice resource={immunization} /></Text>
                                                         </FlexItem>
                                                         {isAuthorizedToEdit() && (
-                                                            <FlexItem>
+                                                            <FlexItem className="ahr-record-row__action">
                                                                 <button
                                                                     type="button"
                                                                     className="btn btn-blue-ghost-sm"

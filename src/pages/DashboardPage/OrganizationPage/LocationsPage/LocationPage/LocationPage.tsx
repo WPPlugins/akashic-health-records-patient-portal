@@ -33,7 +33,7 @@ import { normalizeFhirAddress } from "../../../../../utils/fhirAddress";
 import { PRACTICE_TYPE_SYSTEM } from "../../../../../utils/staffRoleCatalog";
 import { usePracticeTypeOptions } from "../../../../../config/serviceCategories";
 import { toast } from "sonner";
-import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
+import { describeWriteFailure, ownFailureSentence } from '../../../../../utils/fetchFailureMessage';
 import { useEditBaseline } from "../../../../../hooks/useEditBaseline";
 import { isSaveRetired, isSaveTimedOut, outcomeUnknown, useSaveScope, type SaveOperation } from "../../../../../utils/saveOperation";
 import { reloadBaseline, saveOverBaseline } from "../../../../../utils/saveOverBaseline";
@@ -769,9 +769,9 @@ const EditLocationPage = ({
           if (creating) setCreateUnconfirmed(true);
           setError(creating
             ? "Whether the location was created could not be confirmed. Reload the page to check before trying again."
-            : (isSaveTimedOut(err) ? err.message : "Whether the location was saved could not be confirmed. Reload the page to check before trying again."));
+            : (isSaveTimedOut(err) ? ownFailureSentence(err) : "Whether the location was saved could not be confirmed. Reload the page to check before trying again."));
         } else {
-          setError(isSaveTimedOut(err) ? err.message : describeWriteFailure(err, `Failed to ${creating ? "create" : "update"} location`));
+          setError(isSaveTimedOut(err) ? ownFailureSentence(err) : describeWriteFailure(err, `Failed to ${creating ? "create" : "update"} location`));
         }
         return;
       }
@@ -822,7 +822,7 @@ const EditLocationPage = ({
       if (isSaveRetired(error)) return;
       console.error("Failed to delete location:", error);
       // A refusal (staff with no other site) repeats on retry; the server's sentence names the fix.
-      setError(isSaveTimedOut(error) ? error.message : describeWriteFailure(error, "Failed to delete location"));
+      setError(isSaveTimedOut(error) ? ownFailureSentence(error) : describeWriteFailure(error, "Failed to delete location"));
     } finally {
       operationStatusToast.dismiss(operationToastId);
       if (operation.belongs()) setSubmitting(false);

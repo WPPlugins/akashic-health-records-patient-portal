@@ -27,6 +27,7 @@ import {
     type CoverageStatusChoice,
 } from '../coverageStatusChoice';
 import { patientCacheGuard } from '../../../../utils/cacheOwner';
+import { relayServerFailure } from '../../../../utils/fetchFailureMessage';
 
 const EMPTY_FORM: CoverageFormData = {
     status: 'active',
@@ -202,7 +203,7 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
             else exit();
         } catch (err) {
             console.error('Failed to save coverage:', err);
-            setError('Failed to save insurance. Please try again.');
+            setError(relayServerFailure(err, 'Failed to save insurance. Please try again.'));
         } finally {
             setSubmitting(false);
         }

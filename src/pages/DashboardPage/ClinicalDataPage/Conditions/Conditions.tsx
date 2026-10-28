@@ -18,16 +18,22 @@ import { isConditionRecordedByCareTeam, resolveConditionAuthorReference } from '
 import { formatFhirCodeableConcept } from '../../../../utils/fhirCodeableConcept.tsx';
 import { useAuthServiceContext, useConditionServiceContext } from '../../../../services';
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const Conditions = () => {
     const { standing: recordStanding } = useChartRecordStanding();
     const navigate = useNavigate();
     const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { getConditionDisplay } = useConditionServiceContext();
     const { loading, error, clearError, conditionsList, attempted, freshness: recordFreshness } = useFhirConditions();
     const [selectedCondition, setSelectedCondition] = useState<Condition | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own conditions under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(conditionsList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedCondition(null); });
 
     useFhirConditionBroadcast();
     useFhirConditionTargetedBroadcast({
@@ -68,7 +74,7 @@ const Conditions = () => {
      * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
      * came back refused. A refusal that arrives after the typing has already spent the work.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'Condition',
         viewerIsStaff: Boolean(userRole)
             && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -89,7 +95,8 @@ const Conditions = () => {
     const mayEditRow = (condition: Condition) =>
         isAuthorizedToEdit() && !(viewerIsPatientSide && recordedByCareTeam(condition));
 
-    const { requestCorrection, error: correctionError } = useRequestRecordCorrection();
+    const { requestCorrection, error: correctionError, recovery: correctionRecovery } = useRequestRecordCorrection(
+        selectedCondition ? resolveConditionAuthorReference(selectedCondition) : undefined);
     const mayRequestCorrection = Boolean(selectedCondition) && viewerIsPatientSide && recordedByCareTeam(selectedCondition as Condition);
     const handleRequestCorrection = async (note: string) => {
         if (!selectedCondition) return { ok: false };
@@ -159,9 +166,10 @@ const Conditions = () => {
                     <AppSpinner/>
                 ) : (
                     <ScrollableTab>
-                        {conditionsList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {conditionsList.map((condition: Condition) => {
+                                {practiceView.shown.map((condition: Condition) => {
                                     const displayTitle = getConditionDisplay(condition);
                                     const statusInfo = getConditionStatusInfo(condition);
                                     const dateInfo = getConditionDateInfo(condition);
@@ -225,6 +233,7 @@ const Conditions = () => {
                     }}
                     onRequestCorrection={mayRequestCorrection ? handleRequestCorrection : undefined}
                     correctionError={correctionError}
+                    correctionRecovery={correctionRecovery}
                 />
             )}
         </div>

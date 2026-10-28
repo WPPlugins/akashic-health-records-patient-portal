@@ -13,6 +13,13 @@ export const SETUP_STEP_COPY: Record<SetupStepId, StepCopy> = {
     hint: "the person who holds this practice's account and its agreements.",
     done: "Practice owner confirmed",
   },
+  msa: {
+    todo: "Accept the Master Subscription Agreement",
+    todoDetail: "Your practice owner accepts it before the first Business Associate Agreement.",
+    next: "accept the Master Subscription Agreement",
+    hint: "your practice owner accepts it before the Business Associate Agreement.",
+    done: "Master Subscription Agreement accepted",
+  },
   baa: {
     todo: "Sign your Business Associate Agreement",
     todoDetail: "Required before patients can use your portal.",
@@ -88,6 +95,7 @@ type PracticeSetupGuideProps = {
   /** Replaces a step's to-do wording while it waits on somebody else, e.g. a pending invitee. */
   todoTitle?: Partial<Record<SetupStepId, string>>;
   todoDetail?: Partial<Record<SetupStepId, string>>;
+  unavailableTitle?: Partial<Record<SetupStepId, string>>;
   /** Replaces the footer line when the guide has something more specific to say. */
   laterNote?: string;
   /** What an unreadable step says when the server has said why the practice is shut. */
@@ -102,7 +110,7 @@ type PracticeSetupGuideProps = {
 
 // admin-v2 "Finish setting up". Progress counts only steps whose data the server has confirmed;
 // a step that could not be read says so instead of counting either way.
-const PracticeSetupGuide = ({ agency, steps, doneDetail, doneTitle, todoTitle, todoDetail, laterNote, unavailableDetail, onOpenStep, patientPagesStep, optionalStep, collapseKey }: PracticeSetupGuideProps) => {
+const PracticeSetupGuide = ({ agency, steps, doneDetail, doneTitle, todoTitle, todoDetail, unavailableTitle, laterNote, unavailableDetail, onOpenStep, patientPagesStep, optionalStep, collapseKey }: PracticeSetupGuideProps) => {
   const copyOf = (id: SetupStepId) => setupStepCopy(id, agency);
   const [expanded, setExpanded] = useState(() => {
     try {
@@ -168,9 +176,9 @@ const PracticeSetupGuide = ({ agency, steps, doneDetail, doneTitle, todoTitle, t
       </div>
       {!expanded && next && (
         <div className="practice-setup__next">
-          Next: <span className="practice-setup__next-step">{copyOf(next.id).next}</span>
+          Next: <span className="practice-setup__next-step">{next.state === "unavailable" ? unavailableTitle?.[next.id] ?? copyOf(next.id).next : copyOf(next.id).next}</span>
           {" — "}
-          {copyOf(next.id).hint}
+          {next.state === "unavailable" && unavailableTitle?.[next.id] ? detailOf(next) : copyOf(next.id).hint}
         </div>
       )}
       {expanded && (
@@ -192,7 +200,8 @@ const PracticeSetupGuide = ({ agency, steps, doneDetail, doneTitle, todoTitle, t
                     </span>
                     <span className="practice-setup__step-body">
                       <span className="practice-setup__step-title">
-                        {isDone ? doneTitle?.[step.id] ?? copyOf(step.id).done : todoTitle?.[step.id] ?? copyOf(step.id).todo}
+                        {isDone ? doneTitle?.[step.id] ?? copyOf(step.id).done
+                          : (step.state === "unavailable" ? unavailableTitle?.[step.id] : undefined) ?? todoTitle?.[step.id] ?? copyOf(step.id).todo}
                       </span>
                       {detail && <span className="practice-setup__step-detail">{detail}</span>}
                     </span>

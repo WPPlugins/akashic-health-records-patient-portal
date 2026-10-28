@@ -93,6 +93,11 @@ export const useCollaborationTeamThreadMessages = (
     const [participationOf, setParticipationOf] = useState<{ opening: string; state: ThreadParticipation } | null>(null);
     const participation: ThreadParticipation = participationOf?.opening === opening ? participationOf.state : "current";
     const refused = participation === "refused";
+    // Each read that answers is numbered, so a caller can tell an answer that came after something it saw from one
+    // it already had. `lastConfirmed` is this opening's latest; null until one of its reads has answered.
+    const confirmations = useRef(0);
+    const [confirmedOf, setConfirmedOf] = useState<{ opening: string; seq: number } | null>(null);
+    const lastConfirmed = confirmedOf?.opening === opening ? confirmedOf.seq : null;
     const refusedOpenings = useRef(new Set<string>());
     const noteParticipation = useCallback((at: string, state: ThreadParticipation) => {
         if (refusedOpenings.current.has(at)) return;
@@ -128,6 +133,7 @@ export const useCollaborationTeamThreadMessages = (
             if (!stillShown()) return;
             if (refusedOpenings.current.has(readFor)) return;
             noteParticipation(readFor, "current");
+            setConfirmedOf({ opening: readFor, seq: ++confirmations.current });
             const list = (bundle.entry || []).map((e) => e.resource).filter((r): r is Communication => !!r);
             // Upsert-merge rather than overwrite: a `created` WS event can land after subscribe but
             // before this fetch resolves (see the WS-subscribe effect below), appending straight into
@@ -223,5 +229,5 @@ export const useCollaborationTeamThreadMessages = (
         return () => unsubscribe("message.thread.updated", onThreadUpdated);
     }, [threadId, refused, subscribe, unsubscribe, refetch]);
 
-    return { messages, loading, error, canRetry, refetch, appendOptimistic, participation, beginSend, sendOpening: { at: opening, epoch: viewer } };
+    return { messages, loading, error, canRetry, refetch, appendOptimistic, participation, lastConfirmed, beginSend, sendOpening: { at: opening, epoch: viewer } };
 };

@@ -12,6 +12,7 @@ import {
 } from "../../../hooks/useReferralQueue.ts";
 import {
   patientBookedLine,
+  REFERRAL_DELIVERY_LABELS,
   referralClosureReasonLabel,
   sortReferrals,
   referralPillClass,
@@ -33,6 +34,8 @@ import { actionAttempt, type ActionAttempt, type ReferralRequestScope } from "..
 import { useSaveScope, type SaveOperation } from "../../../utils/saveOperation";
 import { viewerEpoch } from "../../../utils/writeThroughHold";
 import { useClaimedReferralArrival } from "../../../hooks/useClaimedReferralArrival.ts";
+import { useQueueCatchUpOnReturn } from "../../../hooks/useQueueCatchUpOnReturn.ts";
+import { openReferralClaimHints, type ReferralClaimHint } from "../../../utils/referralClaimHint";
 import "./referralsQueue.css";
 
 // - THE REFERRAL COORDINATOR'S WORKSPACE. Two columns: what we are sending, and what is arriving.
@@ -46,8 +49,9 @@ import "./referralsQueue.css";
 // next slice, and there the phone call is a first-class outcome rather than a fallback: *"however they
 // want to do it as long as it's all logged."*
 
+// `sent` means placed: it reads Placed, and delivery is tracked separately.
 const STATE_LABELS: Record<ReferralState, string> = {
-  sent: "Sent",
+  sent: "Placed",
   delivered: "Delivered",
   claimed: "Claimed",
   scheduled: "Scheduled",
@@ -84,9 +88,8 @@ const closureOrStateLabel = (state?: ReferralState, closureReason?: string, dire
  */
 const undelivered = (row: ReferralQueueRow) => row.delivery === "failed" || row.delivery === "pending";
 const deliveryLabel = (row: ReferralQueueRow): string | undefined => {
-  if (row.delivery === "failed") return "Delivery failed";
-  if (row.delivery === "pending") return "Delivery not confirmed";
-  if (row.delivery === "delivered" && row.state === "sent") return "Delivered";
+  if (row.delivery === "failed" || row.delivery === "pending") return REFERRAL_DELIVERY_LABELS[row.delivery];
+  if (row.delivery === "delivered" && row.state === "sent") return REFERRAL_DELIVERY_LABELS.delivered;
   return undefined;
 };
 const recipientOf = (row: ReferralQueueRow) => row.performerDisplay ?? "The receiving practice";
@@ -380,7 +383,7 @@ const ReferralsPage = () => {
   const mayCall = (method: string, path: string) => (capabilityHere ? capability.mayCall(method, path) : undefined);
   const may = (method: string, path: string) => mayCall(method, path) !== false;
   const deniedByCapability = mayCall("GET", "/referral/queue") === false;
-  const { rows, loading, error, truncated, refused, reload, refresh } = useReferralQueue(currentOrganization?.id, !deniedByCapability);
+  const { rows, loading, error, truncated, refused, reload, refreshQuietly } = useReferralQueue(currentOrganization?.id, !deniedByCapability);
   // The server refusing the read is the answer, whatever the capability snapshot still says.
   const denied = deniedByCapability || refused;
 
@@ -460,9 +463,37 @@ const ReferralsPage = () => {
   const rereadPending = useCallback(() => setPendingReads((n) => n + 1), []);
   // A closed queue looks for no claim, and a claim belongs to the viewer and practice it was made under.
   const arrivalScope = denied ? undefined : `${viewerEpoch()}|${currentOrganization?.id ?? ""}`;
-  const arrival = useClaimedReferralArrival(rows, refresh, arrivalScope, rereadPending);
+  const arrival = useClaimedReferralArrival(rows, refreshQuietly, arrivalScope, rereadPending);
   // A match retires the logged entry at once, but its order reaches the queue search minutes later.
-  const matchArrival = useClaimedReferralArrival(rows, refresh, arrivalScope);
+  const matchArrival = useClaimedReferralArrival(rows, refreshQuietly, arrivalScope);
+
+  // A claim or match made on another page of this practice in this browser is waited for here too, the same
+  // bounded way; a hint for another practice, or to a page that may not read the queue, starts nothing.
+  const hear = useRef<(hint: ReferralClaimHint) => void>(() => undefined);
+  hear.current = (hint) => {
+    if (denied || !arrivalScope || hint.practice !== currentOrganization?.id) return;
+    if (hint.kind === "matched") matchArrival.awaitClaim(hint.referralId, arrivalScope);
+    else if (arrival.awaitClaim(hint.referralId, arrivalScope)) rereadPending();
+  };
+  const hints = useRef<ReturnType<typeof openReferralClaimHints>>();
+  useEffect(() => {
+    const opened = openReferralClaimHints((hint) => hear.current(hint));
+    hints.current = opened;
+    return () => {
+      opened.close();
+      hints.current = undefined;
+    };
+  }, []);
+  const tellOtherPages = (kind: ReferralClaimHint["kind"], referralId: string) => {
+    if (currentOrganization?.id) hints.current?.post({ kind, practice: currentOrganization.id, referralId });
+  };
+  // Coming back to the page reads the queue and the notice again, and keeps catching up for a bounded while, so a
+  // claim whose hint this page missed is found even when the list's index lists it minutes later.
+  const catchUp = useQueueCatchUpOnReturn({
+    rows, refresh: refreshQuietly, scope: arrivalScope, enabled: !denied,
+    waiting: arrival.waiting.length > 0 || matchArrival.waiting.length > 0,
+    onCheck: rereadPending,
+  });
   const { redeliverReferral } = useReferralWorkbenchService();
   // Re-read whatever the retry answered: the server wrote the outcome onto the order, and the queue is
   // the only honest account of it. A refusal is thrown back to the row, which says so beside its Retry.
@@ -607,6 +638,12 @@ const ReferralsPage = () => {
           Your claim is kept, but this account can no longer read the referral list, so it cannot show it here.
         </p>
       )}
+      {catchUp.failed && !denied && (
+        <p className="ak-status-line" role="status">
+          We could not check this list for new referrals.{" "}
+          <button type="button" className="ak-link" onClick={catchUp.checkAgain}>Check again</button>
+        </p>
+      )}
 
       {drill && (
         <p className="ak-status-line">
@@ -682,7 +719,9 @@ const ReferralsPage = () => {
             void reload();
             return;
           }
-          if (arrival.awaitClaim(referralId, arrivalScope)) rereadPending();
+          if (!arrival.awaitClaim(referralId, arrivalScope)) return;
+          rereadPending();
+          tellOtherPages("claimed", referralId);
         }}
       />
 
@@ -736,6 +775,7 @@ const ReferralsPage = () => {
           onMatched={() => {
             if (!matching.life.belongs()) return;
             if (!matchArrival.awaitClaim(matching.value.loggedReferralId as string, arrivalScope)) void reload();
+            else tellOtherPages("matched", matching.value.loggedReferralId as string);
           }}
         />
       )}

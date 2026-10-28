@@ -31,6 +31,7 @@ import {
 
 import { describeFetchFailure } from '../utils/fetchFailureMessage';
 import { withinDeadline } from '../utils/withinDeadline';
+import { viewerEpoch } from '../utils/writeThroughHold';
 import type { AuthorityTier } from '../services/relatedPersonAuthority';
 
 export interface MyProxy {
@@ -109,19 +110,96 @@ export const PROXY_REREAD_DEADLINE_MS = 10_000;
 
 interface MyProxiesResponse {
     proxies: MyProxy[];
+    /** False when the server could not settle every account; an older server sends none. */
+    complete?: boolean;
 }
 
-/** One read of the caller's OWN list, never as the person they are acting for. */
-export const readMyProxies = async (
-    get: ReturnType<typeof useHttpService>['get'], signal?: AbortSignal, accountId?: string,
-): Promise<MyProxy[]> => {
+/** The list as the server answered it: `complete` false means an account missing from it may still be there. */
+export interface MyProxiesSnapshot { proxies: MyProxy[]; complete: boolean }
+
+/** A list the server said is not whole: it cannot stand for the whole list, so a caller treats it as unread. */
+export class ProxyListIncompleteError extends Error {
+    constructor() {
+        super('This list could not be read whole just now.');
+        this.name = 'ProxyListIncompleteError';
+    }
+}
+
+/** One read of the caller's OWN list, never as the person they are acting for, with whether it is whole. */
+export const readMyProxiesSnapshot = async (
+    get: ReturnType<typeof useHttpService>['get'], signal?: AbortSignal, accountId?: string, admit?: () => void,
+): Promise<MyProxiesSnapshot> => {
     const awaiting = accountId ? awaitedLinkIds(accountId) : [];
     const query = awaiting.length ? `?awaiting=${awaiting.map(encodeURIComponent).join(',')}` : '';
     const response = await get<MyProxiesResponse>(
         `${environment.fhirGuardianshipApi}/my-proxies${query}`,
-        { bypassActingAs: true, signal },
+        { bypassActingAs: true, signal, ...(admit ? { admit } : {}) },
     );
-    return response.proxies ?? [];
+    // A list is an array of accounts; whether it is whole is a boolean, or absent from an older server.
+    if (!response || !Array.isArray(response.proxies) || (response.complete !== undefined && typeof response.complete !== 'boolean')) {
+        throw new Error('The list came back in a shape it cannot be read in.');
+    }
+    return { proxies: response.proxies, complete: response.complete !== false };
+};
+
+/** The whole list, for a caller that reads absence as an answer; a partial one is refused rather than handed out. */
+export const readMyProxies = async (
+    get: ReturnType<typeof useHttpService>['get'], signal?: AbortSignal, accountId?: string, admit?: () => void,
+): Promise<MyProxy[]> => {
+    const snapshot = await readMyProxiesSnapshot(get, signal, accountId, admit);
+    if (!snapshot.complete) throw new ProxyListIncompleteError();
+    return snapshot.proxies;
+};
+
+// Automatic reads in flight share one read: same session (the token source every consumer's `get` is built on), practice,
+// account stretch, viewer and `awaiting`. A joiner keeps the read's own sequence; none joins one older than a fresh read
+// of the account. The shared answer is bounded, and nothing is kept once it settles or its last owner leaves.
+type SharedRead = { seq: number; read: Promise<MyProxiesSnapshot>; owners: number; drop: () => void };
+const inFlight = new WeakMap<object, Map<string, SharedRead>>();
+const freshReadSeq = new Map<string, number>();
+let accountStretch = { account: undefined as string | undefined, n: 0 };
+
+const noteFreshRead = (accountId: string | undefined, seq: number) => {
+    if (accountId) freshReadSeq.set(accountId, Math.max(freshReadSeq.get(accountId) ?? 0, seq));
+};
+// The accepted-link wait's reads, answered or not, are fresh reads too.
+onAcceptedLinkReadFinished(noteFreshRead);
+
+const automaticRead = (
+    get: ReturnType<typeof useHttpService>['get'], session: object | undefined, practiceId: string | undefined, accountId: string | undefined,
+): SharedRead => {
+    if (accountStretch.account !== accountId) accountStretch = { account: accountId, n: accountStretch.n + 1 };
+    const awaiting = accountId ? [...awaitedLinkIds(accountId)].sort().join(',') : '';
+    const key = [accountId ?? '', accountStretch.n, viewerEpoch(), practiceId ?? '', awaiting].join('|');
+    const owner = session ?? get;
+    let held = inFlight.get(owner);
+    if (!held) inFlight.set(owner, (held = new Map()));
+    const existing = held.get(key);
+    if (existing && existing.seq > (accountId ? freshReadSeq.get(accountId) ?? 0 : 0)) {
+        existing.owners += 1;
+        return existing;
+    }
+    const table = held;
+    const shared: SharedRead = {
+        seq: nextProxyReadSeq(),
+        read: withinDeadline(readMyProxiesSnapshot(get, undefined, accountId), PROXY_REREAD_DEADLINE_MS, 'my-proxies read'),
+        owners: 1,
+        drop: () => { if (table.get(key) === shared) table.delete(key); },
+    };
+    table.set(key, shared);
+    shared.read.then(shared.drop, shared.drop);
+    return shared;
+};
+
+/** One owner's hold on a shared read, let go once: the read is dropped when nobody waits on it any more. */
+const holdOf = (shared: SharedRead) => {
+    let held = true;
+    return () => {
+        if (!held) return;
+        held = false;
+        shared.owners -= 1;
+        if (shared.owners <= 0) shared.drop();
+    };
 };
 
 // unavailable: the read itself failed, so standing is unknown; unconfirmed: the answer was not this caller's to use.
@@ -130,8 +208,8 @@ export type ProxyConfirmation = { status: 'confirmed'; proxies: MyProxy[] } | { 
 interface UseMyProxiesReturn {
     proxies: MyProxy[];
     /**
-     * Whether a read of this account's list has answered. Only then does a link missing from `proxies` mean
-     * it is gone (see `proxyStanding`); before that, or after a failed read, its absence means unknown.
+     * Whether the list shown is a whole answer for this account. Only then does a link missing from `proxies`
+     * mean it is gone (see `proxyStanding`); before that, or from a partial answer, its absence means unknown.
      */
     listAnswered: boolean;
     /** The newest read of the list failed: what it showed may no longer hold, so nothing guardian-only is offered. */
@@ -157,7 +235,7 @@ interface UseMyProxiesReturn {
 }
 
 export const useMyProxies = (): UseMyProxiesReturn => {
-    const { currentUser, actingAs } = useAuthServiceContext();
+    const { currentUser, actingAs, getValidToken, wpOrganization } = useAuthServiceContext();
     const { get } = useHttpService();
     const accountId = currentUser?.fhir?.id;
 
@@ -165,6 +243,8 @@ export const useMyProxies = (): UseMyProxiesReturn => {
     const [latestUnconfirmed, setLatestUnconfirmed] = useState(false);
     // The account whose list has answered at least once.
     const [answeredFor, setAnsweredFor] = useState<string | undefined>();
+    // Whether the list on screen came whole: a partial one decides no account's absence.
+    const [shownWhole, setShownWhole] = useState(true);
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
     const ownAccepted = (snapshot: AcceptedLinkSnapshot | null) =>
@@ -181,6 +261,18 @@ export const useMyProxies = (): UseMyProxiesReturn => {
     const accountGen = useRef({ id: accountId, gen: 0 });
     if (accountGen.current.id !== accountId) accountGen.current = { id: accountId, gen: accountGen.current.gen + 1 };
     accountRef.current = accountId;
+    // An answer for a consumer that has left is published nowhere, and its holds on shared reads are let go.
+    const mounted = useRef(true);
+    const holds = useRef(new Set<() => void>());
+    useEffect(() => {
+        mounted.current = true;
+        const held = holds.current;
+        return () => {
+            mounted.current = false;
+            held.forEach((leave) => leave());
+            held.clear();
+        };
+    }, []);
 
     // Only fetch once the user is logged in as themselves, a normal Patient (Phase 1 scope) -
     // gating here (rather than trusting callers) keeps this hook safe to mount anywhere, including
@@ -200,12 +292,19 @@ export const useMyProxies = (): UseMyProxiesReturn => {
      */
     // `quiet`: a reread of a list already on screen. It shows no loading state, and a failure keeps the list and
     // says nothing - the list on screen is still the last thing known, and the next reread asks again.
-    const fetchProxiesReturning = useCallback(async (signal?: AbortSignal, deadlineMs?: number, quiet = false): Promise<MyProxy[]> => {
+    const fetchProxiesReturning = useCallback(async (signal?: AbortSignal, deadlineMs?: number, quiet = false, automatic = false): Promise<MyProxy[]> => {
         if (!isSelfPatient) {
             return [];
         }
 
-        const seq = nextProxyReadSeq();
+        // An automatic read may share one in flight; any other is its own, and is noted as fresh for the account.
+        const shared = automatic && !signal
+            ? automaticRead(get, getValidToken, wpOrganization?.current?.id ?? undefined, accountRef.current)
+            : undefined;
+        const leave = shared ? holdOf(shared) : undefined;
+        if (leave) holds.current.add(leave);
+        const seq = shared?.seq ?? nextProxyReadSeq();
+        if (!shared) noteFreshRead(accountRef.current, seq);
         const forAccount = accountGen.current.gen;
         // Loading and the error are the current account's newest read's to change: an older read, or one of an
         // account no longer on screen (A, B; or A, B, A), ends no loading and puts no failure on it.
@@ -217,20 +316,25 @@ export const useMyProxies = (): UseMyProxiesReturn => {
         }
 
         try {
-            const next = await withinDeadline(readMyProxies(get, signal, accountRef.current), deadlineMs, 'my-proxies read');
+            const snapshot = await withinDeadline(shared?.read ?? readMyProxiesSnapshot(get, signal, accountRef.current), deadlineMs, 'my-proxies read');
+            const next = snapshot.proxies;
+            if (!mounted.current) return next;
             if (forAccount === accountGen.current.gen) {
                 // An older answer never stands over a newer read that has finished, answered or failed: a newer
                 // failure keeps the last known list on screen, it does not let an older (broader) one back in.
                 const newerFinished = seq < decidedSeq.current;
                 decidedSeq.current = Math.max(decidedSeq.current, seq);
-                setAnsweredFor(accountRef.current);
                 if (!newerFinished && seq > shownSeq.current) {
                     shownSeq.current = seq;
+                    // Answered only with the list this answer shows: one never shown decides no account's absence.
+                    setAnsweredFor(accountRef.current);
+                    // A partial answer shows the accounts it has, and says the list is unconfirmed: an account missing
+                    // from it is unknown, never gone, so nothing is concluded from its absence.
                     setProxies(next);
-                    setLatestUnconfirmed(false);
-                    // The newest answer is what the list says now, so an earlier failure no longer stands.
+                    setShownWhole(snapshot.complete);
+                    setLatestUnconfirmed(!snapshot.complete);
                     setError(undefined);
-                    recheckPresentLink(accountRef.current, next);
+                    if (snapshot.complete) recheckPresentLink(accountRef.current, next);
                 }
             }
             return next;
@@ -242,12 +346,16 @@ export const useMyProxies = (): UseMyProxiesReturn => {
             if (!quiet && newest) setError(describeFetchFailure(err, 'Failed to load switch-into list'));
             return [];
         } finally {
+            if (leave) {
+                leave();
+                holds.current.delete(leave);
+            }
             if (!quiet && current() && loadingRead.current?.gen === forAccount && loadingRead.current.seq === seq) {
                 loadingRead.current = null;
                 setIsLoading(false);
             }
         }
-    }, [isSelfPatient, get, accountId]);
+    }, [isSelfPatient, get, accountId, getValidToken, wpOrganization]);
 
     /** The open list reading itself again: bounded, and quiet (see `fetchProxiesReturning`). */
     const rereadQuietly = useCallback(async (signal?: AbortSignal) => {
@@ -261,20 +369,24 @@ export const useMyProxies = (): UseMyProxiesReturn => {
     const confirmProxies = useCallback(async (signal?: AbortSignal, deadlineMs = PROXY_REREAD_DEADLINE_MS): Promise<ProxyConfirmation> => {
         if (!isSelfPatient) return { status: 'unconfirmed' };
         const seq = nextProxyReadSeq();
+        noteFreshRead(accountRef.current, seq);
         const forAccount = accountGen.current.gen;
         try {
-            const next = await withinDeadline(readMyProxies(get, signal, accountRef.current), deadlineMs, 'my-proxies read');
+            const snapshot = await withinDeadline(readMyProxiesSnapshot(get, signal, accountRef.current), deadlineMs, 'my-proxies read');
+            const next = snapshot.proxies;
             // An answer the asking operation has given up decides nothing, even one that arrived in full.
             if (signal?.aborted || forAccount !== accountGen.current.gen || seq < decidedSeq.current) return { status: 'unconfirmed' };
             decidedSeq.current = seq;
-            setAnsweredFor(accountRef.current);
-            // A confirmation is a read like any other: the newest one decides whether standing is known.
-            setLatestUnconfirmed(false);
+            // A confirmation is a read like any other: the newest one decides whether standing is known. A partial
+            // one shows what it has and confirms nothing: no account's absence, and no standing, is decided by it.
+            setLatestUnconfirmed(!snapshot.complete);
             if (seq > shownSeq.current) {
                 shownSeq.current = seq;
+                setAnsweredFor(accountRef.current);
                 setProxies(next);
+                setShownWhole(snapshot.complete);
             }
-            return { status: 'confirmed', proxies: next };
+            return snapshot.complete ? { status: 'confirmed', proxies: next } : { status: 'unavailable' };
         } catch (err) {
             const ours = forAccount === accountGen.current.gen && !signal?.aborted;
             if (ours && seq >= decidedSeq.current) {
@@ -301,9 +413,9 @@ export const useMyProxies = (): UseMyProxiesReturn => {
         if (ownAccepted(currentAcceptedLink())?.status === 'updating') {
             return;
         }
-        fetchProxies();
+        void fetchProxiesReturning(undefined, undefined, false, true);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- ownAccepted reads accountId, already here
-    }, [isSelfPatient, fetchProxies, accountId]);
+    }, [isSelfPatient, fetchProxiesReturning, accountId]);
 
     // Every mounted list hears the accepted-link loop, so Family updates although the Accept was elsewhere.
     useEffect(() => onAcceptedLink((snapshot) => {
@@ -315,6 +427,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
             decidedSeq.current = own.seq;
             shownSeq.current = own.seq;
             setProxies(own.proxies);
+            setShownWhole(true);
             setError(undefined);
             setAnsweredFor(own.accountId);
         }
@@ -328,7 +441,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
     // Lends this account's own list reader to the accepted-link wait.
     useEffect(() => {
         if (!isSelfPatient || !accountId) return undefined;
-        return provideProxyReader({ accountId, read: (signal) => readMyProxies(get, signal, accountId) });
+        return provideProxyReader({ accountId, read: (signal, admit) => readMyProxies(get, signal, accountId, admit) });
     }, [isSelfPatient, accountId, get]);
 
     // Another account, or acting for somebody: the wait belongs to nobody on this screen any more.
@@ -403,7 +516,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
     );
 
     return {
-        proxies, listAnswered: !!accountId && answeredFor === accountId, latestUnconfirmed, isLoading, error, refetch: fetchProxies, rereadQuietly, confirmProxies, refetchUntilPresent, refetchUntilHasLogin,
+        proxies, listAnswered: !!accountId && answeredFor === accountId && shownWhole, latestUnconfirmed, isLoading, error, refetch: fetchProxies, rereadQuietly, confirmProxies, refetchUntilPresent, refetchUntilHasLogin,
         acceptedLink, retryAcceptedLink,
     };
 };

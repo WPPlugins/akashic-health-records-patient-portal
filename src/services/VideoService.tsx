@@ -17,8 +17,8 @@ import {
     useRef,
     useState,
 } from 'react';
-import { ChimeCallSession, type CallSessionState, type RemoteMeetingParticipant } from './video/ChimeCallSession';
-import { callReducer, INITIAL_CALL_STATE, type CallState } from './video/callMachine';
+import { ChimeCallSession, JoinRetired, type CallSessionState, type RemoteMeetingParticipant } from './video/ChimeCallSession';
+import { callReducer, INITIAL_CALL_STATE, VISIT_NOT_STARTED_NOTICE, type CallState } from './video/callMachine';
 import type { MediaFailureReason, MediaKind } from './video/mediaFailure';
 import type { DeviceChoice } from './video/deviceChoices';
 import type { VideoTransport } from './video/VideoTransport';
@@ -27,6 +27,7 @@ import {
     type CallAvailableEvent,
     type InviteTeamResult,
     type SessionShare,
+    type StartWithheld,
     type VideoContext,
 } from './video/videoContract';
 import { useLiveVideoTransport } from './video/LiveVideoTransport';
@@ -37,7 +38,9 @@ import { useWebSocketServiceContext } from './WebSocketService';
 import { useCapabilityServiceContext } from './CapabilityService.tsx';
 import { isBillingLimitRefusal } from '../utils/billingLimitRefusal';
 import { contextTakenNotice } from '../utils/contextTakenNotice';
-import { videoRefusalNotice } from '../utils/videoRefusalNotice';
+import { refusalCode, videoRefusalNotice } from '../utils/videoRefusalNotice';
+import { HttpError } from './HttpService';
+import { onViewerChange, viewerEpoch, writeThroughViewer } from '../utils/writeThroughHold';
 
 interface VideoContextType {
     call: CallState;
@@ -134,6 +137,8 @@ interface VideoContextType {
  * Rejects with the `HttpError`, so a refusal (403) stays distinguishable from a transport
  * failure - the distinction option A bought over `send()` returning false. */
     inviteTeam: (teamId: string) => Promise<InviteTeamResult>;
+    /** Repairs discovery for the session it names, only while that is still this provider's call. */
+    repairDiscovery: (sessionId: string) => Promise<InviteTeamResult>;
     /**
  * Host verb - ejects one other person; the visit carries on (`POST /{id}/remove`). The third of
  * three verbs that are easy to confuse: `endCall` leaves, `endMeetingForAll` ends it for
@@ -147,6 +152,10 @@ interface VideoContextType {
     /** What the host is showing from the patient record in THIS call: a reference and who shows it,
      * never the item. Each viewer reads the item under their own authorization. */
     shown: SessionShare | null;
+    /** Why this call's automatic visit start was held back, as the participant session read says; null otherwise. */
+    startWithheld: StartWithheld | null;
+    /** Reads this call's session again; reading never starts the visit. */
+    refreshSession: () => void;
     /** Host verb - show one record item to the room. Rejects on a refusal so the picker can say why. */
     showFromRecord: (reference: string) => Promise<void>;
     stopShowing: () => Promise<void>;
@@ -194,6 +203,28 @@ interface ProviderProps {
     unsubscribeFromEvent?: (action: string, cb: (data: any) => void) => void;
 }
 
+/** A start the server could not confirm, and whose call could not be found. Never says it failed. */
+export const START_UNCONFIRMED_NOTICE = 'We could not confirm the call started. Check the call list in a moment, or try again.';
+/** A start whose named call had already ended. */
+export const START_FAILED_NOTICE = 'The call could not be started. Please try again.';
+
+/** The session a refused or unconfirmed start names: UNCONFIRMED's own id, or CONTEXT_TAKEN's live one. */
+const namedSessionId = (error: unknown): string | undefined => {
+    if (!(error instanceof HttpError)) return undefined;
+    const body = error.body as { code?: unknown; sessionId?: unknown; liveSessionId?: unknown } | undefined;
+    const id = body?.code === 'VIDEO_START_UNCONFIRMED' ? body.sessionId : body?.code === 'CONTEXT_TAKEN' ? body.liveSessionId : undefined;
+    return typeof id === 'string' && id ? id : undefined;
+};
+
+/** One Start or Join, and whether it still owns its pending admission. */
+type Opening = { id: number; owns: () => boolean; account: string | null };
+
+/** No answer at all: the network failed, the answer could not be read, or the gateway timed out first. */
+const answerLost = (error: unknown): boolean => {
+    const name = (error as { name?: unknown } | null)?.name;
+    return name === 'TypeError' || name === 'UnreadableWriteAnswerError' || (error instanceof HttpError && error.status === 504);
+};
+
 export const VideoServiceProvider: React.FC<ProviderProps> = ({
     children, transport, sessionUserId, subscribeToEvent, unsubscribeFromEvent,
 }) => {
@@ -230,6 +261,28 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
     // joinAvailable continuation already in flight for the call being ended - see those callbacks.
     const epochRef = useRef(0);
 
+    // Each Start or Join is an opening. It owns its pending admission only while it is the newest
+    // opening, under the same viewer and service epoch, in a mounted provider. A viewer change or an
+    // unmount retires pending openings; neither ends a call that has already joined.
+    const openingRef = useRef(0);
+    const mountedRef = useRef(true);
+    const beginOpening = useCallback(() => {
+        const opening = ++openingRef.current;
+        const viewer = viewerEpoch();
+        const account = writeThroughViewer();
+        const epoch = epochRef.current;
+        const owns = () => mountedRef.current && opening === openingRef.current && viewer === viewerEpoch() && epoch === epochRef.current;
+        return { id: opening, owns, account };
+    }, []);
+    // The newest opening to take up each session. Opening ids only grow and a claim never moves back, so an
+    // opening a newer one displaced from a session stays displaced, whatever other session is claimed later.
+    const sessionOwnersRef = useRef(new Map<string, number>());
+    const claimSession = (opening: Opening, sessionId: string) => {
+        const owners = sessionOwnersRef.current;
+        if ((owners.get(sessionId) ?? -1) < opening.id) owners.set(sessionId, opening.id);
+    };
+    useEffect(() => onViewerChange(() => { openingRef.current += 1; }), []);
+
     if (!sessionRef.current) sessionRef.current = new ChimeCallSession();
 
     useEffect(() => {
@@ -253,7 +306,10 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
     // otherwise leak a BILLED Chime meeting forever. Kept as its own effect (empty deps) so its
     // cleanup can never entangle with the subscribe effect's dependency array above.
     useEffect(() => {
+        mountedRef.current = true;
         return () => {
+            mountedRef.current = false;
+            openingRef.current += 1;
             void sessionRef.current?.leave();
         };
     }, []);
@@ -272,54 +328,121 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
     // the precise outcome this callback exists to prevent. `leave` is correct on both paths: an
     // abandoning caller is by definition the last participant out of a meeting nobody else joined, and
     // the server does the DeleteMeeting itself in that case.
-    const abandonSession = useCallback(async (sessionId: string) => {
+    const abandonSession = useCallback(async (sessionId: string, opening?: Opening) => {
         if (!sessionUserIdRef.current) return;
+        // Released only as the account that opened it, and never once a newer opening joined this same
+        // session. Checked now and again at dispatch, after the token waits, where a newer claim lands.
+        const owned = () => {
+            const owner = sessionOwnersRef.current.get(sessionId);
+            return !opening || (opening.account === writeThroughViewer() && (owner === undefined || owner === opening.id));
+        };
+        if (!owned()) return;
+        const admit = () => { if (!owned()) throw new Error('A newer opening owns this session.'); };
         try {
-            await transport.leaveSession(sessionId);
+            await (opening ? transport.leaveSession(sessionId, { admit }) : transport.leaveSession(sessionId));
         } catch {
             // The server independently reaps unattended sessions; swallow so a network failure here
             // can never block (or throw out of) the bailout that's already in progress.
         }
     }, [transport]);
 
+    /**
+     * Admits this opening to the meeting it was answered with. True once its media is live and still
+     * owned; false when it retired, after releasing what it took and that session server-side.
+     */
+    const enter = useCallback(async (
+        sessionId: string, chime: Parameters<ChimeCallSession['join']>[0], opening: Opening,
+    ): Promise<boolean> => {
+        let handle: object | undefined;
+        try {
+            handle = await sessionRef.current!.join(chime, opening.owns);
+        } catch (e) {
+            if (!(e instanceof JoinRetired) && opening.owns()) throw e;
+            await abandonSession(sessionId, opening);
+            return false;
+        }
+        if (opening.owns()) return true;
+        // Admitted, then retired before it was published: leave only this join, never a successor.
+        await sessionRef.current!.leave(handle);
+        await abandonSession(sessionId, opening);
+        return false;
+    }, [abandonSession]);
+
+    /**
+     * Joins the call a start could not confirm: the named session first, else this context's listed one.
+     * 'not-found' leaves the caller to say so; every other outcome is already published.
+     */
+    const recoverStart = useCallback(async (
+        context: VideoContext, sessionId: string | undefined, opening: Opening,
+    ): Promise<'joined' | 'failed' | 'retired' | 'not-found'> => {
+        const { owns } = opening;
+        const joinTarget = async (target: { sessionId: string; initiator?: string; createdAt?: string }) => {
+            claimSession(opening, target.sessionId);
+            dispatch({ type: 'CREATED', sessionId: target.sessionId, initiator: target.initiator, createdAt: target.createdAt });
+            const joined = await transport.joinSession(target.sessionId);
+            if (!owns()) {
+                await abandonSession(joined.sessionId, opening);
+                return 'retired' as const;
+            }
+            if (!await enter(joined.sessionId, joined.chime, opening)) return 'retired' as const;
+            dispatch({ type: 'JOINED', room: joined.room });
+            return 'joined' as const;
+        };
+        if (sessionId) {
+            try {
+                return await joinTarget({ sessionId });
+            } catch (e) {
+                if (!owns()) return 'retired';
+                const code = refusalCode(e);
+                if (code === 'SESSION_ENDED' || code === 'SESSION_NOT_FOUND' || (e instanceof HttpError && e.status === 404)) {
+                    dispatch({ type: 'FAILED', error: START_FAILED_NOTICE });
+                    return 'failed';
+                }
+            }
+        }
+        try {
+            const own = (await transport.listAvailable()).find((s) => s.context === context);
+            if (!owns()) return 'retired';
+            if (!own) return 'not-found';
+            return await joinTarget(own);
+        } catch {
+            return owns() ? 'not-found' : 'retired';
+        }
+    }, [transport, abandonSession, enter]);
+
     const startCall = useCallback(async (context: VideoContext) => {
         if (!sessionUserIdRef.current) return;
-        // Captured before the first await: if endCall() (or a matched inbound `ended`) bumps
-        // epochRef while this is in flight, every check below sees the mismatch and this
-        // continuation backs out instead of resurrecting a call the user believes is over.
-        const epoch = epochRef.current;
+        // Captured before the first await: a newer opening, an end, a viewer change or an unmount
+        // retires this one, and every step below then backs out instead of publishing.
+        const opening = beginOpening();
+        const { owns } = opening;
         dispatch({ type: 'START', context });
         try {
             const created = await transport.createSession(context);
-            if (epochRef.current !== epoch) {
+            if (!owns()) {
                 // The server already provisioned a real meeting for this createSession() call - there
                 // is nothing local to tear down yet, but the server-side record must still be ended.
-                await abandonSession(created.sessionId);
+                await abandonSession(created.sessionId, opening);
                 return;
             }
+            claimSession(opening, created.sessionId);
             dispatch({
                 type: 'CREATED',
                 sessionId: created.sessionId,
                 createdAt: created.createdAt,
                 initiator: sessionUserIdRef.current ? `Practitioner/${sessionUserIdRef.current}` : undefined,
+                room: created.room,
+                findability: created.discovery || created.noticeUnconfirmed
+                    ? { discovery: created.discovery, noticeUnconfirmed: created.noticeUnconfirmed } : undefined,
             });
             // MEETING MODEL: the host joins their own meeting immediately rather than ringing out and
             // waiting. Being alone in a live meeting is normal - the UI reports "waiting for patient"
             // by observing zero remote tiles. The server derives who to notify from `context`, so no
             // explicit invite is sent here; Task 15 adds the one case that needs an explicit notify
             // (pulling the care team into a visit already in progress).
-            await sessionRef.current!.join(created.chime);
-            if (epochRef.current !== epoch) {
-                // We already joined the Chime meeting locally (a real, billed session) while the
-                // epoch moved on - undo it rather than leaving a live meeting the UI no longer knows
-                // about, and never dispatch JOINED for a call the user already ended.
-                await sessionRef.current!.leave();
-                await abandonSession(created.sessionId);
-                return;
-            }
-            dispatch({ type: 'JOINED' });
+            if (await enter(created.sessionId, created.chime, opening)) dispatch({ type: 'JOINED' });
         } catch (e: any) {
-            if (epochRef.current !== epoch) return;
+            if (!owns()) return;
             // A BILLING REFUSAL ALREADY HAS A REPORTER, AND IT IS A BETTER ONE. `HttpService`
             // intercepts the 402, reads the server's billing envelope and raises the app-wide limit modal
             // - which names the cap, the numbers and the add-on, and offers Upgrade only to someone who
@@ -334,42 +457,23 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
                 dispatch({ type: 'ENDED' });
                 return;
             }
-            // A REFUSAL THE SERVER NAMED IS NOT A TRANSPORT FAULT. `POST /R4/video-session` answers
-            // 409 `{ code: 'CONTEXT_TAKEN' }` when a meeting for this context is already live, and
-            // relaying its `message` verbatim put *"Request failed: A live session already exists for
-            // this context"* in front of a clinician - developer wording for a situation with a plain
-            // meaning and an obvious next action. Keyed on the CODE, never the sentence, so the copy
-            // cannot drift with the server's wording. Every other failure is untouched: an unmapped
-            // code must keep reporting something rather than be quietly swallowed.
-            // This context's meeting is already live. The one offer slot holds only the newest meeting,
-            // so it may be another visit's: join this context's own session from the authorized list.
-            if (contextTakenNotice(e, context)) {
-                try {
-                    const own = (await transport.listAvailable()).find((s) => s.context === context);
-                    if (epochRef.current !== epoch) return;
-                    if (own) {
-                        dispatch({ type: 'CREATED', sessionId: own.sessionId, initiator: own.initiator, createdAt: own.createdAt });
-                        const joined = await transport.joinSession(own.sessionId);
-                        if (epochRef.current !== epoch) {
-                            await abandonSession(joined.sessionId);
-                            return;
-                        }
-                        await sessionRef.current!.join(joined.chime);
-                        if (epochRef.current !== epoch) {
-                            await sessionRef.current!.leave();
-                            await abandonSession(joined.sessionId);
-                            return;
-                        }
-                        dispatch({ type: 'JOINED' });
-                        return;
-                    }
-                } catch {
-                    if (epochRef.current !== epoch) return;
+            // A start whose outcome is unknown, or a context already live, is recovered by joining the
+            // call the server named, else the one listed for this context. Never by a second POST.
+            // A REFUSAL THE SERVER NAMED IS NOT A TRANSPORT FAULT: CONTEXT_TAKEN is keyed on the code,
+            // never the sentence, so the copy cannot drift with the server's wording.
+            const unknownStart = refusalCode(e) === 'VIDEO_START_UNCONFIRMED' || answerLost(e);
+            const taken = Boolean(contextTakenNotice(e, context));
+            if (unknownStart || taken) {
+                const recovered = await recoverStart(context, namedSessionId(e), opening);
+                if (recovered !== 'not-found' || !owns()) return;
+                if (unknownStart) {
+                    dispatch({ type: 'FAILED', error: START_UNCONFIRMED_NOTICE });
+                    return;
                 }
             }
             dispatch({ type: 'FAILED', error: videoRefusalNotice(e, context) ?? e?.message ?? 'Could not start video.' });
         }
-    }, [transport, abandonSession]);
+    }, [transport, abandonSession, beginOpening, recoverStart]);
 
     // MEETING MODEL: joins the meeting sitting in `call.available`. There is no accept and no
     // decline - you either join or you don't, and not joining leaves the meeting available rather
@@ -377,27 +481,28 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
     const joinAvailable = useCallback(async () => {
         const target = call.available;
         if (!sessionUserIdRef.current || !target) return;
-        // Same in-flight-race guard as startCall - see the comment there.
-        const epoch = epochRef.current;
+        // Same opening ownership as startCall - see the comment there.
+        const opening = beginOpening();
+        const { owns } = opening;
+        claimSession(opening, target.sessionId);
         dispatch({ type: 'JOIN_AVAILABLE' });
         try {
             const joined = await transport.joinSession(target.sessionId);
-            if (epochRef.current !== epoch) {
-                await abandonSession(joined.sessionId);
+            if (!owns()) {
+                await abandonSession(joined.sessionId, opening);
                 return;
             }
-            await sessionRef.current!.join(joined.chime);
-            if (epochRef.current !== epoch) {
-                await sessionRef.current!.leave();
-                await abandonSession(joined.sessionId);
-                return;
-            }
-            dispatch({ type: 'JOINED' });
+            if (await enter(joined.sessionId, joined.chime, opening)) dispatch({ type: 'JOINED', room: joined.room });
         } catch (e: any) {
-            if (epochRef.current !== epoch) return;
+            if (!owns()) return;
+            // Refused only because the visit has not started: the meeting is still there to join once it does.
+            if (refusalCode(e) === 'ENCOUNTER_NOT_IN_PROGRESS') {
+                dispatch({ type: 'FAILED', error: VISIT_NOT_STARTED_NOTICE, reoffer: target });
+                return;
+            }
             dispatch({ type: 'FAILED', error: videoRefusalNotice(e, target.context) ?? e?.message ?? 'Could not join the meeting.' });
         }
-    }, [call.available, transport, abandonSession]);
+    }, [call.available, transport, abandonSession, beginOpening, enter]);
 
     // Shared teardown. `depart` is the ONLY thing that varies between "I am leaving" and "I am the host
     // ending this for everyone" - everything else is identical and must STAY identical: the epoch bump,
@@ -552,6 +657,14 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
         if (!call.sessionId) throw new Error('There is no video visit to invite anyone into.');
         if (!teamId) throw new Error('Choose which care team to invite.');
         return transport.inviteTeam(call.sessionId, teamId);
+    }, [transport, call.sessionId]);
+
+    // The session is the one the caller captured, and it must still be this call: a repair never reaches a
+    // later call, and it names no team.
+    const repairDiscovery = useCallback(async (sessionId: string): Promise<InviteTeamResult> => {
+        if (!sessionUserIdRef.current) throw new Error('You are not signed in.');
+        if (!sessionId || sessionId !== call.sessionId) throw new Error('That video visit is no longer open here.');
+        return transport.repairDiscovery(sessionId);
     }, [transport, call.sessionId]);
 
     // Deliberately does not touch the local call: the removed person is somebody else, the host stays
@@ -756,17 +869,25 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
 
     // Cleared when the call changes. The session read is the source; a push only says to read again.
     const [shown, setShown] = useState<SessionShare | null>(null);
-    useEffect(() => { setShown(null); }, [call.sessionId]);
+    const [startWithheld, setStartWithheld] = useState<StartWithheld | null>(null);
+    useEffect(() => { setShown(null); setStartWithheld(null); }, [call.sessionId]);
 
     const readShare = useCallback(async (sessionId: string) => {
         try {
             const record = await transportRef.current.getSession(sessionId);
-            if (callSessionIdRef.current === sessionId) setShown(record?.share ?? null);
+            if (callSessionIdRef.current === sessionId) {
+                setShown(record?.share ?? null);
+                setStartWithheld(record?.startWithheld ?? null);
+            }
         } catch {
             // Nothing is shown rather than something stale; the next push reads again.
             if (callSessionIdRef.current === sessionId) setShown(null);
         }
     }, []);
+    const refreshSession = useCallback(() => {
+        const sessionId = callSessionIdRef.current;
+        if (sessionId) void readShare(sessionId);
+    }, [readShare]);
 
     useEffect(() => {
         if (!sessionUserId || call.phase !== 'active' || !call.sessionId) return;
@@ -893,8 +1014,11 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
         endMeetingForAll,
         endCallIfActive,
         inviteTeam,
+        repairDiscovery,
         removeParticipant,
         shown: call.phase === 'idle' ? null : shown,
+        startWithheld: call.phase === 'idle' ? null : startWithheld,
+        refreshSession,
         showFromRecord,
         stopShowing,
         setMuted,
@@ -904,8 +1028,8 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
         getRemoteAudioStream,
     }), [
         call, media, startCall, joinAvailable,
-        endCall, endMeetingForAll, endCallIfActive, inviteTeam, removeParticipant, setMuted, setCameraOn, bindTile,
-        unbindTile, getRemoteAudioStream, listInputs, selectInput, shown, showFromRecord, stopShowing,
+        endCall, endMeetingForAll, endCallIfActive, inviteTeam, repairDiscovery, removeParticipant, setMuted, setCameraOn, bindTile,
+        unbindTile, getRemoteAudioStream, listInputs, selectInput, shown, startWithheld, refreshSession, showFromRecord, stopShowing,
     ]);
 
     return (

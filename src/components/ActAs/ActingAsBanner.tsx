@@ -19,7 +19,10 @@ import { useActAs } from '../../hooks/useActAs';
 const REVALIDATE_MS = 20_000;
 
 const ActingAsBanner = () => {
-    const { actingAs, exit, revalidate, isEntering, actingAsEnded, acknowledgeActingAsEnded } = useActAs();
+    const {
+        actingAs, exit, revalidate, isEntering, actingAsEnded, acknowledgeActingAsEnded,
+        actingAsEntryNotice, acknowledgeActingAsEntryNotice,
+    } = useActAs();
     // Guards against stacking revalidate() calls (A2): a second window `focus` while one is still
     // in flight is ignored rather than firing a redundant re-GET. A plain ref (not state) is enough
     // since nothing here needs to re-render off it.
@@ -123,6 +126,28 @@ const ActingAsBanner = () => {
                 >
                     I understand
                 </Button>
+            </div>
+        );
+    }
+
+    // A switch that did not happen. Not an ended grant: they were never in, and an unanswered check is not a refusal.
+    if (actingAsEntryNotice && !actingAs) {
+        return (
+            <div role="alert" data-testid="acting-as-entry-failed" className="ak-notice sticky top-0 z-50 shadow-sm">
+                <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                        <UserRoundCog className="size-4 shrink-0" aria-hidden="true" />
+                        <span className="text-sm font-medium min-w-0 break-words">
+                            <strong>Not switched to {actingAsEntryNotice.subjectName}.</strong>{' '}
+                            {actingAsEntryNotice.outcome === 'refused'
+                                ? 'You cannot switch into this account right now. The access may have been changed, or your identity verification may still be unfinished.'
+                                : 'The access could not be checked just now, so you are still on your own account. Try again in a moment.'}
+                        </span>
+                    </div>
+                    <Button type="button" size="sm" variant="outline" className="shrink-0" onClick={acknowledgeActingAsEntryNotice}>
+                        OK
+                    </Button>
+                </div>
             </div>
         );
     }

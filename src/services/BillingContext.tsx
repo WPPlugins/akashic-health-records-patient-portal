@@ -1,8 +1,10 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { useHttpService } from './HttpService.tsx';
 import { useAuthServiceContext } from './AuthService.tsx';
 import { environment } from '../environments/environment.ts';
 import { isPermanentDenial } from '../utils/fetchFailureMessage.ts';
+import { dunningFromStaffNotice } from './staffSubscriptionNotice.ts';
+import { announceSeatOwner, bindSeatOwner, registerSeatScope, retireSeatOwner, setSeatStanding, type SeatStanding } from '../utils/seatStanding.ts';
 
 // - no appointment fields anywhere below. Appointments stopped being a monetized dimension
 // (Spencer, 2026-08-04) and the server no longer derives, enforces or returns a limit for them.
@@ -342,6 +344,8 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const [clinicianCount, setClinicianCount] = useState<number | undefined>(undefined);
     const [addOns, setAddOns] = useState<Partial<Record<string, number>> | null>(null);
     const [dunning, setDunning] = useState<SubscriptionDunning | null>(null);
+    // Whether the warning on show came from the staff notice rather than the full billing answer.
+    const noticeHeldRef = useRef(false);
     const [usage, setUsage] = useState<BillingUsage | null>(null);
     const [billingStatus, setBillingStatus] = useState<string | null>(null);
     const [billingMode, setBillingMode] = useState<string | null>(null);
@@ -410,6 +414,9 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     const lifetime = lifetimeRef.current;
     const ownerGeneration = lifetime.generation;
+    // The lifetime object is the seat standing's owner: distinct across owners, sessions and remounts, and named here
+    // in render so the children rendered next never read the previous owner's standing.
+    bindSeatOwner(lifetime);
     const billingOwner = useMemo<BillingReadOwner>(
         () => ({ viewerId, practiceId: practiceId ?? null, actingAsId, generation: ownerGeneration }),
         [viewerId, practiceId, actingAsId, ownerGeneration],
@@ -419,6 +426,22 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (lifetimeRef.current?.ended.signal.aborted) setReentry((n) => n + 1);
         return () => { lifetimeRef.current?.ended.abort(); };
     }, []);
+    // The seat standing belongs to this owner: a new owner withholds the old answer, and a free-seat request is
+    // admitted only while the owner it was prepared for is still the current one.
+    const billingOwnerRef = useRef(billingOwner);
+    billingOwnerRef.current = billingOwner;
+    useLayoutEffect(() => {
+        announceSeatOwner();
+        return () => retireSeatOwner(lifetime);
+    }, [lifetime]);
+    useEffect(() => registerSeatScope(() => {
+        const own = lifetimeRef.current!;
+        const live = () => !own.ended.signal.aborted && lifetimeRef.current === own && actingAsSessionRef?.current === own.session;
+        return {
+            owner: own, organizationId: billingOwnerRef.current.practiceId ?? undefined, signal: own.ended.signal, live,
+            admit: () => { if (!live()) throw new BillingReadRetired(); },
+        };
+    }), [actingAsSessionRef]);
     // Reads are numbered as they start; one publishes only if no later read has published already.
     const readSequenceRef = useRef(0);
     const publishedReadRef = useRef(0);
@@ -436,6 +459,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setClinicianCountSettling(false);
         setAddOns(null);
         setDunning(null);
+        noticeHeldRef.current = false;
         setUsage(null);
         setBillingStatus(null);
         setBillingMode(null);
@@ -443,6 +467,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setSmsTransactionalConfigured(undefined);
         setSmsRegistrationApproved(undefined);
         setBillingChecked(false);
+        setSeatStanding(null);
     }, []);
 
     const refreshBilling = useCallback(async (options?: { seatChanged?: boolean; signal?: AbortSignal; deadline?: number }): Promise<BillingReadOutcome> => {
@@ -464,6 +489,8 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
             publishedForRef.current = owner.generation;
             setPublishedFor(owner.generation);
             setEntitlementsUnavailable(null);
+            // Every answer replaces the standing: a patient, no-practice or failed read leaves none behind.
+            setSeatStanding(null, own);
         };
         // Checked by the transport before the token and proof waits and again just before sending, so a read is
         // never sent for an owner that has ended; the owner's practice is named rather than read from shared state.
@@ -485,11 +512,28 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
             cancel.signal.addEventListener('abort', onStop, { once: true });
             pending.then(resolve, reject).finally(() => cancel.signal.removeEventListener('abort', onStop));
         });
+        // A staff member refused the bill is still owed the all-staff and stopped warnings. Read after the refusal
+        // is published, so a slow answer never holds the app; it lands only while this read is still the current answer.
+        const readStaffNotice = (read: number) => {
+            const stopNotice = new AbortController();
+            const end = () => stopNotice.abort();
+            own.ended.signal.addEventListener('abort', end, { once: true });
+            const current = () => live() && publishedReadRef.current === read;
+            get<{ notice?: unknown }>(`${environment.apiUrl}/Stripe/subscription-notice`, {
+                organizationId: owner.practiceId ?? undefined,
+                signal: stopNotice.signal,
+                admit: () => { if (!current()) throw new BillingReadRetired(); },
+            }).then((answer) => {
+                const notice = dunningFromStaffNotice(answer?.notice);
+                if (!notice || !current()) return;
+                setDunning(notice);
+                noticeHeldRef.current = true;
+            }, () => undefined).finally(() => own.ended.signal.removeEventListener('abort', end));
+        };
         const countBefore = options?.seatChanged ? clinicianCountRef.current : undefined;
+        const isPatientRole =
+            userRole === USER_ROLES.PATIENT || userRole === USER_ROLES.RELATED_PERSON;
         try {
-            const isPatientRole =
-                userRole === USER_ROLES.PATIENT || userRole === USER_ROLES.RELATED_PERSON;
-
             if (isPatientRole && !practiceId) {
                 // No practice is chosen (the patients host before one is picked), so no practice is asked
                 // about its add-ons. They are unknown, never off; the read runs once a practice is chosen.
@@ -559,6 +603,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                     subscription: SubscriptionSummary | null;
                     otherActiveSubscriptions?: string[] | null;
                     clinicianCount?: number;
+                    seat?: SeatStanding;
                     addOns?: Partial<Record<string, number>>;
                     dunning?: SubscriptionDunning;
                     notifications?: { smsTransactionalConfigured?: boolean; smsCarrierRegistration?: { approved?: boolean } };
@@ -584,6 +629,8 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 // not render as "you have none".
                 setOtherActiveSubscriptions(response.otherActiveSubscriptions ?? null);
                 setClinicianCount(response.clinicianCount);
+                // Absent from an older server: no standing, so nothing is withheld on the client.
+                setSeatStanding(response.seat ?? null, own);
                 // Unchanged after a seat change means the index has not caught up. The page shows that
                 // it is settling rather than stating a number it may have to revise.
                 setClinicianCountSettling(
@@ -591,6 +638,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 );
                 setAddOns(response.addOns ?? null);
                 setDunning(response.dunning ?? null);
+                noticeHeldRef.current = false;
                 // - `undefined` is NOT KNOWN and must never coalesce to a boolean. `false`
                 // means "this deployment cannot text the patient", which is a claim; a server that has
                 // not shipped this field yet has said nothing, and the dialog must then say nothing
@@ -615,9 +663,18 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
             const status = (error as { status?: unknown } | null | undefined)?.status;
             if (typeof status === 'number' && isPermanentDenial(status)) {
                 setEntitlementsUnavailable('denied');
+                // A refusal says nothing current about the warning; only this read's own notice may show one again.
+                setDunning(null);
+                noticeHeldRef.current = false;
+                if (!isPatientRole) readStaffNotice(read);
                 return { kind: 'refused', owner, status };
             }
             setEntitlementsUnavailable('failed');
+            // A notice read under an earlier refusal is not this answer; a full answer's warning stays as before.
+            if (noticeHeldRef.current) {
+                setDunning(null);
+                noticeHeldRef.current = false;
+            }
             return { kind: 'failed', owner };
         } finally {
             own.ended.signal.removeEventListener('abort', stop);

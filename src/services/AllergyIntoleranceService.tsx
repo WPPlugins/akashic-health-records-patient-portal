@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isAsOfIncomplete } from '../utils/searchTruncation';
 import { holdWrite, onViewerChange, overlayHeldBundle, startWrite, writtenSince } from '../utils/writeThroughHold';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
@@ -230,7 +231,7 @@ export const useAllergyIntoleranceService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchAllergyIntolerances = useCallback(async (patient: Patient): Promise<Bundle<AllergyIntolerance>> => {
+    const fetchAllergyIntolerances = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<AllergyIntolerance>> => {
         const bundle = await fetchAllPagesAsBundle<AllergyIntolerance>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -240,7 +241,7 @@ export const useAllergyIntoleranceService = () => {
 
             // get(`${environment.fhirFoundationApi}/Provenance?target=AllergyIntolerance/d1932a83-22a0-482e-997c-fe6a5328ff48`);
 
-            return get<Bundle<AllergyIntolerance>>(`${API_URL}/AllergyIntolerance?${params.toString()}`);
+            return get<Bundle<AllergyIntolerance>>(`${API_URL}/AllergyIntolerance?${params.toString()}`, options);
         });
         const overlaid = overlayHeldBundle('AllergyIntolerance', bundle, (allergy) => allergyPatientId(allergy) === patient.id) as Bundle<AllergyIntolerance>;
         // Through the one publication boundary: a lagging search never reinstalls an older or removed copy, and
@@ -320,8 +321,8 @@ export const useAllergyIntoleranceService = () => {
         return get<AllergyIntolerance>(`${API_URL}/AllergyIntolerance/${id}`, { ...transport });
     }, [get, allergyIntolerancesList]);
 
-    const fetchAllergyIntoleranceHistory = useCallback(async (id: string): Promise<Bundle<AllergyIntolerance>> => {
-        return get<Bundle<AllergyIntolerance>>(`${API_URL}/AllergyIntolerance/${id}/_history`);
+    const fetchAllergyIntoleranceHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<AllergyIntolerance>> => {
+        return get<Bundle<AllergyIntolerance>>(`${API_URL}/AllergyIntolerance/${id}/_history`, options);
     }, [get]);
 
     // `transport`: the save this belongs to. Its answer is published to the list only while that save still belongs.

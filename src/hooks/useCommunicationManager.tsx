@@ -103,6 +103,7 @@ export const useCommunicationManager = (
         initializeCommunicationData,
         isInitialized,
         isInitializing,
+        listingRunKey,
         communicationDataLoaded,
         participantNameRead,
 
@@ -265,6 +266,8 @@ export const useCommunicationManager = (
         capabilityState,
         isInitialized,
         isInitializing,
+        // A new identity, practice or lifetime is a new run to start, even if neither flag changed value.
+        listingRunKey,
         forceReload,
         loadCommunicationData
     ]);

@@ -19,6 +19,9 @@ export interface LabReportsOnOrder {
   orderId?: string;
   reportId?: string;
   reports?: Attachment[];
+  /** The files exist but are not shown to this reader yet; `message` says why. Never the same as none attached. */
+  withheld?: boolean;
+  message?: string;
 }
 
 const ORDER_API = environment.fhirBaseApi;

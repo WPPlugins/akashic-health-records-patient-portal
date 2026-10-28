@@ -21,6 +21,7 @@ import {
 import { useAuthServiceContext, useMedicationAdministrationServiceContext } from '../../../../services';
 import '../medicationRecords.css';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const MedicationAdministrations = () => {
     const navigate = useNavigate();
@@ -29,6 +30,9 @@ const MedicationAdministrations = () => {
     const { loading, error, clearError, medicationAdministrationsList, attempted } = useFhirMedicationAdministrations();
     const [selectedMedicationAdministration, setSelectedMedicationAdministration] = useState<MedicationAdministration | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own administrations under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(medicationAdministrationsList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedMedicationAdministration(null); });
 
     useFhirMedicationAdministrationBroadcast();
     useFhirMedicationAdministrationTargetedBroadcast({
@@ -154,9 +158,10 @@ const MedicationAdministrations = () => {
                     <AppSpinner/>
                 ) : (
                     <ScrollableTab>
-                        {medicationAdministrationsList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {medicationAdministrationsList.map((medicationAdministration: MedicationAdministration) => {
+                                {practiceView.shown.map((medicationAdministration: MedicationAdministration) => {
                                     const displayTitle = getMedicationAdministrationDisplay(medicationAdministration);
                                     const { text: statusText, color: statusColor } = getStatusDisplay(medicationAdministration);
                                     const effectiveTime = getEffectiveTimeDisplay(medicationAdministration);
@@ -173,8 +178,9 @@ const MedicationAdministrations = () => {
                                                           style={{ color: statusColor }}/>
                                                 </FlexItem>
                                                 <FlexBlock>
-                                                    <Flex align="center" justify="space-between">
-                                                        <FlexItem>
+                                                    {/* Wraps: on a narrow row Edit moves below the whole title rather than being squeezed past the card's edge. */}
+                                                    <Flex align="center" justify="space-between" wrap>
+                                                        <FlexItem className="ahr-record-row__main">
                                                             <Text className="ahr-record-row__title">
                                                                 {displayTitle}
                                                             </Text>
@@ -194,7 +200,7 @@ const MedicationAdministrations = () => {
                                                             <Text variant="muted" className="ahr-record-row__line"><SourcePractice resource={medicationAdministration} /></Text>
                                                         </FlexItem>
                                                         {isAuthorizedToEdit() && (
-                                                            <FlexItem>
+                                                            <FlexItem className="ahr-record-row__action">
                                                                 <button
                                                                     type="button"
                                                                     className="btn btn-blue-ghost-sm"

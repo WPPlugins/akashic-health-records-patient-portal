@@ -12,6 +12,10 @@ import { ARCHIVE_ABANDONED, useArchive } from '../../../../../hooks/useArchive';
 import { useEditBaseline } from '../../../../../hooks/useEditBaseline';
 import { isSaveRetired, useSaveScope, outcomeUnknown, TIMED_OUT_MAY_HAVE_SAVED } from '../../../../../utils/saveOperation';
 import { StaleRecordNotice } from '../../../../../components/StaleRecordNotice/StaleRecordNotice';
+import { EarlierSaveNotice } from '../../../../../components/EarlierSaveNotice/EarlierSaveNotice';
+import { operationPartiesOf, useObservationOperation, type EarlierOutcome } from '../../../../../hooks/useObservationOperation';
+import { OPERATION_NOT_SAVED_MESSAGE, OPERATION_REUSED_MESSAGE, OPERATION_UNAVAILABLE_MESSAGE, operationNotYetAdmitted, operationReused, operationUnconfirmed } from '../../../../../utils/observationOperation';
+import { RecoveryFull, RecoveryUnavailable } from '../../../../../utils/messaging/sendRecovery';
 import { reloadBaseline, saveOverBaseline } from '../../../../../utils/saveOverBaseline';
 import { isRecordChanged } from '../../../../../utils/recordChanged';
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
@@ -19,6 +23,7 @@ import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
 import { toLocalDateTimeInput } from '../../../../../utils/dateUtils';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
 import { observationPractice } from '../../../../../utils/observationPractice';
+import { GENERIC_ENTRY_HELD_NOTE, editDropsSourceNote, releasableOriginOf } from '../../../../../utils/releaseOrigin';
 
 const EditObservationPage: React.FC = () => {
     const { observationId } = useParams<{ observationId: string }>();
@@ -29,7 +34,7 @@ const EditObservationPage: React.FC = () => {
         fetchObservation,
         transformToFhirObservation,
         transformFromFhirObservation,
-        createObservation,
+        createObservationOnce,
         updateObservation,
         archiveObservation,
         observationsList: rawObservationsList,
@@ -292,6 +297,12 @@ const EditObservationPage: React.FC = () => {
         setSubmitting(false);
         loadingFor.current = undefined;
     });
+    // A new reading is one save under one operation id; an earlier one never confirmed is checked when the page opens.
+    const createOperation = useObservationOperation('observation-page', operationPartiesOf(useAuthServiceContext(), patientState?.id), useObservationServiceContext());
+    useEffect(() => {
+        if (isNew) void createOperation.opening();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isNew, patientState?.id]);
     // A read or answer lands only for the observation the page is on when it arrives.
     const shownId = useRef(observationId);
     shownId.current = observationId;
@@ -380,6 +391,13 @@ const EditObservationPage: React.FC = () => {
         loadObservation();
     }, [observation, observationsList, observationId, fetchObservation, init]);
 
+    // An earlier new reading, checked or finished: saved leaves the page as a save does; refused leaves it to enter.
+    const settleEarlier = async (outcome: Promise<EarlierOutcome>) => {
+        const result = await outcome;
+        if (result?.saved) navigate('..', { relative: 'path' });
+        else if (result) setError('The earlier save was refused, so nothing was saved from it.');
+    };
+
     const onSubmit = async (data: any) => {
         if (!patientState) {
             setError('Patient information is missing. Please try again.');
@@ -395,15 +413,45 @@ const EditObservationPage: React.FC = () => {
 
         try {
             if (isNew) {
+                let operationId: string;
                 try {
-                    await operation.step(() => createObservation(transformToFhirObservation(data, patientState, encounterState), operation.transport), true);
+                    operationId = await createOperation.begin();
+                } catch (holdError) {
+                    if (holdError instanceof RecoveryUnavailable || holdError instanceof RecoveryFull) {
+                        setError(OPERATION_UNAVAILABLE_MESSAGE);
+                        return;
+                    }
+                    throw holdError;
+                }
+                try {
+                    // A confirmed answer settles its own operation, even one that arrives after the page moved on.
+                    await operation.step(async () => {
+                        const created = await createObservationOnce(transformToFhirObservation(data, patientState, encounterState), operationId, operation.transport);
+                        createOperation.settled(operationId);
+                        return created;
+                    }, true);
                 } catch (createError) {
-                    // Sent with no answer of ours: it may be on record, so it is not sent again from here.
-                    if (!isSaveRetired(createError) && operation.belongs() && outcomeUnknown(createError)) {
+                    // Sent with no answer of ours: it may be on record, so it is not sent again from here. Its operation
+                    // stays held, and the next opening checks it.
+                    if (!isSaveRetired(createError) && operation.belongs() && (outcomeUnknown(createError) || operationUnconfirmed(createError))) {
                         setCreateUnconfirmed(true);
                         setError(TIMED_OUT_MAY_HAVE_SAVED);
                         return;
                     }
+                    if (!isSaveRetired(createError) && operation.belongs() && operationReused(createError)) {
+                        setCreateUnconfirmed(true);
+                        setError(OPERATION_REUSED_MESSAGE);
+                        return;
+                    }
+                    // Fenced unsaved by the server: checked, then finished under the same operation, never sent again blind.
+                    if (!isSaveRetired(createError) && operation.belongs() && operationNotYetAdmitted(createError)) {
+                        setError(OPERATION_NOT_SAVED_MESSAGE);
+                        createOperation.unconfirmed(operationId);
+                        return;
+                    }
+                    // Refused with nothing written: the next press is a new save. Any other answer leaves it held for the next opening.
+                    if (!isSaveRetired(createError) && !outcomeUnknown(createError) && !operationUnconfirmed(createError)
+                        && !operationReused(createError) && !operationNotYetAdmitted(createError)) createOperation.settled(operationId);
                     throw createError;
                 }
 
@@ -471,7 +519,7 @@ const EditObservationPage: React.FC = () => {
                             {(isNew && observationProfile || !isNew) && !readOnly && (
                                 <button
                                     className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
-                                    disabled={submitting || Boolean(baseline.stale) || (isNew && createUnconfirmed)}
+                                    disabled={submitting || Boolean(baseline.stale) || (isNew && (createUnconfirmed || Boolean(createOperation.earlier)))}
                                     type="submit"
                                 >
                                     <Check />
@@ -486,6 +534,21 @@ const EditObservationPage: React.FC = () => {
                                 </button>
                             )}
                         </AppHeader>
+
+                        {!readOnly && (() => {
+                            const origin = isNew ? undefined : releasableOriginOf(observation);
+                            const note = isNew ? GENERIC_ENTRY_HELD_NOTE : origin ? editDropsSourceNote(origin) : undefined;
+                            return note && <p role="note" className="text-sm text-ink-muted">{note}</p>;
+                        })()}
+
+                        {isNew && createOperation.earlier && (
+                            <EarlierSaveNotice
+                                earlier={createOperation.earlier}
+                                onCheck={() => void settleEarlier(createOperation.check())}
+                                onFinish={() => void settleEarlier(createOperation.finish())}
+                                onStartNew={() => { setError(undefined); createOperation.startNew(); }}
+                            />
+                        )}
 
                         {success && (
                             <>

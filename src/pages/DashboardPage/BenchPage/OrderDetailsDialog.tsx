@@ -6,18 +6,22 @@ import {
     DialogTitle,
 } from "../../../components/ui/dialog.tsx";
 import { Button } from "../../../components/ui/button.tsx";
+import { useStaffPermissionServiceContext } from "../../../services";
 import type { BenchRow } from "../../../hooks/useBench.ts";
 import { dayAndTime } from "./benchTime.ts";
 
 interface Props {
     row?: BenchRow;
     onClose: () => void;
-    onEnterResult: (row: BenchRow) => void;
-    onRecordRefusal: (row: BenchRow) => void;
+    /** Absent when this caller may not do it; the act is then not offered. */
+    onEnterResult?: (row: BenchRow) => void;
+    onRecordRefusal?: (row: BenchRow) => void;
 }
 
 // A tube another laboratory is running: where it went, and the two answers that can come back.
 export const OrderDetailsDialog = ({ row, onClose, onEnterResult, onRecordRefusal }: Props) => {
+    const { canManage, permissionsSettled } = useStaffPermissionServiceContext();
+    const mayWork = permissionsSettled && canManage("diagnostics");
     if (!row) return null;
 
     const collected = dayAndTime(row.collectedAt);
@@ -48,14 +52,20 @@ export const OrderDetailsDialog = ({ row, onClose, onEnterResult, onRecordRefusa
                     </div>
                 </dl>
 
-                <div className="bench-actions">
-                    <Button className="btn btn-blue-ghost" onClick={() => onEnterResult(row)}>
-                        Enter result
-                    </Button>
-                    <Button className="btn btn-red-ghost" onClick={() => onRecordRefusal(row)}>
-                        Record order refusal
-                    </Button>
-                </div>
+                {mayWork && (onEnterResult || onRecordRefusal) ? (
+                    <div className="bench-actions">
+                        {onEnterResult ? (
+                            <Button className="btn btn-blue-ghost" onClick={() => { if (permissionsSettled && canManage("diagnostics")) onEnterResult(row); }}>
+                                Enter result
+                            </Button>
+                        ) : null}
+                        {onRecordRefusal ? (
+                            <Button className="btn btn-red-ghost" onClick={() => { if (permissionsSettled && canManage("diagnostics")) onRecordRefusal(row); }}>
+                                Record order refusal
+                            </Button>
+                        ) : null}
+                    </div>
+                ) : null}
             </DialogContent>
         </Dialog>
     );

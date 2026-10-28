@@ -36,6 +36,10 @@ export interface MyHistoryEvent {
     // formatter has to distinguish the two; a `?? 0` here would put "0s" on every ordinary row in the
     // feed. Zero itself IS a legitimate value - a session opened and closed within one millisecond.
     durationMs?: number | undefined;
+    // Which end of a helper's act-as session this row records, decided by the server: start, exit or timeout.
+    // Absent on every other row, and on a session row the server could not classify, which then reads as an
+    // ordinary row. An older server that does not send it changes nothing.
+    accessSession?: 'start' | 'exit' | 'timeout' | undefined;
     // Set by the server when the read showed record content to the reader; today only "assistant".
     disclosure?: string;
     // Whether this change may be opened to show WHAT changed. Decided SERVER-side and never
@@ -46,7 +50,7 @@ export interface MyHistoryEvent {
 }
 
 export interface HistoryRow {
-    kind: 'access' | 'change' | 'session' | 'visit' | 'reminder';
+    kind: 'access' | 'change' | 'session' | 'visit' | 'reminder' | 'proxySession' | 'joinAttempt' | 'conference';
     actorReference: string | undefined;
     actorName: string;
     // The organization NAME, resolved server-side. Never its id - a uuid on a patient's screen is
@@ -65,6 +69,8 @@ export interface HistoryRow {
     //: how long a proxy (act-as) session lasted, in milliseconds. Undefined = NOT APPLICABLE,
     // which is nearly every row - never render it as zero. See MyHistoryEvent.durationMs.
     durationMs?: number | undefined;
+    // Which end of a helper's act-as session this row is, as the server classified it; only on a proxySession row.
+    accessSession?: MyHistoryEvent['accessSession'];
     // NOTE: `expandable` is deliberately NOT lifted onto the row. It is read off the underlying event
     // where the server put it — copying a confidentiality flag would create a second place for it to be
     // wrong, and the collapsed row is a display shape, not an authority.
@@ -100,15 +106,24 @@ const isSession = (event: MyHistoryEvent): boolean =>
 // CHANGE branch and rendered as "changed the patient's Encounter" - indistinguishable from any other
 // edit, which is the exact thing the label was introduced to make visible. This set is the client half
 // of a server contract: a label added there and not here is not a smaller bug than no label at all.
-const VISIT_LABELS = new Set(['Visit started', 'Visit ended', 'Visit reopened', 'Video visit started', 'Video visit ended', 'Collaboration team conference started']);
+const VISIT_LABELS = new Set(['Visit started', 'Visit ended', 'Visit reopened', 'Video visit started', 'Video visit ended']);
+
+// Clinicians conferring about the patient: shown so the patient knows it took place, never as a visit and never
+// with who else was in it or what was said. A refused start carries the same label with a failed outcome.
+const isConference = (event: MyHistoryEvent): boolean => event.entityName === 'Collaboration team conference started';
 
 const isVisit = (event: MyHistoryEvent): boolean =>
     Boolean(event.entityName) && VISIT_LABELS.has(event.entityName as string);
 
 // The reminder sweep stamps these on the Appointment as EXECUTE. As changes they read "changed an
 // appointment", or "tried to change ... did not go through" for a withheld one, and nothing changed it.
-// Client half of the labels in the api's AppointmentReminderSweep.
-const REMINDER_LABELS = new Set(['Appointment reminder sent', 'Appointment reminder not sent', 'Appointment reminder failed']);
+// Client half of the labels in the api's AppointmentReminderSweep, including a reminder its quiet hours held back.
+const REMINDER_LABELS = new Set([
+    'Appointment reminder sent',
+    'Appointment reminder not sent',
+    'Appointment reminder failed',
+    'Appointment reminder suppressed by quiet hours',
+]);
 
 const isReminder = (event: MyHistoryEvent): boolean =>
     event.action === 'E' && Boolean(event.entityName) && REMINDER_LABELS.has(event.entityName as string);
@@ -117,7 +132,7 @@ const isReminder = (event: MyHistoryEvent): boolean =>
 // A sign-in, visit or reminder row whose name the server wrote for people to read; any other entity
 // name is an audit label ("Encounter <id>") and is never shown.
 export const hasReadableEntityName = (event: MyHistoryEvent): boolean =>
-    isSession(event) || isVisit(event) || isReminder(event);
+    isSession(event) || isVisit(event) || isConference(event) || isReminder(event);
 
 export const ACCESS_SESSION_GAP_MS = 30 * 60 * 1000;
 
@@ -132,9 +147,24 @@ const VIDEO_TELEMETRY_LABELS = new Set([
     'Collaboration team invited to the visit',
 ]);
 
+// A refused join is an attempt, not presence: only the join label on a video session with a failure outcome FHIR
+// defines. Other video presence that failed keeps its current reading; it is not a join.
+const FAILED_OUTCOMES = new Set(['4', '8', '12']);
+/** The server recorded the act as refused or failed, so it did not happen. */
+export const didNotHappen = (outcome?: string): boolean => outcome !== undefined && FAILED_OUTCOMES.has(outcome);
+
+const isRefusedJoin = (event: MyHistoryEvent): boolean =>
+    event.action === 'E' && event.resourceType === 'VideoSession' && event.entityName === 'Joined the video visit'
+    && event.outcome !== undefined && FAILED_OUTCOMES.has(event.outcome);
+
 const isRead = (event: MyHistoryEvent): boolean =>
     event.action === 'R'
     || Boolean(event.entityName && VIDEO_TELEMETRY_LABELS.has(event.entityName));
+
+// Only the end of a helper's session the server classified has a length; a start, a read or any other row has none,
+// whatever detail it carries.
+const endLength = (event: MyHistoryEvent, kind: HistoryRow['kind']): number | undefined =>
+    kind === 'proxySession' && (event.accessSession === 'exit' || event.accessSession === 'timeout') ? event.durationMs : undefined;
 
 const rowOf = (event: MyHistoryEvent, kind: HistoryRow['kind']): HistoryRow => ({
     kind,
@@ -149,9 +179,8 @@ const rowOf = (event: MyHistoryEvent, kind: HistoryRow['kind']): HistoryRow => (
     detail: [event],
     entityName: event.entityName,
     sessionId: event.sessionId,
-    //: lifted like entityName/sessionId above so the row can render it without reaching into
-    // `detail`. Undefined on every row except a proxy access-end.
-    durationMs: event.durationMs,
+    durationMs: endLength(event, kind),
+    accessSession: kind === 'proxySession' ? event.accessSession : undefined,
 });
 
 type PracticeOf = Pick<MyHistoryEvent, 'organizationAssociation' | 'organizationReference'>;
@@ -166,10 +195,16 @@ const millis = (iso: string | undefined): number => {
     return Number.isFinite(value) ? value : 0;
 };
 
-export function collapseHistory(events: MyHistoryEvent[]): HistoryRow[] {
+/** joinAttempts: show a refused video join as its own attempt row (My History); off, the collapse is unchanged. */
+export function collapseHistory(events: MyHistoryEvent[], options: { joinAttempts?: boolean } = {}): HistoryRow[] {
     const rows: HistoryRow[] = [];
 
     for (const event of events) {
+        if (options.joinAttempts && isRefusedJoin(event)) {
+            rows.push(rowOf(event, 'joinAttempt'));
+            continue;
+        }
+
         // S2 sessions are checked BEFORE the read/change split. Two SEPARATE logins are always two rows -
         // hiding one inside another would conceal exactly what someone opens this feed to notice - but
         // the two ENDS of ONE session are a single event and are paired below.
@@ -198,8 +233,20 @@ export function collapseHistory(events: MyHistoryEvent[]): HistoryRow[] {
             continue;
         }
 
+        // Each start, exit or timeout of a helper's act-as session the server classified is its own row: never folded
+        // into the helper's reads, never paired by a guessed session, never given a length it did not carry.
+        if (event.accessSession) {
+            rows.push(rowOf(event, 'proxySession'));
+            continue;
+        }
+
         // Checked before the read/change split for the same reason sessions are: a visit is its own
         // kind of event and must never be collapsed into a neighbouring row.
+        if (isConference(event)) {
+            rows.push(rowOf(event, 'conference'));
+            continue;
+        }
+
         if (isVisit(event)) {
             rows.push(rowOf(event, 'visit'));
             continue;
@@ -252,6 +299,8 @@ export function collapseHistory(events: MyHistoryEvent[]): HistoryRow[] {
             const candidate = rows[index];
 
             if (candidate.kind === 'change') break;
+            // A helper's own session boundary closes their sitting: their reads on either side are two sittings.
+            if (candidate.kind === 'proxySession' && candidate.actorReference === event.actorReference) break;
             if (candidate.kind !== 'access') continue;
 
             // An unidentified actor is not evidence of ONE actor. Merging two unknowns would invent a

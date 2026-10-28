@@ -178,6 +178,11 @@ const textOf = (error: unknown): string => {
 }
 
 export function describeAuthError(error: unknown): AuthErrorCopy {
+    // The credential record speaks its own sentences, written here rather than by the provider.
+    if (error instanceof Error && (error.name === 'CredentialStorageUnavailable' || error.name === 'CredentialSuperseded'
+        || error.name === 'SignOutUnconfirmed')) {
+        return { kind: 'unknown', message: error.message, canResendCode: false }
+    }
     const raw = textOf(error).toLowerCase()
 
     // Cognito says "Invalid session for the user, session is expired." for a lapsed challenge and

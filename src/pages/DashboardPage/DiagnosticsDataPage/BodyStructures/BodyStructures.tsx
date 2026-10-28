@@ -14,6 +14,7 @@ import { Spacer } from '../../../../components/ui/spacer';
 // across, dropped here so the file is better than it was found.
 import { Pencil, Plus } from 'lucide-react';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const BodyStructures = ({ elevated = false }: { elevated?: boolean }) => {
     const navigate = useNavigate();
@@ -21,6 +22,9 @@ const BodyStructures = ({ elevated = false }: { elevated?: boolean }) => {
     const { loading, error, clearError, bodyStructuresList, attempted } = useFhirBodyStructures();
     const [selectedbodyStructure, setSelectedbodyStructure] = useState<BodyStructure | undefined>();
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own body structures under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(bodyStructuresList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedbodyStructure(undefined); });
 
     const spacerMargin = '24px';
 
@@ -63,9 +67,10 @@ const BodyStructures = ({ elevated = false }: { elevated?: boolean }) => {
                     <AppSpinner/>
                 ) : (
                     <ScrollableTab>
-                        {bodyStructuresList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {bodyStructuresList.map((bodyStructure: BodyStructure) => {
+                                {practiceView.shown.map((bodyStructure: BodyStructure) => {
 
                                     return (
                                         <Item key={bodyStructure.id}

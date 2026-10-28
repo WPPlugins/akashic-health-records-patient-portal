@@ -30,6 +30,14 @@ import { environment } from '../../../environments/environment';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
 import { describeReadiness, type ReadinessView } from './paymentReadinessCopy';
 import { stripeKeyPlaceholders } from '../../../utils/stripePublishableKey';
+import { useCapabilityServiceContext } from '../../../services/CapabilityService.tsx';
+import { isSaveRetired, TIMED_OUT_MAY_HAVE_SAVED, useSaveScope } from '../../../utils/saveOperation';
+import { holdSettingsWrite, nextSettingsAttempt, recordSettingsAttempt, settingsWriteHolder, useUnresolvedSettingsWrite, watchSettingsWrite } from '../../../utils/unresolvedSettingsWrite';
+
+// The server answers a refusal with a 4xx only before it changes anything, and a change it could not finish with 503.
+// A 412 here can only come from a server that has not had that fix yet, after the secret had already changed: it is
+// treated as unconfirmed too.
+const refusedBeforeWriting = (status: number) => status < 500 && status !== 412;
 
 const keyHints = stripeKeyPlaceholders(environment.production);
 
@@ -96,6 +104,28 @@ const PatientPaymentSettingsPage = () => {
 
     const [copied, setCopied] = useState(false);
 
+    // Configure and disconnect belong to one practice, viewer (AuthService's key names the practice too), add-on
+    // standing and right to configure. When any of them changes, or the page closes, what was started before sends
+    // nothing more and shows nothing; typed secrets and notices go with it.
+    const { mayCall } = useCapabilityServiceContext();
+    const addOn = entitlements?.directPatientPaymentsEnabled === true;
+    const owner = `${currentOrganization?.id ?? ''}|${addOn ? 'add-on' : 'none'}|${mayCall('PUT', '/payment-settings') === false ? 'refused' : 'may'}`;
+    const scope = useSaveScope(owner, () => {
+        setSecretKey('');
+        setWebhookSecret('');
+        setSaving(false);
+        setDisconnecting(false);
+        setSaveError(undefined);
+        setSuccessMessage(undefined);
+        setDisconnectOpen(false);
+        setDisconnectError(undefined);
+        setReadinessAttempt((n) => n + 1);
+    });
+    // A configure or disconnect sent and never answered: which keys are stored is not known until a deliberate,
+    // confirmed configure or disconnect settles it. Neither the credential flag nor a readiness check can.
+    const holder = settingsWriteHolder('payment-settings');
+    const unresolved = useUnresolvedSettingsWrite(holder);
+
     // `configured` is derived LIVE from currentOrganization (not seeded into state) on purpose:
     // handleSave/handleDisconnect call setWpOrganization(organization) with a NEW object that keeps
     // the SAME id, so an id-keyed seed effect would NOT re-fire - a seeded `configured` flag would go
@@ -108,17 +138,19 @@ const PatientPaymentSettingsPage = () => {
     // Whether Stripe will actually take payments on the saved keys, asked again after a save or on request.
     const [readiness, setReadiness] = useState<ReadinessView>({ state: 'checking' });
     const [readinessAttempt, setReadinessAttempt] = useState(0);
+    // Each check belongs to this opening, and only the newest may show: a new one retires the last as it starts.
     useEffect(() => {
         if (!configured) {
             setReadiness({ state: 'not-configured' });
             return;
         }
-        let active = true;
+        const operation = scope.start();
         setReadiness({ state: 'checking' });
-        readPaymentReadiness()
-            .then((answer) => { if (active) setReadiness(answer); })
-            .catch(() => { if (active) setReadiness({ state: 'unknown' }); });
-        return () => { active = false; };
+        operation.step(() => readPaymentReadiness(operation.transport))
+            .then((answer) => setReadiness(answer))
+            .catch((error: unknown) => { if (!isSaveRetired(error) && operation.belongs()) setReadiness({ state: 'unknown' }); })
+            .finally(() => operation.retire());
+        return () => operation.retire();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [configured, currentOrganization?.id, readinessAttempt]);
     const readinessCopy = describeReadiness(readiness);
@@ -150,27 +182,46 @@ const PatientPaymentSettingsPage = () => {
     const canSave =
         !!gatewayId.trim() && !!publishableKey.trim() && !!secretKey.trim() && !!webhookSecret.trim();
 
+    // While a write is held, every write is the next attempt of that change: the server runs it only after every earlier
+    // attempt and refuses any that arrives later, however many were lost. An attempt that does not settle the hold is
+    // still carried by it, so the next one goes past it too. Only a confirmed answer ends the hold.
+
     const handleSave = async () => {
-        if (!canSave) {
+        if (!canSave || unresolved?.state === 'unconfirmed') {
             return;
         }
+        const operation = scope.start();
+        const heldFor = holder;
+        const sent = { secretKey, webhookSecret };
+        const startedWith = unresolved;
+        const sending = nextSettingsAttempt(startedWith);
+        // Admitted again after the token and proof waits, and before its answer is used or installed.
+        const write = watchSettingsWrite((onSend) => updatePaymentSettings({
+            gatewayId,
+            publishableKey: publishableKey.trim(),
+            secretKey: secretKey.trim(),
+            webhookSecret: webhookSecret.trim(),
+            operationId: sending.id,
+            attempt: sending.attempt,
+        }, { ...operation.transport, onSend }), refusedBeforeWriting);
         setSaving(true);
         setSaveError(undefined);
         setSuccessMessage(undefined);
         try {
-            const { organization } = await updatePaymentSettings({
-                gatewayId,
-                publishableKey: publishableKey.trim(),
-                secretKey: secretKey.trim(),
-                webhookSecret: webhookSecret.trim(),
-            });
+            const { organization } = await operation.step(write.run, true);
+            holdSettingsWrite(heldFor, undefined);
             setWpOrganization(organization);
-            // Clear the write-only inputs so a stored secret is never left sitting in the DOM.
-            setSecretKey('');
-            setWebhookSecret('');
+            // Clear the write-only inputs so a stored secret is never left sitting in the DOM: the ones this save
+            // sent. Keys typed while it waited are a newer draft, not saved.
+            setSecretKey((typed) => (typed === sent.secretKey ? '' : typed));
+            setWebhookSecret((typed) => (typed === sent.webhookSecret ? '' : typed));
             setSuccessMessage('Payment settings saved.');
             setReadinessAttempt((n) => n + 1);
         } catch (err) {
+            // Left with no answer, these keys may be stored, and the hold stays with whoever sent them even after they
+            // move on; but a retired attempt never replaces a newer change or revives a settled one.
+            recordSettingsAttempt(heldFor, sending, startedWith, write.unconfirmed() ? { kind: 'configure', state: 'unconfirmed' } : undefined);
+            if (isSaveRetired(err) || !operation.belongs() || write.unconfirmed()) return;
             console.error('Error saving payment settings:', err);
             setSaveError(
                 isAddonRequired(err)
@@ -178,21 +229,31 @@ const PatientPaymentSettingsPage = () => {
                     : relayServerFailure(err, 'Failed to save payment settings. Please try again.'),
             );
         } finally {
-            setSaving(false);
+            if (operation.belongs()) setSaving(false);
+            operation.retire();
         }
     };
 
     const handleDisconnect = async () => {
+        if (unresolved?.state === 'unconfirmed') return;
+        const operation = scope.start();
+        const heldFor = holder;
+        const startedWith = unresolved;
+        const sending = nextSettingsAttempt(startedWith);
+        // All-blank body = the endpoint's remove flow (clears the Org extension + deletes the secret).
+        const write = watchSettingsWrite((onSend) => updatePaymentSettings({
+            gatewayId: '',
+            publishableKey: '',
+            secretKey: '',
+            webhookSecret: '',
+            operationId: sending.id,
+            attempt: sending.attempt,
+        }, { ...operation.transport, onSend }), refusedBeforeWriting);
         setDisconnecting(true);
         setDisconnectError(undefined);
         try {
-            // All-blank body = the endpoint's remove flow (clears the Org extension + deletes the secret).
-            const { organization } = await updatePaymentSettings({
-                gatewayId: '',
-                publishableKey: '',
-                secretKey: '',
-                webhookSecret: '',
-            });
+            const { organization } = await operation.step(write.run, true);
+            holdSettingsWrite(heldFor, undefined);
             setWpOrganization(organization);
             setGatewayId('');
             setPublishableKey('');
@@ -202,14 +263,30 @@ const PatientPaymentSettingsPage = () => {
             setDisconnectOpen(false);
             setSuccessMessage('Disconnected.');
         } catch (err) {
+            recordSettingsAttempt(heldFor, sending, startedWith, write.unconfirmed() ? { kind: 'disconnect', state: 'unconfirmed' } : undefined);
+            if (isSaveRetired(err) || !operation.belongs()) return;
+            if (write.unconfirmed()) {
+                setDisconnectOpen(false);
+                return;
+            }
             console.error('Error disconnecting payment gateway:', err);
             setDisconnectError(
                 relayServerFailure(err, 'Failed to disconnect. Please try again.'),
             );
         } finally {
-            setDisconnecting(false);
+            if (operation.belongs()) setDisconnecting(false);
+            operation.retire();
         }
     };
+
+    // Settling an unconfirmed write is deliberate: the full keys entered and saved again, or a disconnect, confirmed.
+    const settleAgain = () => {
+        holdSettingsWrite(holder, { ...(unresolved ?? { kind: 'configure' }), state: 'recovering' });
+        setSecretKey('');
+        setWebhookSecret('');
+        setSuccessMessage(undefined);
+    };
+    const held = unresolved?.state === 'unconfirmed';
 
     const handleCopyWebhookUrl = async () => {
         try {
@@ -291,6 +368,8 @@ const PatientPaymentSettingsPage = () => {
     // Add-on not present on the org's subscription: gate the key form. The PM is not an admin, so this
     // is the "contact an administrator" variant (no Upgrade button) - mirrors BillingLimitModal's tone.
     // Reached only once the read SUCCEEDED, so it is now a statement the page has earned.
+    // An unconfirmed change still has to be settled, and removing the keys never needs the add-on (the server does
+    // not gate its remove flow on it), so the hold and a disconnect stay offered here.
     if (!entitlements?.directPatientPaymentsEnabled) {
         return (
             <div className="ak-page-body">
@@ -299,6 +378,22 @@ const PatientPaymentSettingsPage = () => {
                     <AlertCircle className="size-4 shrink-0" />
                     <span>{ADDON_REQUIRED_MESSAGE}</span>
                 </div>
+                {unresolved && (
+                    <Alert className="mt-4">
+                        <AlertCircle />
+                        <AlertDescription>{TIMED_OUT_MAY_HAVE_SAVED}</AlertDescription>
+                        {disconnectError && <div className="ak-notice ak-notice--error mt-2">{disconnectError}</div>}
+                        {held ? (
+                            <button type="button" className="btn btn-blue-ghost-sm mt-2 block" onClick={settleAgain}>
+                                Enter the keys again or disconnect
+                            </button>
+                        ) : (
+                            <button type="button" className="btn btn-red mt-2 block" disabled={disconnecting} onClick={() => void handleDisconnect()}>
+                                {disconnecting ? 'Disconnecting…' : 'Disconnect'}
+                            </button>
+                        )}
+                    </Alert>
+                )}
             </div>
         );
     }
@@ -339,6 +434,24 @@ const PatientPaymentSettingsPage = () => {
                     </div>
                 )}
             </div>
+
+            {held && (
+                <Alert className="mb-4">
+                    <AlertCircle />
+                    <AlertDescription>{TIMED_OUT_MAY_HAVE_SAVED}</AlertDescription>
+                    <button type="button" className="btn btn-blue-ghost-sm mt-2 block" onClick={settleAgain}>
+                        Enter the keys again or disconnect
+                    </button>
+                </Alert>
+            )}
+            {unresolved?.state === 'recovering' && (
+                <Alert className="mb-4">
+                    <AlertCircle />
+                    <AlertDescription>
+                        Save the full keys again, or disconnect. Until one of them is confirmed, which keys are stored is not known.
+                    </AlertDescription>
+                </Alert>
+            )}
 
             {saveError && (
                 <Alert variant="destructive" className="mb-4">
@@ -449,10 +562,13 @@ const PatientPaymentSettingsPage = () => {
                 </div>
 
                 <div className="flex items-center gap-3">
-                    {configured && (
+                    {/* Also while recovering: a disconnect whose answer was lost may have cleared the public half, and
+                        finishing it must not need a payment account to be set up first. */}
+                    {(configured || unresolved?.state === 'recovering') && (
                         <button
                             type="button"
                             className="btn btn-red-ghost"
+                            disabled={saving || disconnecting || held}
                             onClick={() => {
                                 setDisconnectError(undefined);
                                 setDisconnectOpen(true);
@@ -462,7 +578,7 @@ const PatientPaymentSettingsPage = () => {
                         </button>
                     )}
 
-                    <button type="button" className="btn btn-green ml-auto" onClick={handleSave} disabled={saving || !canSave}>
+                    <button type="button" className="btn btn-green ml-auto" onClick={handleSave} disabled={saving || disconnecting || held || !canSave}>
                         {saving && <Loader2 className="size-4 animate-spin" />}
                         {saving ? 'Saving...' : 'Save'}
                     </button>

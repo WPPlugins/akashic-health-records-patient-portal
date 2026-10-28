@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppSpinner } from "../../../components";
+import { useReminderClearance } from "../../../components/Chat/useReminderClearance";
 import { Card } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
@@ -26,10 +27,12 @@ import { useTeamParticipationRecheck } from "../../../hooks/useTeamParticipation
 import { useOptionalCommunicationServiceContext } from "../../../services/CommunicationService";
 import { InvitePractitionerButton } from "./InvitePractitionerButton";
 import { AttestPendingApprovals } from "./AttestPendingApprovals";
+import { PendingExternalInvites } from "../CareTeamsPage/PendingExternalInvites";
 import { activeClinicianCount, clinicianCountLabel, joinedLabel } from "./teamCardFacts";
 import { InboxAvatar } from "../MessagesPage/InboxRow";
 import { SANDBOX_TEAMS_UNAVAILABLE, useCollaborationAvailability } from "../../../utils/collaborationAvailability";
 import "./StaffCareTeamsPage.css";
+import { TeamAppointmentsDisclosure } from "../../../components/CollaborationTeam/TeamAppointmentsSection";
 
 type TeamWithMembers = CollaborationTeam & { members: TeamMembership[] };
 
@@ -41,8 +44,11 @@ const ROLE_DENIAL = "Your role does not include collaboration teams.";
 // reference to resolve their membership row for bucketing (invited/pending/active), not some other
 // practitioner's row.
 export const StaffCareTeamsPage = () => {
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const reminderRoomRef = useRef<HTMLDivElement | null>(null);
+  const reminderRoom = useReminderClearance(reminderRoomRef, frameRef, { endsPage: true });
   const { currentUser, wpOrganization, joinRecovery } = useAuthServiceContext();
-  const { listTeams, memberAction, attestMemberAuthorization } = useCollaborationTeamServiceContext();
+  const { listTeams, memberAction, attestMemberAuthorization, resendExternalInvite, withdrawExternalInvite } = useCollaborationTeamServiceContext();
 
   const [teams, setTeams] = useState<TeamWithMembers[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -308,12 +314,26 @@ export const StaffCareTeamsPage = () => {
           decisionsOpen={!loading && !error}
         />
       )}
+      {/* Invitations this team emailed to someone outside: an active member may resend or take one back. */}
+      {team.status === "active" && participating && (
+        <PendingExternalInvites
+          teamId={team.teamId}
+          members={team.members}
+          resendExternalInvite={resendExternalInvite}
+          withdrawExternalInvite={withdrawExternalInvite}
+          onChanged={() => void load()}
+        />
+      )}
+      {/* The visits this clinician has been asked to join with this team, from their own invitations only: being on
+          the team, or staff, never shows another member's visit or makes them its host. Read when opened. */}
+      {participating && <TeamAppointmentsDisclosure teamId={team.teamId} />}
     </div>
     );
   };
 
   return (
-    <div className="ak-card ak-card--panel ahr-teams-page">
+    <>
+    <div ref={frameRef} className="ak-card ak-card--panel ahr-teams-page">
       <div>
         <h1 className="ahr-view-title">Collaboration Teams</h1>
         <p className="ahr-teams-page__sub">
@@ -457,6 +477,9 @@ export const StaffCareTeamsPage = () => {
         </AlertDialogContent>
       </AlertDialog>
     </div>
+    {/* Outside the panel so an absent reminder adds no flex gap. */}
+    <div ref={reminderRoomRef} data-team-reminder-clearance aria-hidden="true" style={{ height: reminderRoom, flexShrink: 0 }} />
+    </>
   );
 };
 

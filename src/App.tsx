@@ -16,6 +16,7 @@ import {
   useLocation,
 } from "react-router-dom";
 import { RedirectToSignIn, signInReturnPath } from "./components/SignInReturn/signInReturn.tsx";
+import { captureConnectionReturn } from "./utils/connectionReturn";
 import { Bundle, Coding, Organization } from "fhir/r4";
 
 // services
@@ -131,11 +132,16 @@ import BillingInvoicesPage from "./pages/DashboardPage/BillingPage/BillingInvoic
 import PricingOptionsPage from "./pages/DashboardPage/BillingPage/PricingOptionsPage.tsx";
 import ReferralsPage from './pages/DashboardPage/ReferralsPage/ReferralsPage.tsx';
 import RecordsPage from './pages/DashboardPage/RecordsPage/RecordsPage.tsx';
+import RecordsConnections from './pages/DashboardPage/RecordsPage/RecordsConnections.tsx';
+import RecordsConnectionReturn from './pages/DashboardPage/RecordsPage/RecordsConnectionReturn.tsx';
+import MyRecordsConnections from './pages/DashboardPage/MyRecordsConnections/MyRecordsConnections.tsx';
+import MyRecordsConnectionReturn from './pages/DashboardPage/MyRecordsConnections/MyRecordsConnectionReturn.tsx';
 import BenchPage from './pages/DashboardPage/BenchPage/BenchPage.tsx';
 import DiagnosticOrdersPage from './pages/DashboardPage/DiagnosticOrdersPage/DiagnosticOrdersPage.tsx';
 import RecordDiagnosticResult from './pages/DashboardPage/DiagnosticOrdersPage/RecordDiagnosticResult/RecordDiagnosticResult.tsx';
 import ReadingPage from './pages/DashboardPage/ReadingPage/ReadingPage.tsx';
 import InboundRequisitionsPage from './pages/DashboardPage/InboundRequisitionsPage/InboundRequisitionsPage.tsx';
+import HeldLabResultsPage from './pages/DashboardPage/HeldLabResultsPage/HeldLabResultsPage.tsx';
 import BillingExportPage from "./pages/DashboardPage/BillingPage/BillingExportPage.tsx";
 import PatientInvoiceList from "./pages/DashboardPage/BillingPage/PatientInvoiceList.tsx";
 import MyHistoryPage from "./pages/DashboardPage/MyHistoryPage/MyHistoryPage.tsx";
@@ -184,6 +190,8 @@ import DetachInstallationCode from "./pages/OrganizationSetupPage/DetachInstalla
 import { isAdoptedInstallationCode } from "./utils/wpAdminApi.ts";
 import AcceptCareTeamInvitePage from "./pages/AcceptCareTeamInvitePage/AcceptCareTeamInvitePage.tsx";
 import CredentialRevertPage from "./pages/CredentialRevertPage/CredentialRevertPage.tsx";
+import InvoicePayPage from "./pages/InvoicePayPage/InvoicePayPage.tsx";
+import { PAY_LINK_PATH } from "./utils/invoicePayLinkToken";
 import { CrossPortalGate } from "./components/CrossPortalGate/CrossPortalGate.tsx";
 import { AgencyTermsGate } from "./components/AgencyTermsGate/AgencyTermsGate.tsx";
 import CredentialUnlockPage from "./pages/CredentialUnlockPage/CredentialUnlockPage.tsx";
@@ -312,10 +320,13 @@ import HealthcareServicesPage from "./pages/DashboardPage/OrganizationPage/Healt
 import EditLocationPage from "./pages/DashboardPage/OrganizationPage/LocationsPage/LocationPage/LocationPage.tsx";
 import EditHealthcareServicePage from "./pages/DashboardPage/OrganizationPage/HealthcareServicesPage/HealthcareServicePage/HealthcareServicePage.tsx";
 import BaaPage from "./pages/DashboardPage/OrganizationPage/BaaPage/BaaPage.tsx";
+import MsaAcceptPage from "./pages/DashboardPage/OrganizationPage/BaaPage/MsaAcceptPage.tsx";
+import { MsaRecoveryAccess } from "./pages/DashboardPage/OrganizationPage/BaaPage/MsaRecovery";
 import { useOrganizationOwnerService } from "./services/OrganizationOwnerService";
 import { referencesPractitioner } from "./components/OrganizationOwnerNotice/ownerReference";
 import DiagnosticsPage from "./pages/DashboardPage/OrganizationPage/DiagnosticsPage/DiagnosticsPage.tsx";
 import BookingAndRemindersPage from "./pages/DashboardPage/OrganizationPage/BookingAndRemindersPage.tsx";
+import CampaignSendingDomainPage from "./pages/DashboardPage/CampaignsPage/CampaignSendingDomainPage.tsx";
 import ReferralsSettingsPage from "./pages/DashboardPage/OrganizationPage/ReferralsSettingsPage.tsx";
 import AgreementsPage from "./pages/DashboardPage/OrganizationPage/AgreementsPage.tsx";
 import ClinicianReadinessPage from "./pages/DashboardPage/OrganizationPage/ClinicianReadinessPage.tsx";
@@ -2393,6 +2404,17 @@ const AppRoutesGate = () => {
     );
   }
 
+  // An emailed invoice pay link is opened by whoever holds it, signed in or not, and never as anyone's session.
+  if (pathname === PAY_LINK_PATH) {
+    return (
+      <ErrorBoundary>
+        <Routes>
+          <Route path={PAY_LINK_PATH} element={<InvoicePayPage />} />
+        </Routes>
+      </ErrorBoundary>
+    );
+  }
+
   /**
  * - asked BEFORE the session is taken, and therefore ahead of everything else.
  *
@@ -2454,6 +2476,11 @@ const AppRoutesGate = () => {
                     <Route index element={<Navigate to="home" />} />
                     <Route path="home" element={<HomePageRedirect />} />
 
+                    {/* The owner accepts the MSA here, outside the Organization page an owner may not be able to open. */}
+                    <Route element={<MsaRecoveryAccess fallback={<RequireBaaSheet />} />}>
+                      <Route path="practice-agreement" element={<MsaAcceptPage />} />
+                    </Route>
+
                     {/* Organization */}
                     <Route path="organization" element={<OrganizationPage />}>
                       <Route element={<RequireStaffPermission section="organization" />}>
@@ -2503,6 +2530,7 @@ const AppRoutesGate = () => {
                     <Route element={<RequireStaffPermission section="campaigns" />}>
                       <Route path="campaigns" element={<SandboxDisabledRoute />}>
                         <Route index element={<CampaignsPage />} />
+                        <Route path="sending-domain" element={<CampaignSendingDomainPage />} />
                         {/* Both served by ONE component: /new starts empty, /:id loads. `new` is
                             declared FIRST so it is not captured by the `:id` param. */}
                         <Route path="new" element={<CampaignComposer />} />
@@ -2535,6 +2563,10 @@ const AppRoutesGate = () => {
                     {/* Records requests: `view` to read, as the API gates it; writes check manage on the page. */}
                     <Route element={<RequireStaffPermission section="records" />}>
                       <Route path="records" element={<RecordsPage />} />
+                      {/* Connections to other systems. The return route is where the server's SMART callback sends the browser
+                          with a one-time claim; it is registered per practice host, so its path does not move. */}
+                      <Route path="records/connections" element={<RecordsConnections />} />
+                      <Route path="records/connections/return" element={<RecordsConnectionReturn />} />
                     </Route>
 
                     {/* The lab queue -- every order this practice is working, across patients.
@@ -2557,6 +2589,9 @@ const AppRoutesGate = () => {
                           somebody knows to fetch the person who can. The page offers typing one in
                           and matching only on `manage`, which is the split the API makes. */}
                       <Route path="inbound-requisitions" element={<InboundRequisitionsPage />} />
+                      {/* Laboratory results that came back electronically and wait for a person to match them. The
+                          same `view` gate; matching and setting aside are offered only on `manage`. */}
+                      <Route path="held-lab-results" element={<HeldLabResultsPage />} />
                     </Route>
 
                     {/* READING IS A SECTION OF THE PRACTITIONER WORKSPACE, NOT A HAT, and it is
@@ -2630,6 +2665,10 @@ const AppRoutesGate = () => {
                           because that helper is shared with the STAFF patient view and this feed is
                           the patient's own awareness tool, not a staff surface. */}
                       <Route path="my-history" element={<MyHistoryPage />} />
+                      {/* A patient's own connections to other health systems. The return route is where the server's SMART
+                          callback sends a patient back on their practice's portal; its path does not move. */}
+                      <Route path="my-records/connections" element={<MyRecordsConnections />} />
+                      <Route path="my-records/connections/return" element={<MyRecordsConnectionReturn />} />
                       {/* A patient's own support screen. Its own pair of routes rather than a flag on
                           `support` above: the server keys a patient's ticket outside every practice
                           partition, and one route serving both audiences is where they would meet.
@@ -2865,6 +2904,9 @@ function App() {
   // That is not hypothetical: a leftover page on the second local WP install was still rendering the
   // in-page shell on 2026-08-21, against the current bundle.
   // Deleted rather than guarded: the frame is the only embed, so there is no second path to keep.
+
+  // A connection return's claim and attempt leave the address on the first render, before any sign-in guard.
+  useState(() => captureConnectionReturn());
   return (
     <AppServiceProviders>
       {/* CARD 500 — THIS PROVIDER MUST WRAP BOTH THE GATE AND EVERYTHING BELOW IT, and that is the whole

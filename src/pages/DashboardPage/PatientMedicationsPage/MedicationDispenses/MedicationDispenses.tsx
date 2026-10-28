@@ -21,6 +21,7 @@ import {
 import { useAuthServiceContext, useMedicationDispenseServiceContext } from '../../../../services';
 import '../medicationRecords.css';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const MedicationDispenses = () => {
     const navigate = useNavigate();
@@ -29,6 +30,9 @@ const MedicationDispenses = () => {
     const { loading, error, clearError, medicationDispensesList, attempted } = useFhirMedicationDispenses();
     const [selectedMedicationDispense, setSelectedMedicationDispense] = useState<MedicationDispense | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own dispenses under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(medicationDispensesList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedMedicationDispense(null); });
 
     useFhirMedicationDispenseBroadcast();
     useFhirMedicationDispenseTargetedBroadcast({
@@ -139,9 +143,10 @@ const MedicationDispenses = () => {
                     <AppSpinner />
                 ) : (
                     <ScrollableTab>
-                        {medicationDispensesList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {medicationDispensesList.map((medicationDispense: MedicationDispense) => {
+                                {practiceView.shown.map((medicationDispense: MedicationDispense) => {
                                     const displayTitle = getMedicationDispenseDisplay(medicationDispense);
                                     const { text: statusText, color: statusColor } = getStatusDisplay(medicationDispense);
                                     const category = medicationDispense.category ? formatFhirCodeableConcept(medicationDispense.category) : '';
@@ -160,8 +165,9 @@ const MedicationDispenses = () => {
                                                           style={{ color: statusColor }}/>
                                                 </FlexItem>
                                                 <FlexBlock>
-                                                    <Flex align="center" justify="space-between">
-                                                        <FlexItem>
+                                                    {/* Wraps: on a narrow row Edit moves below the whole title rather than being squeezed past the card's edge. */}
+                                                    <Flex align="center" justify="space-between" wrap>
+                                                        <FlexItem className="ahr-record-row__main">
                                                             <Text className="ahr-record-row__title">
                                                                 {displayTitle}
                                                             </Text>
@@ -188,7 +194,7 @@ const MedicationDispenses = () => {
                                                             <Text variant="muted" className="ahr-record-row__line"><SourcePractice resource={medicationDispense} /></Text>
                                                         </FlexItem>
                                                         {isAuthorizedToEdit() && (
-                                                            <FlexItem>
+                                                            <FlexItem className="ahr-record-row__action">
                                                                 <button
                                                                     type="button"
                                                                     className="btn btn-blue-ghost-sm"

@@ -1,9 +1,10 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import type { Encounter, Patient } from 'fhir/r4';
 import { MapPin } from 'lucide-react';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
 import { Card } from '../../../components/ui/card';
 import { usePatientSnapshot } from '../../../hooks/usePatientSnapshot';
+import { useAnchorView } from '../../../hooks/anchorView/useAnchorView';
 import { SnapshotChart } from '../../../components/PatientSnapshot/SnapshotChart';
 import { availableActions, NOT_CHECKED_IN_NOTE, VIDEO_STARTS_NOTE, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
 import { deriveSinceLastVisit } from './sinceLastVisit';
@@ -14,17 +15,32 @@ import { BTN_CLASS, ageSex, ModalityBadge, VisitStatus } from './queueItemDispla
 import { FinishedVisitReference } from './EncounterChartPanel';
 import { LiveFinishConfirmDialog } from './LiveFinishConfirmDialog';
 
+const STARTED = new Set(['in-progress', 'finished', 'cancelled', 'entered-in-error']);
+
 interface Props { item: QueueItem; patient?: Patient; onChanged?: () => void; onEnter: (encounter: Encounter, item: QueueItem) => void; }
 
 export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged, onEnter }) => {
-  const actions = useEncounterActions({ onChanged, onEnter });
+  // The original view is what this panel shows before Start, for a visit already on the record and not yet begun.
+  const viewScope = useMemo(() => (item.encounter?.id && !STARTED.has(item.encounter.status) ? { encounterId: item.encounter.id } : undefined),
+    [item.encounter?.id, item.encounter?.status]);
+  const { view, viewId } = useAnchorView(patient?.id, viewScope);
+  const actions = useEncounterActions({ onChanged, onEnter, view });
   // Read the record again whenever the visit itself changes (finish, reopen, on-leave), or the snapshot
   // goes on showing the visit as it stood when the panel opened.
   const asOf = useMemo(() => new Date().toISOString(), [item.patientId, item.status, item.encounter?.meta?.versionId]);
   // The visit as this page last wrote it, which the record's history can trail by a minute or more.
   const knownVisit = useMemo(() => (item.encounter ? [item.encounter] : undefined), [item.encounter]);
-  const { results, running } = usePatientSnapshot(patient, patient ? asOf : undefined, knownVisit);
+  const read = useMemo(() => (view ? { read: () => view.readOptions(), key: viewId } : undefined), [view, viewId]);
+  const { results, running } = usePatientSnapshot(patient, patient ? asOf : undefined, knownVisit, read);
   const since = useMemo(() => deriveSinceLastVisit(results), [results]);
+  // Before Start this panel draws every row of each ready chart type, and the since-last-visit card from those rows;
+  // the view cites only those its receipts prove.
+  useEffect(() => {
+    view?.rendered([
+      ...results.filter((result) => result.status === 'ready').flatMap((result) => result.items.map((shown) => shown.resource)),
+      ...since.groups.flatMap((group) => group.items.map((shown) => shown.resource)),
+    ]);
+  }, [view, results, since]);
   // The reason the reopen carries. `ask` opens the dialog; the dialog itself is rendered below, so the
   // queue and the encounter workspace ask the same question in the same words.
   const { ask: askForReopenReason, dialog: reopenReasonDialog } = useReopenReason(
@@ -99,7 +115,7 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
               <div>
                 <h3 className="text-xs font-bold uppercase tracking-wide text-faint mb-2">Chart snapshot</h3>
                 {/* 🏷️ Card 644 — level 4: "Chart snapshot" above is an h3. */}
-                <SnapshotChart results={results} emptyLabel="currently" collapseEmptySections headingLevel={4} />
+                <SnapshotChart results={results} emptyLabel="currently" collapseEmptySections headingLevel={4} staffReader />
               </div>
             </>}
       </div>

@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
 import { Spacer } from '../../../../components/ui/spacer';
 import { useForm, FormProvider } from 'react-hook-form';
 import { DocumentReference, Organization } from 'fhir/r4';
 import { Check, FileText } from 'lucide-react';
-import { onViewerChange } from '../../../../utils/writeThroughHold';
+import { compareVersions, onViewerChange } from '../../../../utils/writeThroughHold';
 import {
     useAuthServiceContext,
     useDocumentReferenceServiceContext,
@@ -22,6 +22,9 @@ import { describeFetchFailure, describeWriteFailure, isRefusedRead } from '../..
 import { Button } from '../../../../components/ui/button';
 import { SAVED_WITHHELD_MESSAGE } from '../../../../utils/documentListScope';
 import { isStaffExperience } from '../../../../utils/mountContext';
+import { isFiledOriginal, keepFiledLineage } from '../../../../utils/records/filedOriginal';
+import { filingOwnerOf, useDocumentFiling, type FilingTarget } from '../../../../services/DocumentFilingService';
+import { useSaveScope } from '../../../../utils/saveOperation';
 
 interface EditDocumentReferencePageProps {
     isRoot?: boolean;
@@ -68,7 +71,9 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
     const navigate = useNavigate();
     const lifetime = useLifetime();
     const { documentId } = useParams<{ documentId: string }>();
-    const { wpOrganization, userRole, USER_ROLES } = useAuthServiceContext();
+    const { wpOrganization, userRole, USER_ROLES, currentUser } = useAuthServiceContext();
+    const saveOwner = filingOwnerOf({ currentUser, wpOrganization });
+    const saves = useSaveScope(`${saveOwner.viewer}|${saveOwner.practice}|${documentId}`);
     const { patientState } = usePatientServiceContext();
     const {
         fetchDocumentReference,
@@ -78,6 +83,7 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
         createDocumentReference,
         updateDocumentReference,
         archiveDocumentReference,
+        filings,
     } = useDocumentReferenceServiceContext();
 
     const [loading, setLoading] = useState(false);
@@ -87,6 +93,8 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
     const [success, setSuccess] = useState<string | undefined>();
     const [error, setError] = useState<string | undefined>();
     const [documentReference, setDocumentReference] = useState<DocumentReference | undefined>();
+    const canonicalRef = useRef<DocumentReference | undefined>();
+    canonicalRef.current = documentReference;
     const [failure, setFailure] = useState<{ refused: boolean; message: string } | undefined>();
     const [attempt, setAttempt] = useState(0);
     const askedRef = useRef(false);
@@ -97,6 +105,20 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
     const noStandingAdd = isNew && !isRoot && !!userRole && (userRole === USER_ROLES?.PATIENT || userRole === USER_ROLES?.RELATED_PERSON);
     const spacerMargin = '24px';
     const reviewed = documentReference?.docStatus === 'final' || documentReference?.docStatus === 'amended';
+    // Staff file new files through one filing per round of this page: a create for the practice (never a patient
+    // selected earlier) or the patient, or an amendment of the edition shown. A finished save starts the next round.
+    const [filingRound, setFilingRound] = useState(0);
+    const staffSide = !!userRole && userRole !== USER_ROLES?.PATIENT && userRole !== USER_ROLES?.RELATED_PERSON;
+    const editedId = documentReference?.id;
+    const editedVersion = documentReference?.meta?.versionId;
+    const filingTarget = useMemo((): FilingTarget | undefined => {
+        void filingRound;
+        if (!staffSide) return undefined;
+        if (!isNew) return editedId && editedVersion ? { kind: 'amendment', documentId: editedId, baseVersion: editedVersion } : undefined;
+        if (isRoot) return { kind: 'create', purpose: 'practice-document' };
+        return patientState?.id ? { kind: 'create', purpose: 'document', patientId: patientState.id } : undefined;
+    }, [filingRound, staffSide, isNew, editedId, editedVersion, isRoot, patientState?.id]);
+    const filing = useDocumentFiling(filingTarget, filingTarget, filings, filingOwnerOf({ currentUser, wpOrganization }));
     // A reviewed document is part of what a clinical decision relied on; only the practice may change it.
     const locked = reviewed && !isStaffExperience();
     // An archived document is read-only for everyone: no Save, no Archive again, no review. The server refuses the
@@ -112,6 +134,12 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
             const updated = await updateDocumentReference({ ...documentReference, docStatus: 'final' });
             // An answer that arrives after this page closed, or the viewer changed, never fills the next form.
             if (!alive()) return;
+            if (!updated) {
+                setSavedWithheld(true);
+                setDocumentReference(undefined);
+                setSuccess(SAVED_WITHHELD_MESSAGE);
+                return;
+            }
             init(updated);
             setSuccess('Marked reviewed.');
         } catch (err) {
@@ -128,6 +156,8 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
     const { handleSubmit, reset } = methods;
 
     const init = useCallback((documentReference: DocumentReference) => {
+        if (canonicalRef.current && canonicalRef.current.id === documentReference.id && compareVersions(documentReference, canonicalRef.current) === -1) return;
+        canonicalRef.current = documentReference;
         reset(transformFromFhirDocumentReference(documentReference));
         setDocumentReference(documentReference);
     }, [transformFromFhirDocumentReference]);
@@ -212,11 +242,13 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
         setSubmitting(true);
         setSuccess(undefined);
         setError(undefined);
-        const alive = lifetime();
+        const mounted = lifetime();
+        const operation = saves.start();
+        const alive = () => mounted() && operation.belongs();
 
         try {
             if (isNew) {
-                const created = await createDocumentReference(transformToFhirDocumentReference(data, patientState, wpOrganization.current as Organization));
+                const created = await operation.step(() => createDocumentReference(transformToFhirDocumentReference(data, isRoot ? undefined : patientState, wpOrganization.current as Organization), { filingId: filing.filingId(), transport: operation.transport }), true);
                 if (!alive()) return;
                 if (!created) {
                     setSavedWithheld(true);
@@ -231,11 +263,20 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
                 // `custodian` only when it is handed them, so an update without them PUTs a document
                 // belonging to nobody, at no practice. It never showed because nothing in the product
                 // could reach an edit until now.
-                await updateDocumentReference({
+                // A filed Records original keeps its file and source binding, which the form does not carry.
+                const updated = await operation.step(() => updateDocumentReference(keepFiledLineage(documentReference, {
                     id: documentReference?.id,
                     ...transformToFhirDocumentReference(data, patientState, wpOrganization.current as Organization)
-                });
+                }), { filingId: filing.filingId(), transport: operation.transport }), true);
                 if (!alive()) return;
+                if (!updated?.id || !updated.meta?.versionId) {
+                    setSavedWithheld(true);
+                    setDocumentReference(undefined);
+                    setSuccess(SAVED_WITHHELD_MESSAGE);
+                    return;
+                }
+                init(updated);
+                setFilingRound((round) => round + 1);
             }
 
             setSuccess(`Document reference ${isNew ? 'created' : 'updated'} successfully.`);
@@ -246,7 +287,7 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
             setError(describeWriteFailure(err, `This document could not be ${isNew ? 'created' : 'updated'}`));
             rereadIfOvertaken(err, alive);
         } finally {
-            setSubmitting(false);
+            if (alive()) setSubmitting(false);
         }
     };
 
@@ -287,6 +328,7 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
     }
 
     // No form until the document is here: an empty one offers Save and Archive on nothing.
+    if (savedWithheld) return <><AppHeader showBackButton={true} /><p role="status">{SAVED_WITHHELD_MESSAGE}</p></>;
     if (loading || (!isNew && !documentReference)) {
         return (
             <AppSpinner/>
@@ -377,6 +419,8 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
                             <ProfileLayoutContainer>
                                 <FhirDocumentReference isRoot={isRoot}
                                                        elevated={true}
+                                                       filing={filingTarget ? filing : undefined}
+                                                       fileLocked={isFiledOriginal(documentReference)}
                                                        disabled={submitting || locked || archived}/>
                             </ProfileLayoutContainer>
                         </ScrollableTab>

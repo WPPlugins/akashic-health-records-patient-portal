@@ -14,3 +14,10 @@ export const videoRefusalNotice = (error: unknown, context?: string): string | u
     if (typeof body?.code !== 'string' || typeof body.message !== 'string') return undefined;
     return body.message.trim() || undefined;
 };
+
+/** The code of a refusal our handlers wrote, read the same way as its sentence; undefined for anything else. */
+export const refusalCode = (error: unknown): string | undefined => {
+    if (!(error instanceof HttpError) || error.awsErrorType) return undefined;
+    const code = (error.body as { code?: unknown } | undefined)?.code;
+    return typeof code === 'string' ? code : undefined;
+};

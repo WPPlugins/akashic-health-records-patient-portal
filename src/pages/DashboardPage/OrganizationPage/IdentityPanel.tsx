@@ -16,7 +16,6 @@ import { PRACTICE_TYPE_SYSTEM } from "../../../utils/staffRoleCatalog";
 import { practiceTimeZoneOf, withTimezoneExtension } from "../../../utils/practiceTimezone";
 import { isValidPhoneNumber } from "../../../utils/phoneNumber";
 import { EMAIL_PATTERN } from "../../../utils/registerPatientRequirements";
-import { base64ByteSize } from "../../../utils/base64";
 import { describeWriteFailure, isRetryableFailure } from "../../../utils/fetchFailureMessage";
 import { TextControl } from "../../../components/ui/text-control";
 import { ComboboxControl } from "../../../components/ui/combobox-control";
@@ -369,14 +368,13 @@ const IdentityPanel = ({ variant = "full", onDirtyChange, onUnsavedChange, onCon
     setUploadingLogo(true);
     setLogoError(undefined);
     try {
-      const { key, thumbnailBase64, thumbnailHash, thumbnailContentType } = await uploadPhoto(file, "org-asset");
+      const { key, contentType, size } = await uploadPhoto(file, "org-asset");
       const photo: Attachment = {
-        contentType: thumbnailContentType,
-        data: thumbnailBase64,
+        // Named by key only: the server fills the bytes once this exact upload scans clean.
+        contentType,
         url: key,
         title: file.name,
-        size: base64ByteSize(thumbnailBase64),
-        hash: thumbnailHash,
+        size,
         creation: new Date().toISOString(),
       };
       // Patched onto the resource as it stands; rebuilding it from a form would drop fields the

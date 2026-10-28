@@ -28,6 +28,7 @@ import PatientQuestionnaireResponses from "../PatientsPage/PatientPage/PatientQu
 import type { TaskAssignmentKind } from "../PatientsPage/PatientPage/PatientTasks/PatientTasks.tsx";
 import {
   CustomTaskAssignmentModal,
+  PacketAssignmentModal,
   QuestionnaireTaskAssignmentModal,
 } from "../../../components";
 import WorkspaceTaskDetail from "./WorkspaceTaskDetail.tsx";
@@ -41,6 +42,7 @@ import type { StaffPermissionSection } from "../../../utils/staffAccess";
 import { RecordGuardianDialog } from "../RelatedPersonsPage/RecordGuardianDialog";
 import { isMinorPatient } from "../../../utils/adolescentFeatureGate";
 import { useAgreementReread } from "../../../hooks/useAgreementReread";
+import { useRecordAccessStanding } from "../../../hooks/useRecordAccessStanding";
 import "./ReceptionistPatientWorkspaceDialog.css";
 
 // The seven sections, in order, for the desktop tabs and the phone select alike. Questionnaire Answers is
@@ -102,6 +104,11 @@ export default function ReceptionistPatientWorkspaceDialog({
   const { fetchPatient } = usePatientServiceContext();
   const navigate = useNavigate();
 
+  // The chart's rule for a new message, read the same way: once the patient has withdrawn this practice's
+  // authorization the server refuses a new conversation (AUTHORIZATION_WITHDRAWN), so Message is not offered here
+  // as if it could start one, and says why in place. Earlier messages stay readable in Messages.
+  const { standing } = useRecordAccessStanding({ patientId: patient?.id, enabled: open && !!patient?.id });
+  const messageWithdrawn = standing.kind === "withdrawn";
   // The same entry the rest of the product uses to open (or start) a patient's conversation.
   const messagePatient = () => {
     if (!patient?.id) return;
@@ -227,12 +234,19 @@ export default function ReceptionistPatientWorkspaceDialog({
                   ))
                 : "Patient"}
             </DialogDescription>
+            {patient?.id && messageWithdrawn && (
+              <p id="ahr-qv-message-why" className="ahr-qv__note" data-testid="quick-view-message-why">
+                New messages need the patient&apos;s current authorization.
+              </p>
+            )}
           </div>
           {patient?.id && (
             <button
               type="button"
               className="btn btn-blue-ghost-sm ahr-qv__message"
               onClick={messagePatient}
+              disabled={messageWithdrawn}
+              aria-describedby={messageWithdrawn ? "ahr-qv-message-why" : undefined}
             >
               <Mail aria-hidden="true" />
               Message
@@ -341,6 +355,15 @@ export default function ReceptionistPatientWorkspaceDialog({
                     patient={patient}
                     formTitle="Assign Questionnaire"
                     formDescription="The patient sees this in their portal as soon as you assign it."
+                    onClose={() => setAssignmentKind(null)}
+                  />
+                ) : assignmentKind === "packet" ? (
+                  <PacketAssignmentModal
+                    isOpen
+                    presentation="inline"
+                    patient={patient}
+                    formTitle="Assign Packet"
+                    formDescription="The patient sees its forms in their portal as soon as you assign it."
                     onClose={() => setAssignmentKind(null)}
                   />
                 ) : assignmentKind === "custom" ? (

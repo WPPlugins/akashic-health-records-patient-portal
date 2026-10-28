@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ComboboxControl } from "../ui/combobox-control";
 import { ProgressBar } from "../ui/progress-bar";
 import { DismissibleAlert } from '../ui/dismissible-alert';
@@ -49,18 +49,30 @@ const PatientSearch: React.FC<PatientSearchProps> = ({
 
     const selectedPatient = watch(context);
 
+    // Only the newest search may offer patients, a failure, or the end of loading.
+    const generation = useRef(0);
+    const retireSearch = () => {
+        generation.current += 1;
+        setPatientSearchLoading(false);
+    };
+    useEffect(() => () => { generation.current += 1; }, []);
+
     const searchPatientParticipants = async (searchTerm: string) => {
-        if (!searchTerm || searchTerm.length < 2) {
-            setPatientSearchResults([]);
-            return;
-        }
+        retireSearch();
+        const mine = generation.current;
+        // The previous answer is not this query's: nothing from it stays to be picked while this one loads.
+        setPatientSearchResults([]);
+        setSearchFailure(undefined);
+        if (!searchTerm || searchTerm.length < 2) return;
 
         setPatientSearchLoading(true);
         try {
             const patients = search ? await search(searchTerm) : unpackBundle(await searchPatients(searchTerm));
+            if (generation.current !== mine) return;
             setPatientSearchResults(patients);
             setSearchFailure(undefined);
         } catch (error) {
+            if (generation.current !== mine) return;
             console.error('Failed to search patients:', error);
             setPatientSearchResults([]);
             // A refused or failed search is not an empty one.
@@ -68,7 +80,7 @@ const PatientSearch: React.FC<PatientSearchProps> = ({
                 ? 'You do not have access to search patient records.'
                 : 'Patients could not be searched. Please try again.');
         } finally {
-            setPatientSearchLoading(false);
+            if (generation.current === mine) setPatientSearchLoading(false);
         }
     };
 
@@ -81,6 +93,7 @@ const PatientSearch: React.FC<PatientSearchProps> = ({
     };
 
     const handlePatientClear = () => {
+        retireSearch();
         setValue(context, null);
         setPatientSearchResults([]);
         onPatientSelected?.(null);
@@ -178,6 +191,9 @@ const PatientSearch: React.FC<PatientSearchProps> = ({
                                         <ComboboxControl
                                                          label={label}
                                                          isLoading={patientSearchLoading}
+                                                         emptyMessage={searchFailure ? null : undefined}
+                                                         // The options are the server's answer to what was typed.
+                                                         filterOptions={false}
                                                          value={selectedPatient?.id ?? ''}
                                                          options={patientSearchResults.map(patient => ({
                                                              value: patient.id ?? '',

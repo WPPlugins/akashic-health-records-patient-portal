@@ -17,6 +17,8 @@ export interface HistoryWindow {
     mayHaveOlder: boolean;
     /** The server's cursor: the oldest moment it looked at. */
     olderThan?: string;
+    /** The floor the server applied to a default-window search, when it said one. */
+    earlierThan?: string;
     /** The earliest row on screen, for a server that sends no cursor. */
     oldest: string | undefined;
     /** Injected so the boundary can be tested rather than depended on. */
@@ -26,8 +28,9 @@ export interface HistoryWindow {
 const earlier = (a: string, b: string): string => (new Date(a).getTime() <= new Date(b).getTime() ? a : b);
 
 /** The first day of the window the server actually searched. */
-export const historyWindowStart = ({ mayHaveOlder, olderThan, oldest, now = new Date() }: HistoryWindow): string => {
-    const floor = new Date(now.getTime() - DEFAULT_WINDOW_DAYS * DAY_MS).toISOString();
+export const historyWindowStart = ({ mayHaveOlder, olderThan, earlierThan, oldest, now = new Date() }: HistoryWindow): string => {
+    // The server's own floor when it said one; the client's estimate of it otherwise.
+    const floor = earlierThan ?? new Date(now.getTime() - DEFAULT_WINDOW_DAYS * DAY_MS).toISOString();
     // Nothing left behind it: the search reached at least the floor, and further if a row did.
     if (!mayHaveOlder) return [olderThan, oldest].reduce<string>((start, value) => (value ? earlier(start, value) : start), floor);
     // More remains: name the oldest loaded row, never the ninety-day floor. Claiming the floor
@@ -39,3 +42,16 @@ export const historyWindowStart = ({ mayHaveOlder, olderThan, oldest, now = new 
 
 export const describeHistoryWindow = (window: HistoryWindow): string =>
     `Showing ${formatDate(historyWindowStart(window))} to today.`;
+
+// An empty search speaks for the window searched, never for the whole record.
+export const describeEmptyWindow = (window: HistoryWindow): string =>
+    `No activity on your record since ${formatDate(historyWindowStart(window))}.`;
+
+/** The door past the default window, offered once that window has nothing further. */
+export const SEARCH_EARLIER_LABEL = 'Search earlier activity';
+
+export const describeEarlierDoor = (window: HistoryWindow): string =>
+    `Activity before ${formatDate(historyWindowStart(window))} has not been searched.`;
+
+// The server has more but gave no cursor past it: stopping here is not the end of the record.
+export const STALLED_HISTORY_LINE = 'Older activity could not be reached just now, so this is not everything. Try again.';

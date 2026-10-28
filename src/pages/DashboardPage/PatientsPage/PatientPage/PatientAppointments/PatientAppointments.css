@@ -188,11 +188,33 @@
 }
 
 #akashic-health-records-patient-portal-root .ahr-appt-status {
-  padding: 8px 40px 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
   font-size: 13px;
   font-weight: var(--ak-heading-weight);
   background: var(--green-soft);
   color: var(--sage-ink);
+}
+
+#akashic-health-records-patient-portal-root .ahr-appt-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+#akashic-health-records-patient-portal-root .ahr-appt-close svg {
+  width: 16px;
+  height: 16px;
 }
 
 #akashic-health-records-patient-portal-root .ahr-appt-status--held {
@@ -212,6 +234,7 @@
 
 #akashic-health-records-patient-portal-root .ahr-appt-head-d {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -279,7 +302,7 @@
 
 #akashic-health-records-patient-portal-root .ahr-appt-pair {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: 12px;
 }
 
@@ -308,6 +331,12 @@
 
 #akashic-health-records-patient-portal-root .ahr-appt-val .ahr-appt-glyph {
   margin-top: 4px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-appt-val > span,
+#akashic-health-records-patient-portal-root .ahr-appt-addr {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 #akashic-health-records-patient-portal-root .ahr-appt-addr {

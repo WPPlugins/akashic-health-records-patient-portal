@@ -52,6 +52,11 @@ export interface ComboboxControlProps {
   allowReset?: boolean
   expandOnFocus?: boolean
   isLoading?: boolean
+  /** What an empty list says. `null` says nothing: a search that was refused is not an empty one. */
+  emptyMessage?: string | null
+  /** Filter the options by what was typed. Off when the options are already a server's answer to that text: a
+   * phone or an alias it matched need not appear in the label. */
+  filterOptions?: boolean
   placeholder?: string
   disabled?: boolean
   className?: string
@@ -78,6 +83,8 @@ function ComboboxControl({
   allowReset = true,
   expandOnFocus = true,
   isLoading = false,
+  emptyMessage = "No results found.",
+  filterOptions = true,
   placeholder,
   disabled,
   className,
@@ -101,12 +108,12 @@ function ComboboxControl({
   )
 
   const visibleOptions = React.useMemo(() => {
-    if (typed === null || typed === "") return options
+    if (!filterOptions || typed === null || typed === "") return options
 
     const needle = fold(typed)
 
     return options.filter((option) => fold(option.label).includes(needle))
-  }, [options, typed])
+  }, [options, typed, filterOptions])
 
   const inputValue = typed ?? selectedOption?.label ?? ""
 
@@ -292,10 +299,10 @@ function ComboboxControl({
               Z_POPOVER_CLASS
             )}
           >
-            {visibleOptions.length === 0 && (
+            {visibleOptions.length === 0 && (isLoading || emptyMessage !== null) && (
               // `presentation`, so the only children a listbox reports are real options.
               <li role="presentation" className="px-3 py-2 text-sm text-ink-muted">
-                {isLoading ? "Loading…" : "No results found."}
+                {isLoading ? "Loading…" : emptyMessage}
               </li>
             )}
 

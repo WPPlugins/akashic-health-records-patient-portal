@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { CalendarPlus, ChevronDown, MessageSquareText, Phone } from "lucide-react";
 import { OrgDetailBody } from "./OrgDetailBody.tsx";
 import { ORG_LOGO_EXTENSION_URL } from "../../../config/organizationExtensions.ts";
-import { getPatientPortalUrl } from "../../../utils/patientPortalUrl.ts";
+import { getHostedPatientPortalUrl, getPatientPortalUrl } from "../../../utils/patientPortalUrl.ts";
 import { formatSingleAddress } from "../../../utils/fhirAddress.tsx";
 import { getFirstContactPointBySystem } from "../../../utils/fhirContactPoint.tsx";
 import { formatPhoneNumber } from "../../../utils/phoneNumber.tsx";
@@ -149,33 +149,8 @@ export const OrgListCard = ({
     );
   }
 
-  /**
-   * - REACHING ANOTHER PRACTICE'S PORTAL.
-   *
-   * Spencer's ruling (2026-08-15), after the seamless-switch spike came back negative: *"there's no
-   * good way to do a seamless switch between orgs without having to log out and back in. We should just
-   * provide a link in the 'my providers' list on the org's cards to their patient portal page."*
-   *
-   * IT SITS OUTSIDE THE ROW'S CONTROL, and that is a correctness constraint rather than a layout
-   * preference. The row is a disclosure `<button>` - it was an `<a>` before the practice began opening
-   * in place - and neither element may contain another interactive one. Nesting resolves by dropping
-   * one, so the portal link would work sometimes, on some engines, and the row would stop being one
-   * predictable target for a keyboard or screen-reader user.
-   *
-   * NO EXTENSION, NO LINK - this card's own control. `getPatientPortalUrl` returns undefined for a
-   * practice that has never configured its portal pages, and offering a patient a door to a page that
-   * does not exist is worse than not offering one: it reads as the practice being unreachable rather
-   * than as us having nothing to point at.
-   *
-   * IT NEVER SHOWS FOR THE PRACTICE YOU ARE ALREADY IN. That row is badged "You're here", and a link
-   * back to the portal already on screen is a loop.
-   *
-   * `target="_blank"` is deliberate: this LEAVES the origin. `localStorage` is origin-scoped, so the
-   * other practice's portal is a separate session that will ask for a sign-in - keeping this tab intact
-   * means the patient does not lose the session they already have to look at the one they do not.
-   * `rel="noopener noreferrer"`, because the destination is another party's site.
-   */
-  const portalUrl = isEntryOrg ? undefined : getPatientPortalUrl(organization);
+  // Match the chooser: a configured page takes precedence over the server-resolved hosted door.
+  const portalUrl = isEntryOrg ? undefined : getPatientPortalUrl(organization) || getHostedPatientPortalUrl(organization);
 
   /**
    * THE ROW OPENS IN PLACE. It used to be a `<Link>` to a page of its own, and the deck records that

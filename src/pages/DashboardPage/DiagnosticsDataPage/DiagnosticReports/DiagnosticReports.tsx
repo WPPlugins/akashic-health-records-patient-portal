@@ -16,6 +16,7 @@ import { formatDate } from '../../../../utils/dateUtils.ts';
 import { useViewerIsPatient } from '../../../../hooks/useViewerIsPatient';
 import { patientCacheGuard } from '../../../../utils/cacheOwner';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const DiagnosticReports = () => {
     const navigate = useNavigate();
@@ -37,6 +38,10 @@ const DiagnosticReports = () => {
     const diagnosticReportsList = diagnosticReportsGuard.list(rawDiagnosticReportsList);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
+    // The record's practice context: its own reports under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(diagnosticReportsList, recordPracticeId);
+    // A report opens on its own page, so nothing on this list is left open to close.
+    useRetireOnPracticeChange(() => undefined);
 
     const loadData = useCallback(async () => {
         if (!patientState) {
@@ -162,9 +167,10 @@ const DiagnosticReports = () => {
                     <AppSpinner/>
                 ) : (
                     <>
-                        {diagnosticReportsList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {diagnosticReportsList.map((diagnosticReport: DiagnosticReport) => {
+                                {practiceView.shown.map((diagnosticReport: DiagnosticReport) => {
                                     const reportName = formatFhirCodeableConcept(diagnosticReport.code);
                                     const category = getCategoryDisplay(diagnosticReport);
                                     const { text: statusText, color: statusColor } = getStatusDisplay(diagnosticReport);

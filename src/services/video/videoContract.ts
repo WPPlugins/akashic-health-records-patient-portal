@@ -43,6 +43,14 @@ export interface VideoSessionRecord {
     context: VideoContext;
     /** What the host is showing from the record, when anything. A reference only. */
     share?: SessionShare | null;
+    /** Why the automatic visit start was held back, until a start is recorded; absent from an older server. */
+    startWithheld?: StartWithheld | null;
+}
+
+/** The automatic start was held back before anything was written, and why. */
+export interface StartWithheld {
+    at: string;
+    code: 'agreements-outstanding' | 'agreements-unreadable' | 'agreements-changed' | 'basis-not-retained' | string;
 }
 
 /** A record item the host is showing. The server stores and pushes only the reference; each viewer
@@ -59,15 +67,26 @@ export interface ShareItemResult {
     share: SessionShare | null;
 }
 
+/** The room (`encounter-room` thread) behind this meeting. `known`: published and readable.
+ * `pending`: entitlement not yet written, the call is still usable. `refused`: a terminal conflict.
+ * Optional - an older server never sent it, and that must type-check as "no claim made", not "known". */
+export type RoomPublicationState = 'known' | 'pending' | 'refused';
+
 export interface CreateSessionResult extends VideoSessionRecord {
     chime: ChimeJoinInfo;
     /** When the meeting was created, as the push announcing it says. Absent from an older server. */
     createdAt?: string;
+    room?: RoomPublicationState;
+    /** Whether the roster announced at create can find the call; the same meaning as on an invite. */
+    discovery?: InviteTeamResult['discovery'];
+    noticeUnconfirmed?: string[];
 }
+
 
 export interface JoinSessionResult {
     sessionId: string;
     chime: ChimeJoinInfo;
+    room?: RoomPublicationState;
 }
 
 /** What `/leave` and `/end` return (§3.1) - deliberately NOT a `VideoSessionRecord`: neither route
@@ -85,6 +104,12 @@ export interface InviteTeamResult {
     sessionId: string;
     reached: number;
     missed: string[];
+    /** Whether the newly-invited team can find the call. `known`: every eligible original recipient
+     * is discoverable. `pending`: a definite failure, still queued. `unconfirmed`: a read-back
+     * failed, so the server cannot say either way. Optional - an older server made no such claim. */
+    discovery?: 'known' | 'pending' | 'unconfirmed';
+    /** Refs whose notice was admitted but whose delivery outcome is unknown. Never counted in `reached`. */
+    noticeUnconfirmed?: string[];
 }
 
 /** Inbound WS events (server client). Under control-plane option A this is the socket's ONLY job.

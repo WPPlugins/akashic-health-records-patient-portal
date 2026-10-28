@@ -45,8 +45,21 @@ export type UrgentNotice = {
 
 export type BannerOccupant =
   | { kind: "urgent"; notice: UrgentNotice }
+  | { kind: "records-offer" }
   | { kind: "setup"; summary: PatientSystemTaskSummary }
   | { kind: "none" };
+
+/**
+ * May the slot offer to bring the patient's records in? Only on the personal host, once the mounted
+ * first-sign-in gate has cleared and the profile step is known complete. Medications, allergies and history
+ * are not required first: importing them is the point. Unread setup or an unmounted gate is never completion.
+ */
+export const recordImportOfferEligible = ({ personalHost, gate, setup }: {
+  personalHost: boolean;
+  gate: "unknown" | "outstanding" | "clear" | undefined;
+  setup: PatientSystemTaskSummary | undefined;
+}): boolean =>
+  personalHost && gate === "clear" && Boolean(setup?.tasks.some((task) => task.id === "system-profile" && task.completed));
 
 /**
  * What is in the slot.
@@ -58,10 +71,13 @@ export type BannerOccupant =
 export const chooseBannerOccupant = (
   urgent: UrgentNotice | undefined,
   setup: PatientSystemTaskSummary | undefined,
+  recordsOffer = false,
 ): BannerOccupant => {
   // Urgency decides. The setup banner stands down into the queue as ordinary rows while a notice is
   // here - still visible, not shouting beside an emergency.
   if (urgent) return { kind: "urgent", notice: urgent };
+  // The optional records offer comes before the remaining setup steps, which stay in the task list.
+  if (recordsOffer) return { kind: "records-offer" };
   if (!setup || setup.totalCount === 0 || setup.completed) return { kind: "none" };
   return { kind: "setup", summary: setup };
 };

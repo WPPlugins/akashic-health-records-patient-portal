@@ -31,6 +31,12 @@
     white-space: nowrap;
 }
 
+/* The tile's own buttons sit on the call's dark paper. The base button colour rule is id-scoped, so a text
+   utility cannot reach them; this rule matches its weight and draws them in the call's light ink. */
+#akashic-health-records-patient-portal-root button.ahr-video-tile__control {
+    color: var(--ink-strong);
+}
+
 #akashic-health-records-patient-portal-root .ahr-video-tile--small .ahr-video-tile__name {
     left: 0.4375rem;
     bottom: 0.375rem;

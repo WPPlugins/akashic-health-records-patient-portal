@@ -11,7 +11,10 @@ import {
 import { Button } from "../../../components/ui/button.tsx";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import type { DiagnosticOrderQueueRow } from "../../../hooks/useDiagnosticOrderQueue.ts";
-import { useImagingUploadService, type ReconcileAnswer } from "../../../services/ImagingUploadService.tsx";
+import { useImagingUploadService, type OwnedRequest, type ReconcileAnswer } from "../../../services/ImagingUploadService.tsx";
+import { useOptionalAuthServiceContext } from "../../../services/AuthService.tsx";
+import { authSessionId } from "../../../services/authStorage";
+import { SaveRetiredError, isSaveRetired, startOwnedSave, useSaveScope, type SaveOperation } from "../../../utils/saveOperation";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import "./RecordRefusalDialog.css";
 
@@ -47,9 +50,15 @@ const UploadOrderImagesDialog = ({
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const [progress, setProgress] = useState<{ done: number; total: number }>();
-  const [phase, setPhase] = useState<"choose" | "uploading" | "filing" | "filed" | "processing">("choose");
+  const [phase, setPhase] = useState<"choose" | "uploading" | "filing" | "filed" | "processing" | "conflict">("choose");
   const [filed, setFiled] = useState<ImageCount>();
   const [error, setError] = useState<string>();
+  // This opening, its order, practice and sign-in own the upload and every check of it; closing retires them.
+  const wpOrganization = useOptionalAuthServiceContext()?.wpOrganization;
+  const practiceId = wpOrganization?.current?.id;
+  // A change of practice or sign-in ends the opening, so no check it can no longer send stays on offer.
+  const uploads = useSaveScope(`${row?.orderId ?? ""}|${practiceId ?? ""}|${authSessionId() ?? ""}`, onClose);
+  const [conflict, setConflict] = useState<{ upload: SaveOperation; jobId: string; message: string }>();
 
   if (!row?.orderId) return null;
   const orderId = row.orderId;
@@ -69,39 +78,98 @@ const UploadOrderImagesDialog = ({
     return undefined;
   };
 
-  const run = async (upload: () => Promise<{ importJobId: string }>) => {
+  // One check of the job, sent as the upload that asked and in the practice it was asked in.
+  const checkAsked = async (upload: SaveOperation, importJobId: string): Promise<ReconcileAnswer | "unavailable"> => {
+    const check = startOwnedSave(upload);
+    const pinned = practiceId;
+    const owned: OwnedRequest = {
+      admit: () => {
+        check.transport.admit();
+        if (wpOrganization?.current?.id !== pinned) throw new SaveRetiredError();
+      },
+      signal: check.transport.signal,
+      organizationId: pinned,
+    };
+    try {
+      return await check.step(() => reconcileImport(importJobId, target, owned), true);
+    } catch (failure) {
+      if (isSaveRetired(failure)) throw failure;
+      // A job still running refuses to reconcile; a check that could not be made is said so, never read as an answer.
+      return "unavailable";
+    }
+  };
+
+  // What a check found, for this upload only: a conflict waits for a person, anything else waits for the count.
+  const settle = async (upload: SaveOperation, importJobId: string, answer: ReconcileAnswer | "unavailable") => {
+    if (typeof answer === "object" && "kind" in answer) {
+      setConflict({ upload, jobId: importJobId, message: answer.message });
+      setPhase("conflict");
+      return;
+    }
+    // Images already filed on another order will never count here, so waiting would only say "still filing".
+    if (typeof answer === "object" && "alreadyFiled" in answer) {
+      setError(answer.alreadyFiled);
+      setPhase("choose");
+      return;
+    }
+    setPhase("filing");
+    const count = await waitForImages();
+    if (!upload.belongs()) return;
+    setFiled(count);
+    setPhase(count ? "filed" : "processing");
+  };
+
+  const run = async (send: () => Promise<{ importJobId: string }>) => {
+    const upload = uploads.start();
     setPhase("uploading");
     setError(undefined);
     setProgress(undefined);
     let importJobId: string;
     try {
-      ({ importJobId } = await upload());
+      ({ importJobId } = await send());
     } catch (failure) {
+      if (!upload.belongs()) return;
       setError(relayServerFailure(failure, "The images were not uploaded. Nothing was filed against this order."));
       setPhase("choose");
       return;
     }
+    if (!upload.belongs()) return;
 
     onImported(row);
     setPhase("filing");
-    let count = await waitForImages();
-    if (!count) {
-      let answer: ReconcileAnswer | undefined;
-      try {
-        answer = await reconcileImport(importJobId, target);
-      } catch {
-        // A job still running refuses to reconcile; the notice below covers it either way.
-      }
-      // Images already filed on another order will never count here, so waiting would only say "still filing".
-      if (typeof answer === "object" && answer?.alreadyFiled) {
-        setError(answer.alreadyFiled);
-        setPhase("choose");
+    const count = await waitForImages();
+    if (!upload.belongs()) return;
+    if (count) {
+      setFiled(count);
+      setPhase("filed");
+      return;
+    }
+    try {
+      const answer = await checkAsked(upload, importJobId);
+      if (upload.belongs()) await settle(upload, importJobId, answer);
+    } catch (failure) {
+      if (!isSaveRetired(failure)) throw failure;
+    }
+  };
+
+  // Checks the same job again, as the upload that met the conflict. A check that could not be made settles nothing.
+  const recheck = async () => {
+    if (!conflict || !conflict.upload.belongs()) return;
+    const { upload, jobId } = conflict;
+    setError(undefined);
+    setPhase("filing");
+    try {
+      const answer = await checkAsked(upload, jobId);
+      if (!upload.belongs()) return;
+      if (answer === "unavailable") {
+        setError("The import could not be checked. Try again.");
+        setPhase("conflict");
         return;
       }
-      count = await waitForImages();
+      await settle(upload, jobId, answer);
+    } catch (failure) {
+      if (!isSaveRetired(failure)) throw failure;
     }
-    setFiled(count);
-    setPhase(count ? "filed" : "processing");
   };
 
   const onFolder = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -123,6 +191,7 @@ const UploadOrderImagesDialog = ({
     filing: "Uploaded. Waiting for the study to be filed against this order...",
     filed: filed ? imagesLine(filed) : undefined,
     processing: "Uploaded. The study is still being filed, and its image count will appear on the order shortly. Do not upload it again.",
+    conflict: conflict?.message,
   }[phase];
 
   return (
@@ -167,6 +236,11 @@ const UploadOrderImagesDialog = ({
                 <Upload className="h-4 w-4" />
                 Upload folder
               </Button>
+            </>
+          ) : phase === "conflict" ? (
+            <>
+              <Button className="btn btn-blue-ghost" onClick={onClose}>Close</Button>
+              <Button className="btn btn-blue" onClick={() => void recheck()}>Check again</Button>
             </>
           ) : (
             <Button className="btn btn-blue" onClick={onClose}>Done</Button>

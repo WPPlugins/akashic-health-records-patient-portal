@@ -86,3 +86,16 @@
     border-left: 3px solid var(--warning);
     background: var(--amber-soft);
 }
+
+#akashic-health-records-patient-portal-root .release-qc p {
+    margin: 0;
+}
+
+#akashic-health-records-patient-portal-root .release-qc .release-qc-run {
+    margin-top: 2px;
+    color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .release-qc .release-qc-open {
+    margin-top: 6px;
+}

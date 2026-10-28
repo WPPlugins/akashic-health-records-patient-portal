@@ -49,7 +49,7 @@ export interface StaffFacts {
  * FROM `getProviderReadiness`, NEVER RE-DERIVED HERE. `blockers` is already band-ordered so its
  * FIRST entry is the one to fix first - this module must not re-sort or re-interpret it.
  */
-    booking: { staffBookable: boolean; blockers: readonly BookabilityBlocker[] };
+    booking: { staffBookable: boolean; blockers: readonly BookabilityBlocker[]; basis?: 'confirmed' | 'checking' | 'unavailable' };
 }
 
 export interface StaffReadiness {
@@ -58,7 +58,9 @@ export interface StaffReadiness {
     total: number;
     complete: boolean;
     missing: ReadinessStep[];
-    booking: { bookable: true } | { bookable: false; reason: StaffBookingBlocker };
+    /** Steps not yet known, counted in the total but in neither done nor missing: booking while services are unverified. */
+    pending: ReadinessStep[];
+    booking: { bookable: true } | { bookable: false; reason: StaffBookingBlocker } | { bookable: 'unknown'; state: 'checking' | 'unavailable' };
 }
 
 export function staffReadiness(facts: StaffFacts): StaffReadiness {
@@ -77,17 +79,21 @@ export function staffReadiness(facts: StaffFacts): StaffReadiness {
         ['location', facts.hasLocation],
         ['contact', facts.hasContact],
     ];
+    const pending: ReadinessStep[] = [];
     if (facts.isClinical) {
-        steps.push(['bookable', facts.booking.staffBookable], ['npi', facts.hasNpi]);
+        if ((facts.booking.basis ?? 'confirmed') === 'confirmed') steps.push(['bookable', facts.booking.staffBookable]);
+        else pending.push('bookable');
+        steps.push(['npi', facts.hasNpi]);
     }
 
     const missing = steps.filter(([, done]) => !done).map(([step]) => step);
 
     return {
         done: steps.length - missing.length,
-        total: steps.length,
-        complete: missing.length === 0,
+        total: steps.length + pending.length,
+        complete: missing.length === 0 && pending.length === 0,
         missing,
+        pending,
         booking: bookingVerdict(facts),
     };
 }
@@ -109,6 +115,9 @@ function bookingVerdict(facts: StaffFacts): StaffReadiness['booking'] {
     // with rows working exactly as intended - which is how a page stops being read.
     if (!facts.isClinical) return { bookable: false, reason: 'not-clinical' };
     if (facts.onLeave) return { bookable: false, reason: 'on-leave' };
+    // Established employment facts decide above; past them, a verdict needs verified services.
+    const basis = facts.booking.basis ?? 'confirmed';
+    if (basis !== 'confirmed') return { bookable: 'unknown', state: basis };
 
     if (facts.booking.staffBookable) {
         // An NPI gap does NOT make someone unbookable here - it is a credentialing gap, and the

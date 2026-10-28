@@ -33,6 +33,11 @@ export type SupportTicketFormProps = {
     route: string;
     /** The last thing asked of the assistant, when there was one. */
     lastQuestion?: string;
+    /**
+     * Prefills only the first draft with a page-supplied recovery reference.
+     * The reader sends the request; this is not its resulting support reference.
+     */
+    recoveryReference?: string;
 };
 
 export const SupportTicketForm = ({
@@ -40,13 +45,14 @@ export const SupportTicketForm = ({
     workspace,
     route,
     lastQuestion,
+    recoveryReference,
 }: SupportTicketFormProps) => {
     /* The hook, not the context: this service is a thin wrapper over the HTTP client with no
        shared state, so requiring a provider high in the tree would be ceremony that can only fail. */
     const { submitSupportTicket } = useSupportTicketService();
 
-    const [subject, setSubject] = useState("");
-    const [body, setBody] = useState("");
+    const [subject, setSubject] = useState(recoveryReference ? "Help with an invitation that is on hold" : "");
+    const [body, setBody] = useState(recoveryReference ? `Reference: ${recoveryReference}\n\n` : "");
     const [sending, setSending] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [reference, setReference] = useState<string | null>(null);

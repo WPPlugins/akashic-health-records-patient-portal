@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Loader2, Pencil, StickyNote, TriangleAlert, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuthServiceContext, useOrgNoteServiceContext } from "../../services";
-import type { OrgNote, NoteVisibility } from "../../services/OrgNoteService.tsx";
+import type { OrgNote, NoteVisibility, PrivateNoteCreateOutcome } from "../../services/OrgNoteService.tsx";
 import { useFhirPractitioners } from "../../hooks";
 import { useKeyedRead } from "../../hooks/useKeyedRead.ts";
 import { formatFhirHumanName } from "../../utils/fhirHumanName.tsx";
@@ -28,6 +28,10 @@ import {
     type PrivateNoteDraftStatus,
 } from "./usePatientNoteDraftDurability.ts";
 import "./PatientNotes.css";
+import { useSaveScope } from '../../utils/saveOperation';
+import { viewerEpoch } from '../../utils/writeThroughHold';
+import { heldPrivateNote, privateNoteRecoveryOwner, reservePrivateNote, releasePrivateNote, onPrivateNoteRecoveryChange,
+    type PrivateNoteReference, type PrivateNoteRecoveryOwner } from './privateNoteCreateRecovery';
 
 /**
  * What the autosave says about itself, in the CLINICAL NOTE'S OWN WORDS.
@@ -99,6 +103,8 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
     const {
         fetchNotes,
         createNote,
+        checkNoteCreate,
+        closeNoteCreate,
         updateNote,
         deleteNote,
         expandCategoriesToRoleCodes,
@@ -124,8 +130,48 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
     const currentUserPractitionerId =
         currentUser?.fhir?.resourceType === "Practitioner" ? currentUser.fhir.id : undefined;
 
+    const noteOwner = JSON.stringify([currentUserPractitionerId, currentOrganization?.id ?? '', patientId]);
+    const lifetimeKey = `${noteOwner}:${viewerEpoch()}`;
+    const saveScope = useSaveScope(lifetimeKey);
+    const liveOwner = useRef(noteOwner);
+    liveOwner.current = lifetimeKey;
+    const composerContinuation = useRef({ lifetime: lifetimeKey, generation: 0 });
+    if (composerContinuation.current.lifetime !== lifetimeKey) {
+        composerContinuation.current = { lifetime: lifetimeKey, generation: composerContinuation.current.generation + 1 };
+    }
+    useEffect(() => () => { composerContinuation.current.generation += 1; }, []);
+    const createBusy = useRef(false);
+    const activeCreate = useRef<{ owner: PrivateNoteRecoveryOwner; ref?: PrivateNoteReference; sent: boolean }>();
+    const [recoveryAttempt, setRecoveryAttempt] = useState(0);
+    const [recovery, setRecovery] = useState<{ ready: boolean; owner?: PrivateNoteRecoveryOwner;
+        ref?: PrivateNoteReference; outcome?: PrivateNoteCreateOutcome; notice?: string }>({ ready: false });
+    useEffect(() => {
+        const op = saveScope.start(10_000);
+        createBusy.current = false;
+        setCreating(false);
+        setRecovery({ ready: false });
+        void op.step(() => privateNoteRecoveryOwner(currentUserPractitionerId ?? '',
+            currentOrganization?.id ? `organization/${currentOrganization.id}` : `practitioner/${currentUserPractitionerId}`, patientId))
+            .then((owner) => { op.admit(); const ref = heldPrivateNote(owner); setRecovery({ ready: true, owner, ref, ...(ref && Date.now() - ref.firstAt > 86_400_000 ? { notice: 'An older note save is still unresolved. Check or stop it; age does not prove it was unsaved.' } : {}) }); })
+            .catch(() => { if (op.belongs()) setRecovery({ ready: false, notice: 'Note recovery storage is unavailable. No new save was sent.' }); });
+        return () => op.retire();
+    }, [lifetimeKey, saveScope, recoveryAttempt]);
+
+    useEffect(() => {
+        if (!recovery.owner) return;
+        const owner = recovery.owner;
+        return onPrivateNoteRecoveryChange(owner, () => {
+            try {
+                const ref = heldPrivateNote(owner);
+                setRecovery(previous => previous.owner !== owner ? previous : { ...previous, ready: true, ref,
+                    ...(previous.ref?.operationId !== ref?.operationId ? { outcome: undefined, notice: undefined } : {}) });
+            } catch { setRecovery(previous => previous.owner !== owner ? previous : { ...previous, ready: false, notice: 'Note recovery storage is unavailable. Your draft and earlier save reference are retained.' }); }
+        });
+    }, [recovery.owner]);
+
     // Notes are read for the patient on screen; an answer or failure for anyone else never shows.
-    const read = useKeyedRead(patientId || undefined, fetchNotes);
+    const readNotes = useCallback(() => fetchNotes(patientId), [fetchNotes, patientId, lifetimeKey]);
+    const read = useKeyedRead(patientId ? lifetimeKey : undefined, readNotes);
     // Saves, edits and deletes since that read, stamped with the patient they were made for.
     const [changes, setChanges] = useState<{ owner: string; apply: ((list: OrgNote[]) => OrgNote[])[] }>();
     const changeNotes = (owner: string, apply: (list: OrgNote[]) => OrgNote[]) =>
@@ -134,9 +180,9 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
     const error = read.status === "failed" ? "Unable to load notes. Please try again." : undefined;
     const notes = useMemo(() => {
         if (read.status !== "ready") return [];
-        const mine = changes?.owner === patientId ? changes.apply : [];
+        const mine = changes?.owner === lifetimeKey ? changes.apply : [];
         return mine.reduce((list, apply) => apply(list), read.value);
-    }, [read, changes, patientId]);
+    }, [read, changes, lifetimeKey]);
     useEffect(() => {
         if (read.status === "failed") console.error("Failed to load patient notes:", read.error);
     }, [read]);
@@ -145,7 +191,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
     // store keyed by patient, so it survives this component being remounted. floating notes pane
     // remounts it three ways mid-visit (pop out, dock back, minimise), and before this each one silently
     // discarded the text. In memory only - note text is PHI and there is none at rest.
-    const [seed] = useState(() => readDraft(patientId) ?? EMPTY_DRAFT);
+    const [seed] = useState(() => readDraft(noteOwner) ?? EMPTY_DRAFT);
 
     // Add area (top).
     const [newBody, setNewBody] = useState(seed.newBody);
@@ -175,10 +221,12 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
     // the editor under the new patient's heading. That is the same defect class as Critical,
     // where stale state outlived a prop change. Adjusting state during render is React's sanctioned pattern
     // for exactly this: it re-renders before committing, so the wrong frame is never shown.
-    const [draftOwner, setDraftOwner] = useState(patientId);
-    if (draftOwner !== patientId) {
-        const next = readDraft(patientId) ?? EMPTY_DRAFT;
-        setDraftOwner(patientId);
+    const [draftOwner, setDraftOwner] = useState(lifetimeKey);
+    if (draftOwner !== lifetimeKey) {
+        const next = readDraft(noteOwner) ?? EMPTY_DRAFT;
+        setDraftOwner(lifetimeKey);
+        setRecovery({ ready: false });
+        createBusy.current = false;
         setNewBody(next.newBody);
         setNewVisibility(next.newVisibility);
         setComposerOpen(Boolean(next.newBody.trim()));
@@ -198,8 +246,8 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
         // mutation testing showed no test could reach it, because the swap makes it unreachable by
         // construction. If anyone ever moves that swap into an effect, this write becomes unsafe and no
         // guard here would save it - the swap is the invariant, not a check on top of it.
-        writeDraft(patientId, { newBody, newVisibility, editingId, editBody, editVisibility });
-    }, [patientId, newBody, newVisibility, editingId, editBody, editVisibility]);
+        writeDraft(noteOwner, { newBody, newVisibility, editingId, editBody, editVisibility });
+    }, [noteOwner, patientId, newBody, newVisibility, editingId, editBody, editVisibility]);
 
     // AND THE SAME DRAFT, DURABLY. The in-memory mirror above solves the remount; this survives a
     // refresh, a crash and a different workstation - which is what the clinical note one tab across has
@@ -207,6 +255,8 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
     const durability = usePatientNoteDraftDurability(
         patientId,
         { newBody, newVisibility, editingId, editBody, editVisibility },
+        { key: lifetimeKey, organizationId: currentOrganization?.id, applicable: hasOrg,
+            admit: () => { if (liveOwner.current !== lifetimeKey) throw new Error('The draft owner changed.'); } },
     );
 
     /*
@@ -220,8 +270,8 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
      */
     const [adoptedFor, setAdoptedFor] = useState<string | undefined>();
     useEffect(() => {
-        if (!durability.restored || adoptedFor === patientId) return;
-        setAdoptedFor(patientId);
+        if (!durability.restored || adoptedFor === lifetimeKey) return;
+        setAdoptedFor(lifetimeKey);
 
         if (newBody.trim() !== "" || editBody.trim() !== "") return;
 
@@ -231,7 +281,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
         setEditingId(durability.restored.editingId);
         setEditBody(durability.restored.editBody);
         setEditVisibility(durability.restored.editVisibility);
-    }, [durability.restored, patientId, adoptedFor, newBody, editBody]);
+    }, [durability.restored, lifetimeKey, adoptedFor, newBody, editBody]);
 
     // Confirm-before-delete (house rule: never delete on first click).
     const [deleteTarget, setDeleteTarget] = useState<OrgNote | null>(null);
@@ -269,42 +319,157 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
     const newNoteMissing = newNoteRequirements(newBody, newVisibility, hasOrg);
     const canSaveNewNote = newNoteMissing.length === 0;
 
+    const newRevision = JSON.stringify([newBody, newVisibility]);
+    const currentRevision = useRef({ value: newRevision, generation: 0 });
+    if (currentRevision.current.value !== newRevision) currentRevision.current = { value: newRevision, generation: currentRevision.current.generation + 1 };
+
+    const applyCreateOutcome = async (outcome: PrivateNoteCreateOutcome, reference: PrivateNoteReference,
+        owner: PrivateNoteRecoveryOwner, submittedRevision: number | undefined,
+        op: ReturnType<typeof saveScope.start>) => {
+        op.admit();
+        setRecovery({ ready: true, owner, ref: reference, outcome });
+        if (outcome.state === 'closed') {
+            await releasePrivateNote(owner, reference.operationId);
+            op.admit();
+            setRecovery({ ready: true, owner, notice: 'The earlier save was stopped. Your current draft is retained.' });
+            return;
+        }
+        // The envelope can acknowledge a deleted note without supplying stale prose for the list.
+        if (outcome.note) changeNotes(lifetimeKey, (list) => [outcome.note!, ...list.filter((n) => n.id !== outcome.noteId)]);
+        setSavedIds((prev) => [...new Set([outcome.noteId, ...prev])]);
+        if (outcome.evidencePending) {
+            setRecovery({ ready: true, owner, ref: reference, outcome,
+                notice: 'Note saved. Clinical evidence is pending. Check its outcome before starting another note.' });
+            return;
+        }
+        const sameLocal = submittedRevision !== undefined && currentRevision.current.generation === submittedRevision;
+        let cleaned = !hasOrg;
+        if (reference.cleanup) {
+            const result = await durability.cleanupSubmitted(reference.cleanup);
+            op.admit();
+            cleaned = result === 'removed' || result === 'already-absent' || result === 'preserved';
+        }
+        const mayClear = sameLocal && (!hasOrg || (reference.cleanup && durability.isSubmittedCurrent(reference.cleanup)));
+        if (mayClear) {
+            setNewBody('');
+            setNewVisibility(EMPTY_VISIBILITY);
+            setComposerOpen(false);
+        }
+        const retainedText = (JSON.parse(currentRevision.current.value)[0] as string).trim().length > 0;
+        if (cleaned && (mayClear || !retainedText)) {
+            await releasePrivateNote(owner, reference.operationId);
+            op.admit();
+            setRecovery({ ready: true, owner, notice: outcome.current === 'deleted' ? 'The earlier note was saved and later deleted.' : 'Note saved.' });
+        } else {
+            setRecovery({ ready: true, owner, ref: reference, outcome,
+                notice: 'Note saved. Draft cleanup is pending; retained text may already be submitted. Check before starting a new note.' });
+        }
+    };
+
     const handleCreateNote = async () => {
-        if (!canSaveNewNote || creating) return;
-        const owner = patientId;
+        if (!canSaveNewNote || createBusy.current || !recovery.ready || !recovery.owner || recovery.ref) return;
+        createBusy.current = true;
+        const owner = recovery.owner;
+        const op = saveScope.start(10_000);
+        const submittedRevision = currentRevision.current.generation;
+        let reference: PrivateNoteReference | undefined;
+        let sent = false;
+        let known: PrivateNoteCreateOutcome | undefined;
+        const active = { owner, sent: false } as NonNullable<typeof activeCreate.current>;
+        activeCreate.current = active;
         setCreating(true);
         setSaveFailed(false);
         try {
-            const created = await createNote({
-                patientId,
-                body: newBody.trim(),
-                // Sent explicitly rather than left to `toWireVisibility`'s defensive default, so the
-                // request says what it means: for this author the mode is a fact, not a fallback.
-                visibility: toWireVisibility(
-                    hasOrg ? newVisibility : ORG_LESS_VISIBILITY,
-                    expandCategoriesToRoleCodes,
-                ),
-            });
-            // Optimistic add: the create response is the authoritative note. Refetching here would
-            // hit HealthLake's eventually-consistent search index (which lags the write) and drop
-            // the new note until a later refresh.
-            if (shownPatient.current !== owner) return;
-            changeNotes(owner, (list) => [created, ...list]);
-            setSavedIds((prev) => [created.id, ...prev]);
-            setNewBody("");
-            setNewVisibility(EMPTY_VISIBILITY);
-            setComposerOpen(false);
-            // ONLY AFTER A CONFIRMED POST. The note is in `created`, so the draft has nothing left to
-            // protect - and deleting it before this point would destroy the only copy.
-            void durability.discard();
-        } catch (err) {
-            console.error("Failed to create note:", err);
-            if (shownPatient.current !== owner) return;
-            if (desk) setSaveFailed(true);
-            else toast.error("Could not save the note. Please try again.");
+            const frozen = await op.step(() => durability.freezeSubmitted({ newBody, newVisibility, editingId, editBody, editVisibility }));
+            op.admit();
+            reference = await reservePrivateNote(owner, frozen.state === 'acknowledged' ? frozen.cleanup : undefined, op.admit);
+            op.admit();
+            active.ref = reference;
+            setRecovery({ ready: true, owner, ref: reference });
+            const outcome = await op.step(() => createNote({
+                operationId: reference!.operationId, patientId, body: newBody.trim(),
+                visibility: toWireVisibility(hasOrg ? newVisibility : ORG_LESS_VISIBILITY, expandCategoriesToRoleCodes),
+            }, { ...op.transport, authorId: currentUserPractitionerId ?? '', organizationId: currentOrganization?.id, bypassOrganization: !hasOrg,
+                onSend: () => {
+                    op.admit();
+                    if (heldPrivateNote(owner)?.operationId !== reference!.operationId) throw new Error('The note recovery reference changed before dispatch.');
+                    sent = true; active.sent = true; op.transport.onSend?.();
+                } }), true);
+            known = outcome;
+            await applyCreateOutcome(outcome, reference, owner, submittedRevision, op);
+        } catch {
+            if (reference && !sent) {
+                try { await releasePrivateNote(owner, reference.operationId); } catch { /* Keep unreadable storage blocked. */ }
+            }
+            if (op.belongs()) {
+                setSaveFailed(!sent);
+                try {
+                    setRecovery({ ready: true, owner, ref: sent ? reference : heldPrivateNote(owner), ...(known ? { outcome: known } : {}),
+                        notice: known?.state === 'committed' ? 'Note saved. Draft cleanup is pending; review retained text before starting a new note.' : sent ? 'The note save could not be confirmed. Check its outcome or stop this save before starting another.' : 'No note save was sent. Your draft is retained.' });
+                } catch {
+                    setRecovery({ ready: false, notice: 'Note recovery storage is unavailable. Your draft is retained.' });
+                }
+            }
         } finally {
-            if (shownPatient.current === owner) setCreating(false);
+            durability.resume();
+            if (activeCreate.current === active) activeCreate.current = undefined;
+            if (op.belongs()) { createBusy.current = false; setCreating(false); }
         }
+    };
+
+    const recoverCreate = async (action: 'check' | 'close') => {
+        if (createBusy.current || !recovery.owner || !recovery.ref) return;
+        const { owner, ref: reference } = recovery;
+        createBusy.current = true;
+        const op = saveScope.start(10_000);
+        setCreating(true);
+        let known: PrivateNoteCreateOutcome | undefined;
+        try {
+            const transport = { ...op.transport, authorId: currentUserPractitionerId ?? '', organizationId: currentOrganization?.id, bypassOrganization: !hasOrg };
+            const outcome = await op.step(() => action === 'check'
+                ? checkNoteCreate(patientId, reference.operationId, transport)
+                : closeNoteCreate(patientId, reference.operationId, transport), action === 'close');
+            known = outcome;
+            await applyCreateOutcome(outcome, reference, owner, undefined, op);
+        } catch {
+            const retained = known ?? recovery.outcome;
+            if (op.belongs()) setRecovery({ ready: true, owner, ref: reference, ...(retained ? { outcome: retained } : {}),
+                notice: retained?.state === 'committed' && retained.evidencePending ? 'Note saved. Clinical evidence is pending. Check its outcome before starting another note.' : retained?.state === 'committed' ? 'Note saved. Draft cleanup is pending; review retained text before starting a new note.' : retained?.state === 'closed' ? 'The earlier save was stopped. Recovery reference cleanup is pending.' : 'The earlier save is still unresolved. Your draft and its recovery reference are retained.' });
+        } finally {
+            if (op.belongs()) { createBusy.current = false; setCreating(false); }
+        }
+    };
+    const acknowledgeNewIntent = async () => {
+        if (recovery.outcome?.state !== 'committed' || recovery.outcome.evidencePending || !recovery.owner || !recovery.ref) return;
+        const op = saveScope.start(10_000);
+        try {
+            await op.step(() => releasePrivateNote(recovery.owner!, recovery.ref!.operationId));
+            op.admit();
+            setRecovery({ ready: true, owner: recovery.owner, notice: 'Earlier completion reviewed. Saving this draft will create a distinct new note.' });
+        } catch { if (op.belongs()) setRecovery((r) => ({ ...r, notice: 'The earlier completion could not be released from recovery storage.' })); }
+    };
+
+    const toggleComposer = async () => {
+        const generation = ++composerContinuation.current.generation;
+        const belongs = () => liveOwner.current === lifetimeKey && composerContinuation.current.generation === generation;
+        if (creating) {
+            saveScope.renew();
+            const active = activeCreate.current;
+            if (active && !active.sent) {
+                try {
+                    if (active.ref) await releasePrivateNote(active.owner, active.ref.operationId);
+                    if (!belongs()) return;
+                    setRecovery({ ready: true, owner: active.owner });
+                } catch {
+                    if (!belongs()) return;
+                    setRecovery({ ready: false, notice: 'Note recovery storage is unavailable. Your draft is retained.' });
+                }
+            }
+        }
+        if (!belongs()) return;
+        createBusy.current = false;
+        setCreating(false);
+        setComposerOpen((open) => !open);
     };
 
     const toggleShown = (noteId: string) => {
@@ -329,7 +494,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
 
     const handleSaveEdit = async (note: OrgNote) => {
         if (!canSaveEdit || savingEdit) return;
-        const owner = patientId;
+        const owner = lifetimeKey;
         setSavingEdit(true);
         try {
             const updated = await updateNote({
@@ -355,7 +520,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
 
     const handleConfirmDelete = async () => {
         if (!deleteTarget || deleting) return;
-        const owner = patientId;
+        const owner = lifetimeKey;
         setDeleting(true);
         try {
             await deleteNote(deleteTarget);
@@ -524,7 +689,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                     type="button"
                     className="ak-disclosure__trigger"
                     aria-expanded={composerOpen}
-                    onClick={() => setComposerOpen((open) => !open)}
+                    onClick={toggleComposer}
                 >
                     <ChevronRight className={composerOpen ? "h-3.5 w-3.5 rotate-90" : "h-3.5 w-3.5"} aria-hidden="true" />
                     Add a note
@@ -534,7 +699,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                     type="button"
                     className="btn btn-blue-ghost-sm ahr-patient-notes__toggle"
                     aria-expanded={composerOpen}
-                    onClick={() => setComposerOpen((open) => !open)}
+                    onClick={toggleComposer}
                 >
                     Add note
                     <ChevronDown className="ak-chev" aria-hidden="true" />
@@ -543,9 +708,18 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
             {desk && !composerOpen && savedIds.length > 0 && (
                 <p className="ahr-patient-notes__saved ak-notice ak-notice--success" role="status">Note saved</p>
             )}
+            {(recovery.ref || recovery.notice) && <div className="ak-notice" role="status">
+                <p>{recovery.notice ?? 'An earlier note save needs its outcome checked before another save.'}</p>
+                {!recovery.ready && !recovery.ref && <button type="button" onClick={() => setRecoveryAttempt(n => n + 1)}>Retry recovery</button>}
+                {recovery.ref && <>
+                    <button type="button" disabled={creating} onClick={() => void recoverCreate('check')}>Check save</button>
+                    <button type="button" disabled={creating} onClick={() => void recoverCreate('close')}>Stop this save</button>
+                    {recovery.outcome?.state === 'committed' && !recovery.outcome.evidencePending && <button type="button" disabled={creating} onClick={acknowledgeNewIntent}>I reviewed the saved note; start a distinct new note</button>}
+                </>}
+            </div>}
             {composerOpen && (
             <div className="ahr-patient-notes__add">
-                {desk && saveFailed && (
+                {desk && saveFailed && !recovery.ref && (
                     <div className="ahr-patient-notes__alert ak-notice ak-notice--error" role="alert">
                         <TriangleAlert size={18} aria-hidden="true" />
                         <div>
@@ -606,7 +780,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                         type="button"
                         className={desk ? "btn btn-green-sm" : "btn btn-green-ghost"}
                         onClick={handleCreateNote}
-                        disabled={!canSaveNewNote || creating}
+                        disabled={!canSaveNewNote || creating || !recovery.ready || !!recovery.ref}
                     >
                         {creating ? "Saving…" : desk ? (saveFailed ? "Retry save" : "Save note") : "Save"}
                     </button>
@@ -652,15 +826,17 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Delete this note?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            This action cannot be undone. This will permanently delete the note.
+                            The note will be removed from the current list. Its history will be retained.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
-                    <AlertDialogFooter>
+                    {/* Keep comes first when the buttons stack, and Delete wears the destructive red: a raw colour
+                        class does not survive the portal's button reset, so it was drawn as the default blue. */}
+                    <AlertDialogFooter className="flex-col sm:flex-row">
                         <AlertDialogCancel className="btn btn-amber" disabled={deleting}>Keep the note</AlertDialogCancel>
                         <AlertDialogAction
                             onClick={handleConfirmDelete}
                             disabled={deleting}
-                            className="bg-red-600 hover:bg-red-700"
+                            className="btn btn-red"
                         >
                             {deleting ? "Deleting…" : "Delete"}
                         </AlertDialogAction>

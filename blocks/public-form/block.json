@@ -1,0 +1,22 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "akashere/public-form",
+	"version": "1.0.0",
+	"title": "Public Form",
+	"category": "embed",
+	"icon": "feedback",
+	"description": "Embed a published Akashic public intake form. Pick the form from a dropdown; the handle is stored in the block, so it is immune to smart-quote mangling (unlike the shortcode).",
+	"keywords": ["form", "intake", "public", "akashic"],
+	"textdomain": "akashic-health-records-patient-portal",
+	"supports": {
+		"html": false,
+		"customClassName": true
+	},
+	"attributes": {
+		"handle": {
+			"type": "string",
+			"default": ""
+		}
+	}
+}

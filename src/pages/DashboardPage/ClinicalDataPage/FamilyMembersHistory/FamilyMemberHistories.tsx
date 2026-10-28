@@ -23,6 +23,7 @@ import {
 } from './familyHistoryWords';
 import './FamilyMemberHistories.css';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 /** One relative opened: the person, why it is on file, the conditions, then notes. */
 const FamilyHistoryDetail = ({ record, onClose }: { record: FamilyMemberHistory; onClose: () => void }) => {
@@ -94,12 +95,15 @@ const FamilyMemberHistories = () => {
     const [confirmingNoKnownFamilyHistory, setConfirmingNoKnownFamilyHistory] = useState<boolean>(false);
     // The relative the patient opened. Read back from the list, so an update or removal reaches it.
     const [openId, setOpenId] = useState<string | null>(null);
+    // The record's practice context: its own relatives under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(familyMemberHistoriesList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setOpenId(null); });
 
     useFhirFamilyMemberHistoryBroadcast();
 
-    const opened = familyMemberHistoriesList.find((record) => record.id === openId);
+    const opened = practiceView.shown.find((record) => record.id === openId);
     // With room for two panes the first relative shows beside the list until another is chosen.
-    const shown = opened ?? familyMemberHistoriesList[0];
+    const shown = opened ?? practiceView.shown[0];
 
     const proxyCannotAdd = useProxyCannotAddToRecord();
     const canEdit = !proxyCannotAdd && Boolean(userRole && [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON, USER_ROLES.PRACTITIONER].includes(userRole as string));
@@ -182,10 +186,11 @@ const FamilyMemberHistories = () => {
 
             {/* A first load is a spinner, never an empty state. */}
             {loading && familyMemberHistoriesList.length === 0 && <AppSpinner />}
-            {familyMemberHistoriesList.length > 0 && (
+            <RecordPracticeNote view={practiceView} />
+            {practiceView.shown.length > 0 && (
                 <div className="ahr-fh-panes">
                     <ul className="ahr-fh-list ahr-list-stack" aria-label="Relatives">
-                        {familyMemberHistoriesList.map((record) => (
+                        {practiceView.shown.map((record) => (
                             <li
                                 key={record.id}
                                 className={clsx(

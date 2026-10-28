@@ -5,7 +5,7 @@ import { ClinicalNoteEditor } from './ClinicalNoteEditor';
 import { EncounterCarePlanPanel } from './EncounterCarePlanPanel';
 import PatientNotes from '../../../components/PatientNotes/PatientNotes';
 import { readTabMemory, writeTabMemory } from './encounterDocumentationTabMemory';
-import { mayWriteClinicalNote } from './encounterLifecycle';
+import { encounterHostReference, hostingRoleIds, mayWriteClinicalNote } from './encounterLifecycle';
 import { useOptionalAuthServiceContext } from '../../../services';
 import { useIsPhoneWidth } from '../../../hooks/useIsPhoneWidth';
 import './EncounterDocumentation.css';
@@ -41,8 +41,7 @@ export const EncounterDocumentation: React.FC<Props> = ({ patient, encounter, on
  Do not "helpfully" let them into the clinical note. One visit has one record note, and two people
  typing into it is what this ruling exists to prevent.
 
- Fails OPEN when the encounter names no host - see `mayWriteClinicalNote`. A visit nobody can
- document is worse than the collision, and the draft store's version guard still catches that case.
+ A visit that names no host has no visit note here, and the server refuses one.
  */
   // The OPTIONAL accessor, deliberately - the same rule learned on `ClinicalNoteEditor`. This
   // component IS the documentation surface; reading who the caller is only REFINES which tab it offers, so
@@ -53,7 +52,9 @@ export const EncounterDocumentation: React.FC<Props> = ({ patient, encounter, on
   const callerPractitionerId = currentUser?.fhir?.resourceType === 'Practitioner'
     ? currentUser.fhir.id
     : undefined;
-  const mayWriteClinical = mayWriteClinicalNote(encounter, callerPractitionerId);
+  const ownRoleIds = hostingRoleIds(auth?.practitionerRoles ?? [], callerPractitionerId, encounter);
+  const mayWriteClinical = mayWriteClinicalNote(encounter, callerPractitionerId, ownRoleIds);
+  const hostless = !encounterHostReference(encounter);
 
   const [mode, setModeState] = useState<Mode>(
     () => (mayWriteClinical ? readTabMemory(encounterId) ?? 'public' : 'private'),
@@ -140,7 +141,9 @@ export const EncounterDocumentation: React.FC<Props> = ({ patient, encounter, on
           permissions fault rather than as whose note it is. */}
       {!mayWriteClinical && (
         <p className="ak-field-help m-0 border-b border-line px-3 py-1.5">
-          The visit note belongs to the practitioner hosting this encounter. Your notes here are private to you.
+          {hostless
+            ? 'This visit names no host, so its visit note cannot be written here. Your notes here are private to you.'
+            : 'The visit note belongs to the practitioner hosting this encounter. Your notes here are private to you.'}
         </p>
       )}
 

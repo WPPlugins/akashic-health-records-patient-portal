@@ -7,7 +7,10 @@ const API_URL = environment.fhirIdentityApi;
 export interface DuplicateMatchSummary {
     matchId: string;
     matchedOn: string[];
-    status: 'open' | 'challenge-sent';
+    status: 'open' | 'challenge-sent' | 'confirmed-linked' | 'dismissed-family' | 'dismissed-not-me';
+    linkStatus?: 'pending' | 'linked';
+    continuation?: 'verification-required' | 'resume' | 'support-required';
+    supportRequired?: boolean;
     createdAt: string;
 }
 
@@ -16,9 +19,13 @@ export interface DuplicateMatchChallengeResponse {
 }
 
 export interface DuplicateMatchConfirmResponse {
-    status: 'linked';
-    reLogin: boolean;
-    survivorMaskedEmail: string;
+    status: 'linked' | 'link-pending';
+    reLogin?: boolean;
+    survivorMaskedEmail?: string;
+    continuation?: 'verification-required' | 'resume' | 'support-required' | 'complete';
+    duplicateDisablePending?: boolean;
+    pendingDuties?: ('notice' | 'relink' | 'audit')[];
+    supportRequired?: boolean;
 }
 
 export interface DuplicateMatchDismissResponse {
@@ -42,8 +49,8 @@ export const useDuplicateMatchService = () => {
         return post<DuplicateMatchChallengeResponse>(`${API_URL}/DuplicateMatch/challenge`, { matchId });
     }, [post]);
 
-    const confirmMatch = useCallback((matchId: string, code: string): Promise<DuplicateMatchConfirmResponse> => {
-        return post<DuplicateMatchConfirmResponse>(`${API_URL}/DuplicateMatch/confirm`, { matchId, code });
+    const confirmMatch = useCallback((matchId: string, code?: string): Promise<DuplicateMatchConfirmResponse> => {
+        return post<DuplicateMatchConfirmResponse>(`${API_URL}/DuplicateMatch/confirm`, { matchId, ...(code ? { code } : {}) });
     }, [post]);
 
     const dismissMatch = useCallback((matchId: string, reason: 'family' | 'not-me'): Promise<DuplicateMatchDismissResponse> => {

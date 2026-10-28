@@ -1,4 +1,10 @@
 /* Share access by code. Scoped to the mount id so the shell's own p and li sizes do not win. */
+/* On a phone the dialog is a sheet and its close sits in the corner, over the title's first line; the
+   header keeps clear of it as the shared row header does. */
+#akashic-health-records-patient-portal-root .share-access[data-close-button="true"] [data-slot="dialog-header"] {
+  padding-right: 3rem;
+}
+
 #akashic-health-records-patient-portal-root .share-access-terms {
   display: grid;
   gap: 8px;

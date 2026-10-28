@@ -20,10 +20,13 @@ import { akashicFetch } from "../config/clientManifest";
 const API = environment.orgAuthorizationApi;
 const client = new CognitoIdentityProviderClient({ region: environment.region });
 
-export type OwnerAcceptState = "open" | "expired" | "spent" | "superseded" | "accepted" | "invalid";
+// "accepting": this link's acceptance was admitted and still owes work (a preview, or a 202 press); the same link finishes it.
+export type OwnerAcceptState = "open" | "accepting" | "expired" | "spent" | "superseded" | "accepted" | "invalid";
 
 export interface OwnerAcceptPreview {
     state: OwnerAcceptState;
+    /** Set for a link support sent after a stranger's claim; absent for a contractor's owner link. */
+    purpose?: "stranger-claim";
     organizationId?: string;
     organizationName?: string;
     contractorName?: string;
@@ -53,7 +56,7 @@ const post = async (path: string, body: unknown): Promise<{ status: number; body
     return { status: response.status, body: parsed };
 };
 
-const STATES: OwnerAcceptState[] = ["open", "expired", "spent", "superseded", "accepted", "invalid"];
+const STATES: OwnerAcceptState[] = ["open", "accepting", "expired", "spent", "superseded", "accepted", "invalid"];
 const stateOf = (value: unknown): OwnerAcceptState | undefined =>
     STATES.includes(value as OwnerAcceptState) ? (value as OwnerAcceptState) : undefined;
 

@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useHttpService } from "../services/HttpService.tsx";
 import { environment } from "../environments/environment.ts";
+import type { SaveTransport } from "../utils/saveOperation";
 
 /**
  * Sending a test out to a laboratory the practice does not run, and the paper that goes with it.
@@ -36,6 +37,8 @@ export interface SentOut {
   sentAt?: string;
   /** Queued to the laboratory over a configured connection; false is the paper case. */
   transmitting?: boolean;
+  /** Saved to go electronically but not confirmed queued (refused or unanswered); the order offers a retry. */
+  transmission?: "queued" | "refused" | "unconfirmed" | "none";
   /** Delivered into an Akashic laboratory's own intake, where it waits for them to accept it. */
   akashic?: { laboratory?: string; deliveredAt?: string };
 }
@@ -71,7 +74,14 @@ export const useSendOutDiagnosticOrder = () => {
     [get],
   );
 
-  return { sendOut, requisition };
+  /** Queue the saved electronic send again, the same one; the server refuses once a send has started. */
+  const resumeTransmission = useCallback(
+    (orderId: string, transport?: SaveTransport) =>
+      post<SentOut>(`${ORDER_API}/diagnostic-order/${orderId}/send-out`, { resume: "transmission" }, { ...transport }),
+    [post],
+  );
+
+  return { sendOut, requisition, resumeTransmission };
 };
 
 /**

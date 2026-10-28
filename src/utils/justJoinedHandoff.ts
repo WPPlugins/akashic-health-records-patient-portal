@@ -134,9 +134,7 @@ export async function readWhileJoining<T>(
   // Best effort: the record was read, and a failed or stalled re-mint leaves the session as it was.
   if (reMint) await within(() => reMint(), left(), undefined);
   const admittedAll = !admitted || await waitForAdmission(admitted, left, wait);
-  if (!admittedAll) {
-    console.warn("Opened before every gateway admitted this new member; a refused read can be tried again.");
-  }
+  // Opened before every gateway admitted the member: the caller hears it here, and a refused read can be tried again.
   onSettled?.(admittedAll);
   return value;
 }

@@ -4,23 +4,15 @@ import { useAuthServiceContext } from "../../../../services/AuthService.tsx";
 import { useOrganizationServiceContext } from "../../../../services/OrganizationService.tsx";
 import { Checkbox } from "../../../../components/ui/checkbox.tsx";
 import { Label } from "../../../../components/ui/label.tsx";
-import { relayServerFailure } from "../../../../utils/fetchFailureMessage";
+import { useOwnedSettingSave } from "../../../../hooks/useOwnedSettingSave";
 import {
     DIAGNOSTICS_FIELDS,
-    DIAGNOSTICS_SETTINGS_EXTENSION_URL,
     type DiagnosticsDeclaration,
     type DiagnosticsField,
-    diagnosticsExtension,
     hasDeclaredDiagnostics,
     readDiagnosticsDeclaration,
 } from "../../../../utils/organizationDiagnostics";
 import "./DiagnosticsPage.css";
-
-// How the practice handles laboratory work, which is what the other two tabs need before they can
-// offer anything.
-//
-// Seeded on the org ID rather than the object, the guard every settings section here carries: a save
-// hands back a new object reference, so keying on the object re-seeds and clobbers what was saved.
 
 type Answers = Record<DiagnosticsField, boolean>;
 
@@ -32,31 +24,52 @@ const DiagnosticsSettingsTab = ({ onSaved, onManage }: {
     onManage?: (tab: "laboratories" | "catalogue") => void;
 }) => {
     const { currentOrganization, setWpOrganization } = useAuthServiceContext();
-    const { updateDiagnosticsSettings } = useOrganizationServiceContext();
+    const { updateDiagnosticsSettings, fetchOrganizationAsCaller } = useOrganizationServiceContext();
 
     const declaration = readDiagnosticsDeclaration(currentOrganization ?? undefined);
     const neverAsked = !hasDeclaredDiagnostics(declaration);
 
-    const [answers, setAnswers] = useState<Answers>(() => seed(declaration));
-    const [saving, setSaving] = useState(false);
-    const [saved, setSaved] = useState(false);
-    const [error, setError] = useState<string>();
+    // Saves and their recovery belong to this practice as opened here; the answer is what the practice stored.
+    const { state, save: saveSetting, check, owner, ownsOpening } = useOwnedSettingSave(currentOrganization?.id, {
+        read: (id, transport) => fetchOrganizationAsCaller(id, undefined, id, transport),
+        publish: setWpOrganization,
+    });
+    const [draft, setDraft] = useState(() => ({
+        owner, answers: seed(declaration), dirty: false, editedSinceSave: false, seeded: state.stored,
+    }));
+    const owned = ownsOpening();
+    const answers = owned && draft.owner === owner ? draft.answers : seed(declaration);
+    const saving = state.status === "saving";
+    const held = state.status === "unconfirmed" || state.status === "checking";
+    const stored = owned && state.stored ? readDiagnosticsDeclaration(state.stored) : undefined;
 
     useEffect(() => {
-        setAnswers(seed(readDiagnosticsDeclaration(currentOrganization ?? undefined)));
-        setError(undefined);
-        setSaved(false);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentOrganization?.id]);
+        if (!ownsOpening()) return;
+        setDraft((was) => {
+            if (was.owner !== owner) return {
+                owner, answers: seed(readDiagnosticsDeclaration(state.stored ?? currentOrganization ?? undefined)),
+                dirty: false, editedSinceSave: false, seeded: state.stored,
+            };
+            // A confirmed read seeds a fresh owner's draft, never choices they have already edited.
+            if (state.stored && !was.dirty && was.seeded !== state.stored) return {
+                ...was, answers: seed(readDiagnosticsDeclaration(state.stored)), seeded: state.stored,
+            };
+            return was;
+        });
+    }, [owner, ownsOpening, state.stored, currentOrganization]);
 
     const choice = (field: DiagnosticsField, label: string) => (
         <div className="diagnostics-choice">
             <Checkbox
                 id={"diagnostics-" + field}
                 checked={answers[field]}
+                disabled={!owned || draft.owner !== owner}
                 onCheckedChange={(checked) => {
-                    setAnswers((current) => ({ ...current, [field]: checked === true }));
-                    setSaved(false);
+                    if (!ownsOpening()) return;
+                    setDraft((current) => current.owner === owner ? {
+                        ...current, answers: { ...current.answers, [field]: checked === true },
+                        dirty: true, editedSinceSave: true,
+                    } : current);
                 }}
             />
             <Label htmlFor={"diagnostics-" + field}>{label}</Label>
@@ -64,35 +77,16 @@ const DiagnosticsSettingsTab = ({ onSaved, onManage }: {
     );
 
     const save = async () => {
+        if (!ownsOpening() || draft.owner !== owner) return;
         // Who the laboratory accepts orders from only means something while it performs tests, so
         // those two are left as they were rather than answered by turning the laboratory off.
         const { acceptsOwnOrders, acceptsOutsideOrders, ...rest } = answers;
         const sent: DiagnosticsDeclaration = answers.laboratory ? { ...rest, acceptsOwnOrders, acceptsOutsideOrders } : rest;
-        setSaving(true);
-        setError(undefined);
-        try {
-            await updateDiagnosticsSettings(sent);
-            // The declaration rides on the Organization, so the copy held in context is now stale and
-            // every other tab reads its answer from there.
-            if (currentOrganization) {
-                setWpOrganization({
-                    ...currentOrganization,
-                    extension: [
-                        ...(currentOrganization.extension ?? []).filter(
-                            (e) => e.url !== DIAGNOSTICS_SETTINGS_EXTENSION_URL,
-                        ),
-                        diagnosticsExtension({ ...declaration, ...sent }),
-                    ],
-                });
-            }
-            setSaved(true);
-            onSaved?.();
-        } catch (err) {
-            console.error("Error saving diagnostics settings:", err);
-            setError(relayServerFailure(err, "Could not save that. Please try again."));
-        } finally {
-            setSaving(false);
-        }
+        setDraft((current) => current.owner === owner ? { ...current, editedSinceSave: false } : current);
+        await saveSetting((transport) => updateDiagnosticsSettings(sent, transport), {
+            onSaved: () => onSaved?.(),
+            refusal: "Could not save that. Please try again.",
+        });
     };
 
     return (
@@ -112,11 +106,19 @@ const DiagnosticsSettingsTab = ({ onSaved, onManage }: {
                     </p>
                 ) : null}
 
-                {error ? (
+                {owned && state.message ? (
                     <div className="ak-notice ak-notice--error" role="alert">
                         <AlertCircle className="h-4 w-4" aria-hidden="true" />
-                        <span>{error}</span>
+                        <span>{state.message}</span>
+                        {state.status === "unconfirmed" ? (
+                            <button type="button" className="btn btn-blue-ghost" onClick={() => void check()}>Check again</button>
+                        ) : null}
                     </div>
+                ) : null}
+                {stored ? (
+                    <p className="ak-field-help" role="status">
+                        We could not confirm the last save. Stored now: {storedSummary(stored)}.
+                    </p>
                 ) : null}
 
                 {choice("ordersExternal", "We order tests from external laboratories")}
@@ -145,12 +147,12 @@ const DiagnosticsSettingsTab = ({ onSaved, onManage }: {
                 </div>
 
                 <div className="diagnostics-setup__footer">
-                    <button type="button" className="btn btn-green" disabled={saving} onClick={() => void save()}>
+                    <button type="button" className="btn btn-green" disabled={!owned || draft.owner !== owner || saving || held} onClick={() => void save()}>
                         {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                         Save practice setup
                     </button>
                 </div>
-                <p className="ak-status-line" role="status">{saved ? "Practice setup saved." : ""}</p>
+                <p className="ak-status-line" role="status">{owned && draft.owner === owner && state.status === "saved" && !draft.editedSinceSave ? "Practice setup saved." : owned && state.status === "checking" ? "Checking what is stored." : ""}</p>
             </section>
 
             <section className="ak-card ak-card--panel">
@@ -180,6 +182,20 @@ const DiagnosticsSettingsTab = ({ onSaved, onManage }: {
             </section>
         </div>
     );
+};
+
+const STORED_LABELS: Record<DiagnosticsField, string> = {
+    ordersExternal: "orders from external laboratories",
+    collectsSpecimens: "collects specimens",
+    laboratory: "performs tests",
+    acceptsOwnOrders: "accepts its own orders",
+    acceptsOutsideOrders: "accepts outside orders",
+    imaging: "imaging on site",
+};
+
+const storedSummary = (declaration: DiagnosticsDeclaration): string => {
+    const yes = DIAGNOSTICS_FIELDS.filter((field) => declaration[field] === true).map((field) => STORED_LABELS[field]);
+    return yes.length ? yes.join(", ") : "nothing declared";
 };
 
 export default DiagnosticsSettingsTab;

@@ -8,6 +8,7 @@ import { relayServerFailure } from '../../utils/fetchFailureMessage';
 import {
     clearNotificationLinkToken,
     destinationPath,
+    destinationState,
     getNotificationLinkToken,
     type NotificationDestination,
 } from '../../utils/notificationLink';
@@ -31,11 +32,14 @@ export function NotificationLinkOpener() {
         // Consumed before the request, so a failure never replays on the next render or sign-in.
         clearNotificationLinkToken();
 
-        post<{ destination: NotificationDestination }>(
+        post<{ destination: NotificationDestination; organization?: { id: string; name?: string } }>(
             `${environment.fhirBaseApi}/notification-link-resolve`,
             { token },
         )
-            .then((result) => navigate(destinationPath(result.destination), { replace: true }))
+            .then((result) => navigate(destinationPath(result.destination), {
+                replace: true,
+                state: destinationState(result.destination, result.organization),
+            }))
             .catch((error: unknown) => {
                 setRefusal(relayServerFailure(error, 'This notification link could not be opened. Everything it pointed to is still in your portal.'));
             });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 
 import {
@@ -13,9 +13,13 @@ import { Alert, AlertDescription } from "../../../components/ui/alert";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Textarea } from "../../../components/ui/textarea";
-import { useReferralWorkbenchService } from "../../../services/ReferralWorkbenchService";
+import { useReferralWorkbenchService, type ReferralContactAttempt } from "../../../services/ReferralWorkbenchService";
+import { ReferralContactHistory } from "./ReferralContactHistory";
 import { stillOpen, type ReferralRequestScope } from "../../../utils/referralRequestScope";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
+import { useReferralContactRecovery } from "../../../hooks/useReferralContactRecovery";
+import { ReferralContactRecovery } from "./ReferralContactRecovery";
+import { outcomeUnknown } from "../../../utils/saveOperation";
 import "./referralDialog.css";
 import type { ReferralQueueRow } from "../../../hooks/useReferralQueue";
 import {
@@ -68,7 +72,7 @@ export const LogPatientContactDialog = ({
   onRecorded,
   scope,
 }: LogPatientContactDialogProps) => {
-  const { recordContact, closeReferral } = useReferralWorkbenchService();
+  const { readContactHistory, recordContact, closeReferral } = useReferralWorkbenchService();
 
   const [recipient, setRecipient] = useState("");
   const [spokeWith, setSpokeWith] = useState("");
@@ -80,6 +84,13 @@ export const LogPatientContactDialog = ({
   const [reason, setReason] = useState<ReferralClosureReason | null>(null);
   /** Which outcome the confirmation is about, so it does not tell a coordinator the wrong thing. */
   const [closed, setClosed] = useState(false);
+  const recovery = useReferralContactRecovery(row, scope);
+  const contactUnconfirmed = recovery.held;
+  const [recordedContacts, setRecordedContacts] = useState<{ taskId: string; contacts?: ReferralContactAttempt[] }>();
+  const contacts = recovery.contacts ?? (recordedContacts && recordedContacts.taskId === row?.taskId ? recordedContacts.contacts : row?.contacts);
+  const linkedSender = Boolean(row?.requesterOrganizationId?.trim()
+    || /^Organization\/[^/?#\s]+$/.test(row?.requesterReference ?? ""));
+  const bodyRef = useRef<HTMLDivElement>(null);
   // Scheduled and expired are terminal: the server refuses to close them, so the exit is not offered.
   const finished = row?.state === "scheduled" || row?.state === "expired";
 
@@ -92,6 +103,7 @@ export const LogPatientContactDialog = ({
     setError(null);
     setReason(null);
     setClosed(false);
+    setRecordedContacts(undefined);
   };
 
   const close = (open: boolean) => {
@@ -100,12 +112,12 @@ export const LogPatientContactDialog = ({
   };
 
   const logCall = async () => {
-    if (!row?.taskId) return;
+    if (!row?.taskId || busy || contactUnconfirmed) return;
 
     setBusy(true);
     setError(null);
     try {
-      await recordContact(row.taskId, {
+      const contacts = await recovery.record({
         method: "phone",
         recipient: recipient.trim() || undefined,
         spokeWith: spokeWith.trim() || undefined,
@@ -114,15 +126,18 @@ export const LogPatientContactDialog = ({
         // resource INVARIANT does not, so HealthLake 400s it - `toISOString` is always UTC-qualified
         //.
         occurredAt: new Date().toISOString(),
-      }, scope);
+      }, scope, recordContact);
       if (!stillOpen(scope)) return;
+      setRecordedContacts({ taskId: row.taskId, contacts });
       setSaved(true);
       onRecorded();
     } catch (failure: unknown) {
       // Never closes on failure: a coordinator who saw it vanish would believe the attempt was on the
       // record, and the next one would ring a patient who has already been rung three times today.
       if (!stillOpen(scope)) return;
-      setError(relayServerFailure(failure, "That call could not be recorded. Please try again."));
+      setError(outcomeUnknown(failure)
+        ? null
+        : relayServerFailure(failure, "That call could not be recorded. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -158,7 +173,12 @@ export const LogPatientContactDialog = ({
 
   return (
     <Dialog open={Boolean(row)} onOpenChange={close}>
-      <DialogContent className="ak-dialog referral-rfdlg max-w-none gap-0 p-0">
+      <DialogContent className="ak-dialog referral-rfdlg max-w-none gap-0 p-0" onOpenAutoFocus={(event) => {
+        if (contacts?.length) {
+          event.preventDefault();
+          bodyRef.current?.querySelector<HTMLElement>('[data-contact-history-heading]')?.focus();
+        }
+      }}>
         <DialogHeader className="ak-overlay__header">
           <DialogTitle>Record contact with the patient</DialogTitle>
           <DialogDescription className="ak-overlay__description">
@@ -168,7 +188,14 @@ export const LogPatientContactDialog = ({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="ak-overlay__body space-y-3">
+        <div ref={bodyRef} className="ak-overlay__body space-y-3">
+          <ReferralContactHistory contacts={contacts} />
+          <ReferralContactRecovery recovery={recovery} read={readContactHistory} onReconciled={(contacts) => {
+            if (!row?.taskId) return;
+            setRecordedContacts({ taskId: row.taskId, contacts });
+            setRecipient(""); setSpokeWith(""); setOutcome(""); setError(null); setSaved(false);
+            onRecorded();
+          }} />
           {saved ? (
             <Alert>
               <AlertDescription>
@@ -176,7 +203,9 @@ export const LogPatientContactDialog = ({
                     chasing, and a referral nobody chases is a patient who never reaches the specialist —
                     the exact failure this queue exists to prevent. */}
                 {closed
-                  ? 'Closed. The practice that sent this referral can see the reason.'
+                  ? linkedSender
+                    ? 'Closed. The practice that sent this referral can see the reason. No notice was sent from here.'
+                    : 'Closed. Sender access to this reason is not confirmed. No notice was sent from here; contact the sender separately if needed.'
                   : 'Recorded against this referral. It stays in the queue until the patient has an appointment.'}
               </AlertDescription>
             </Alert>
@@ -230,8 +259,9 @@ export const LogPatientContactDialog = ({
               <div className="border-t border-border pt-3">
                 <p className="ak-label">Not going to happen?</p>
                 <p className="ak-field-help">
-                  Close it and the practice that sent it will see why, so they can decide what this patient
-                  needs next.
+                  {linkedSender
+                    ? 'Close it and the practice that sent it will see why, so they can decide what this patient needs next.'
+                    : 'Close it with a reason. No notice will be sent from here; contact the sender separately if needed.'}
                 </p>
 
                 {/* THE HOUSE `.btn` SYSTEM, NOT THE SHADCN PRIMITIVE, AND THE REASON IS MEASURED.
@@ -304,7 +334,7 @@ export const LogPatientContactDialog = ({
               type="button"
               className="btn btn-blue"
               onClick={() => void logCall()}
-              disabled={busy}
+              disabled={busy || contactUnconfirmed}
             >
               {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Record this call

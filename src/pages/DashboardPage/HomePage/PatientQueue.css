@@ -27,6 +27,14 @@
   color: var(--ink);
 }
 
+/* A grouped item's progress, in the due line's size and ink so neither outshouts the title. */
+#akashic-health-records-patient-portal-root .ahr-queue-item-progress {
+  margin: 2px 0 0;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink);
+}
+
 /* The kind is the deck's chip, drawn by the shared pill in QueueKindChip.tsx (provisional). */
 
 /* 🔻 2026-09-11 - MOVED to index.css as `.ahr-list-card-title`, beside the card it titles. Same

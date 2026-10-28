@@ -12,7 +12,9 @@ import { useReferralWorkbenchService } from "../../../../services/ReferralWorkbe
 import { formatFhirHumanName } from "../../../../utils/fhirHumanName";
 import {
     readOrderClosureReason,
+    readOrderInSystemDelivery,
     readOrderReferralState,
+    REFERRAL_DELIVERY_LABELS,
     referralClosureReasonLabel,
     type ReferralState,
 } from "../../../../utils/referralQueue";
@@ -38,8 +40,9 @@ import PlaceReferralDialog from "./PlaceReferralDialog";
  * people."* The coordinator workspace deliberately has no authoring affordance, and must not grow one.
  */
 
+// `sent` means placed: it reads Placed unless the order records how its delivery went (stateLabel).
 const STATE_LABELS: Record<ReferralState, string> = {
-    sent: "Sent",
+    sent: "Placed",
     delivered: "Delivered",
     claimed: "Claimed",
     scheduled: "Scheduled",
@@ -55,6 +58,11 @@ const stateLabel = (order: ServiceRequest): string => {
     const closure = referralClosureReasonLabel(readOrderClosureReason(order));
     if (closure) return closure;
     const state = readOrderReferralState(order);
+    // A PLACED REFERRAL SAYS WHETHER IT ARRIVED, when the order records it: the same words as the coordinator's
+    // Outbound row. Only while it is still `sent` - a claim, booking, withdrawal or closure is the newer fact and
+    // keeps its word. No recorded outcome stays Placed; nothing is inferred from a recipient or a fax.
+    const delivery = state === "sent" ? readOrderInSystemDelivery(order) : undefined;
+    if (delivery) return REFERRAL_DELIVERY_LABELS[delivery];
     return state ? STATE_LABELS[state] : "Not tracked";
 };
 

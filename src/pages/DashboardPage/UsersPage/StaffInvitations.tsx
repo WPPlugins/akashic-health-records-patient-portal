@@ -1,14 +1,21 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   useClinicianInvitationService,
   type ClinicianInvitation,
+  type InvitationOutcome,
 } from "../../../services/ClinicianInvitationService";
+import {
+  heldResends, holdInvitationOperation, newInvitationOperationId, invitationOutcomeNotice, invitationOutcomeUnknown, releaseInvitationOperation,
+  resendHolder, TRACKING_REFUSED, type OutcomeTone,
+} from "../../../utils/staff/invitationOutcome";
+import { isSaveRetired, useSaveScope } from "../../../utils/saveOperation";
 import { RowStatus, type RowStatusTone } from "../../../components/ui/row-meta";
 import { PersonBadge } from "../../../components/ui/person-badge";
 import { Button } from "../../../components/ui/button.tsx";
 import { DismissibleAlert } from "../../../components/ui/dismissible-alert";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../../../components/ui/sheet";
 import { describeWriteFailure } from "../../../utils/fetchFailureMessage";
+import { readBackResend, RESEND_CHANGED, RESEND_UNCONFIRMED } from "../../../utils/staff/invitationResend";
 import { usePracticeUnlocked } from "../../../utils/practiceUnlocked";
 import { invitesAClinician } from "../../../utils/clinicianInvitationState";
 
@@ -29,13 +36,14 @@ export const invitationState = (invitation: ClinicianInvitation): { text: string
   if (invitation.attention === "identity-conflict") return { text: "Identity needs attention", tone: "attention" };
   if (invitation.status === "expired") return { text: "Invitation expired", tone: "attention" };
   if (invitation.delivery === "failed") return { text: "Invitation not delivered", tone: "attention" };
+  if (invitation.delivery === "unconfirmed") return { text: "Invitation email not confirmed", tone: "attention" };
   if (invitation.delivery === "not-sent" || invitation.delivery === "draft") return { text: "Invitation not sent", tone: "attention" };
   return { text: "Invitation pending", tone: "plain" };
 };
 
-/** Sent and not yet answered; a saved draft is not waiting on anyone yet. */
+/** Sent and not yet answered. A draft, a send never made and one never confirmed are not waiting on anyone yet. */
 const isSentPending = (invitation: ClinicianInvitation): boolean =>
-  invitation.status === "pending" && invitation.delivery !== "draft" && invitation.delivery !== "not-sent";
+  invitation.status === "pending" && invitation.delivery === "queued";
 
 /**
  * Accepted, with a role, but that role is not on the staff list yet. The staff list is cached for the
@@ -170,21 +178,119 @@ export const StaffInvitationSheet = ({
   onClose: () => void;
   onChanged: (next: ClinicianInvitation) => void;
 }) => {
-  const { resendInvitation, revokeInvitation } = useClinicianInvitationService();
+  const { resendInvitation, revokeInvitation, listInvitations, checkInvitationOperation } = useClinicianInvitationService();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const [notice, setNotice] = useState<{ tone: OutcomeTone; text: string } | undefined>();
+  // Resends of this invitation whose answers are not known, kept in the tab: another may still be sent, but only as a
+  // deliberate new link, and reopening the sheet still says so.
+  const [earlier, setEarlier] = useState(() => heldResends(invitation.id));
+  const unconfirmed = earlier === "unreadable" || earlier.length > 0;
   const state = invitationState(invitation);
   const open = isOpen(invitation);
+  const scope = useSaveScope(invitation.id);
+  const name = invitationName(invitation) || invitation.email;
+  // One press at a time, decided before anything awaits.
+  const inFlight = useRef(false);
 
-  const act = async (action: (id: string) => Promise<ClinicianInvitation>, context: string) => {
+  const shown = (outcome: InvitationOutcome) => {
+    if (outcome.invitation) onChanged(outcome.invitation);
+    setNotice(invitationOutcomeNotice(outcome, name));
+  };
+
+  const resend = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setError(undefined);
+    setNotice(undefined);
+    const operationId = newInvitationOperationId();
+    const holder = resendHolder(invitation.id, operationId);
+    if (heldResends(invitation.id) === "unreadable" || !holdInvitationOperation(holder, { operationId, opening: invitation.id })) {
+      inFlight.current = false;
+      setError(TRACKING_REFUSED);
+      return;
+    }
+    setBusy(true);
+    const save = scope.start();
+    try {
+      const outcome = await resendInvitation(invitation.id, { operationId, transport: save.transport });
+      save.admit();
+      if (outcome.receipt.send.state !== "unconfirmed") releaseInvitationOperation(holder, operationId);
+      setEarlier(heldResends(invitation.id));
+      shown(outcome);
+    } catch (failure) {
+      if (isSaveRetired(failure) || !save.belongs()) return;
+      if (!invitationOutcomeUnknown(failure)) {
+        releaseInvitationOperation(holder, operationId);
+        return setError(describeWriteFailure(failure, "Could not send the invitation again"));
+      }
+      // Lost: read what this resend did, by its operation and through its transport. Never repeated to find out.
+      const checked = checkInvitationOperation
+        ? await save.step(() => checkInvitationOperation(operationId, { transport: save.transport })).catch(() => undefined)
+        : undefined;
+      if (!save.belongs()) return;
+      if (checked?.receipt.save === "saved" && checked.receipt.send.state !== "unconfirmed") {
+        releaseInvitationOperation(holder, operationId);
+        setEarlier(heldResends(invitation.id));
+        return shown(checked);
+      }
+      setEarlier(heldResends(invitation.id));
+      const read = await readBackResend(invitation, () => listInvitations({ transport: save.transport }));
+      if (!save.belongs()) return;
+      if (read.kind === "changed") onChanged(read.invitation);
+      setError(read.kind === "changed" ? RESEND_CHANGED : RESEND_UNCONFIRMED);
+    } finally {
+      inFlight.current = false;
+      if (save.belongs()) setBusy(false);
+    }
+  };
+
+  // Reads what each earlier, unconfirmed resend did. It sends and rotates nothing.
+  const checkEarlier = async () => {
+    if (inFlight.current || earlier === "unreadable") return;
+    inFlight.current = true;
+    setError(undefined);
+    setBusy(true);
+    const save = scope.start();
+    try {
+      for (const operationId of earlier) {
+        const checked = await save.step(() => checkInvitationOperation(operationId, { transport: save.transport })).catch((failure) => {
+          if (isSaveRetired(failure)) throw failure;
+          return undefined;
+        });
+        if (checked?.receipt.save === "saved" && checked.receipt.send.state !== "unconfirmed") {
+          releaseInvitationOperation(resendHolder(invitation.id, operationId), operationId);
+          shown(checked);
+        }
+      }
+      setEarlier(heldResends(invitation.id));
+      if (heldResends(invitation.id) !== "unreadable" && (heldResends(invitation.id) as string[]).length > 0) setError(RESEND_UNCONFIRMED);
+    } catch (failure) {
+      if (!isSaveRetired(failure) && save.belongs()) setError(RESEND_UNCONFIRMED);
+    } finally {
+      inFlight.current = false;
+      if (save.belongs()) setBusy(false);
+    }
+  };
+
+  // A withdrawal belongs to this sheet and the person signed in; a late answer after either moved on changes nothing.
+  const revoke = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError(undefined);
+    setNotice(undefined);
+    const save = scope.start();
     try {
-      onChanged(await action(invitation.id));
+      const withdrawn = await revokeInvitation(invitation.id, { transport: save.transport });
+      save.admit();
+      onChanged(withdrawn);
     } catch (failure) {
-      setError(describeWriteFailure(failure, context));
+      if (isSaveRetired(failure) || !save.belongs()) return;
+      setError(describeWriteFailure(failure, "Could not withdraw the invitation"));
     } finally {
-      setBusy(false);
+      inFlight.current = false;
+      if (save.belongs()) setBusy(false);
     }
   };
 
@@ -203,6 +309,11 @@ export const StaffInvitationSheet = ({
               <div className="whitespace-pre-line">{error}</div>
             </DismissibleAlert>
           )}
+          {notice && (
+            <DismissibleAlert status={notice.tone} onDismiss={() => setNotice(undefined)}>
+              {notice.text}
+            </DismissibleAlert>
+          )}
           <p>{roleSummary}</p>
           <p>Invited at {invitation.email}</p>
           <p>
@@ -214,12 +325,22 @@ export const StaffInvitationSheet = ({
           {!open && invitation.status === "accepted" && (
             <p>They accepted, but joining did not finish. It completes when they open the invitation link again.</p>
           )}
+          {open && unconfirmed && (
+            <p>
+              Sending another link starts a new email. The earlier one may still arrive, and only the newest link will work.
+            </p>
+          )}
           {open && (
             <div className="flex gap-2">
-              <Button className="btn btn-blue" disabled={busy} onClick={() => act(resendInvitation, "Could not send the invitation again")}>
-                Send again
+              <Button className="btn btn-blue" disabled={busy} onClick={() => void resend()}>
+                {unconfirmed ? "Send another link" : "Send again"}
               </Button>
-              <Button className="btn btn-red-ghost" disabled={busy} onClick={() => act(revokeInvitation, "Could not withdraw the invitation")}>
+              {unconfirmed && earlier !== "unreadable" && (
+                <Button className="btn btn-blue-ghost" disabled={busy} onClick={() => void checkEarlier()}>
+                  Check the earlier link
+                </Button>
+              )}
+              <Button className="btn btn-red-ghost" disabled={busy} onClick={() => void revoke()}>
                 Withdraw invitation
               </Button>
             </div>

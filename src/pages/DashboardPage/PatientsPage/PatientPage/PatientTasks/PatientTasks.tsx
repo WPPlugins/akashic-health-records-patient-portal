@@ -21,7 +21,7 @@ import {
   usePatientServiceContext,
   useTaskServiceContext,
 } from "../../../../../services";
-import { CustomTaskAssignmentModal, CustomTaskDetails, QuestionnaireTaskAssignmentModal, FhirTaskDisplay } from "../../../../../components";
+import { CustomTaskAssignmentModal, CustomTaskDetails, PacketAssignmentModal, QuestionnaireTaskAssignmentModal, FhirTaskDisplay } from "../../../../../components";
 import {
   useFhirTaskBroadcast,
   useFhirTasks,
@@ -29,13 +29,15 @@ import {
   useFhirAppointments,
   useFhirPractitioners,
 } from "../../../../../hooks";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PatientSetupTasks from "./PatientSetupTasks.tsx";
 import PatientTaskDialog from "../../../../../components/tasks/PatientTaskDialog.tsx";
 import PatientReferralDialog from "../../../../../components/tasks/PatientReferralDialog.tsx";
 import { usePatientReferrals } from "../../../../../hooks/usePatientReferrals.ts";
 import { referralDay, type PatientReferral } from "../../../../../utils/patientReferrals.ts";
 import { isStandingPlanInstruction } from "../../../../../utils/planActivity.ts";
+import PatientPacketPackages, { memberDoor, packetOfTask } from "../../../../../components/tasks/PatientPacketPackages.tsx";
+import { NO_PACKETS, PacketSummaryReader, type PatientPacketSummaries } from "../../../../../hooks/usePatientPacketSummaries.ts";
 import { Check, ChevronRight, Edit, FileCheck, FileText, Plus } from "lucide-react";
 import "./PatientTasks.css";
 import { DueLine, RowPriority, RowStatus, priorityWord } from "../../../../../components/ui/row-meta.tsx";
@@ -59,6 +61,7 @@ import {
   isAbandonedVisit,
   type PatientTaskGroup,
 } from "../../../../../utils/patientTaskGroups.ts";
+import { readsForAnother, visitListProvesNoneBooked } from "../../../../../utils/visitListProvesNoneBooked.ts";
 import { Button } from "../../../../../components/ui/button.tsx";
 import { Sheet, SheetContent } from "../../../../../components/ui/sheet.tsx";
 import {
@@ -71,7 +74,7 @@ import {
   DropdownMenuItem,
 } from "../../../../../components/ui/dropdown-menu.tsx";
 
-export type TaskAssignmentKind = "questionnaire" | "custom";
+export type TaskAssignmentKind = "questionnaire" | "packet" | "custom";
 
 // The patient's practices and the clinicians' roles, read only where a patient is reading, so the
 // staff chart never asks.
@@ -104,17 +107,22 @@ const PatientTasks = ({
   onStartAssignment?: (kind: TaskAssignmentKind) => void;
 }) => {
   const navigate = useNavigate();
-  const { userRole, USER_ROLES } = useAuthServiceContext();
+  const { userRole, USER_ROLES, actingAs } = useAuthServiceContext();
   const { patientState } = usePatientServiceContext();
   const { getTaskStatusDisplay } = useTaskServiceContext();
-  const { loading, error, tasksList } = useFhirTasks();
-  const { appointmentsList } = useFhirAppointments();
+  const { loading, error, tasksList, mayBeIncomplete, recheck } = useFhirTasks();
+  const appointmentRead = useFhirAppointments();
+  const { appointmentsList } = appointmentRead;
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+  // Each opening of the sheet is numbered; a close kept by an earlier opening never closes a later one.
+  const openingRef = useRef(0);
+  const [opening, setOpening] = useState(0);
   // The patient's own task, open over the list; a long form hands off from there to its page.
   const [dialogTaskId, setDialogTaskId] = useState<string | undefined>();
   const [showCustomTaskModal, setShowCustomTaskModal] = useState(false);
   const [showQuestionnaireTaskModal, setShowQuestionnaireTaskModal] = useState(false);
+  const [showPacketModal, setShowPacketModal] = useState(false);
   const [taskTab, setTaskTab] = useState<"outstanding" | "completed">(
     "outstanding",
   );
@@ -153,6 +161,7 @@ const PatientTasks = ({
   const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(
     userRole as string,
   );
+  const noneBookedIsKnown = visitListProvesNoneBooked(appointmentRead, readsForAnother({ userRole, USER_ROLES, actingAs }));
 
   // Spencer, 2026-08-25, reading his own Tasks page on a phone: the shell one line above already
   // says "My Tasks", so a second heading here names the page twice - and it was the doubling that made
@@ -171,11 +180,35 @@ const PatientTasks = ({
   // mounted for BOTH the patient's own Tasks page and the staff chart's Tasks section, so the referral
   // tasks that must not reach a patient are exactly the ones a coordinator needs to see - the chart is
   // where they are worked. Gated on the reader, not on the task.
+  // A packet's forms are listed once, under the packet, after the server has said what it holds and how far it is.
+  // Until then, or if that read fails, they stay in the list as ordinary forms, so none goes missing. With no packet
+  // form in the list there is nothing to group, and nothing is asked.
+  const packetRefresh = useMemo(
+    () => tasksList.filter((task: Task) => packetOfTask(task))
+      .map((task: Task) => `${task.id}:${task.status}:${task.meta?.versionId ?? ""}`).join(","),
+    [tasksList],
+  );
+  const [packetRead, setPacketRead] = useState<PatientPacketSummaries>(NO_PACKETS);
+  const summarisedPackets = useMemo(
+    () => new Set((packetRead.packets ?? []).map((packet) => packet.id)),
+    [packetRead.packets],
+  );
+  const packetsShown = (packetRead.packets ?? []).filter((packet) =>
+    (taskTab === "completed" ? packet.lifecycle !== "open" : packet.lifecycle === "open"));
+  const openPacketDueAt = (appointmentId: string | undefined) => Boolean(appointmentId)
+    && (packetRead.packets ?? []).some((packet) => packet.lifecycle === "open" && packet.due?.appointmentId === appointmentId);
+
+  // A form its package opens is listed only there. A staff reader keeps the row of any form the package cannot open,
+  // so no door they had is lost; a patient sees an unconfirmed form only as its package says, never as done.
+  const packagedTaskIds = useMemo(() => new Set((packetRead.packets ?? []).flatMap((packet) => packet.members
+    .map((member) => memberDoor(packet, member, tasksList, isPatientOrProxy)?.id)
+    .filter((id): id is string => Boolean(id)))), [packetRead.packets, tasksList, isPatientOrProxy]);
   const audienceTasks = useMemo(
     () => (isPatientOrProxy
       ? tasksList.filter((task: Task) => isPatientsOwnTask(task) && !isStandingPlanInstruction(task))
-      : tasksList),
-    [isPatientOrProxy, tasksList],
+      : tasksList).filter((task: Task) => !summarisedPackets.has(packetOfTask(task) ?? "")
+        || (!isPatientOrProxy && !packagedTaskIds.has(task.id ?? ""))),
+    [isPatientOrProxy, tasksList, summarisedPackets, packagedTaskIds],
   );
 
   // A plan's standing instruction is how the patient lives, not a job with an end, so it is listed
@@ -324,6 +357,13 @@ const PatientTasks = ({
   // What a row's due line adds to its heading. A date group's heading is the date and "No deadline"
   // says there is none, so the patient's row keeps only what the heading does not: the repeat, or a
   // visit it is tied to. Staff read one flat list and keep the whole line.
+  const dueLineOf = (task: Task) =>
+    getCustomTaskDueDisplay(task, resolveTaskAppointment(task, appointmentsList), Date.now(), noneBookedIsKnown);
+  // The subline claims no visit is booked only when every row beneath it would say so itself.
+  const groupIsUnscheduled = (group: PatientTaskGroup) =>
+    group.kind === "next-appointment"
+    && group.tasks.every((task) => dueLineOf(task) === `Due by: ${DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT}`);
+
   const rowDueText = (task: Task, group: PatientTaskGroup): string | undefined => {
     if (task.status === "cancelled") {
       const when = task.lastModified ?? task.meta?.lastUpdated;
@@ -333,10 +373,12 @@ const PatientTasks = ({
         : undefined;
       return day ? `Cancelled on: ${day}` : undefined;
     }
-    const text = getCustomTaskDueDisplay(task, resolveTaskAppointment(task, appointmentsList));
+    const text = dueLineOf(task);
     // A closed task waits for no visit, so it drops the line that looks ahead to one.
     if (isClosedTask(task) && (text === `Due by: ${DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT}` || text === "Due by: " + DUE_BY_NEXT_APPOINTMENT)) return undefined;
     if (!isPatientOrProxy) return text;
+    // The heading and subline already say what this line would.
+    if (group.kind === "next-appointment" && (groupIsUnscheduled(group) || text === "Due by: " + DUE_BY_NEXT_APPOINTMENT)) return undefined;
     const mode = getCustomTaskDueMode(task);
     if (mode === "recurring") {
       const repeat = text.match(/repeats.*$/)?.[0];
@@ -379,6 +421,7 @@ const PatientTasks = ({
     }
     if (group.kind === "appointment") return "This visit";
     if (group.kind === "date" && group.dueDate) return `Due ${formatGroupDay(group.dueDate)}`;
+    if (group.kind === "next-appointment") return "Due by your next appointment";
     return "No deadline";
   };
 
@@ -397,6 +440,11 @@ const PatientTasks = ({
   // the phrase in October and meets a date in November. A heading that moves under the reader is
   // worse than one that is merely generic.
   const groupSubline = (group: PatientTaskGroup) => {
+    if (group.kind === "next-appointment") {
+      return groupIsUnscheduled(group)
+        ? <p className="patient-task-group-sub"><span className="truncate">Not scheduled yet</span></p>
+        : undefined;
+    }
     if (group.kind !== "appointment" || !group.appointment) return undefined;
     // WHERE, THEN WHO - AND NO APPOINTMENT TYPE. "Routine" is the practice's word for its own
     // scheduling and a patient does not prepare differently for one, so it earns no space here.
@@ -456,11 +504,14 @@ const PatientTasks = ({
       return;
     }
 
+    openingRef.current += 1;
+    setOpening(openingRef.current);
     setSelectedTask(task);
     setShowDisplayModal(true);
   };
 
-  const closeTaskDetails = () => {
+  const closeTaskDetails = (closing?: number) => {
+    if (closing !== undefined && closing !== openingRef.current) return;
     setShowDisplayModal(false);
     setSelectedTask(null);
   };
@@ -494,6 +545,11 @@ const PatientTasks = ({
 
     if (kind === "questionnaire") {
       setShowQuestionnaireTaskModal(true);
+      return;
+    }
+
+    if (kind === "packet") {
+      setShowPacketModal(true);
       return;
     }
 
@@ -544,6 +600,36 @@ const PatientTasks = ({
           </div>
         )}
 
+        {!error && !loading && packetRead.failed && (
+          <p role="alert" className="text-sm text-destructive" data-testid="patient-packets-unread">
+            We couldn't check packets just now, so their forms are listed one by one below. Reload the page to try again.
+          </p>
+        )}
+        {!error && !loading && !packetRead.failed && !packetRead.complete && (
+          <p role="note" className="text-sm" data-testid="patient-packets-partial">
+            Some packets may not be listed here. Reload the page to check again.
+          </p>
+        )}
+        {!error && !loading && packetsShown.length > 0 && (
+          <PatientPacketPackages
+            packets={packetsShown}
+            tasks={tasksList}
+            appointments={appointmentsList ?? []}
+            practices={practices}
+            forPatient={isPatientOrProxy}
+            onOpenTask={viewTask}
+          />
+        )}
+
+        {/* The list may be missing a task just assigned: its rows stay, and nothing below says it is empty or done. */}
+        {!error && mayBeIncomplete && (
+          <div role="status" className="flex flex-wrap items-center gap-2 text-sm" data-testid="patient-tasks-may-be-incomplete">
+            <span>This list may not show a recent change yet.</span>
+            <button type="button" className="btn btn-blue-ghost" onClick={() => void recheck()} disabled={loading}>
+              {loading ? "Checking…" : "Check again"}
+            </button>
+          </div>
+        )}
         {error ? (
           <EmptyState
             icon={FileCheck}
@@ -555,7 +641,7 @@ const PatientTasks = ({
               </Button>
             }
           />
-        ) : !loading && filteredTasks.length === 0 && referralRows.length === 0 && !referralsFailed ? (
+        ) : !loading && !mayBeIncomplete && filteredTasks.length === 0 && referralRows.length === 0 && !referralsFailed && packetsShown.length === 0 ? (
           /* THE SHARED EmptyState. "No Tasks found" is the sentence a failed search returns, and the
  capital T was a resource type showing through on a patient's own screen.
  THE TWO AUDIENCES STAY SPLIT, which is why the branch survives the conversion: the patient
@@ -636,7 +722,7 @@ const PatientTasks = ({
                       {groupSubline(group)}
                     </div>
                   )}
-                  {group.tasks.length === 0 && (
+                  {group.tasks.length === 0 && !openPacketDueAt(group.appointment?.id) && (
                     /* The promise "everything for this visit" used to make, cashed at the moment it
                        comes true rather than announced on every group that had not yet. */
                     <p className="patient-task-group-ready ak-notice ak-notice--success ak-notice--sm">
@@ -898,7 +984,7 @@ const PatientTasks = ({
                 <FhirTaskDisplay
                   task={selectedTask}
                   isOpen={showDisplayModal}
-                  onClose={closeTaskDetails}
+                  onClose={() => closeTaskDetails(opening)}
                 />
               )}
             </SheetContent>
@@ -911,6 +997,7 @@ const PatientTasks = ({
   return (
     <div className={`p-2 space-y-2${namedByShell ? " patient-tasks-page" : ""}`}>
       {isPatientOrProxy && !embedded && <PatientPracticesReader onRead={readPractices} />}
+      {packetRefresh !== "" && <PacketSummaryReader patientId={patientState?.id} refresh={packetRefresh} onRead={setPacketRead} />}
       {!namedByShell && (
       <div className="flex flex-wrap justify-between items-center gap-3">
         <div className="mb-2 lg:mb-0 sm:mb-0 min-w-0 flex-1">
@@ -935,6 +1022,9 @@ const PatientTasks = ({
               onSelect={() => startAssignment("questionnaire")}
             >
               Assign Questionnaire
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => startAssignment("packet")}>
+              Assign Packet
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => startAssignment("custom")}>
               Assign Custom Task
@@ -989,6 +1079,14 @@ const PatientTasks = ({
             patient={patientState}
             onClose={() => setShowQuestionnaireTaskModal(false)}
           />
+          {/* Mounted only while open: its packet and appointment reads belong to one opening. */}
+          {showPacketModal && (
+            <PacketAssignmentModal
+              isOpen
+              patient={patientState}
+              onClose={() => setShowPacketModal(false)}
+            />
+          )}
           <CustomTaskAssignmentModal
             isOpen={showCustomTaskModal}
             patient={patientState}

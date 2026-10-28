@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useOptionalFrequentRecordItemsService } from '../../../services/FrequentRecordItemsService';
+import { useOptionalAuthServiceContext } from '../../../services/AuthService';
 import { mostAdded, thingFromFiledValues, type RecordThingTally } from '../../../utils/recordThingTally';
 import type { RecordThing } from '../../../utils/recordThingSearch';
 import type { ProposalKind } from '../../../utils/recordProposals';
@@ -7,8 +8,10 @@ import type { ProposalKind } from '../../../utils/recordProposals';
 /**
  * What this clinician adds most, and keeping it current as they file.
  *
- * READ ONCE PER MOUNT, NOT PER KEYSTROKE. It is a shortcut list, not a search - re-reading it while
- * somebody types would spend a round trip per character to reorder five rows.
+ * READ ONCE PER MOUNT AND PRACTICE, NOT PER KEYSTROKE. It is a shortcut list, not a search - re-reading it while
+ * somebody types would spend a round trip per character to reorder five rows. The server keeps it per clinician and
+ * practice, and the note editor is not remounted on a practice switch, so a list read for one practice is never
+ * shown in another: it is read again, and a late answer for the practice left behind is dropped.
  *
  * KEPT CURRENT IN MEMORY AFTER A FILE, rather than re-fetching. The clinician has just added the thing;
  * seeing it climb is the whole point, and a refetch would race the write that caused it - the server is
@@ -26,7 +29,12 @@ const NOW = () => new Date().toISOString();
 
 export const useFrequentRecordItems = (): FrequentRecordItems => {
     const service = useOptionalFrequentRecordItemsService();
-    const [tallies, setTallies] = useState<RecordThingTally[]>([]);
+    const practiceId = useOptionalAuthServiceContext()?.currentOrganization?.id ?? '';
+    // The tallies with the practice they were read and kept for; another practice's are not shown.
+    const [kept, setKept] = useState<{ practiceId: string; tallies: RecordThingTally[] }>({ practiceId, tallies: [] });
+    const tallies = kept.practiceId === practiceId ? kept.tallies : [];
+    const practice = useRef(practiceId);
+    practice.current = practiceId;
 
     // Held by reference so the load effect cannot depend on the service object's identity. The context
     // is rebuilt on its provider's every render, and depending on it re-runs the effect on every
@@ -48,11 +56,11 @@ export const useFrequentRecordItems = (): FrequentRecordItems => {
 
             // A late answer must not overwrite a list this hook has already updated from a file - the
             // clinician would watch the thing they just added drop back off the group.
-            if (live && found) setTallies(found);
+            if (live && found) setKept({ practiceId, tallies: found });
         })();
 
         return () => { live = false; };
-    }, []);
+    }, [practiceId]);
 
     const recordFiled = useCallback((kind: ProposalKind, values: Record<string, unknown>) => {
         const thing = thingFromFiledValues(kind, values);
@@ -64,15 +72,20 @@ export const useFrequentRecordItems = (): FrequentRecordItems => {
             effect for no gain - and a failure would leave the group stale rather than wrong, which is
             the cheaper of the two.
         */
-        setTallies((current) => {
+        const here = practice.current;
+        setKept((previous) => {
+            const current = previous.practiceId === here ? previous.tallies : [];
             const at = NOW();
             const found = current.find((entry) => entry.kind === thing.kind && entry.id === thing.id);
 
-            return found
-                ? current.map((entry) => (entry === found
-                    ? { ...entry, count: entry.count + 1, lastAddedAt: at }
-                    : entry))
-                : [...current, { ...thing, count: 1, lastAddedAt: at }];
+            return {
+                practiceId: here,
+                tallies: found
+                    ? current.map((entry) => (entry === found
+                        ? { ...entry, count: entry.count + 1, lastAddedAt: at }
+                        : entry))
+                    : [...current, { ...thing, count: 1, lastAddedAt: at }],
+            };
         });
 
         // Caught for the same reason as the read: fire-and-forget without a catch is an unhandled

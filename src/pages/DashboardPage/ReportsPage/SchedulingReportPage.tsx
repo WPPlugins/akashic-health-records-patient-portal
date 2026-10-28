@@ -24,6 +24,7 @@ import {
     type SchedulingReport,
 } from './schedulingReport';
 import './ReportsPage.css';
+import { EmptyState } from '../../../components/ui/empty-state';
 
 const UP = String.fromCharCode(0x2191);
 const DOWN = String.fromCharCode(0x2193);
@@ -205,7 +206,7 @@ const SchedulingReportPage = () => {
                         </thead>
                         <tbody>
                             {current.byLocation.length === 0 ? (
-                                <tr><td colSpan={5}>No appointments were scheduled in this period.</td></tr>
+                                <tr><td colSpan={5}><EmptyState size="compact" title="No appointments were scheduled in this period." /></td></tr>
                             ) : current.byLocation.map((row) => (
                                 <tr key={row.locationId ?? row.name}>
                                     <td>

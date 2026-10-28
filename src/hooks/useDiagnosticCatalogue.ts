@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { useHttpService } from "../services/HttpService.tsx";
 import { environment } from "../environments/environment.ts";
 import { relayServerFailure } from "../utils/fetchFailureMessage";
+import { onViewerChange, viewerEpoch } from "../utils/writeThroughHold";
+import { PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from "../utils/recordChanged";
+import type { SaveTransport } from "../utils/saveOperation";
 
 /**
  * The tests this practice offers, and the two ways an administrator changes them.
@@ -40,6 +43,8 @@ export interface EntryQuestionDraft {
 
 export interface OrderableRow {
   id?: string;
+  /** The edition this row was read at. An edit is saved against it; a row without one cannot be edited until read again. */
+  versionId?: string;
   code?: string;
   name?: string;
   kind?: "laboratory" | "imaging";
@@ -69,8 +74,9 @@ export interface OrderableDraft {
 
 const ENDPOINT = `${environment.fhirClinicalApi}/diagnostic-catalogue`;
 
-const rowFromDraft = (id: string | undefined, draft: OrderableDraft): OrderableRow => ({
+const rowFromDraft = (id: string | undefined, draft: OrderableDraft, versionId?: string): OrderableRow => ({
   id,
+  ...(versionId ? { versionId } : {}),
   code: draft.code,
   name: draft.name,
   kind: draft.kind,
@@ -132,6 +138,21 @@ export const draftFrom = (row: OrderableRow): OrderableDraft => ({
   entryQuestions: row.entryQuestions ?? [],
 });
 
+/** Whether a test as read says what this draft says: the fields an editor owns, compared as an editor would set them. */
+export const readsAs = (row: OrderableRow, draft: OrderableDraft): boolean =>
+  JSON.stringify(draftFrom(row)) === JSON.stringify(draftFrom(rowFromDraft(row.id, draft)));
+
+export const TEST_CHANGED_MESSAGE =
+  "Someone else changed this test while you were editing. Nothing was saved. Reload latest to see it as it is now.";
+
+// A refusal because the test is not the edition this edit was made on. Nothing was written.
+const asTestChanged = (error: unknown): unknown => {
+  const status = (error as { status?: unknown } | null)?.status;
+  if (status === 409 || status === 412) return new RecordChangedError(TEST_CHANGED_MESSAGE);
+  if (status === 428) return new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
+  return error;
+};
+
 export const useDiagnosticCatalogue = () => {
   const { get, post, put } = useHttpService();
 
@@ -139,17 +160,19 @@ export const useDiagnosticCatalogue = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
 
+  // Every answer here belongs to the viewer and practice it was asked for; one that answers after a change is dropped.
   const load = useCallback(async () => {
+    const viewer = viewerEpoch();
     setLoading(true);
     setError(undefined);
     try {
       const response = await get<{ orderables?: OrderableRow[] }>(ENDPOINT);
-      setOrderables(response?.orderables ?? []);
+      if (viewer === viewerEpoch()) setOrderables(response?.orderables ?? []);
     } catch (err) {
       console.error("Error loading the diagnostic catalogue:", err);
-      setError(relayServerFailure(err, "Could not load the test catalogue. Please try again."));
+      if (viewer === viewerEpoch()) setError(relayServerFailure(err, "Could not load the test catalogue. Please try again."));
     } finally {
-      setLoading(false);
+      if (viewer === viewerEpoch()) setLoading(false);
     }
   }, [get]);
 
@@ -157,18 +180,48 @@ export const useDiagnosticCatalogue = () => {
     void load();
   }, [load]);
 
-  const addTest = useCallback(async (draft: OrderableDraft) => {
+  useEffect(() => onViewerChange(() => {
+    setOrderables([]);
+    void load();
+  }), [load]);
+
+  const addTest = useCallback(async (draft: OrderableDraft, transport?: SaveTransport) => {
     // The 201 is the stored row. Reloading the catalogue here would search HealthLake before the
     // new test is visible, so the list would look unchanged until a later refresh.
-    const created = await post<{ id?: string }>(ENDPOINT, draft);
-    setOrderables((prev) => [rowFromDraft(created?.id, draft), ...prev]);
+    const viewer = viewerEpoch();
+    const created = await post<{ id?: string; versionId?: string }>(ENDPOINT, draft, { ...transport });
+    if (viewer === viewerEpoch()) setOrderables((prev) => [rowFromDraft(created?.id, draft, created?.versionId), ...prev]);
   }, [post]);
 
-  /** Editing and retiring are one call: `offered` is a field on the test, not a separate act. */
-  const saveTest = useCallback(async (id: string, draft: OrderableDraft) => {
-    await put(`${ENDPOINT}/${id}`, draft);
-    setOrderables((prev) => prev.map((row) => (row.id === id ? rowFromDraft(id, draft) : row)));
+  /**
+   * Editing and retiring are one call: `offered` is a field on the test, not a separate act. It is saved only over
+   * `expectedVersion`, the edition the edit was opened at; the row then carries the edition the save returned, or none.
+   */
+  const saveTest = useCallback(async (id: string, draft: OrderableDraft, expectedVersion: string, transport?: SaveTransport): Promise<string | undefined> => {
+    const viewer = viewerEpoch();
+    let saved: { versionId?: string } | undefined;
+    try {
+      saved = await put<{ versionId?: string }>(`${ENDPOINT}/${id}`, { ...draft, expectedVersion }, { ...transport });
+    } catch (err) {
+      throw asTestChanged(err);
+    }
+    if (viewer === viewerEpoch()) {
+      setOrderables((prev) => prev.map((row) => (row.id === id ? rowFromDraft(id, draft, saved?.versionId) : row)));
+    }
+    return saved?.versionId;
   }, [put]);
 
-  return { orderables, loading, error, reload: load, addTest, saveTest };
+  /**
+   * The test as the server lists it now, read on purpose; the list it came in replaces the one shown, but only while
+   * the opening that asked for it is still open.
+   */
+  const latestRow = useCallback(async (id: string, transport?: SaveTransport): Promise<OrderableRow | undefined> => {
+    const viewer = viewerEpoch();
+    const response = await get<{ orderables?: OrderableRow[] }>(ENDPOINT, { cache: "no-store", ...transport });
+    transport?.admit();
+    if (viewer === viewerEpoch()) setOrderables(response?.orderables ?? []);
+    return (response?.orderables ?? []).find((row) => row.id === id);
+  }, [get]);
+
+  return { orderables, loading, error, reload: load, addTest, saveTest, latestRow };
 };

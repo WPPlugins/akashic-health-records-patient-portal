@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { OverlayActions } from "../../../components/ui/overlay-actions";
 import { Input } from "../../../components/ui/input";
 import { Label } from "../../../components/ui/label";
@@ -7,10 +7,18 @@ import { RowStatus } from "../../../components/ui/row-meta";
 import {
   useClinicianInvitationService,
   type ClinicianInvitation,
+  type InvitationOutcome,
   type NewClinicianInvitation,
 } from "../../../services/ClinicianInvitationService";
+import {
+  heldInvitationOperation, heldInvitationNotice, heldOperationId, heldResends, holdInvitationOperation, invitationOperationHolder, invitationOutcomeNotice,
+  invitationOutcomeUnknown, newInvitationOperationId, receiptOf, releaseInvitationOperation, retainInvitationReceipt, requestDigest, resendHolder, TRACKING_REFUSED,
+  type InvitationResult,
+} from "../../../utils/staff/invitationOutcome";
+import { isSaveRetired, useSaveScope } from "../../../utils/saveOperation";
 import { invitationStateOf, openClinicianInvitations } from "../../../utils/clinicianInvitationState";
 import { describeFetchFailure, describeWriteFailure } from "../../../utils/fetchFailureMessage";
+import { readBackResend, RESEND_CHANGED, RESEND_UNCONFIRMED } from "../../../utils/staff/invitationResend";
 import { usePractitionerRoleServiceContext } from "../../../services/PractitionerRoleService";
 import { isClinicianEnabled } from "../../../utils/clinicianEnabled";
 import { useDirtyReport } from "../../../hooks/useDirtyReport";
@@ -21,6 +29,7 @@ import ClinicianReadinessPage from "./ClinicianReadinessPage";
 import FirstClinicianSeat from "./FirstClinicianSeat";
 import FirstClinicianAppointments from "./FirstClinicianAppointments";
 import "./FirstClinicianPanel.css";
+import { HeldInvitationHelp } from "../../../components/SetupHelpWidget/HeldInvitationHelp";
 
 /**
  * Setup step 5: invite a clinician, or make yourself one. Nothing here assigns a seat until the person
@@ -68,7 +77,21 @@ export const FirstClinicianPanel = ({
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // Help for a held invitation belongs to the one problem it came with; any other problem, or none, hides it.
+  const [heldHelp, setHeldHelp] = useState<{ reference: string; opening: string; problem: string } | undefined>();
   const [notice, setNotice] = useState<string | null>(null);
+  // The one invitation press whose answer is not known yet: this opening's, with the request it sent, or one held in
+  // the tab from an earlier opening, which only Check or a deliberate Start over settles.
+  const frozen = useRef<{ operationId: string; request: NewClinicianInvitation; send: boolean; digest: string; holder: string } | undefined>(undefined);
+  const [unresolved, setUnresolved] = useState<string | undefined>(() => heldOperationId(invitationOperationHolder("create")));
+  const [checking, setChecking] = useState(false);
+  // One press at a time, decided before anything awaits.
+  const inFlight = useRef(false);
+  // Rows with a resend whose answer is not known, read again after each press.
+  const [resendsHeld, setResendsHeld] = useState(0);
+  const [openingId] = useState(() => newInvitationOperationId());
+  // Every invitation press belongs to this panel and the person signed in: once either moves on, nothing it learns is shown.
+  const inviteScope = useSaveScope("first-clinician-invitations");
   const [selfRole, setSelfRole] = useState<{ practitionerId: string; practitionerRoleId: string; seatKnown: boolean } | null>(null);
   const [seatFor, setSeatFor] = useState<Omit<React.ComponentProps<typeof FirstClinicianSeat>, "onAssigned" | "onBack"> | null>(null);
   const [setupFor, setSetupFor] = useState<{ practitionerId: string; practitionerRoleId: string; name: string } | null>(null);
@@ -143,43 +166,173 @@ export const FirstClinicianPanel = ({
       setProblem("Choose their clinical role.");
       return;
     }
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const request: NewClinicianInvitation = {
+      firstname: draft.firstname.trim(),
+      lastname: draft.lastname.trim(),
+      email: draft.email.trim(),
+      ...(draft.npi?.trim() && { npi: draft.npi.trim() }),
+      ...(draft.personalMobile?.trim() && { personalMobile: draft.personalMobile.trim() }),
+      ...(practitionerRole && { practitionerRole }),
+    };
+    const digest = requestDigest({ request, send: sendNow });
+    // A press whose answer is not known is repeated only exactly as it was first sent; anything else waits for it.
+    const holder = invitationOperationHolder("create");
+    const pending = frozen.current;
+    const held = heldInvitationOperation(holder);
+    const refuse = (text: string) => {
+      inFlight.current = false;
+      setProblem(text);
+    };
+    if (pending && pending.holder !== holder) return refuse("This invitation belongs to the earlier signed-in person and practice. Return there to check it.");
+    if (pending && pending.digest !== digest) {
+      return refuse("This invitation has changed since the invitation whose result is not known. Check that one first, or put its details back to send it again exactly as it was.");
+    }
+    if (!pending && held === "unreadable") return refuse(TRACKING_REFUSED);
+    if (!pending && typeof held === "object") {
+      setUnresolved(held.operationId);
+      return refuse("An earlier invitation from this tab was not confirmed. Check the earlier invitation first, or start a new invitation instead.");
+    }
+    const operationId = pending?.operationId ?? newInvitationOperationId();
+    const sent = pending ? { request: pending.request, send: pending.send } : { request, send: sendNow };
+    if (!pending && !holdInvitationOperation(holder, { operationId, opening: openingId })) return refuse(TRACKING_REFUSED);
+
     setSaving(true);
+    const press = inviteScope.start();
+    const name = `${sent.request.firstname} ${sent.request.lastname}`.trim() || sent.request.email;
+    const unknown = () => {
+      frozen.current = { operationId, ...sent, digest, holder };
+      setUnresolved(operationId);
+    };
     try {
-      const { invitation, existing } = await service.createInvitation({
-        firstname: draft.firstname.trim(),
-        lastname: draft.lastname.trim(),
-        email: draft.email.trim(),
-        ...(draft.npi?.trim() && { npi: draft.npi.trim() }),
-        ...(draft.personalMobile?.trim() && { personalMobile: draft.personalMobile.trim() }),
-        ...(practitionerRole && { practitionerRole }),
-      }, { send: sendNow });
-      replace(invitation);
-      setDraft(EMPTY);
-      setRoleCode("");
-      setShowForm(false);
-      if (existing) setNotice(`An invitation to ${invitation.email} is already open, so nothing new was sent.`);
+      const outcome = await service.createInvitation(sent.request, { send: sent.send, operationId, ...(typeof held === "object" && held.receipt?.invitationId && { originalInvitationId: held.receipt.invitationId }), transport: press.transport });
+      press.admit();
+      if (outcome.receipt) retainInvitationReceipt(holder, operationId, outcome.receipt);
+      if (receiptOf(outcome).save !== "saved") {
+        unknown();
+        setProblem(invitationOutcomeNotice(outcome, name).text);
+        return;
+      }
+      settledCreate(operationId, outcome, name);
     } catch (error) {
-      // NO ANSWER IS NOT A NO. A timeout may have saved it, so check before offering a retry that
-      // could look like a second invitation. The entries stay in the form either way.
-      if (!(error instanceof HttpError)) {
-        setRead("checking");
-        try {
-          const invitations = await service.listInvitations();
-          setRead(invitations);
-          const email = draft.email.trim().toLowerCase();
-          if (invitations.some((invitation) => invitation.email === email && invitation.status !== "revoked")) {
-            setDraft(EMPTY);
-            setShowForm(false);
-            setNotice("The invitation was saved.");
-            return;
-          }
-        } catch {
-          setRead("failed");
+      if (isSaveRetired(error) || !press.belongs()) return;
+      // NO ANSWER IS NOT A NO. It may have saved and sent, so this press is read back by its operation, through its
+      // own transport, never repeated to find out. The entries stay in the form either way.
+      if (invitationOutcomeUnknown(error) || !(error instanceof HttpError)) {
+        unknown();
+        let checked = service.checkInvitationOperation
+          ? await Promise.resolve().then(() => service.checkInvitationOperation(operationId, { transport: press.transport })).catch(() => undefined)
+          : undefined;
+        if (!press.belongs()) return;
+        try { if (checked?.receipt) retainInvitationReceipt(holder, operationId, checked.receipt); }
+        catch { checked = undefined; }
+        if (checked?.receipt.save === "saved") return settledCreate(operationId, checked, name);
+        setProblem("We could not confirm whether the invitation was saved or sent. Press it again to repeat this same invitation; no second one is sent.");
+        return;
+      }
+      if ((error.body as { reason?: string } | undefined)?.reason !== "operation-mismatch") {
+        releaseInvitationOperation(holder, operationId);
+        if (frozen.current?.operationId === operationId) frozen.current = undefined;
+        setUnresolved(undefined);
+      }
+      const text = describeWriteFailure(error, "The invitation was not saved");
+      const held = error.body as { reason?: string; recovery?: { reference?: unknown } } | undefined;
+      setHeldHelp(held?.reason === "invitation-claim-held" && typeof held.recovery?.reference === "string"
+        ? { reference: held.recovery.reference, opening: operationId, problem: text }
+        : undefined);
+      setProblem(text);
+    } finally {
+      inFlight.current = false;
+      if (press.belongs()) setSaving(false);
+    }
+  };
+
+  // A create whose result is known: the press is done, and the form gives way to what was saved.
+  const settledCreate = (operationId: string, outcome: InvitationResult, name: string) => {
+    releaseInvitationOperation(invitationOperationHolder("create"), operationId);
+    frozen.current = undefined;
+    setUnresolved(undefined);
+    if (outcome.invitation) replace(outcome.invitation);
+    else void load();
+    setDraft(EMPTY);
+    setRoleCode("");
+    setShowForm(false);
+    setNotice(outcome.existing
+      ? `An invitation to ${outcome.invitation?.email ?? draft.email.trim()} is already open, so nothing new was sent.`
+      : invitationOutcomeNotice(outcome, name).text);
+  };
+
+  // Reads what the unresolved create did, through its own transport. It sends, saves and rotates nothing.
+  const checkUnresolved = async () => {
+    const operationId = unresolved;
+    if (!operationId || inFlight.current) return;
+    inFlight.current = true;
+    setChecking(true);
+    setProblem(null);
+    const press = inviteScope.start();
+    try {
+      const outcome = await press.step(() => service.checkInvitationOperation(operationId, { transport: press.transport }));
+      retainInvitationReceipt(invitationOperationHolder("create"), operationId, outcome.receipt);
+      if (outcome.receipt.save === "saved") settledCreate(operationId, outcome, outcome.invitation ? `${outcome.invitation.firstname} ${outcome.invitation.lastname}`.trim() : "");
+      else setProblem("Still not confirmed. The invitation may yet have been saved, so check again in a moment.");
+    } catch (error) {
+      if (isSaveRetired(error) || !press.belongs()) return;
+      setProblem("The invitation could not be checked just now. Try Check again in a moment.");
+    } finally {
+      inFlight.current = false;
+      if (press.belongs()) setChecking(false);
+    }
+  };
+
+  // A deliberate choice to stop waiting on the unresolved create. The server keeps whatever it did; a new invitation
+  // to the same address finds and reuses it rather than making a second.
+  const startOver = () => {
+    if (unresolved) releaseInvitationOperation(invitationOperationHolder("create"), unresolved);
+    frozen.current = undefined;
+    setUnresolved(undefined);
+    setProblem(null);
+  };
+
+  // Whether this row has a resend whose answer is not known, as the tab holds it (an unreadable record counts).
+  const resendHeld = (invitationId: string): boolean => {
+    void resendsHeld;
+    const held = heldResends(invitationId);
+    return held === "unreadable" || held.length > 0;
+  };
+
+  // Reads what this row's earlier, unconfirmed resends did, through the check's own transport. It sends and rotates
+  // nothing, and lets go of each resend only once its result is known.
+  const checkEarlier = async (invitation: ClinicianInvitation) => {
+    const earlier = heldResends(invitation.id);
+    if (earlier === "unreadable" || inFlight.current) return;
+    inFlight.current = true;
+    setProblem(null);
+    setNotice(null);
+    setBusyId(invitation.id);
+    const press = inviteScope.start();
+    const name = `${invitation.firstname} ${invitation.lastname}`.trim() || invitation.email;
+    try {
+      for (const operationId of earlier) {
+        const checked = await press.step(() => service.checkInvitationOperation(operationId, { transport: press.transport })).catch((error) => {
+          if (isSaveRetired(error)) throw error;
+          return undefined;
+        });
+        if (checked?.receipt.save === "saved" && checked.receipt.send.state !== "unconfirmed") {
+          releaseInvitationOperation(resendHolder(invitation.id, operationId), operationId);
+          if (checked.invitation) replace(checked.invitation);
+          setNotice(invitationOutcomeNotice(checked, name).text);
         }
       }
-      setProblem(describeWriteFailure(error, "The invitation was not saved"));
+      const left = heldResends(invitation.id);
+      if (left === "unreadable" || left.length > 0) setProblem(RESEND_UNCONFIRMED);
+    } catch (error) {
+      if (isSaveRetired(error) || !press.belongs()) return;
+      setProblem(RESEND_UNCONFIRMED);
     } finally {
-      setSaving(false);
+      inFlight.current = false;
+      setResendsHeld((n) => n + 1);
+      if (press.belongs()) setBusyId(null);
     }
   };
 
@@ -189,14 +342,56 @@ export const FirstClinicianPanel = ({
   };
 
   const act = async (invitation: ClinicianInvitation, kind: "resend" | "revoke") => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setProblem(null);
+    setNotice(null);
+    const name = `${invitation.firstname} ${invitation.lastname}`.trim() || invitation.email;
+    const operationId = newInvitationOperationId();
+    const holder = resendHolder(invitation.id, operationId);
+    if (kind === "resend" && (heldResends(invitation.id) === "unreadable" || !holdInvitationOperation(holder, { operationId, opening: openingId }))) {
+      inFlight.current = false;
+      return setProblem(TRACKING_REFUSED);
+    }
     setBusyId(invitation.id);
+    const press = inviteScope.start();
+    const shown = (outcome: InvitationOutcome) => {
+      if (outcome.invitation) replace(outcome.invitation);
+      setNotice(invitationOutcomeNotice(outcome, name).text);
+    };
     try {
-      replace(kind === "resend" ? await service.resendInvitation(invitation.id) : await service.revokeInvitation(invitation.id));
+      if (kind === "revoke") {
+        const withdrawn = await service.revokeInvitation(invitation.id, { transport: press.transport });
+        press.admit();
+        replace(withdrawn);
+        return;
+      }
+      const outcome = await service.resendInvitation(invitation.id, { operationId, transport: press.transport });
+      press.admit();
+      if (outcome.receipt.send.state !== "unconfirmed") releaseInvitationOperation(holder, operationId);
+      shown(outcome);
     } catch (error) {
+      if (isSaveRetired(error) || !press.belongs()) return;
+      if (kind === "resend" && invitationOutcomeUnknown(error)) {
+        const checked = service.checkInvitationOperation
+          ? await Promise.resolve().then(() => service.checkInvitationOperation(operationId, { transport: press.transport })).catch(() => undefined)
+          : undefined;
+        if (!press.belongs()) return;
+        if (checked?.receipt.save === "saved" && checked.receipt.send.state !== "unconfirmed") {
+          releaseInvitationOperation(holder, operationId);
+          return shown(checked);
+        }
+        const read = await readBackResend(invitation, () => service.listInvitations({ transport: press.transport }));
+        if (!press.belongs()) return;
+        if (read.kind === "changed") replace(read.invitation);
+        return setProblem(read.kind === "changed" ? RESEND_CHANGED : RESEND_UNCONFIRMED);
+      }
+      if (kind === "resend") releaseInvitationOperation(holder, operationId);
       setProblem(describeWriteFailure(error, kind === "resend" ? "The invitation was not sent again" : "The invitation was not revoked"));
     } finally {
-      setBusyId(null);
+      inFlight.current = false;
+      setResendsHeld((n) => n + 1);
+      if (press.belongs()) setBusyId(null);
     }
   };
 
@@ -321,8 +516,20 @@ export const FirstClinicianPanel = ({
 
   return (
     <div className="first-clinician">
-      {problem && <DismissibleAlert status="error" onDismiss={() => setProblem(null)}>{problem}</DismissibleAlert>}
+      {problem && (
+        <DismissibleAlert status="error" onDismiss={() => setProblem(null)}>
+          {problem}
+          {heldHelp?.problem === problem && <HeldInvitationHelp reference={heldHelp.reference} opening={heldHelp.opening} />}
+        </DismissibleAlert>
+      )}
       {notice && <DismissibleAlert status="info" onDismiss={() => setNotice(null)}>{notice}</DismissibleAlert>}
+      {unresolved && !frozen.current && (
+        <DismissibleAlert status="warning">
+          {heldInvitationNotice()}
+          <button type="button" className="btn btn-blue" disabled={checking} onClick={() => void checkUnresolved()}>Check the invitation</button>
+          <button type="button" className="btn btn-blue-ghost" disabled={checking} onClick={startOver}>Start a new invitation instead</button>
+        </DismissibleAlert>
+      )}
 
       {read === "checking" && <p className="first-clinician__muted" role="status">Checking invitation status…</p>}
       {read === "failed" && (
@@ -344,6 +551,16 @@ export const FirstClinicianPanel = ({
                   <RowStatus tone={state.tone}>{state.words}</RowStatus>
                 </div>
                 <p className="first-clinician__detail">{state.detail}</p>
+                {resendHeld(invitation.id) && (
+                  <p className="first-clinician__detail">
+                    An earlier link may not have gone. Sending another link starts a new email. The earlier one may still arrive, and only the newest link will work.
+                  </p>
+                )}
+                {resendHeld(invitation.id) && heldResends(invitation.id) !== "unreadable" && (
+                  <button type="button" className="btn btn-blue-ghost" disabled={busy} onClick={() => void checkEarlier(invitation)}>
+                    Check the earlier link
+                  </button>
+                )}
                 <div className="first-clinician__actions">
                   {state.action === "send" && (
                     <button type="button" className="btn btn-blue" disabled={busy} onClick={() => void act(invitation, "resend")}>
@@ -357,7 +574,7 @@ export const FirstClinicianPanel = ({
                   )}
                   {state.action === "resend" && (
                     <button type="button" className="btn btn-blue-ghost" disabled={busy} onClick={() => void act(invitation, "resend")}>
-                      Resend invitation
+                      {resendHeld(invitation.id) ? "Send another link" : "Resend invitation"}
                     </button>
                   )}
                   {state.action === "renew" && (

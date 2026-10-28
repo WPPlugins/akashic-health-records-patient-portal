@@ -153,6 +153,7 @@ const FormSubmissionsList = () => {
             setLoading(true);
             setLoadError(undefined);
             setMoreError(undefined);
+            setLoadingMore(false);
             setItems([]);
             setNextToken(undefined);
             try {
@@ -177,6 +178,9 @@ const FormSubmissionsList = () => {
     useEffect(() => {
         void load(filter);
     }, [filter, load]);
+
+    // Unmount invalidates pending reads so a late continuation cannot write to the gone page.
+    useEffect(() => () => { readSeq.current += 1; }, []);
 
     // A submission that arrives while the list is open: the notification provider re-reads on the
     // broadcast, and a change in its new set re-reads this list's first page without a spinner,
@@ -222,7 +226,7 @@ const FormSubmissionsList = () => {
             console.error('Failed to load more form submissions:', err);
             setMoreError(relayServerFailure(err, 'More submissions could not be loaded.'));
         } finally {
-            setLoadingMore(false);
+            if (seq === readSeq.current) setLoadingMore(false);
         }
     };
 
@@ -284,14 +288,24 @@ const FormSubmissionsList = () => {
             ) : loadError ? (
                 failure('Submissions not loaded', loadError, () => void load(filter))
             ) : items.length === 0 ? (
-                <EmptyState
-                    icon={Inbox}
-                    title={filter === 'all' ? 'No form submissions yet' : `No ${FILTER_LABELS[filter].toLowerCase()} submissions`}
-                    description={filter === 'all'
-                        ? 'What people send from your website forms will appear here.'
-                        : 'Choose All to see every submission.'}
-                    className="ahr-form-submissions__empty"
-                />
+                // Zero rows on a page with a token is a partial read, not proof nothing was submitted.
+                nextToken && !moreError ? (
+                    <EmptyState
+                        icon={Inbox}
+                        title="No matching submissions on the pages loaded"
+                        description="More submissions may be available. Load more to continue."
+                        className="ahr-form-submissions__empty"
+                    />
+                ) : moreError ? null : (
+                    <EmptyState
+                        icon={Inbox}
+                        title={filter === 'all' ? 'No form submissions yet' : `No ${FILTER_LABELS[filter].toLowerCase()} submissions`}
+                        description={filter === 'all'
+                            ? 'What people send from your website forms will appear here.'
+                            : 'Choose All to see every submission.'}
+                        className="ahr-form-submissions__empty"
+                    />
+                )
             ) : (
                 <div className="ak-card-list ahr-form-submissions__list">
                     {items.map((submission) => (

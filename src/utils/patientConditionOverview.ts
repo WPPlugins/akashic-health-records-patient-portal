@@ -1,6 +1,7 @@
 import type { Condition, MedicationRequest } from "fhir/r4";
 
 import type { RecordEvent } from "./patientRecordStream";
+import { medicationNameOf } from "./medicationName";
 
 /**
  * EVERYTHING ABOUT ONE CONDITION - the card's third verify point, and the one no other portal does.
@@ -98,7 +99,7 @@ export const buildConditionOverview = (input: {
         )
         .map((request) =>
             [
-                request.medicationCodeableConcept?.text?.trim(),
+                medicationNameOf(request),
                 request.dosageInstruction?.[0]?.text?.trim(),
             ]
                 .filter(Boolean)

@@ -1,4 +1,5 @@
 import type { MouseEvent } from 'react';
+import type { EffectiveSeat } from '../../utils/seatStanding';
 
 /**
  * Navigation state that asks the Workspaces tab to tick the seat and open its confirmation. The tab keeps
@@ -26,17 +27,33 @@ export const GiveClinicianSeatButton = ({ onGive, className = '' }: {
     </button>
 );
 
-/** The seat line at the top of a provider's staff record. */
-export const ClinicianSeatStatus = ({ seated, onGive }: {
-    seated: boolean;
+const SEAT_WORDS: Record<EffectiveSeat, string> = {
+    none: 'None',
+    held: 'Held',
+    'free-keeper': 'Held. Keeps the free seat while your subscription is lapsed.',
+    kept: 'Not in use. Kept for when your subscription resumes.',
+    checking: 'Checking…',
+    unknown: "Can't be confirmed right now.",
+};
+
+/** The seat line at the top of a provider's staff record: what this person can do now, not only what is stored. */
+export const ClinicianSeatStatus = ({ seat, onGive, onChooseFreeSeat }: {
+    seat: EffectiveSeat;
     /** Absent when the reader may not grant a seat; the status still shows. */
     onGive?: () => void;
+    /** Opens the free-seat choice for a person whose seat is kept; absent when the reader may not choose. */
+    onChooseFreeSeat?: () => void;
 }) => (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2" data-testid="clinician-seat-status">
         <span className="text-sm">
             <span className="font-semibold">Clinician seat:</span>{' '}
-            {seated ? 'Held' : 'None'}
+            {SEAT_WORDS[seat]}
         </span>
-        {!seated && onGive && <GiveClinicianSeatButton onGive={onGive} />}
+        {seat === 'none' && onGive && <GiveClinicianSeatButton onGive={onGive} />}
+        {seat === 'kept' && onChooseFreeSeat && (
+            <button type="button" className="btn btn-blue-ghost-sm" onClick={onChooseFreeSeat}>
+                Choose who keeps the free seat
+            </button>
+        )}
     </div>
 );

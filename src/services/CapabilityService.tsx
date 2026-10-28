@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo, createContext, useContext, ReactNode } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef, createContext, useContext, ReactNode } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { useAuthServiceContext } from './AuthService.tsx';
@@ -65,17 +65,34 @@ export const useCapabilityService = () => {
     const userKey = currentUser?.fhir?.id ?? currentUser?.cognito?.sub ?? null;
     const organizationKey = currentOrganization?.id;
 
+    // A practice can change what this person may do while their page stays open, so coming back to the page asks
+    // again. Only on that return, never on a timer.
+    const [askedAgain, setAskedAgain] = useState(0);
     useEffect(() => {
-        setAnsweredFor(undefined);
-        if (!userKey) {
+        const returned = () => { if (document.visibilityState === 'visible') setAskedAgain((asked) => asked + 1); };
+        const restored = (event: PageTransitionEvent) => { if (event.persisted) setAskedAgain((asked) => asked + 1); };
+        document.addEventListener('visibilitychange', returned);
+        window.addEventListener('pageshow', restored);
+        return () => {
+            document.removeEventListener('visibilitychange', returned);
+            window.removeEventListener('pageshow', restored);
+        };
+    }, []);
+
+    // Whose answer is held. Asking again for the same person and practice keeps it shown until the new one lands.
+    const answeredOwner = useRef<string | null>(null);
+
+    useEffect(() => {
+        const owner = userKey ? userKey + '|' + (organizationKey ?? '') : null;
+        const again = owner !== null && answeredOwner.current === owner;
+        if (!again) {
+            answeredOwner.current = null;
+            setAnsweredFor(undefined);
             setState('loading');
             setPermitted(new Set());
             setConditional(new Set());
-            return;
         }
-        setState('loading');
-        setPermitted(new Set());
-        setConditional(new Set());
+        if (!userKey) return;
 
         let cancelled = false;
 
@@ -88,8 +105,10 @@ export const useCapabilityService = () => {
                 setConditional(new Set(response?.conditionalOnResource ?? []));
                 setAnsweredFor(response?.organizationId);
                 setState('ready');
+                answeredOwner.current = owner;
             } catch {
-                if (cancelled) return;
+                // A failed second asking leaves the answer already held; only a first asking reports unavailable.
+                if (cancelled || again) return;
 
                 // Deliberately NOT surfaced to the user and deliberately NOT retried in a loop. There is
                 // nothing here a human can act on, and every consumer falls back to the behaviour it had
@@ -107,7 +126,7 @@ export const useCapabilityService = () => {
         // Re-reads when the signed-in human or the practice changes, reporting nothing known in between.
         // And once more when a just-joined member's Check again confirms their access: the answer read while it
         // settled can be missing the role it was waiting on.
-    }, [userKey, organizationKey, get, joinRecovery]);
+    }, [userKey, organizationKey, get, joinRecovery, askedAgain]);
 
     /**
  * May the caller call this route? `undefined` means NOT KNOWN - never "no".

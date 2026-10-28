@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback, lazy, Suspense } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ImagingStudy } from 'fhir/r4';
 import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
@@ -18,6 +18,9 @@ import { healthImagingToWadoRs } from '../../../../components/DicomViewport/heal
 import type { WadoRsFrame } from '../../../../components/DicomViewport/healthImagingToWadoRs.ts';
 import { fromStored } from '../../../../components/DicomViewport/annotationKeying.ts';
 import type { StoredAnnotation, StoredAnnotationState } from '../../../../components/DicomViewport/annotationKeying.ts';
+import type { AnnotationEdition, OwnedAnnotationRequest } from '../../../../services/ImagingAnnotationService.tsx';
+import { SaveRetiredError } from '../../../../utils/saveOperation';
+import { viewerEpoch } from '../../../../utils/writeThroughHold';
 import './ImagingStudyViewer.css';
 import StudyReportCard from './StudyReportCard.tsx';
 
@@ -74,7 +77,7 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
     const { fetchImagingStudyById } = useImagingStudyServiceContext();
     const { fetchImageSetMetadata } = useImagingFrameService();
     const { fetchAnnotations, saveAnnotations } = useImagingAnnotationService();
-    const { promoteMeasurements, fetchPromotedMeasurements } = useImagingMeasurementService();
+    const { promoteMeasurements, fetchPromotedMeasurements, promotionStatus, continuePromotion } = useImagingMeasurementService();
     // ALL THREE COME FROM useAuthServiceContext - there is no wpOrganization on the organization
     // service. This mirrors HttpService.tsx:33 exactly, which destructures the same three and builds
     // the same headers; deviating would mean two places deciding what organization a request belongs
@@ -88,6 +91,18 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
     const [initialAnnotations, setInitialAnnotations] = useState<Record<string, unknown>[]>([]);
     const [unresolvedAnnotations, setUnresolvedAnnotations] = useState<StoredAnnotation[]>([]);
     const [annotationsNotice, setAnnotationsNotice] = useState<string | null>(null);
+    // The edition the saved measurements were read at, for this opening of the viewer; a reload is a new opening.
+    const [opening, setOpening] = useState(0);
+    // An opening is a study and a reload count. Its read answers for that opening alone; any other opening is
+    // still loading - so a reload or a change of study never starts at the edition another opening read.
+    const viewKey = `${studyId}|${opening}`;
+    const [loaded, setLoaded] = useState<{ key: string; edition: AnnotationEdition | null | 'failed' }>({ key: '', edition: 'failed' });
+    const loadedEdition: AnnotationEdition | null | 'loading' | 'failed' = loaded.key === viewKey ? loaded.edition : 'loading';
+    // Drawings in this view that are not saved and cannot be saved now: closing the view says it loses them.
+    const [unsaved, setUnsaved] = useState(false);
+    // The practice the read is asked in, as it stands at the moment of asking, without re-running the read.
+    const organizationRef = useRef(wpOrganization);
+    organizationRef.current = wpOrganization;
 
     // PRESENTATION ONLY. Both /R4/imaging/annotations routes are allowedRoles: [PRACTITIONERS]
     // server-side (routes.ts) - PATIENTS and RELATED_PERSONS are absent deliberately, so a patient
@@ -193,18 +208,24 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
         }
 
         let cancelled = false;
+        const forOpening = `${studyId}|${opening}`;
+        // This read belongs to the person, practice and opening that asked: one answering for anyone else is not used.
+        const epoch = viewerEpoch();
+        const pinned = organizationRef.current.current?.id;
+        const belongs = () => !cancelled && viewerEpoch() === epoch && organizationRef.current.current?.id === pinned;
+        const owned: OwnedAnnotationRequest = { admit: () => { if (!belongs()) throw new SaveRetiredError(); }, organizationId: pinned };
 
         const loadAnnotations = async () => {
             let restoredAnnotations: Record<string, unknown>[] = [];
             let restoredUnresolved: StoredAnnotation[] = [];
             let annotationsMessage: string | null = null;
+            let edition: AnnotationEdition | null | 'failed' = 'failed';
 
             try {
-                const rawAnnotations = await fetchAnnotations(studyId);
+                const saved = await fetchAnnotations(studyId, owned);
 
-                if (cancelled) return;
-
-                const { annotations, dropped, unresolved } = fromStored(rawAnnotations, frames);
+                const { annotations, dropped, unresolved } = fromStored(saved.annotations, frames);
+                edition = saved.edition;
                 restoredAnnotations = annotations;
                 restoredUnresolved = unresolved;
 
@@ -220,30 +241,48 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
                 // `frames`. Losing the pictures because scratch-work measurements failed to load
                 // would be a far worse trade than showing the images without them.
                 console.error('Failed to load annotations:', annotationError instanceof Error ? annotationError.message : annotationError);
-                annotationsMessage = 'Measurements could not be loaded for this study.';
+                annotationsMessage = 'Measurements could not be loaded for this study, so new measurements are not being saved.';
             }
 
-            if (cancelled) return;
+            if (!belongs()) return;
 
             setInitialAnnotations(restoredAnnotations);
             setUnresolvedAnnotations(restoredUnresolved);
             setAnnotationsNotice(annotationsMessage);
+            setLoaded({ key: forOpening, edition });
         };
 
         void loadAnnotations();
 
         return () => { cancelled = true; };
-    }, [studyId, canMeasure, frames, fetchAnnotations]);
+    }, [studyId, canMeasure, frames, fetchAnnotations, opening]);
 
     // GUARDED, NOT ASSERTED. useParams types studyId as `string | undefined`; the load effect
     // above already bails out when it is absent, so DicomViewport (which requires a real
     // studyId - see its own prop comment on why) only ever renders once frames exist, which itself
     // requires studyId to have been truthy. This turns that invariant into something the type
     // checker can see, rather than a non-null assertion papering over it.
-    const onSave = useCallback(async (state: StoredAnnotationState): Promise<void> => {
-        if (!studyId) return;
-        await saveAnnotations(studyId, state);
+    const onSave = useCallback(async (state: StoredAnnotationState, basedOn: AnnotationEdition | null, owned: OwnedAnnotationRequest) => {
+        if (!studyId) throw new SaveRetiredError();
+        return saveAnnotations(studyId, state, basedOn, owned);
     }, [studyId, saveAnnotations]);
+
+    const onRead = useCallback(async (owned: OwnedAnnotationRequest) => {
+        if (!studyId) throw new SaveRetiredError();
+        return fetchAnnotations(studyId, owned);
+    }, [studyId, fetchAnnotations]);
+
+    // A new opening: the viewport is rebuilt and the saved measurements read again. The viewport asks first.
+    const onReload = useCallback(() => {
+        setUnsaved(false);
+        setOpening((current) => current + 1);
+    }, []);
+
+    // THE CLOSE BOUNDARY: leaving a view whose drawings are not saved, and cannot be saved now, says they are lost.
+    const leave = useCallback(() => {
+        if (unsaved && !window.confirm('Drawings in this view are not saved and will be lost. Leave anyway?')) return;
+        navigate('..');
+    }, [unsaved, navigate]);
 
     // FROM THE SERVER'S OWN COPY OF THE STUDY, never from anything the browser chose. The chart
     // lookup below is scoped by patient as well as by measurement, and a patient id the client picked
@@ -278,14 +317,36 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
     // document.
     //
     // Passed through unaltered - a page that reshaped or defaulted what the panel composed would be a
-    // second place deciding what is being asserted about the patient.
-    const onPromote = useCallback(async (measurements: PromotionRequest[]): Promise<void> => {
+    // second place deciding what is being asserted about the patient. The operation is minted by the
+    // viewport at the press and travels straight through; this page never invents one.
+    const onPromote = useCallback(async (
+        measurements: PromotionRequest[], basedOn: AnnotationEdition, owned: OwnedAnnotationRequest, operation: string
+    ) => {
         if (!studyId) {
             throw new Error('ImagingStudyViewer: no study is open');
         }
 
-        await promoteMeasurements(studyId, measurements);
+        return promoteMeasurements(studyId, measurements, basedOn, operation, owned);
     }, [studyId, promoteMeasurements]);
+
+    // Read-only; scoped to the study this viewer has open, same as every other read on this page.
+    const onPromotionStatus = useCallback(async (owned?: OwnedAnnotationRequest) => {
+        if (!studyId) {
+            throw new Error('ImagingStudyViewer: no study is open');
+        }
+
+        return promotionStatus(studyId, owned);
+    }, [studyId, promotionStatus]);
+
+    const onContinuePromotion = useCallback(async (
+        operation: string, effects: { annotationUid: string; withdrawal?: string }[], owned?: OwnedAnnotationRequest
+    ) => {
+        if (!studyId) {
+            throw new Error('ImagingStudyViewer: no study is open');
+        }
+
+        return continuePromotion(studyId, operation, effects, owned);
+    }, [studyId, continuePromotion]);
 
     return (
         <div className={embedded ? "imaging-study-viewer imaging-study-viewer--pane" : "imaging-study-viewer"}>
@@ -298,7 +359,7 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
                 </div>
             ) : (
             <div className="imaging-study-viewer-header">
-                <button type="button" className="btn btn-blue-ghost" onClick={() => navigate('..')}>
+                <button type="button" className="btn btn-blue-ghost" onClick={leave}>
                     <ChevronLeft />
                     Back to imaging
                 </button>
@@ -313,6 +374,7 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
 
             {error && <DismissibleAlert status="error">{error}</DismissibleAlert>}
             {annotationsNotice && <DismissibleAlert status="warning">{annotationsNotice}</DismissibleAlert>}
+            {unsaved && <DismissibleAlert status="warning">Drawings in this view are not saved and will be lost when it closes.</DismissibleAlert>}
 
             {loading && (
                 <div className="imaging-study-viewer-status">
@@ -326,7 +388,8 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
 
             {!loading && !error && frames.length > 0 && studyId && (
                 <Suspense fallback={<div className="imaging-study-viewer-status"><AppSpinner/></div>}>
-                    <DicomViewport frames={frames}
+                    <DicomViewport key={`${studyId}|${opening}`}
+                                   frames={frames}
                                    auth={auth}
                                    studyId={studyId}
                                    canMeasure={canMeasure}
@@ -334,9 +397,15 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
                                    aside={embedded ? undefined : <StudyReportCard orderId={orderIdOf(study)}/>}
                                    initialAnnotations={initialAnnotations}
                                    unresolvedAnnotations={unresolvedAnnotations}
+                                   loadedEdition={loadedEdition}
                                    onSave={onSave}
+                                   onRead={onRead}
+                                   onReload={onReload}
+                                   onUnsavedChange={setUnsaved}
                                    onRefreshChartState={onRefreshChartState}
-                                   onPromote={onPromote}/>
+                                   onPromote={onPromote}
+                                   onPromotionStatus={onPromotionStatus}
+                                   onContinuePromotion={onContinuePromotion}/>
                 </Suspense>
             )}
         </div>

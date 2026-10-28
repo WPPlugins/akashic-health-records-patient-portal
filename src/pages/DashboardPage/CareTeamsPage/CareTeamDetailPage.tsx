@@ -6,8 +6,10 @@ import type { TeamWithMembers } from "../../../utils/collaborationTeamSides";
 import { PendingApprovalsSection } from "./PendingApprovalsSection";
 import { PendingExternalInvites } from "./PendingExternalInvites";
 import { TeamMembersSection } from "./TeamMembersSection";
+import { GiveRecordAccessSection } from "./GiveRecordAccessSection";
 import { InviteMemberDialog } from "./InviteMemberDialog";
 import { TeamLifecycleSection } from "./TeamLifecycleSection";
+import { TeamAppointmentsSection } from "../../../components/CollaborationTeam/TeamAppointmentsSection";
 
 interface CareTeamDetailProps {
   team: TeamWithMembers;
@@ -24,9 +26,11 @@ export const CareTeamDetail = ({ team, unread = 0, onChanged, decisionsOpen = tr
     teamAction,
     inviteMember,
     memberAction,
+    authorizeMember,
     resolveInvitee,
     inviteExternalPractitioner,
     resendExternalInvite,
+    withdrawExternalInvite,
   } = useCollaborationTeamServiceContext();
   const { currentUser, actingAs } = useAuthServiceContext();
   // Who is reading, as the server records an actor: the signed-in person, or the guardian switched in.
@@ -54,12 +58,22 @@ export const CareTeamDetail = ({ team, unread = 0, onChanged, decisionsOpen = tr
       </Link>
 
       <PendingApprovalsSection team={team} memberAction={memberAction} onChanged={onChanged} decisionsOpen={decisionsOpen} />
+      <GiveRecordAccessSection team={team} authorizeMember={authorizeMember} onChanged={onChanged} decisionsOpen={decisionsOpen} />
+
+      {/* The patient's own visits that invite from this team: the patient, or a guardian switched in. */}
+      <TeamAppointmentsSection
+        teamId={team.teamId}
+        source={{ kind: "patient", audience: actingAs ? { kind: "helper", subjectName: actingAs.subjectName } : { kind: "self" } }}
+      />
 
       {/* Emailed invitations stay outstanding until claimed; resending is the only way back for a lost one. */}
       <PendingExternalInvites
         teamId={team.teamId}
         members={team.members}
         resendExternalInvite={resendExternalInvite}
+        withdrawExternalInvite={withdrawExternalInvite}
+        onChanged={() => void onChanged()}
+        decisionsOpen={decisionsOpen}
       />
       {/* The patient's own team, so any invite from here is patient-initiated. */}
       <TeamMembersSection

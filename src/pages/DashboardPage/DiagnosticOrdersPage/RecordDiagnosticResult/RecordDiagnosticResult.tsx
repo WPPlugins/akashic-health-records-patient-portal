@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import type { Attachment } from "fhir/r4";
 import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, Plus, Trash2 } from "lucide-react";
@@ -21,6 +21,13 @@ import {
   useRecordDiagnosticResult,
   type ResultObservationInput,
 } from "../../../../hooks/useRecordDiagnosticResult.ts";
+import { blockedByPending, entryOperationFor, entryFailureIsSettled, entryIsCompleted, entryReadIdentityMatches, readEntryRecovery, resultEntryRecovery, type PendingAttempt, type EntryRecovery } from "../../../../utils/resultEntryOperation.ts";
+import { SaveRetiredError, isSaveRetired, useSaveScope } from "../../../../utils/saveOperation";
+import { viewerEpoch, writeThroughViewer } from "../../../../utils/writeThroughHold";
+import { useHttpService } from "../../../../services/HttpService.tsx";
+import { environment } from "../../../../environments/environment.ts";
+import type { EnteredResult } from "../../../../hooks/useDiagnosticResult.ts";
+
 import ReleaseResultDialog from "../ReleaseResultDialog.tsx";
 import { formatDateTime } from "../../../../utils/dateUtils";
 import { relayServerFailure } from "../../../../utils/fetchFailureMessage";
@@ -64,6 +71,8 @@ const RecordDiagnosticResultEditor = () => {
   const { rows, loading, error: queueError } = useDiagnosticOrderQueue();
   const { orderables } = useDiagnosticCatalogue();
   const recordResult = useRecordDiagnosticResult();
+  const { get } = useHttpService();
+  const entry = useRef<{ operationId: string; key: string; requestKey?: string; supersedes?: string }>();
 
   const row = useMemo(
     () => rows.find((candidate) => candidate.orderId === orderId),
@@ -74,10 +83,15 @@ const RecordDiagnosticResultEditor = () => {
     () => measurementsFromCatalogue(row?.test, row?.kind, orderables, row?.testCode, row?.testCodeSystem),
     [row?.test, row?.kind, row?.testCode, orderables, row?.testCodeSystem],
   );
-  const seeded = Boolean(defined?.length);
   const seededFor = useRef<string>();
 
   const [observations, setObservations] = useState<ResultObservationInput[]>([blank()]);
+  // Names and units lock only for definitions this opening installed; rows a person or a saved draft
+  // filled stay as they are, and stay editable, whatever the catalogue says.
+  const [installed, setInstalled] = useState(false);
+  const seeded = installed && Boolean(defined?.length);
+  const observationsNow = useRef(observations);
+  observationsNow.current = observations;
   const [findings, setFindings] = useState("");
   const [impression, setImpression] = useState("");
   const [signing, setSigning] = useState(false);
@@ -87,35 +101,83 @@ const RecordDiagnosticResultEditor = () => {
   const [failure, setFailure] = useState<string>();
   const [recorded, setRecorded] = useState<{ count: number; state?: string }>();
   const [report, setReport] = useState<Attachment>();
+  const sourceKind = useRef({ kind: row?.kind, epoch: 0 });
+  if (sourceKind.current.kind !== row?.kind) {
+    sourceKind.current = { kind: row?.kind, epoch: sourceKind.current.epoch + 1 };
+  }
+  const [sourceChoice, setSourceChoice] = useState<{ epoch: number; assertion: 'measured-here' | 'my-own-report' | 'from-another-record' }>();
+  const sourceAssertion = sourceChoice?.epoch === sourceKind.current.epoch ? sourceChoice.assertion : undefined;
   const [attaching, setAttaching] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [takeover, setTakeover] = useState<{ recovery: EntryRecovery; held: PendingAttempt | undefined }>();
+  const reviewedRecovery = useRef(takeover);
+  reviewedRecovery.current = takeover;
+  const checkedOwner = useRef<import('../../../../utils/saveOperation').SaveOperation>();
+  const [checkedResult, setCheckedResult] = useState<EnteredResult>();
+  const [checkedPendingId, setCheckedPendingId] = useState<string>();
+  const recoveryKey = JSON.stringify([writeThroughViewer() ?? viewerEpoch(), orderId]);
+  const uncertain = useSyncExternalStore(resultEntryRecovery.subscribe, () => Boolean(resultEntryRecovery.read(recoveryKey)));
 
   const isImaging = row?.kind === "imaging";
+  const { activeWorkspace, canManage, permissionsSettled } = useStaffPermissionServiceContext();
+  const reading = workspaceReadsStudies(activeWorkspace);
+  const mayReport = permissionsSettled !== false && canManage("diagnostics") && (!isImaging || reading);
+  const authority = useRef(() => mayReport);
+  authority.current = () => permissionsSettled !== false && canManage("diagnostics") && (!isImaging || reading);
+  const subject = mayReport && orderId ? JSON.stringify([orderId, row?.patientDisplay]) : undefined;
+  const retiredSubject = useRef(subject);
+  const draftFor = useRef<string>();
+  const edited = useRef(false);
+  const [opening, setOpening] = useState(0);
+  const saves = useSaveScope(subject, () => {
+    const from = retiredSubject.current ? JSON.parse(retiredSubject.current) as [string, string | undefined] : undefined;
+    const to = subject ? JSON.parse(subject) as [string, string | undefined] : undefined;
+    retiredSubject.current = subject;
+    setBusy(false); setChecking(false); setFailure(undefined); setRecorded(undefined);
+    setTakeover(undefined); setObservations([blank()]); setFindings(""); setImpression("");
+    setReport(undefined); setSourceChoice(undefined); setStudyId(undefined); setSigning(false); setSigned(false);
+    setCheckedResult(undefined); setCheckedPendingId(undefined); checkedOwner.current = undefined;
+    entry.current = undefined; edited.current = false; setInstalled(false); observationsNow.current = [blank()];
+    // The order's own queue row arriving is the same opening becoming whole: what it already seeded is seeded
+    // again from the still-current reads. Any other retirement keeps its markers, so nothing old reseeds it.
+    if (from && to && from[0] === to[0] && from[1] == null && to[1] != null) {
+      seededFor.current = undefined;
+      draftFor.current = undefined;
+      setOpening((count) => count + 1);
+    }
+  });
   const complete = observations.filter(isComplete);
 
   useEffect(() => {
     if (!row?.orderId || !defined?.length) return;
     if (seededFor.current === row.orderId) return;
     seededFor.current = row.orderId;
+    const untouched = observationsNow.current.every((entry) => !entry.name && !entry.value && !entry.unit);
+    if (edited.current || !untouched) return;
     setObservations(defined);
-  }, [row?.orderId, defined]);
+    setInstalled(true);
+  }, [row?.orderId, defined, opening]);
 
   // A saved draft opens as it was left, so the reader can return to it and its images before signing.
-  const { result: draft } = useDiagnosticResult(row?.awaitingRelease ? orderId : undefined);
-  const draftFor = useRef<string>();
+  const { result: draft, entryPending } = useDiagnosticResult(mayReport ? orderId : undefined);
+  const serverPending = draft?.entryOperation ?? entryPending;
+  const pendingEntry = serverPending?.operationId === checkedPendingId ? checkedResult?.entryOperation : serverPending;
+  const pendingEntryRef = useRef(pendingEntry);
+  pendingEntryRef.current = pendingEntry;
   useEffect(() => {
-    if (!orderId || !draft || draft.status === "final" || draftFor.current === orderId) return;
+    if (!orderId || !draft || draft.status !== "preliminary" || draft.entryOperation || draftFor.current === orderId) return;
     draftFor.current = orderId;
     setFindings((typed) => typed || draft.findings || "");
     setImpression((typed) => typed || draft.impression || "");
     const saved = draft.measurements
       .filter((entry) => entry.name && entry.value)
       .map((entry) => ({ name: entry.name as string, value: entry.value as string, unit: entry.unit ?? "" }));
-    if (saved.length) setObservations(saved);
-  }, [orderId, draft]);
+    if (saved.length) setObservations((current) => (edited.current ? current : saved));
+  }, [orderId, draft, opening]);
 
   // A reopened draft is signed from here, but only as it was saved: the dialog releases the stored
   // draft, so words changed since are saved first rather than signed unseen.
-  const reopenedDraft = row?.kind === "imaging" && row.awaitingRelease && draft && draft.status !== "final" ? draft : undefined;
+  const reopenedDraft = row?.kind === "imaging" && row.awaitingRelease && draft?.status === "preliminary" && !draft.entryOperation ? draft : undefined;
   const draftUnchanged = Boolean(reopenedDraft)
     && findings === (reopenedDraft?.findings ?? "")
     && impression === (reopenedDraft?.impression ?? "");
@@ -134,20 +196,78 @@ const RecordDiagnosticResultEditor = () => {
     ? complete.length > 0 || findings.trim() !== "" || impression.trim() !== "" || Boolean(studyId)
     : complete.length > 0;
 
-  const update = (index: number, patch: Partial<ResultObservationInput>) =>
+  const update = (index: number, patch: Partial<ResultObservationInput>) => {
+    edited.current = true;
     setObservations((prev) =>
       prev.map((entry, at) => (at === index ? { ...entry, ...patch } : entry)),
     );
+  };
+  const basis = takeover?.recovery.basis ?? checkedResult?.basis ?? (row?.awaitingRelease ? draft?.basis : "none");
+  const sending = {
+    ...(sourceAssertion ? { sourceAssertion } : {}),
+    observations: complete,
+    conclusion: isImaging ? impression : undefined,
+    findings: isImaging ? findings : undefined,
+    report: report?.url ? { key: report.url, contentType: report.contentType ?? 'application/pdf', ...(report.title ? { title: report.title } : {}) } : null,
+    imagingStudyId: isImaging ? studyId : undefined,
+  };
+  const requestKey = JSON.stringify([orderId, basis, sending]);
+  const continuesOwn = Boolean(takeover && entry.current?.operationId === takeover.recovery.operationId
+    && entry.current.requestKey === requestKey && takeover.held?.operationId === takeover.recovery.operationId
+    && resultEntryRecovery.read(recoveryKey) === takeover.held);
 
-  const submit = async () => {
-    if (!orderId || !submittable || busy || attaching) return;
+  const canResumeStored = takeover?.recovery.canResumeStored === true;
+  const submit = async (resumeStored = false) => {
+    if (resumeStored !== canResumeStored || !orderId || !authority.current() || (!resumeStored && !submittable) || busy || checking || attaching || ((resultEntryRecovery.read(recoveryKey) || pendingEntry) && !takeover)) return;
+    if (takeover) {
+      try { checkedOwner.current?.admit(); } catch { setTakeover(undefined); return; }
+      if (!checkedOwner.current?.belongs()) return;
+    }
 
+    // A result already entered is corrected on the edition it was read at; one never read is not guessed at.
+    if (!basis) {
+      setFailure("The saved result could not be read, so nothing was sent. Reload it before saving again.");
+      return;
+    }
     setBusy(true);
     setFailure(undefined);
+    const save = saves.start();
+    const sourceEpoch = sourceKind.current.epoch;
+    let sent = false;
+    let attempt: PendingAttempt | undefined;
     try {
-      const response = await recordResult({
+      if (!resumeStored && !continuesOwn) {
+        entry.current = { ...entryOperationFor(entry.current, JSON.stringify([requestKey, takeover?.recovery ?? null])), requestKey,
+          ...(takeover ? { supersedes: takeover.recovery.operationId } : {}) };
+      }
+      const operationId = resumeStored ? takeover?.recovery.operationId : entry.current?.operationId;
+      if (!operationId) return;
+      const supersedes = entry.current?.supersedes;
+      attempt = { token: Symbol(), operationId };
+      const ownAttempt = attempt;
+      const admit = () => {
+        save.admit();
+        if (!authority.current()) throw new SaveRetiredError();
+        if (!sent && sourceAssertion && sourceKind.current.epoch !== sourceEpoch) throw new SaveRetiredError();
+        if (!sent && reviewedRecovery.current !== takeover) throw new SaveRetiredError();
+        if (!sent && pendingEntryRef.current && !takeover) throw new SaveRetiredError();
+        if (!sent && takeover) {
+          checkedOwner.current?.admit();
+          if (!checkedOwner.current?.belongs()) throw new SaveRetiredError();
+        }
+        if (!sent && blockedByPending(resultEntryRecovery.read(recoveryKey), ownAttempt.token, operationId)
+          && !(takeover && resultEntryRecovery.read(recoveryKey) === takeover.held)) throw new SaveRetiredError();
+      };
+      const response = await save.step(() => recordResult(resumeStored
+        ? { orderId, operationId, basis: takeover!.recovery.basis, resumeStored: true }
+        : {
         orderId,
+        operationId,
+        basis,
+        ...(supersedes ? { supersedes } : {}),
         observations: complete,
+        ...(sourceAssertion ? { sourceAssertion } : {}),
+
         conclusion: isImaging ? impression : undefined,
         findings: isImaging ? findings : undefined,
         // Already uploaded by the time this runs - the field settles the upload on selection, so
@@ -161,7 +281,20 @@ const RecordDiagnosticResultEditor = () => {
           }
           : undefined,
         imagingStudyId: isImaging ? studyId : undefined,
-      });
+      }, {
+        ...save.transport, admit,
+        onSend: () => {
+          admit();
+          const reserved = takeover ? resultEntryRecovery.takeOver(recoveryKey, takeover.held, ownAttempt)
+            : resultEntryRecovery.reserve(recoveryKey, ownAttempt);
+          if (!reserved) throw new SaveRetiredError();
+          sent = true;
+          if (resumeStored) setTakeover(undefined);
+        },
+      }), true);
+      admit();
+      if (!entryIsCompleted(response, orderId, operationId)) throw new Error('The result could not be confirmed. Check the saved result before trying again.');
+      resultEntryRecovery.settle(recoveryKey, ownAttempt);
 
       // REPORTED FROM THE RESPONSE, and deliberately not by returning to the queue. The queue is a
       // server-side projection, and reading it the instant after a write can answer without the
@@ -172,11 +305,75 @@ const RecordDiagnosticResultEditor = () => {
         state: response.state,
       });
     } catch (error: unknown) {
-      // NEVER LEAVES THE SCREEN ON FAILURE. A tech who saw the form vanish would believe the result
-      // was filed, and a real pending order would read as answered.
-      setFailure(relayServerFailure(error, "That result could not be recorded. Nothing was filed."));
+      if (isSaveRetired(error) || !save.belongs() || !authority.current()) return;
+      if (attempt && entryFailureIsSettled(error)) resultEntryRecovery.settle(recoveryKey, attempt);
+      setFailure(sent && !entryFailureIsSettled(error)
+        ? 'The result could not be confirmed. Check the saved result before trying again.'
+        : relayServerFailure(error, 'That result could not be recorded. Your entries are retained.'));
     } finally {
-      setBusy(false);
+      if (save.belongs()) setBusy(false);
+      save.retire();
+    }
+  };
+
+  const checkSavedResult = async () => {
+    if (!orderId || !authority.current() || busy || checking) return;
+    const check = saves.start();
+    const held = resultEntryRecovery.read(recoveryKey);
+    const pendingAtCheck = pendingEntryRef.current;
+    let keep = false;
+    const admit = () => {
+      check.admit();
+      if (!authority.current() || resultEntryRecovery.read(recoveryKey) !== held
+        || pendingEntryRef.current?.operationId !== pendingAtCheck?.operationId) throw new SaveRetiredError();
+    };
+    setChecking(true);
+    try {
+      const read = await check.step(() => get<EnteredResult>(`${environment.fhirBaseApi}/diagnostic-order/${encodeURIComponent(orderId)}/result?operationKind=entry`, { ...check.transport, admit }));
+      admit();
+      if (!entryReadIdentityMatches(read, orderId)) throw new Error('The saved result could not be confirmed.');
+      // A Check may end the local hold or the pending entry it saw, never a newer one.
+      const candidates = [held?.operationId, pendingAtCheck?.operationId].filter(Boolean);
+      const settlement = Array.isArray(read?.entrySettlements)
+        ? read.entrySettlements.find(item => candidates.includes(item.operationId) && ['completed', 'superseded', 'refused'].includes(item.outcome)) : undefined;
+      if (settlement && held?.operationId === settlement.operationId) {
+        resultEntryRecovery.settle(recoveryKey, held);
+        entry.current = undefined;
+      }
+      // An order that never took a report answers with its settlements alone; that answer ends the held entry.
+      if (settlement && read?.entryRecovery === undefined && !read?.entryOperation
+        && read?.status === undefined && read?.measurements === undefined) {
+        setTakeover(undefined);
+        if (pendingAtCheck?.operationId === settlement.operationId) {
+          setCheckedResult(undefined);
+          setCheckedPendingId(settlement.operationId);
+        }
+        setFailure('The earlier entry has ended. Review the current order before entering a new result.');
+        return;
+      }
+      const recovery = readEntryRecovery(read?.entryRecovery);
+      if (read?.entryOperation && !recovery) throw new Error('The unfinished entry could not be read.');
+      if (recovery) {
+        checkedOwner.current = check;
+        keep = true;
+        setTakeover({ recovery, held: resultEntryRecovery.read(recoveryKey) });
+        setFailure(recovery.canResumeStored ? 'An earlier entry is saved and still needs to finish. Resume that saved entry without sending your current measurements.'
+          : 'An earlier entry is still unfinished. Review your measurements, then explicitly take over that entry.');
+      } else {
+        if (!read || !['preliminary', 'final'].includes(read.status ?? '') || !Array.isArray(read.measurements)
+          || !read.measurements.every(item => item && typeof item === 'object'
+            && [item.name, item.value, item.unit].every(value => value === undefined || typeof value === 'string'))) throw new Error('The saved result could not be confirmed.');
+        setTakeover(undefined);
+        setCheckedPendingId(pendingAtCheck?.operationId);
+        setCheckedResult(read);
+        setFailure(settlement ? 'The earlier entry has ended. Review the saved result before making another change.' : 'A result is on file. The earlier save is still unconfirmed.');
+      }
+    } catch (error) {
+      if (!check.belongs() || isSaveRetired(error) || !authority.current()) return;
+      setFailure('The saved result could not be confirmed. Check it again before trying to save.');
+    } finally {
+      if (check.belongs()) setChecking(false);
+      if (!keep) check.retire();
     }
   };
 
@@ -184,10 +381,6 @@ const RecordDiagnosticResultEditor = () => {
   // Reading and holds no `diagnostics` section, so the queue's own route turns them away -- and
   // "Back to the queue" would have sent somebody who had just written a report to their profile.
   // Found in a browser, one press after the screen it sits on was first reachable by a clinician.
-  const { activeWorkspace, canManage } = useStaffPermissionServiceContext();
-  const reading = workspaceReadsStudies(activeWorkspace);
-  // An imaging report is taken only from a reader holding diagnostics; nobody else is offered a save.
-  const mayReport = !isImaging || (reading && canManage("diagnostics"));
   const backLabel = reading ? "Back to reading" : "Back to the queue";
   const backToQueue = () => navigate(reading ? "/dashboard/reading" : "/dashboard/diagnostic-orders");
 
@@ -296,6 +489,7 @@ const RecordDiagnosticResultEditor = () => {
         </div>
         {signing ? (
           <ReleaseResultDialog
+            withdrawn={!mayReport || !canManage("diagnostics")}
             signing
             orderId={row.orderId}
             test={row.test}
@@ -340,6 +534,39 @@ const RecordDiagnosticResultEditor = () => {
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>{failure}</AlertDescription>
         </Alert>
+      )}
+      {mayReport && (uncertain || pendingEntry) && !busy ? (
+        <Button className="btn btn-blue" disabled={checking} onClick={() => void checkSavedResult()}>
+          {checking ? 'Checking…' : 'Check saved result'}
+        </Button>
+      ) : null}
+      {checkedResult ? (
+        <section aria-label="Saved result">
+          <p>{checkedResult.status === 'final' ? 'Released result' : 'Saved preliminary result'}</p>
+          <dl>{checkedResult.measurements.map((measurement, at) => <div key={at}>
+            <dt>{measurement.name ?? 'Measurement not named'}</dt><dd>{[measurement.value, measurement.unit].filter(Boolean).join(' ')}</dd>
+          </div>)}</dl>
+        </section>
+      ) : null}
+
+      {mayReport && (
+        <div className="space-y-2">
+          <Label htmlFor="result-source">Result source</Label>
+          <select id="result-source" value={sourceAssertion ?? ''}
+            disabled={busy || checking || uncertain || Boolean(pendingEntry) || canResumeStored || !row?.kind}
+            onChange={(event) => {
+              const value = event.target.value;
+              const assertion = value === 'from-another-record' ? 'from-another-record'
+                : isImaging && value === 'my-own-report' ? 'my-own-report'
+                : !isImaging && value === 'measured-here' ? 'measured-here' : undefined;
+              setSourceChoice(assertion ? { epoch: sourceKind.current.epoch, assertion } : undefined);
+            }}>
+            <option value="">Source not stated</option>
+            {isImaging ? <option value="my-own-report">My own report</option> : <option value="measured-here">Measured here</option>}
+            <option value="from-another-record">From another laboratory or record</option>
+          </select>
+          <p className="text-sm text-secondary">This records your statement about where the result came from.</p>
+        </div>
       )}
 
       {isImaging && mayReport && (
@@ -441,7 +668,7 @@ const RecordDiagnosticResultEditor = () => {
       {/* The laboratory's own report, where the test was sent out and came back on paper. Beside the
           measurements rather than instead of them: a result that exists only as a picture carries no
           unit, derives no flag and compares to nothing. An imaging read is its own report, so it has none. */}
-      {!isImaging && (
+      {!isImaging && mayReport && (
         <Card>
           <CardContent className="space-y-3 pt-6">
             <Label>The laboratory report (optional)</Label>
@@ -449,7 +676,8 @@ const RecordDiagnosticResultEditor = () => {
               orderId={orderId}
               report={report}
               onChange={setReport}
-              disabled={busy}
+              disabled={busy || ((uncertain || Boolean(pendingEntry)) && !takeover)}
+              mayAttach={() => authority.current() && (!(resultEntryRecovery.read(recoveryKey) || pendingEntry) || Boolean(takeover))}
               onAttachingChange={setAttaching}
             />
           </CardContent>
@@ -501,7 +729,7 @@ const RecordDiagnosticResultEditor = () => {
                 <Button
                   className="btn btn-red-ghost"
                   aria-label={`Remove measurement ${index + 1}`}
-                  onClick={() => setObservations((prev) => prev.filter((_, at) => at !== index))}
+                  onClick={() => { edited.current = true; setObservations((prev) => prev.filter((_, at) => at !== index)); }}
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                 </Button>
@@ -512,7 +740,7 @@ const RecordDiagnosticResultEditor = () => {
           {!seeded && (
           <Button
             className="btn btn-blue-ghost"
-            onClick={() => setObservations((prev) => [...prev, blank()])}
+            onClick={() => { edited.current = true; setObservations((prev) => [...prev, blank()]); }}
           >
             <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
             Add another
@@ -535,8 +763,8 @@ const RecordDiagnosticResultEditor = () => {
         // As the reading deck draws it: a ghost Save draft with the note on the left, then Cancel and the
         // primary Sign & release together on the right. On a phone the note takes its own line under them.
         <div className="flex flex-wrap items-center gap-2">
-          <Button className="btn btn-blue-ghost" disabled={!submittable || busy || attaching} onClick={() => void submit()}>
-            {busy ? "Saving…" : "Save draft"}
+          <Button className="btn btn-blue-ghost" disabled={(!canResumeStored && !submittable) || busy || checking || attaching || ((uncertain || Boolean(pendingEntry)) && !takeover)} onClick={() => void submit(canResumeStored)}>
+            {busy ? "Saving…" : canResumeStored ? "Resume saved entry" : takeover ? continuesOwn ? 'Continue unfinished entry' : 'Take over unfinished entry' : "Save draft"}
           </Button>
           <span className="text-sm text-secondary basis-full order-last sm:order-none sm:basis-auto sm:flex-1">
             Nothing reaches the chart until it is signed.
@@ -555,8 +783,8 @@ const RecordDiagnosticResultEditor = () => {
       ) : null}
       {mayReport && !isImaging ? (
         <div className="flex items-center gap-2">
-          <Button className="btn btn-blue" disabled={!submittable || busy || attaching} onClick={() => void submit()}>
-            {busy ? "Recording…" : "Record result"}
+          <Button className="btn btn-blue" disabled={(!canResumeStored && !submittable) || busy || checking || attaching || ((uncertain || Boolean(pendingEntry)) && !takeover)} onClick={() => void submit(canResumeStored)}>
+            {busy ? "Recording…" : canResumeStored ? "Resume saved entry" : takeover ? continuesOwn ? 'Continue unfinished entry' : 'Take over unfinished entry' : "Record result"}
           </Button>
           <Button className="btn btn-red-ghost" disabled={busy} onClick={backToQueue}>
             Cancel
@@ -568,6 +796,7 @@ const RecordDiagnosticResultEditor = () => {
       ) : null}
       {signing && reopenedDraft && row ? (
         <ReleaseResultDialog
+          withdrawn={!mayReport || !canManage("diagnostics")}
           signing
           orderId={row.orderId}
           test={row.test}

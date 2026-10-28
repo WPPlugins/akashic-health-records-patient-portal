@@ -52,5 +52,13 @@ export const counterpartyRowName = ({
     }
 };
 
+/**
+ * The counterparty whose stored display a row's preview must not print: the row's own reference whenever the row
+ * itself does not name them (withheld, unreadable or still loading). A named row returns nothing, so its preview
+ * reads as before.
+ */
+export const unnamedAuthorOf = (name: RowName, reference?: string): string | undefined =>
+    name.kind === 'name' ? undefined : reference;
+
 /** The words a row can be searched and labelled by; nothing while the name is still loading. */
 export const rowNameText = (name: RowName): string => (name.kind === 'pending' ? '' : name.text);

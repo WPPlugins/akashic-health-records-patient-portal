@@ -17,6 +17,7 @@ import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { MemberIdentity } from "./MemberIdentity";
 import { MemberAffiliation } from "./MemberAffiliation";
 import { PersonBadge } from "../../../components/ui/person-badge.tsx";
+import { TeamAppointmentsSection } from "../../../components/CollaborationTeam/TeamAppointmentsSection";
 
 interface MemberTeamDetailProps {
   other: OtherTeam;
@@ -59,6 +60,9 @@ export const MemberTeamDetail = ({ other, unread = 0, memberAction, onLeft, myNa
         <MessageSquare size={16} aria-hidden="true" /> Go to the conversation
         {unread > 0 && <span className="ahr-count-badge team-conversation-count">{unread}</span>}
       </Link>
+
+      {/* The visits this member has been asked to join with this team, from their own invitations. */}
+      <TeamAppointmentsSection teamId={team.teamId} source={{ kind: "invitee" }} />
 
       {/* Shown without buttons: it is happening, and it is not the member's to answer. */}
       {waiting.length > 0 && (

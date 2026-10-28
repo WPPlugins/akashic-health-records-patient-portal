@@ -59,6 +59,8 @@ const EditHealthcareServicePage = ({
         createHealthcareService,
         updateHealthcareService,
         deleteHealthcareService,
+        checkHealthcareService,
+        isDeleteUnconfirmed,
         healthcareServicesList,
         setHealthcareServicesList,
     } = useHealthcareServiceServiceContext();
@@ -80,6 +82,8 @@ const EditHealthcareServicePage = ({
     // Held as a string rather than a number so an empty box and a zero stay different things.
     const [futureLimitInput, setFutureLimitInput] = useState<string>('');
     const [showDeleteModal, setShowDeleteModal] = useState(false);
+    const [deleteUnconfirmed, setDeleteUnconfirmed] = useState(false);
+    const [checkWords, setCheckWords] = useState<string>();
 
     const isNew = healthcareServiceId === 'new';
     const spacerMargin = '24px';
@@ -300,10 +304,31 @@ const EditHealthcareServicePage = ({
             }
         } catch (error) {
             console.error('Failed to delete healthcare service:', error);
-            setError('Failed to delete healthcare service. Please try again.');
+            if (isDeleteUnconfirmed?.(healthcareService)) {
+                setDeleteUnconfirmed(true);
+                setCheckWords(undefined);
+            } else {
+                setError('Failed to delete healthcare service. Please try again.');
+            }
         } finally {
             setSubmitting(false);
             setShowDeleteModal(false);
+        }
+    };
+
+    // Check: the exact read. Neither answer ends the earlier request, so the service stays off booking either way.
+    const handleCheckDelete = async () => {
+        if (!healthcareService?.id || !checkHealthcareService) return;
+        setSubmitting(true);
+        try {
+            const found = await checkHealthcareService(healthcareService.id);
+            setCheckWords(found === 'absent'
+                ? 'It is no longer listed, but whether the earlier request finished is still not known.'
+                : 'It is still listed, and the earlier request may still finish. You can delete it again.');
+        } catch {
+            setCheckWords('We could not check just now. Try again.');
+        } finally {
+            setSubmitting(false);
         }
     };
 
@@ -370,6 +395,22 @@ const EditHealthcareServicePage = ({
                 <>
                     <DismissibleAlert status="success" onDismiss={() => setSuccess(undefined)}>
                         {success}
+                    </DismissibleAlert>
+                    <Spacer margin={spacerMargin}/>
+                </>
+            )}
+
+            {deleteUnconfirmed && (
+                <>
+                    <DismissibleAlert status="warning">
+                        <span role="status">
+                            Deleting “{healthcareService?.name ?? 'this service'}” could not be confirmed. It is not offered for booking until this is settled.
+                            {checkWords && <> {checkWords}</>}
+                        </span>
+                        <span className="mt-2 flex gap-2">
+                            <button type="button" className="btn btn-blue-ghost-sm" onClick={() => void handleCheckDelete()} disabled={submitting}>Check again</button>
+                            <button type="button" className="btn btn-red-ghost" onClick={() => void handleDeleteHealthcareService()} disabled={submitting}>Delete again</button>
+                        </span>
                     </DismissibleAlert>
                     <Spacer margin={spacerMargin}/>
                 </>

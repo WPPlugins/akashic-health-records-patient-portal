@@ -94,30 +94,40 @@ export const useQualityControl = () => {
   }, [load]);
 
   const logRun = useCallback(
-    async (run: { orderableId: string; lot: string; level?: string; outcome: "pass" | "fail" }) => {
+    async (run: { orderableId: string; lot: string; level?: string; outcome: "pass" | "fail" }, admit?: () => void) => {
       const created = await post<ControlRun>(ENDPOINT, {
         orderableId: run.orderableId,
         lot: run.lot.trim(),
         ...(run.level?.trim() ? { level: run.level.trim() } : {}),
         outcome: run.outcome,
-      });
-      const orderableId = created?.orderableId ?? run.orderableId;
+      }, ...(admit ? [{ admit }] : []));
+      // An answer without the run says nothing about it, so the record is read again.
+      if (!created) {
+        await load();
+        return;
+      }
+      const orderableId = created.orderableId ?? run.orderableId;
+      // Only a pass covers the day; after a failure the test is still owed, as the server will say.
       setQuality((prev) => ({
-        openFailures: created?.outcome === "fail"
+        openFailures: created.outcome === "fail"
           ? [created, ...prev.openFailures]
           : prev.openFailures,
-        overdue: prev.overdue.filter((row) => row.orderableId !== orderableId),
+        overdue: created.outcome === "pass"
+          ? prev.overdue.filter((row) => row.orderableId !== orderableId)
+          : prev.overdue.map((row) => row.orderableId === orderableId
+            ? { ...row, lastRunAt: created.ranAt ?? row.lastRunAt, lastOutcome: created.outcome }
+            : row),
         today: [created, ...prev.today],
         unchecked: prev.unchecked,
       }));
     },
-    [post],
+    [post, load],
   );
 
   /** The only thing that closes a failure. The server refuses an empty action, and so does the form. */
   const recordCorrectiveAction = useCallback(
-    async (runId: string, action: string) => {
-      await post<ControlRun>(`${ENDPOINT}/${runId}/correction`, { action: action.trim() });
+    async (runId: string, action: string, admit?: () => void) => {
+      await post<ControlRun>(`${ENDPOINT}/${runId}/correction`, { action: action.trim() }, ...(admit ? [{ admit }] : []));
       await load();
     },
     [post, load],

@@ -3,6 +3,8 @@
  * named no version at all (428, an old page). Nothing was saved either way; the user's choice is still theirs.
  */
 export class RecordChangedError extends Error {
+    // A protected member makes the class nominal: no other error, whatever its fields, passes as this one.
+    protected readonly ownedNotice!: true;
     constructor(
         message: string,
         /** The page is too old to name a version: reload, rather than review and save again. */

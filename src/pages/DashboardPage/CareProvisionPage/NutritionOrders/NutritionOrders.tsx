@@ -14,10 +14,13 @@ import { Skeleton } from "../../../../components/ui/skeleton";
 import { Button } from "../../../../components/ui/button";
 import { Sheet, SheetContent } from "../../../../components/ui/sheet";
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { dietLines } from './dietLines';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 
 const NutritionOrders = () => {
   const navigate = useNavigate();
   const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const seatStanding = useSeatStanding();
   const viewerIsPatient = useViewerIsPatient();
   // The nav row that opens this page says one thing and the page said another. A clinician reading
   // the same page through the chart is a different audience and keeps their own wording.
@@ -69,7 +72,7 @@ const NutritionOrders = () => {
    * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
    * came back refused. A refusal that arrives after the typing has already spent the work.
    */
-  const seat = mayEditRecord({
+  const seat = mayEditRecord({ seatStanding,
       resourceType: 'NutritionOrder',
       viewerIsStaff: Boolean(userRole)
           && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -210,13 +213,13 @@ const NutritionOrders = () => {
                             : "Status unknown"}
                         </span>
                       </p>
-                      {nutritionOrder.oralDiet?.texture?.length
-                        ? nutritionOrder.oralDiet.texture.map((texture) => (
-                            <p className="text-xs text-secondary">
-                              {texture.foodType?.text}
+                      {dietLines(nutritionOrder).length
+                        ? dietLines(nutritionOrder).map((line, index) => (
+                            <p key={index} className="text-xs text-secondary">
+                              {line}
                             </p>
                           ))
-                        : "Diet not available"}
+                        : <p className="text-xs text-secondary">No diet details recorded</p>}
                     </div>
                     <div className="text-secondary group-hover:text-foreground transition-colors flex gap-2">
                       <ChevronRight size={30} strokeWidth={1} />

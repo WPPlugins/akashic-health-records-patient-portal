@@ -16,6 +16,7 @@ import { useHttpService } from './HttpService.tsx';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { isRetryableFailure } from '../utils/fetchFailureMessage';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
+import { markSearchStarted, overlayHeldPage, startSearch, writtenSince } from '../utils/writeThroughHold';
 import { v4 as uuidv4 } from 'uuid';
 import { splitSystemOwnedIdentifiers } from '../utils/accountHomeIdentifier';
 import { STAFF_WORKSPACES } from '../config/staffRoles.ts';
@@ -79,6 +80,20 @@ export interface PractitionerWithRoles {
  */
     profileCompleteness?: StaffProfileCompleteness;
 }
+
+// Each staff row wraps a practitioner with its roles. A held practitioner replaces the body of the row that lists it,
+// roles kept, and a deleted one leaves; a row is never added, since a write does not say whose staff it joins.
+const overlayHeldStaff = (bundle: Bundle<PractitionerWithRoles>, started: number): Bundle<PractitionerWithRoles> => {
+    const rows = (bundle.entry ?? []).flatMap((entry) => (entry.resource ? [entry.resource] : []));
+    const practitioners = markSearchStarted({ ...bundle, entry: rows.map((row) => ({ resource: row.practitioner })) } as Bundle<Practitioner>, started);
+    const overlaid = overlayHeldPage('Practitioner', practitioners);
+    if (overlaid === practitioners) return bundle;
+    const shown = new Map((overlaid.entry ?? []).map((entry) => [entry.resource?.id, entry.resource as Practitioner]));
+    const entry = (bundle.entry ?? [])
+        .filter((row) => row.resource && shown.has(row.resource.practitioner.id))
+        .map((row) => ({ ...row, resource: { ...row.resource!, practitioner: shown.get(row.resource!.practitioner.id)! } }));
+    return { ...bundle, entry, ...(overlaid.total === undefined ? {} : { total: overlaid.total }) };
+};
 
 type CreatePractitionerUserInput = {
     email: string;
@@ -182,7 +197,9 @@ export const usePractitionerService = () => {
  * one. Widening the helper's own constraint would have removed that check for every real FHIR
  * read in the product to accommodate the single composed one.
  */
-    const fetchPractitioners = useCallback(async (organizationId?: string): Promise<Bundle<PractitionerWithRoles>> => (
+    const fetchPractitioners = useCallback(async (organizationId?: string): Promise<Bundle<PractitionerWithRoles>> => {
+        const started = startSearch();
+        return overlayHeldStaff(await (
         // THIS WAS A HAND-ROLLED PAGING LOOP AND IT IS NOW THE SHARED PAGINATOR - one implementation,
         // and the change is not cosmetic in either direction:
         // - the sweep's ratchet counts a read as swept only when it goes through this helper, so the
@@ -211,14 +228,15 @@ export const usePractitionerService = () => {
                 { organizationId },
             );
         })
-    ), [get]);
+        ), started);
+    }, [get]);
 
     const fetchPractitionersWithPolling = useCallback(async (forceReload = false): Promise<Bundle<PractitionerWithRoles>> => {
         const now = Date.now();
         const cacheAge = now - lastFetchTimeRef.current;
         const cacheFresh = cacheAge < 5 * 60 * 1000;
 
-        if (!forceReload && !shouldReload && practitionersBundleRef.current && cacheFresh) {
+        if (!forceReload && !shouldReload && !writtenSince('Practitioner', lastFetchTimeRef.current) && practitionersBundleRef.current && cacheFresh) {
             return practitionersBundleRef.current;
         }
 

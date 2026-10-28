@@ -11,23 +11,24 @@ import { useCommunicationManager } from './useCommunicationManager';
 import { useCapabilityServiceContext } from '../services/CapabilityService';
 import { useInboxThreads } from './useInboxThreads';
 import { formatFhirHumanName } from '../utils/fhirHumanName';
-import { counterpartyRowName, NAME_LOADING, NAME_NOT_RECORDED } from '../utils/messaging/counterpartyRowName';
+import { counterpartyRowName, NAME_LOADING, NAME_NOT_RECORDED, unnamedAuthorOf } from '../utils/messaging/counterpartyRowName';
 import { summarizeThread } from '../utils/threadSummary';
 import { fetchCollabTeamSummaries, type CollabTeamInput, type CollabTeamSummary } from '../utils/collabTeamSummaries';
 import { buildOverviewFeed, type OverviewMessageRow, type OverviewRawRow, type OverviewThreadRef } from '../utils/overviewMessageFeed';
 import { buildCollabTeamThreadId, buildCollabTeamAsideThreadId } from '../utils/collaborationTeamThread';
-import { replyRecipientsFor } from '../utils/messaging/poolThread';
+import { counterpartyReference, replyRecipientsFor } from '../utils/messaging/poolThread';
 // - the FRONT DESK's rule, imported rather than re-derived. It lives under the
 // receptionist page today because that is where it was first needed; two copies of "who owes an answer"
 // is how one surface comes to disagree with another about whether somebody is waiting.
 import { isSelf, latestMessageIn, threadNeedsMyReply } from '../pages/DashboardPage/ReceptionistHomePage/frontDeskRail';
 import { isDismissedBy, markNoReplyNeeded } from '../utils/messageDismissal';
+import { namedSend, type SendOperation } from '../utils/messaging/sendOperation';
 
 export const useOverviewMessageFeed = () => {
   const { currentUser } = useAuthServiceContext();
   const {
     createCommunication, createCommunicationForThread, fetchCommunicationByThread,
-    getCurrentUserReference, hasReadReceiptForReference, saveCommunicationBundle, participantNameRead,
+    getCurrentUserReference, getReceiptReference, hasReadReceiptForReference, saveCommunicationBundle, participantNameRead,
   } = useCommunicationServiceContext();
   const { listTeams } = useCollaborationTeamServiceContext();
   // The team list is for clinical and patient-side roles. Every staff dashboard runs this feed, so asking
@@ -45,12 +46,15 @@ export const useOverviewMessageFeed = () => {
 
   const selfId = currentUser?.fhir?.id;
   const selfRef = getCurrentUserReference();
+  const receiptRef = getReceiptReference();
 
   // --- direct rows (patient + colleague) -------------------------------------------------------
-  const counterparty = useCallback((request: CommunicationRequest): Reference | undefined => {
-    const senderId = extractReferenceId(request.sender) as string | undefined;
-    return senderId === selfId ? request.recipient?.[0] : request.sender;
-  }, [extractReferenceId, selfId]);
+  // The shared resolver, as the inbox uses: a front-desk pool or visit-room shell has no sender to swap, and its
+  // only nameable party is the patient, whichever side carries them.
+  const counterparty = useCallback(
+    (request: CommunicationRequest): Reference | undefined => counterpartyReference(request, selfId),
+    [selfId],
+  );
 
   const getCounterpartyId = useCallback(
     (request: CommunicationRequest): string | undefined => extractReferenceId(counterparty(request)) as string | undefined,
@@ -70,7 +74,9 @@ export const useOverviewMessageFeed = () => {
       });
       const name = rowName.kind === 'pending' ? NAME_LOADING : rowName.text;
       const messages = getMessagesForRequest(request) as Communication[];
-      const { preview, timestamp } = summarizeThread(messages, selfRef, hasReadReceiptForReference);
+      const { preview, timestamp } = summarizeThread(messages, selfRef, hasReadReceiptForReference, {
+        unnamedAuthor: unnamedAuthorOf(rowName, ref?.reference),
+      });
       const threadRef: OverviewThreadRef = {
         kind, threadId: request.id as string, requestId: request.id as string,
         recipientReferences: replyRecipientsFor(request, ref, selfRef),
@@ -133,7 +139,7 @@ export const useOverviewMessageFeed = () => {
           .filter((t) => t.members.find((m) => m.memberRef === callerRef)?.state === 'active')
           .map((t) => ({ teamId: t.teamId, patientId: t.patientId, name: t.name, closed: t.status === 'dissolved' }));
         const result = await fetchCollabTeamSummaries(active, {
-          fetchByThread: fetchCommunicationByThread, selfRef, hasReadReceipt: hasReadReceiptForReference,
+          fetchByThread: fetchCommunicationByThread, selfRef, receiptRef, hasReadReceipt: hasReadReceiptForReference,
         });
         if (!cancelled) {
           setSummaries(result);
@@ -150,7 +156,7 @@ export const useOverviewMessageFeed = () => {
     };
     void run();
     return () => { cancelled = true; };
-  }, [listTeams, capabilityState, teamsReadable, fetchCommunicationByThread, hasReadReceiptForReference, selfRef, selfId, nonce]);
+  }, [listTeams, capabilityState, teamsReadable, fetchCommunicationByThread, hasReadReceiptForReference, selfRef, receiptRef, selfId, nonce]);
 
   // resolve each team's patient display name (deduped, cached, best-effort)
   const neededPatientIds = useMemo(() => Array.from(new Set(summaries.map((s) => s.patientId))), [summaries]);
@@ -196,11 +202,12 @@ export const useOverviewMessageFeed = () => {
   const feed = useMemo(() => buildOverviewFeed([...directRows, ...collabRows]), [directRows, collabRows]);
 
   // --- send ------------------------------------------------------------------------------------
-  const sendReply = useCallback(async (row: OverviewMessageRow, text: string) => {
+  // The reply box holds the send's name and settles it; this only sends it under that name.
+  const sendReply = useCallback(async (row: OverviewMessageRow, text: string, send?: SendOperation) => {
     if (!text.trim() || row.threadRef.closed) return;
     const self = currentUser?.fhir as Practitioner;
     const built = createCommunicationForThread(text, row.threadRef.threadId, self, row.threadRef.recipientReferences);
-    await createCommunication(built);
+    await createCommunication(namedSend(built, send), send);
     if (row.kind === 'team' || row.kind === 'aside') refresh(); // direct threads live-update via CommunicationService
   }, [currentUser, createCommunicationForThread, createCommunication, refresh]);
 

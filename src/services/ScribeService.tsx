@@ -20,6 +20,10 @@ import type { DraftNote } from './scribe/renderDraftNote';
 
 const API_URL = environment.apiUrl;
 
+/** What became of the named recording's draft. Only `unconfirmed` leaves cleanup owed. */
+export type DraftResolution = 'removed' | 'already-absent' | 'superseded' | 'unconfirmed';
+const SETTLED_RESOLUTIONS: readonly DraftResolution[] = ['removed', 'already-absent', 'superseded'];
+
 export type ScribeConsentScope = 'encounter' | 'standing' | 'none';
 export type ScribeConsentCaptureMethod = 'self-service' | 'staff-attested';
 
@@ -88,12 +92,17 @@ export interface RecordConsentParams {
 }
 
 /** One row of the pending-draft queue. Deliberately carries nothing clinical - see `listDrafts`. */
+/** What became of a draft's note: generated, refused by the model, never asked for, or asked for with no answer known. */
+export type ScribeNoteOutcome = 'generated' | 'failed' | 'not-sent' | 'unconfirmed';
+
 export interface ScribeDraftSummary {
     encounterId: string;
     patientId: string;
     createdAtMs: number;
     expiresAtMs: number;
     noteGenerationFailed: boolean;
+    /** Absent on drafts written before outcomes were recorded. */
+    noteOutcome?: ScribeNoteOutcome;
 }
 
 export interface ScribeDraft {
@@ -104,6 +113,8 @@ export interface ScribeDraft {
     note: DraftNote | null;
     /** The transcript arrived but the note could not be generated - say so rather than showing nothing. */
     noteGenerationFailed: boolean;
+    /** Why there is no note, where it is known; absent on drafts written before outcomes were recorded. */
+    noteOutcome?: ScribeNoteOutcome;
     /** The recording was refused before transcription, so there is neither transcript nor note. */
     refusedReason?: 'session-over-cap' | 'recording-unreadable' | 'ceiling-reached';
     /**
@@ -249,7 +260,8 @@ export const useScribeService = () => {
     }, [get]);
 
     /**
- * The draft is finished with - accepted into the record, or discarded.
+ * That recording's draft is finished with - accepted into the record, or discarded. Named by its job, so a
+ * newer recording's draft at the same visit is never removed in its place.
  *
  * CALL THIS ONLY AFTER THE NOTE IS COMMITTED. The audio is already deleted by the time a draft
  * exists, so there is nothing to regenerate from: resolving it while the practitioner is still
@@ -259,12 +271,22 @@ export const useScribeService = () => {
     const resolveDraft = useCallback(async (
         patientId: string,
         encounterId: string,
+        jobId: string,
         outcome: 'accepted' | 'discarded',
-    ): Promise<void> => {
-        await del(
-            `${API_URL}/scribe/draft?patient=${encodeURIComponent(patientId)}`
-            + `&encounter=${encodeURIComponent(encounterId)}&outcome=${outcome}`,
-        );
+    ): Promise<DraftResolution> => {
+        let answer: { result?: unknown } | undefined;
+        try {
+            answer = await del<{ result?: unknown }>(
+                `${API_URL}/scribe/draft?patient=${encodeURIComponent(patientId)}`
+                + `&encounter=${encodeURIComponent(encounterId)}&job=${encodeURIComponent(jobId)}&outcome=${outcome}`,
+            );
+        } catch (error) {
+            // A refusal is the caller's to report. A lost or unconfirmed answer may still have landed, so it stays owed.
+            if (error instanceof HttpError && error.status < 500) throw error;
+            return 'unconfirmed';
+        }
+        const result = answer?.result as DraftResolution;
+        return SETTLED_RESOLUTIONS.includes(result) ? result : 'unconfirmed';
     }, [del]);
 
     return {

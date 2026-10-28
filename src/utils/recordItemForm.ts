@@ -6,7 +6,7 @@
  * the composer stays ignorant of what a proposal is.
  */
 
-import { composeRecordForm, type ComposedField } from './composeRecordForm';
+import { composeRecordForm, noteMayFill, type ComposedField } from './composeRecordForm';
 import { fieldsForKind } from './recordFieldCatalogue.generated';
 import type { RecordProposal } from './recordProposals';
 
@@ -20,5 +20,9 @@ import type { RecordProposal } from './recordProposals';
  */
 export const composeProposalForm = (proposal: RecordProposal): ComposedField[] | undefined => {
     const fields = fieldsForKind(proposal.kind);
-    return fields ? composeRecordForm(fields, proposal.prefilled) : undefined;
+    if (!fields) return undefined;
+    // What the note may not fill (a vaccine's source) is not taken from it, so it is owed rather than answered.
+    const fromNote = Object.fromEntries(Object.entries(proposal.prefilled)
+        .filter(([name]) => fields.find((field) => field.name === name && !noteMayFill(field)) === undefined));
+    return composeRecordForm(fields, fromNote);
 };

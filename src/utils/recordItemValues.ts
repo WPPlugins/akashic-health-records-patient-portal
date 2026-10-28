@@ -1,5 +1,6 @@
-import { readValue, type RecordField } from './composeRecordForm';
+import { applies, readValue, type RecordField } from './composeRecordForm';
 import { readPair, pairedComponents } from './pairedObservation';
+import { isFileableDate, isFileableTime } from './dateUtils';
 
 /**
  * Turning what the clinician typed into what the existing transform already knows how to file.
@@ -64,6 +65,16 @@ const TEXT_IS_A_NUMBER: readonly string[] = ['dispenseRequest.numberOfRepeatsAll
  * it here makes it a decision rather than a coincidence.
  */
 const asFormValue = (field: RecordField, raw: unknown): unknown => {
+    // A choice files the answer picked, false as much as true; anything else is unanswered and is not sent.
+    if (field.shape === 'choice') return (field.choices ?? []).some((choice) => choice.value === raw) ? raw : undefined;
+
+    // A coded list sends the entries that carry a code. The note's uncoded words beside them are a suggestion, and
+    // sent they filed as text the clinician had removed or never chose.
+    if (Array.isArray(raw) && isCoded(field)) {
+        const coded = raw.filter((entry) => typeof (entry as { code?: unknown })?.code === 'string' && (entry as { code: string }).code.trim() !== '');
+        return coded.length > 0 ? coded : undefined;
+    }
+
     /*
         A `code` FIELD IS A FHIR PRIMITIVE, NOT A CodeableConcept, and the two arrive here looking
         identical. Both render the product's value-set SEARCH, so both hold a value-set OBJECT - but
@@ -160,6 +171,10 @@ const asFormValue = (field: RecordField, raw: unknown): unknown => {
         case 'text':
             return value;
 
+        // One moment: a zoned instant as given, or a local time; the transform turns it into the instant.
+        case 'dateTime':
+            return (field.dayAllowed ? isFileableDate(value) : isFileableTime(value)) ? value : undefined;
+
         /*
             A NUMBER, and NOT a number if it is not one. `Number('two')` is NaN, and a NaN in a Quantity
             serialises to null and files a measurement of nothing. Refusing is the safe direction: the
@@ -253,6 +268,9 @@ export const toFormValues = (
 
     for (const field of fields) {
         if (NEVER_SENT.includes(field.shape)) continue;
+        // A field that does not apply now is not sent, whatever it held: a report origin left from a secondary answer
+        // is not filed once the clinician says the vaccine information is the administrator's own.
+        if (!applies(field, typed)) continue;
 
         /*
             READ BY PATH, NOT BY FLAT KEY. `react-hook-form` treats a dot as nesting, so a clinician who
@@ -311,7 +329,7 @@ export const toFormValues = (
  * Write a dotted path into a nested object - `dispenseRequest.quantity` becomes
  * `{ dispenseRequest: { quantity } }`, which is how the form binds it and how the transform reads it.
  */
-const setPath = (target: Record<string, unknown>, path: string, value: unknown): void => {
+export const setPath = (target: Record<string, unknown>, path: string, value: unknown): void => {
     const parts = path.split('.');
     let cursor = target;
 

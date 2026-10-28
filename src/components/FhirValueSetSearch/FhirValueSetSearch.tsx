@@ -56,7 +56,7 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
  * whether the value set was empty, unreachable, or simply not the one that holds those codes.
  */
     const [lookupFailed, setLookupFailed] = useState(false);
-    const { fetchValueSetInternal } = useValueSetServiceContext();
+    const { fetchValueSetInternalWithStatus } = useValueSetServiceContext();
 
     const latestRequestRef = useRef(0);
 
@@ -65,6 +65,7 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
             const trimmed = term.trim();
 
             if (trimmed.length < 2) {
+                latestRequestRef.current += 1;
                 setOptions([]);
                 setLoading(false);
                 return;
@@ -75,19 +76,16 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
             setLookupFailed(false);
 
             try {
-                const response = await fetchValueSetInternal(valueSetUrl, false, trimmed);
+                const result = await fetchValueSetInternalWithStatus(valueSetUrl, false, trimmed);
 
                 if (requestId !== latestRequestRef.current) {
                     return;
                 }
 
-                if (Array.isArray(response)) {
-                    setOptions(response);
+                if (result.outcome === 'ok' && Array.isArray(result.results)) {
+                    setOptions(result.results);
                 } else {
-                    // NOT an empty result. A non-array is the shape you get when the expansion did not
-                    // happen - an unreachable server, a value set this terminology server does not hold -
-                    // and calling it "no matches" would send the reader looking for a better search term
-                    // for something no term can find.
+                    // Unavailable is a failed lookup, not a confirmed empty list.
                     setOptions([]);
                     setLookupFailed(true);
                 }
@@ -103,7 +101,7 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
                 }
             }
         },
-        [fetchValueSetInternal, valueSetUrl]
+        [fetchValueSetInternalWithStatus, valueSetUrl]
     );
 
     const debouncedSearch = useMemo(
@@ -115,15 +113,29 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
 
     const handleSearchChange = (term: string) => {
         setSearchTerm(term);
+
+        // Retire the in-flight answer at input time; the debounce does not cancel the transport.
+        latestRequestRef.current += 1;
+        debouncedSearch.cancel();
+        setOptions([]);
+        setLookupFailed(false);
+
+        if (term.trim().length < 2) {
+            setLoading(false);
+            return;
+        }
+
+        setLoading(true);
         debouncedSearch(term);
     };
 
     useEffect(() => {
+        debouncedSearch.cancel();
         setSearchTerm('');
         setOptions([]);
         setLoading(false);
         latestRequestRef.current += 1;
-    }, [context, valueSetUrl]);
+    }, [context, valueSetUrl, debouncedSearch]);
 
     useEffect(() => {
         return () => {

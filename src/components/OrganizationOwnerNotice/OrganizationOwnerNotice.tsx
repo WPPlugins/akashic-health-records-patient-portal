@@ -14,6 +14,33 @@ import { relayServerFailure } from '../../utils/fetchFailureMessage';
 import { referencesPractitioner } from './ownerReference';
 import { useRefreshSessionOrganization } from '../../hooks/useRefreshSessionOrganization';
 import { Checkbox } from '../ui/checkbox';
+import { isSaveRetired, useSaveScope, type SaveTransport } from '../../utils/saveOperation';
+import {
+    holdSettingsWrite,
+    nextSettingsAttempt,
+    recordSettingsAttempt,
+    unresolvedSettingsWrite,
+    useUnresolvedSettingsWrite,
+    watchSettingsWrite,
+} from '../../utils/unresolvedSettingsWrite';
+import {
+    OWNER_ACTION_SETTLING,
+    OWNER_ACTION_SUPERSEDED,
+    OWNER_SAVED_REFRESH_FAILED,
+    OWNER_UNFINISHED,
+    OWNER_UNFINISHED_BY_LINK,
+    newOwnerOperation,
+    operationOf,
+    operationSettlement,
+    ownerActionHolder,
+    ownerRecoveryWords,
+    ownerStateShows,
+    readOwnerAction,
+    resumeRouteOf,
+    unconfirmedOwnerAction,
+    unfinishedOwnerAction,
+    type OwnerAction,
+} from './ownerActionHold';
 
 // - the notice that says who this practice belongs to, and warns when nobody does.
 //
@@ -71,17 +98,17 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
     reports.current = { onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange };
     const {
         fetchOwner, acceptOwner, nominateOwner, startOwnerTransfer, acceptOwnerTransfer,
-        startOwnerClaim, confirmOwnerClaim,
+        startOwnerClaim, confirmOwnerClaim, resumeOwnerOperation,
     } = useOrganizationOwnerService();
     const { practitionerId } = usePractitionerIdentity();
     const { takeUpAdminGrant } = useAuthServiceContext() as { takeUpAdminGrant?: (organizationId: string) => Promise<AdminGrantOutcome> };
     // Owning the practice makes you its administrator at once: this session takes the access up in place,
     // and says so only once a renewed token carries it.
-    const takeUpOwnership = useCallback(async () => {
+    const takeUpOwnership = useCallback(async (belongs: () => boolean) => {
         const outcome = organizationId && takeUpAdminGrant
             ? await takeUpAdminGrant(organizationId).catch((): AdminGrantOutcome => 'pending')
             : 'pending';
-        setOutcome(OWNERSHIP_OUTCOME[outcome]);
+        if (belongs()) setOutcome(OWNERSHIP_OUTCOME[outcome]);
     }, [organizationId, takeUpAdminGrant]);
 
     const [state, setState] = useState<OwnerState | undefined>();
@@ -98,18 +125,57 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
     // Set when an ownership write landed but the practice could not be re-read afterwards.
     const [organizationStale, setOrganizationStale] = useState(false);
     const refreshOrganization = useRefreshSessionOrganization();
+    // A held owner action that a check of the owner record did not find yet. That is not proof it will not land, so it stays held.
+    const [notFound, setNotFound] = useState(false);
+    const [reads, setReads] = useState(0);
+
+    // The read, every owner action and what it reports belong to the practice, the person reading (AuthService's
+    // viewer key names the practice too), what they may do here, and this opening. A change of any starts from a
+    // fresh statement, choice and code, and nothing started before is sent, shown or reported. An action sent with
+    // no reply is held for its sender until this practice's owner record shows it.
+    const scope = useSaveScope(`${organizationId ?? ''}|${practitionerId ?? ''}|${canNominate ? 'nominates' : 'reads'}`, () => {
+        setState(undefined);
+        setAccepting(false);
+        setAgreed(false);
+        setError(null);
+        setExpanded(false);
+        setChosen('');
+        setOutcome(null);
+        setClaimSentTo(null);
+        setClaimCode('');
+        setOrganizationStale(false);
+        setNotFound(false);
+    });
+    const holder = ownerActionHolder();
+    const heldWrite = useUnresolvedSettingsWrite(holder);
+    const heldAction = heldWrite ? readOwnerAction(heldWrite.detail) : undefined;
+    // Admitted with stages still owed: only the same operation finishes it.
+    const heldSettling = heldWrite?.state === 'recovering';
 
     const load = useCallback(async () => {
         if (!organizationId) return;
+        const operation = scope.start();
+        const heldFor = holder;
         try {
-            const next = await fetchOwner(organizationId);
+            const next = await operation.step(() => fetchOwner(organizationId, operation.transport));
+            // The owner record settles a held action it shows; one it does not show may still be on its way.
+            const held = unresolvedSettingsWrite(heldFor);
+            const action = held ? readOwnerAction(held.detail) : undefined;
+            const unfinished = unfinishedOwnerAction(next, practitionerId);
+            if (held && action && ownerStateShows(action, next, practitionerId)) holdSettingsWrite(heldFor, undefined);
+            else if (held && action && operationSettlement(next, operationOf(action)?.id) === 'settling') {
+                holdSettingsWrite(heldFor, { ...held, state: 'recovering' });
+            } else if (action) setNotFound(true);
+            // Reopened after an action was admitted and not finished: the same operation is recovered from the read.
+            else if (unfinished) holdSettingsWrite(heldFor, { kind: 'practice-owner', state: 'recovering', detail: JSON.stringify(unfinished) });
             setState(next);
             // - `!needsOwner`, never re-derived from `status`. The service's own note says the
             // server owns that judgement: `needsOwner` is TRUE for a PENDING nomination as well as for
             // none (a nomination nobody accepted is the state that looks handled and is not), and FALSE
             // throughout a pending transfer (the practice keeps its owner the whole time). A client-side
             // rule would disagree with both the first time either changed.
-        } catch {
+        } catch (readError) {
+            if (isSaveRetired(readError) || !operation.belongs()) return;
             // SILENT ON FAILURE, deliberately. This is a governance notice, not a gate: if the read
             // fails we show nothing rather than a warning we cannot substantiate, because "this practice
             // has no owner" is a serious claim to make on the strength of a failed request.
@@ -117,17 +183,73 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
             // And the onboarding step is told NOTHING rather than told "no owner" - same reasoning, and
             // the step contract already treats `undefined` as "omit" rather than as "outstanding".
             // The reporting itself now lives in the effect below, keyed on the state it describes.
+        } finally {
+            operation.retire();
         }
-    }, [organizationId, fetchOwner]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [organizationId, fetchOwner, practitionerId, scope]);
 
-    useEffect(() => { void load(); }, [load]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(() => { void load(); }, [load, reads, canNominate]);
 
     // Every ownership write moves the Organization version, and practice saves are built from the
-    // session copy, so it is re-read here or the next save is refused as a conflict.
-    const commit = useCallback((next: OwnerState) => {
+    // session copy, so it is re-read here or the next save is refused as a conflict. Re-read for the same action,
+    // and its failure is said without unsaying the change.
+    const commit = useCallback((next: OwnerState, transport: SaveTransport, belongs: () => boolean) => {
         setState(next);
-        void refreshOrganization().then((fresh) => setOrganizationStale(!fresh));
+        void refreshOrganization(transport)
+            .then((fresh) => { if (belongs()) setOrganizationStale(!fresh); })
+            .catch((refreshError: unknown) => { if (!isSaveRetired(refreshError)) throw refreshError; });
     }, [refreshOrganization]);
+
+    // One owner action for this practice and reader: confirmed (then `done`), refused (the server's words; nothing
+    // recorded), unknown (held with what it asked) or retired (nothing shown).
+    const act = useCallback(async (
+        action: OwnerAction,
+        send: (transport: SaveTransport) => Promise<OwnerState>,
+        done: (next: OwnerState, transport: SaveTransport, belongs: () => boolean) => Promise<void> | void,
+    ) => {
+        const operation = scope.start();
+        const heldFor = holder;
+        const startedWith = unresolvedSettingsWrite(heldFor);
+        const attempt = nextSettingsAttempt(startedWith);
+        const write = watchSettingsWrite((onSend) => send({ ...operation.transport, onSend }));
+        setAccepting(true);
+        setError(null);
+        setNotFound(false);
+        try {
+            let next: OwnerState;
+            try {
+                next = await operation.step(write.run, true);
+            } catch (actionError) {
+                recordSettingsAttempt(heldFor, attempt, startedWith,
+                    write.unconfirmed() ? { kind: 'practice-owner', state: 'unconfirmed', detail: JSON.stringify(action) } : undefined);
+                if (isSaveRetired(actionError) || !operation.belongs() || write.unconfirmed()) return;
+                setError(relayServerFailure(actionError, 'That could not be completed.'));
+                return;
+            }
+            // Done only once its operation settled: designation alone is not done. One admitted with stages still
+            // owed is held for the same operation to finish; one a later change superseded was done and is said so.
+            // An answer with no transition comes from a server that predates them and is read as before.
+            const op = operationOf(action);
+            const settlement = op && next.transition ? operationSettlement(next, op.id) : 'settled';
+            if (settlement === 'settling') {
+                holdSettingsWrite(heldFor, { kind: 'practice-owner', state: 'recovering', detail: JSON.stringify(action) });
+                return;
+            }
+            holdSettingsWrite(heldFor, undefined);
+            if (settlement === 'superseded') {
+                if (operation.belongs()) setOutcome(OWNER_ACTION_SUPERSEDED);
+                void load();
+                return;
+            }
+            await done(next, operation.transport, operation.belongs);
+        } finally {
+            if (operation.belongs()) setAccepting(false);
+            operation.retire();
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [scope, holder, load]);
 
     /**
  * THE CHECKLIST IS TOLD BY THE STATE CHANGING, NOT BY EACH HANDLER REMEMBERING TO SAY SO.
@@ -178,25 +300,25 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
 
     const accept = useCallback(async () => {
         if (!organizationId || !state?.attestation) return;
-        setAccepting(true);
-        setError(null);
-        try {
-            // WHICH ACCEPTANCE depends on what is actually pending, not on which button was drawn.
-            // They are separate routes with separate refusals - accepting a transfer through the
-            // nomination route returns "this organization already has an owner", which is true and
-            // useless to somebody who was just asked to take it over.
-            const next = viewerIsPendingTransferee
-                ? await acceptOwnerTransfer(organizationId, { statementVersion: state.attestation.version })
-                : await acceptOwner(organizationId, { statementVersion: state.attestation.version });
-            commit(next);
-            setExpanded(false);
-            if (next.status === 'accepted') await takeUpOwnership();
-        } catch (acceptError) {
-            setError(relayServerFailure(acceptError, 'That could not be completed.'));
-        } finally {
-            setAccepting(false);
-        }
-    }, [organizationId, state?.attestation, acceptOwner, acceptOwnerTransfer, viewerIsPendingTransferee, commit, takeUpOwnership]);
+        const statement = { statementVersion: state.attestation.version };
+        const kind = viewerIsPendingTransferee ? 'accept-transfer' : 'accept';
+        const operation = newOwnerOperation(kind, organizationId, practitionerId);
+        // WHICH ACCEPTANCE depends on what is actually pending, not on which button was drawn.
+        // They are separate routes with separate refusals - accepting a transfer through the
+        // nomination route returns "this organization already has an owner", which is true and
+        // useless to somebody who was just asked to take it over.
+        await act(
+            { action: kind, operation },
+            (transport) => (viewerIsPendingTransferee
+                ? acceptOwnerTransfer(organizationId, statement, transport, operation)
+                : acceptOwner(organizationId, statement, transport, operation)),
+            async (next, transport, belongs) => {
+                commit(next, transport, belongs);
+                setExpanded(false);
+                if (next.status === 'accepted') await takeUpOwnership(belongs);
+            },
+        );
+    }, [organizationId, state?.attestation, acceptOwner, acceptOwnerTransfer, viewerIsPendingTransferee, commit, takeUpOwnership, act, practitionerId]);
 
     /**
  * Ask for the code. Nothing has moved when this returns - the practice has no new owner until the
@@ -204,62 +326,62 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
  */
     const requestClaimCode = useCallback(async () => {
         if (!organizationId) return;
+        const operation = scope.start();
+        const write = watchSettingsWrite((onSend) => startOwnerClaim(organizationId, { ...operation.transport, onSend }));
         setAccepting(true);
         setError(null);
         try {
-            const started = await startOwnerClaim(organizationId);
+            const started = await operation.step(write.run, true);
             setClaimSentTo(started.sentTo);
         } catch (claimError) {
+            if (isSaveRetired(claimError) || !operation.belongs()) return;
+            // Sent with no answer: a code may be on its way. Its box is offered, and another is sent only on request.
+            if (write.unconfirmed()) {
+                setClaimSentTo("this practice's recorded contact details");
+                setError('We could not confirm a code was sent. If none arrives, send another.');
+                return;
+            }
             // The server's own words where it has them: "this practice already has an owner", "you do
             // not work here any more" and "there is nowhere to send a code" need three different
             // things from the person reading them, and a generic sentence sends them nowhere.
             setError(relayServerFailure(claimError, 'That could not be completed.'));
         } finally {
-            setAccepting(false);
+            if (operation.belongs()) setAccepting(false);
+            operation.retire();
         }
-    }, [organizationId, startOwnerClaim]);
+    }, [organizationId, startOwnerClaim, scope]);
 
     const confirmClaim = useCallback(async () => {
         if (!organizationId || !state?.attestation || !claimCode.trim()) return;
         // The second fence. The button is disabled without the tick, and a callback that could fire
         // without it would send a request the server then refuses.
         if (!agreed) return;
-        setAccepting(true);
-        setError(null);
-        try {
-            const next = await confirmOwnerClaim(
-                organizationId, claimCode.trim(), { statementVersion: state.attestation.version },
-            );
-            commit(next);
-            setClaimSentTo(null);
-            setClaimCode('');
-            setAgreed(false);
-            setExpanded(false);
-            await takeUpOwnership();
-        } catch (confirmError) {
-            setError(relayServerFailure(confirmError, 'That could not be completed.'));
-        } finally {
-            setAccepting(false);
-        }
-    }, [organizationId, state?.attestation, claimCode, agreed, confirmOwnerClaim, commit, takeUpOwnership]);
+        const statement = { statementVersion: state.attestation.version };
+        const code = claimCode.trim();
+        const operation = newOwnerOperation('claim', organizationId, practitionerId);
+        await act({ action: 'claim', operation }, (transport) => confirmOwnerClaim(organizationId, code, statement, transport, operation),
+            async (next, transport, belongs) => {
+                commit(next, transport, belongs);
+                setClaimSentTo(null);
+                setClaimCode('');
+                setAgreed(false);
+                setExpanded(false);
+                await takeUpOwnership(belongs);
+            });
+    }, [organizationId, state?.attestation, claimCode, agreed, confirmOwnerClaim, commit, takeUpOwnership, act, practitionerId]);
 
     const transfer = useCallback(async () => {
         if (!organizationId || !chosen) return;
-        setAccepting(true);
-        setError(null);
-        try {
-            const next = await startOwnerTransfer(organizationId, chosen);
-            commit(next);
-            // Same rule as a nomination: an unreachable recipient becomes an INSTRUCTION rather than
-            // silence. A hand-off nobody was told about is the state that looks handled and is not.
-            setOutcome(nomineeNotifiedMessage(next.notified) ?? null);
-            setExpanded(false);
-        } catch (transferError) {
-            setError(relayServerFailure(transferError, 'That could not be completed.'));
-        } finally {
-            setAccepting(false);
-        }
-    }, [organizationId, chosen, startOwnerTransfer, commit]);
+        const to = chosen;
+        await act({ action: 'transfer', practitionerId: to }, (transport) => startOwnerTransfer(organizationId, to, transport),
+            (next, transport, belongs) => {
+                commit(next, transport, belongs);
+                // Same rule as a nomination: an unreachable recipient becomes an INSTRUCTION rather than
+                // silence. A hand-off nobody was told about is the state that looks handled and is not.
+                setOutcome(nomineeNotifiedMessage(next.notified) ?? null);
+                setExpanded(false);
+            });
+    }, [organizationId, chosen, startOwnerTransfer, commit, act]);
 
     /**
  * - WHICH SENTENCE THIS PERSON HAS TO AGREE TO, or undefined if the server offered none.
@@ -281,9 +403,10 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
         // that could fire unticked would send a nomination the server then refuses, and the person would
         // see a failure message instead of a checkbox.
         if (attestationToAgree && !agreed) return;
-        setAccepting(true);
-        setError(null);
-        try {
+        const named = chosen;
+        const statement = state.attestation;
+        const contractorStatement = state.contractorAttestation;
+        {
             // WHICH ATTESTATION TRAVELS DEPENDS ON WHO IS BEING NAMED, and they are two different
             // statements by two different people.
             //
@@ -291,33 +414,97 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
             // asserts nothing about the admin", and that was the gap: naming somebody else IS a claim
             // about you - that you are a contractor setting this practice up on its behalf - and it went
             // unrecorded, leaving the one person the accountability was designed for with no record.
-            const next = await nominateOwner(
+            // Naming yourself with the attestation is an acceptance, so it carries its own operation.
+            const operation = named === practitionerId ? newOwnerOperation('nominate', organizationId, practitionerId) : undefined;
+            await act({ action: 'nominate', practitionerId: named, ...(operation ? { operation } : {}) }, (transport) => nominateOwner(
                 organizationId,
-                chosen,
-                chosen === practitionerId ? { statementVersion: state.attestation.version } : undefined,
-                chosen === practitionerId || !state.contractorAttestation
+                named,
+                named === practitionerId ? { statementVersion: statement.version } : undefined,
+                named === practitionerId || !contractorStatement
                     ? undefined
-                    : { statementVersion: state.contractorAttestation.version },
-            );
-            commit(next);
-            setOutcome(nomineeNotifiedMessage(next.nomineeNotified, next.nomineeNotNotifiedReason) ?? null);
-            setExpanded(false);
-            setAgreed(false);
-        } catch (nominateError) {
-            setError(relayServerFailure(nominateError, 'That could not be completed.'));
-        } finally {
-            setAccepting(false);
+                    : { statementVersion: contractorStatement.version },
+                transport,
+                operation,
+            ), async (next, transport, belongs) => {
+                commit(next, transport, belongs);
+                setOutcome(nomineeNotifiedMessage(next.nomineeNotified, next.nomineeNotNotifiedReason) ?? null);
+                setExpanded(false);
+                setAgreed(false);
+                if (operation && next.status === 'accepted') await takeUpOwnership(belongs);
+            });
         }
     }, [
         organizationId, chosen, state?.attestation, state?.contractorAttestation,
-        attestationToAgree, agreed, practitionerId, nominateOwner, commit,
+        attestationToAgree, agreed, practitionerId, nominateOwner, commit, act, takeUpOwnership,
     ]);
+
+    // Finishes the held operation; nothing is asked again.
+    const finish = useCallback(async (held: OwnerAction) => {
+        const route = resumeRouteOf(held);
+        const op = operationOf(held);
+        if (!organizationId || !route || !op) return;
+        await act(held,
+            (transport) => resumeOwnerOperation(organizationId, route, op, held.action === 'nominate' ? held.practitionerId : undefined, transport),
+            async (next, transport, belongs) => {
+                commit(next, transport, belongs);
+                await takeUpOwnership(belongs);
+            });
+    }, [organizationId, resumeOwnerOperation, commit, takeUpOwnership, act]);
 
     const staleNotice = organizationStale && (
         <p role="alert" className="mt-2 text-sm font-medium text-destructive">
-            Ownership is saved, but this page could not reload your practice details. Reload the page before changing other practice settings.
+            {OWNER_SAVED_REFRESH_FAILED}
         </p>
     );
+    const linkUnfinished = state?.transition?.state === 'settling' && state.transition.route === 'accept-link' && Boolean(state.transition.operationId);
+    if (!heldAction && linkUnfinished) {
+        return (
+            <div id="organization-owner-notice" tabIndex={-1} role="status" className="mb-4 rounded border border-[var(--amber-line)] bg-[var(--amber-soft)] p-4">
+                <p className="text-sm text-ink-strong">{OWNER_UNFINISHED_BY_LINK}</p>
+            </div>
+        );
+    }
+    if (heldAction && heldSettling) {
+        return (
+            <div id="organization-owner-notice" tabIndex={-1} role="status" className="mb-4 rounded border border-[var(--amber-line)] bg-[var(--amber-soft)] p-4">
+                <p className="text-sm text-ink-strong">{state?.transition?.operationId === operationOf(heldAction)?.id ? OWNER_UNFINISHED : OWNER_ACTION_SETTLING}</p>
+                {error && <p role="alert" className="mt-2 text-sm font-medium text-destructive">{error}</p>}
+                <div className="mt-3 flex flex-wrap justify-end gap-2">
+                    <button type="button" className={`btn btn-blue ${accepting ? 'btn-busy' : ''}`} disabled={accepting} onClick={() => void finish(heldAction)}>
+                        Finish setting up ownership
+                    </button>
+                </div>
+            </div>
+        );
+    }
+    if (heldAction) {
+        return (
+            <div id="organization-owner-notice" tabIndex={-1} role="status" className="mb-4 rounded border border-[var(--amber-line)] bg-[var(--amber-soft)] p-4">
+                <p className="text-sm text-ink-strong">{unconfirmedOwnerAction(heldAction)}</p>
+                {notFound && (
+                    <span className="mt-2 block text-sm text-muted-foreground">
+                        This practice&apos;s owner record does not show it yet. It may still be recorded, so it is not sent again. Check again in a minute.
+                    </span>
+                )}
+                <div className="mt-3 flex flex-wrap justify-end gap-2">
+                    <button type="button" className="btn btn-blue" disabled={accepting}
+                        onClick={() => { setNotFound(false); setReads((n) => n + 1); }}>
+                        Check this practice&apos;s owner
+                    </button>
+                </div>
+            </div>
+        );
+    }
+    // A settled owner without administrator standing: the lawful next step, and never a repeat acceptance or claim.
+    const recovery = ownerRecoveryWords(state, viewerIsOwner);
+    if (notice.tone === 'none' && recovery) {
+        return (
+            <div id="organization-owner-notice" tabIndex={-1} role="status" className="mb-4 rounded border border-[var(--amber-line)] bg-[var(--amber-soft)] p-4">
+                <p className="text-sm text-ink-strong">{recovery}</p>
+                {staleNotice}
+            </div>
+        );
+    }
     if (notice.tone === 'none') return staleNotice || null;
 
     const action = notice.tone === 'action';
@@ -334,10 +521,10 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
     const offeringClaim = Boolean(state?.needsOwner) && !canNominate;
 
     const tint = action
-        ? 'border-blue-300 bg-blue-50'
+        ? 'border-[var(--blue-line)] bg-[var(--blue-soft)]'
         : info
             ? 'border-border bg-card'
-            : 'border-amber-300 bg-amber-50';
+            : 'border-[var(--amber-line)] bg-[var(--amber-soft)]';
 
     return (
         <div id="organization-owner-notice" tabIndex={-1} role="status" className={`mb-4 rounded border p-4 ${tint}`}>
@@ -346,6 +533,7 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
                 {notice.title}
             </p>
             <p className="mt-1 text-sm text-muted-foreground">{notice.body}</p>
+            {recovery && <p className="mt-2 text-sm text-ink-strong">{recovery}</p>}
 
             {error && <p role="alert" className="mt-2 text-sm font-medium text-destructive">{error}</p>}
 

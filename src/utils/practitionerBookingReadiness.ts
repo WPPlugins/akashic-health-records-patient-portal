@@ -40,6 +40,25 @@ export type ProviderReadiness = {
   hasAnySchedule: boolean;
   /** Blockers of the block closest to working. Empty when bookable, or when there are no blocks. */
   blockers: BookabilityBlocker[];
+  /**
+   * What the booking verdict stands on. Only 'confirmed' may be shown as ready or not ready: otherwise the services
+   * could not be verified, or one this provider's blocks name is owed a delete answer.
+   */
+  basis: 'confirmed' | 'checking' | 'unavailable';
+};
+
+const namedServices = (schedules: Schedule[], roles: PractitionerRole[]): Set<string> => new Set([
+  ...schedules.flatMap((s) => (s.actor ?? []).map((a) => a.reference ?? '')),
+  ...roles.flatMap((r) => (r.healthcareService ?? []).map((ref) => ref.reference ?? '')),
+].filter((ref) => ref.startsWith('HealthcareService/')).map((ref) => ref.split('/')[1]));
+
+const readinessBasis = (ctx: BookabilityContext, own: Schedule[], roles: PractitionerRole[], staffBookable: boolean): ProviderReadiness['basis'] => {
+  const basis = ctx.serviceBasis;
+  if (!basis) return 'confirmed';
+  if (basis.state !== 'complete') return basis.state;
+  if (staffBookable) return 'confirmed';
+  const named = namedServices(own, roles);
+  return basis.unconfirmed.some((id) => named.has(id)) ? 'unavailable' : 'confirmed';
 };
 
 /**
@@ -113,6 +132,7 @@ export const getProviderReadiness = (
     staffBookable: isProvider && staffBookable,
     hasAnySchedule: own.length > 0,
     blockers,
+    basis: readinessBasis(ctx, own, entry.roles, isProvider && staffBookable),
   };
 };
 
@@ -125,4 +145,4 @@ export const getNotReadyProviders = (
 ): ProviderReadiness[] =>
   practitioners
     .map((p) => getProviderReadiness(p, schedulesList, ctx))
-    .filter((r) => r.isProvider && !r.staffBookable);
+    .filter((r) => r.isProvider && !r.staffBookable && r.basis === 'confirmed');

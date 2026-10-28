@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -72,7 +73,7 @@ export const useAdverseEventService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchAdverseEvents = useCallback(async (patient: Patient): Promise<Bundle<AdverseEvent>> => {
+    const fetchAdverseEvents = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<AdverseEvent>> => {
         return overlayHeldBundle('AdverseEvent', await fetchAllPagesAsBundle<AdverseEvent>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -80,7 +81,7 @@ export const useAdverseEventService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<AdverseEvent>>(`${API_URL}/AdverseEvent?${params.toString()}`);
+            return get<Bundle<AdverseEvent>>(`${API_URL}/AdverseEvent?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<AdverseEvent>;
     }, [get]);
 
@@ -137,8 +138,8 @@ export const useAdverseEventService = () => {
         return get<AdverseEvent>(`${API_URL}/AdverseEvent/${id}`);
     }, [get, adverseEventsList]);
 
-    const fetchAdverseEventHistory = useCallback(async (id: string): Promise<Bundle<AdverseEvent>> => {
-        return get<Bundle<AdverseEvent>>(`${API_URL}/AdverseEvent/${id}/_history`);
+    const fetchAdverseEventHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<AdverseEvent>> => {
+        return get<Bundle<AdverseEvent>>(`${API_URL}/AdverseEvent/${id}/_history`, options);
     }, [get]);
 
     const createAdverseEvent = useCallback(async (adverseEvent: AdverseEvent): Promise<AdverseEvent> => {

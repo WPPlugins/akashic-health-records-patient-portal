@@ -40,7 +40,7 @@ function stripTags(html: string): string {
  * `undefined` (never throws); the raw narrative text is always rendered alongside as the ground
  * truth so nothing is lost even if the parse misses.
  */
-function parseAnchorNarrative(divHtml: string | undefined): { hash?: string; capturedAt?: string } {
+export function parseAnchorNarrative(divHtml: string | undefined): { hash?: string; capturedAt?: string } {
     if (!divHtml) return {};
     const hashMatch = divHtml.match(/Anchor hash:\s*([^.<]+)\./);
     const capturedMatch = divHtml.match(/captured at\s*([^<]+?)\.\s*Anchor hash/);

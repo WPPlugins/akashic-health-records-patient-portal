@@ -24,7 +24,7 @@ export const useCollabTeamSummaries = (
 ): Map<string, TeamMessageSummary> => {
   const {
     fetchCommunicationByThread, getCommunicationThreadId,
-    getCurrentUserReference, hasReadReceiptForReference,
+    getCurrentUserReference, getReceiptReference, hasReadReceiptForReference,
   } = useCommunicationServiceContext();
   const { subscribe, unsubscribe } = useWebSocketServiceContext();
   const [threads, setThreads] = useState<ThreadState>({});
@@ -174,16 +174,19 @@ export const useCollabTeamSummaries = (
   // Derive per-team summaries.
   return useMemo(() => {
     const selfRef = getCurrentUserReference();
+    // Read as this viewer's receipt reader (their link when acting); an unknown link leaves every line unread.
+    const receiptRef = getReceiptReference();
+    const readBy = (message: Communication) => receiptRef !== null && hasReadReceiptForReference(message, receiptRef);
     const map = new Map<string, TeamMessageSummary>();
     for (const teamId of teamIds) {
       const t = threads[teamId];
-      const pub = summarizeThread(t?.public ?? [], selfRef, hasReadReceiptForReference);
-      const aside = includeAside ? summarizeThread(t?.aside ?? [], selfRef, hasReadReceiptForReference) : null;
+      const pub = summarizeThread(t?.public ?? [], selfRef, readBy);
+      const aside = includeAside ? summarizeThread(t?.aside ?? [], selfRef, readBy) : null;
       const summary = combineTeamSummary(pub, aside);
       const failed = unreadable.has(`${teamId}:public`) || (includeAside && unreadable.has(`${teamId}:aside`));
       map.set(teamId, failed ? { ...summary, unreadable: true } : summary);
     }
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threads, unreadable, teamIdKey, includeAside, getCurrentUserReference, hasReadReceiptForReference]);
+  }, [threads, unreadable, teamIdKey, includeAside, getCurrentUserReference, getReceiptReference, hasReadReceiptForReference]);
 };

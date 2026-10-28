@@ -338,6 +338,10 @@ const ClinicianOverviewPage: React.FC = () => {
       .catch(() => { if (token === patientToken.current) setPatient(undefined); });
   }, [patientIdInView, patient?.id, fetchPatient]);
 
+  // The patient read last is kept until the next one settles, so for that while it is the previous row's. A panel is
+  // handed only the patient its selected row names: never A's chart, age or vitals capture under B's heading.
+  const admittedPatient = selected && patient?.id === selected.patientId ? patient : undefined;
+
   // Enter the in-place workspace (called by EncounterFocusPanel's actions instead of navigating).
   const handleEnter = useCallback((encounter: Encounter, item: QueueItem) => {
     setSelectedKey(item.key);
@@ -677,8 +681,8 @@ const ClinicianOverviewPage: React.FC = () => {
                 />
               : selected
                 ? (tier === 'support'
-                    ? <SupportFocusPanel item={selected} patient={patient} onChanged={handleChanged} onEnter={handleEnter} rooming={roomsInUse} />
-                    : <EncounterFocusPanel item={selected} patient={patient} onChanged={handleChanged} onEnter={handleEnter} />)
+                    ? <SupportFocusPanel key={selected.key} item={selected} patient={admittedPatient} onChanged={handleChanged} onEnter={handleEnter} rooming={roomsInUse} />
+                    : <EncounterFocusPanel key={selected.key} item={selected} patient={admittedPatient} onChanged={handleChanged} onEnter={handleEnter} />)
                 /* - this branch used to ask only `queue.length === 0`, which is equally true of
  a queue that has not ARRIVED. So the panel announced "No visits on your schedule today."
  beside a queue still saying "Loading your day...", and four seconds later showed a 1:00 PM

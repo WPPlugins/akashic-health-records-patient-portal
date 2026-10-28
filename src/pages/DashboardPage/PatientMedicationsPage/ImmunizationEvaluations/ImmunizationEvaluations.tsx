@@ -19,16 +19,22 @@ import {
 } from '../../../../hooks';
 import { useAuthServiceContext, useImmunizationEvaluationServiceContext } from '../../../../services';
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 import '../medicationRecords.css';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const ImmunizationEvaluations = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { getImmunizationEvaluationDisplay } = useImmunizationEvaluationServiceContext();
     const { loading, error, clearError, immunizationEvaluationsList, attempted } = useFhirImmunizationEvaluations();
     const [selectedImmunizationEvaluation, setSelectedImmunizationEvaluation] = useState<ImmunizationEvaluation | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own evaluations under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(immunizationEvaluationsList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedImmunizationEvaluation(null); });
 
     useFhirImmunizationEvaluationBroadcast();
     useFhirImmunizationEvaluationTargetedBroadcast({
@@ -69,7 +75,7 @@ const ImmunizationEvaluations = () => {
      * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
      * came back refused. A refusal that arrives after the typing has already spent the work.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'ImmunizationEvaluation',
         viewerIsStaff: Boolean(userRole)
             && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -151,9 +157,10 @@ const ImmunizationEvaluations = () => {
                     <AppSpinner/>
                 ) : (
                     <ScrollableTab>
-                        {immunizationEvaluationsList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {immunizationEvaluationsList.map((immunizationEvaluation: ImmunizationEvaluation) => {
+                                {practiceView.shown.map((immunizationEvaluation: ImmunizationEvaluation) => {
                                     const displayTitle = getImmunizationEvaluationDisplay(immunizationEvaluation);
                                     const { text: statusText, color: statusColor } = getStatusDisplay(immunizationEvaluation);
                                     const { text: doseStatusText, color: doseStatusColor } = getDoseStatusDisplay(immunizationEvaluation);
@@ -170,8 +177,9 @@ const ImmunizationEvaluations = () => {
                                                           style={{ color: statusColor }}/>
                                                 </FlexItem>
                                                 <FlexBlock>
-                                                    <Flex align="center" justify="space-between">
-                                                        <FlexItem>
+                                                    {/* Wraps: on a narrow row Edit moves below the whole title rather than being squeezed past the card's edge. */}
+                                                    <Flex align="center" justify="space-between" wrap>
+                                                        <FlexItem className="ahr-record-row__main">
                                                             <Text className="ahr-record-row__title">
                                                                 {displayTitle}
                                                             </Text>
@@ -194,7 +202,7 @@ const ImmunizationEvaluations = () => {
                                                             <Text variant="muted" className="ahr-record-row__line"><SourcePractice resource={immunizationEvaluation} /></Text>
                                                         </FlexItem>
                                                         {isAuthorizedToEdit() && (
-                                                            <FlexItem>
+                                                            <FlexItem className="ahr-record-row__action">
                                                                 <button
                                                                     type="button"
                                                                     className="btn btn-blue-ghost-sm"

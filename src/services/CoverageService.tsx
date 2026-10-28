@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import type { Bundle, Coverage, Patient } from 'fhir/r4';
@@ -105,13 +106,13 @@ export const useCoverageService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchCoverages = useCallback(async (patient: Patient): Promise<Bundle<Coverage>> => {
+    const fetchCoverages = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<Coverage>> => {
         return overlayHeldBundle('Coverage', await fetchAllPagesAsBundle<Coverage>((pageParam) => {
             const params = new URLSearchParams();
             params.append('_count', searchPageSize('50'));
             params.append('beneficiary', patient.id as string);
             if (pageParam) params.set('page', pageParam);
-            return get<Bundle<Coverage>>(`${API_URL}/Coverage?${params.toString()}`);
+            return get<Bundle<Coverage>>(`${API_URL}/Coverage?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<Coverage>;
     }, [get]);
 
@@ -164,8 +165,8 @@ export const useCoverageService = () => {
         return get<Coverage>(`${API_URL}/Coverage/${id}`);
     }, [get, coverageList]);
 
-    const fetchCoverageHistory = useCallback(async (id: string): Promise<Bundle<Coverage>> => {
-        return get<Bundle<Coverage>>(`${API_URL}/Coverage/${id}/_history`);
+    const fetchCoverageHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Coverage>> => {
+        return get<Bundle<Coverage>>(`${API_URL}/Coverage/${id}/_history`, options);
     }, [get]);
 
     const createCoverage = useCallback(async (coverage: Coverage): Promise<Coverage> => {

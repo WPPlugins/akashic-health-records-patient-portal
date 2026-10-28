@@ -5,6 +5,34 @@ import { useHttpService } from './HttpService.tsx';
 
 const API_URL = environment.fhirBaseApi;
 
+/** One family the capture could not read in full, and why. */
+export interface AnchorReadGap { resourceType: string; reason: string }
+
+/** Whether the capture read every chart family; an anchor from before this was recorded says not-recorded. */
+export type AnchorCaptureCompleteness =
+    | { state: 'not-recorded' }
+    | { state: 'complete' }
+    | { state: 'incomplete'; gaps: AnchorReadGap[] }
+    | { state: 'unreadable' };
+
+/**
+ * Where the capture stands in time. A reconstruction states the provider instant of the visit's start, the start
+ * edition, what it cannot prove, and whether the agreements were kept with it. Not recorded makes no time claim.
+ */
+export type AnchorTemporal =
+    | { state: 'not-recorded' }
+    | { state: 'unreadable' }
+    | {
+        state: 'recorded';
+        temporal: {
+            kind: 'start-boundary-reconstruction';
+            boundary: string;
+            edition: string;
+            qualifications: string[];
+            basisStatus: 'known' | 'none' | 'unavailable';
+        };
+    };
+
 export interface AnchorResolveResult {
     anchor: {
         id: string;
@@ -18,6 +46,10 @@ export interface AnchorResolveResult {
         resourceCount?: number;
     };
     hashVerified: boolean;
+    /** Absent from a server older than these fields. */
+    captureCompleteness?: AnchorCaptureCompleteness;
+    temporal?: AnchorTemporal;
+    resolutionIncomplete?: boolean;
     resolvedResources: Resource[];
     unresolvedRefs: string[];
 }

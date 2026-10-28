@@ -10,7 +10,7 @@ import { AppHeader, AppSpinner, ProfileLayoutContainer, ScrollableTab, HistoryNa
 import { useFhirMedicationStatementTargetedBroadcast } from '../../../../../hooks';
 import { ARCHIVE_ABANDONED, useArchive } from '../../../../../hooks/useArchive';
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
-import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
+import { describeWriteFailure, ownFailureSentence } from '../../../../../utils/fetchFailureMessage';
 import { useEditBaseline } from '../../../../../hooks/useEditBaseline';
 import { isSaveRetired, isSaveTimedOut, outcomeUnknown, useSaveScope, type SaveOperation } from '../../../../../utils/saveOperation';
 import { isRecordChanged } from '../../../../../utils/recordChanged';
@@ -227,7 +227,7 @@ const EditMedicationStatementPage: React.FC = () => {
                 return;
             }
             if (isSaveTimedOut(err)) {
-                setError(err.message);
+                setError(ownFailureSentence(err));
                 return;
             }
             console.error(`Error ${isNew ? 'creating' : 'updating'} medication statement:`, err);

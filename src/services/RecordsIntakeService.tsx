@@ -9,7 +9,7 @@ import type { ReferralRequestScope } from '../utils/referralRequestScope';
 const API_URL = environment.orgAuthorizationApi;
 
 /** A received original, as the shared Records service reads it; a fax original names its fax. */
-export type RecordsIntake = BaseRecordsIntake & { channel: 'upload' | 'fax'; faxItemId?: string };
+export type RecordsIntake = BaseRecordsIntake & { channel: 'upload' | 'fax' | 'connection'; faxItemId?: string };
 
 export interface RecordsFaxItem {
     faxItemId: string;

@@ -36,6 +36,9 @@ interface ArchiveConfirmModalProps {
   confirmLabel?: string;
   submittingLabel?: string;
   cancelLabel?: string;
+  /** A reason and note already chosen for this same resource, offered again when it reopens. */
+  initialReason?: ArchiveReason;
+  initialNote?: string;
 }
 
 export const ArchiveConfirmModal = ({
@@ -50,6 +53,8 @@ export const ArchiveConfirmModal = ({
   confirmLabel,
   submittingLabel,
   cancelLabel,
+  initialReason,
+  initialNote,
 }: ArchiveConfirmModalProps) => {
   const [reason, setReason] = useState<ArchiveReason | undefined>();
   const [note, setNote] = useState('');
@@ -64,10 +69,10 @@ export const ArchiveConfirmModal = ({
   // therefore record a different shape of record than was intended.
   useEffect(() => {
     if (open) {
-      setReason(undefined);
-      setNote('');
+      setReason(initialReason);
+      setNote(initialNote ?? '');
     }
-  }, [open]);
+  }, [open, initialReason, initialNote]);
   const invalid = !reason || (reason === 'other' && !note.trim());
 
   return (
@@ -86,7 +91,7 @@ export const ArchiveConfirmModal = ({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <RadioGroup
-          value={reason}
+          value={reason ?? ''}
           onValueChange={(value) => setReason(value as ArchiveReason)}
           className="flex flex-col gap-2"
           disabled={submitting}

@@ -19,6 +19,7 @@ import NoteSections from "./NoteSections";
 import { FieldHistoryProvider } from "../../../../../components/FieldHistory/FieldHistoryProvider";
 import { ShowFieldHistoryToggle } from "../../../../../components/FieldHistory/ShowFieldHistoryToggle";
 import { BoundValue } from "./BoundValue";
+import { medicationNameOf } from "../../../../../utils/medicationName";
 import "./RecordStream.css";
 
 /**
@@ -116,10 +117,7 @@ export const VisitDetail = () => {
                 .filter((request) => !["draft", "entered-in-error", "cancelled"].includes(request.status ?? ""))
                 .map((request) => ({
                     id: request.id ?? "",
-                    name:
-                        request.medicationCodeableConcept?.text?.trim()
-                        || request.medicationCodeableConcept?.coding?.[0]?.display?.trim()
-                        || "A prescription",
+                    name: medicationNameOf(request) ?? "A prescription",
                     dose: request.dosageInstruction?.[0]?.text?.trim(),
                 }))
                 .filter((medicine) => medicine.id.length > 0),
@@ -233,7 +231,7 @@ export const VisitDetail = () => {
 
                     {detail.vitals.length > 0 && (
                         <>
-                            <SectionHeading>Vitals that day</SectionHeading>
+                            <SectionHeading>Vitals linked to this visit</SectionHeading>
                             {detail.vitals.map((vital) => (
                                 <div key={vital.id} className="ahr-rs-vit">
                                     <span><BoundValue resourceType="Observation" id={vital.id} path={vital.valuePath} label={vital.label} /></span>

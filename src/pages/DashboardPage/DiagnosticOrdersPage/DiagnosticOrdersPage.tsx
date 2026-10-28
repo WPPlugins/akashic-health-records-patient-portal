@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { AlertCircle, Loader2, TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
@@ -8,6 +8,7 @@ import { Input } from "../../../components/ui/input.tsx";
 import { Label } from "../../../components/ui/label.tsx";
 import { useDiagnosticOrderQueue, type DiagnosticOrderQueueRow } from "../../../hooks/useDiagnosticOrderQueue.ts";
 import SendOutDialog from "./SendOutDialog.tsx";
+import { useSendOutDiagnosticOrder } from "../../../hooks/useSendOutDiagnosticOrder.ts";
 import ReleaseResultDialog from "./ReleaseResultDialog.tsx";
 import AddAddendumDialog from "./AddAddendumDialog.tsx";
 import FaxResultDialog from "./FaxResultDialog.tsx";
@@ -16,15 +17,16 @@ import ScheduleStudyPage from "./ScheduleStudyPage.tsx";
 import ArchiveConfirmModal from "../../../components/ArchiveConfirmModal/ArchiveConfirmModal";
 import type { ArchiveReason } from "../../../utils/archivedResource";
 import { describeDrill, diagnosticDrillFrom, matchesDrill } from "./diagnosticDrill";
-import { relayServerFailure } from "../../../utils/fetchFailureMessage";
+import { relayServerFailure, ownFailureSentence } from "../../../utils/fetchFailureMessage";
 import { useImagingUploadService } from "../../../services/ImagingUploadService.tsx";
 import { useOptionalAuthServiceContext } from "../../../services/AuthService.tsx";
 import { authSessionId } from "../../../services/authStorage";
-import { SaveRetiredError, isSaveRetired, isSaveTimedOut, useSaveScope } from "../../../utils/saveOperation";
-import { useRowOwnedSaves } from "../../../utils/rowOwnedSave";
+import { SaveRetiredError, isSaveRetired, isSaveTimedOut, outcomeUnknown, useSaveScope } from "../../../utils/saveOperation";
+import { useRowOwnedSaves, type RowSave } from "../../../utils/rowOwnedSave";
 import EnterTestResultDialog from "./EnterTestResultDialog.tsx";
 import UnreviewedResults from "./UnreviewedResults.tsx";
 import RecordRefusalDialog from "./RecordRefusalDialog.tsx";
+import WithdrawQueueOrderDialog, { UnconfirmedWithdrawals } from "./WithdrawQueueOrderDialog.tsx";
 import RecollectionNeededDialog from "./RecollectionNeededDialog.tsx";
 import { QueueOrderDialog, QueueResultDialog } from "./QueueOrderDialogs.tsx";
 import { ImagingGroup, ImagingRow } from "./ImagingWorklist.tsx";
@@ -190,6 +192,13 @@ const sendsToBeRead = (row?: DiagnosticOrderQueueRow): boolean => {
 };
 
 /** The one upload a discard is about (order, upload, job), only while its malware check refused it and nothing filed. */
+// The upload a check is for: its order, upload and job (none yet when the start's answer was lost).
+const checkKey = (row: DiagnosticOrderQueueRow): string | undefined => {
+  const upload = row.imageImport;
+  if (row.state !== "performed" || !row.orderId || upload?.state !== "pending") return undefined;
+  return [row.orderId, upload.uploadId, upload.jobId ?? ""].join("|");
+};
+
 const discardKey = (row: DiagnosticOrderQueueRow): string | undefined => {
   const upload = row.imageImport;
   const refused = upload?.state === "pending" && (upload.filingHeld === "blocked" || upload.filingHeld === "unscannable");
@@ -200,7 +209,8 @@ const discardKey = (row: DiagnosticOrderQueueRow): string | undefined => {
 const DiagnosticOrdersPage = () => {
   const navigate = useNavigate();
   const { rows, loading, error, advance, cancelStudy, reload, recountImages, markReleased, markReturned, markSentOut } = useDiagnosticOrderQueue();
-  const { activeWorkspace } = useStaffPermissionServiceContext();
+  const { activeWorkspace, canManage, permissionsSettled } = useStaffPermissionServiceContext();
+  const mayEnterLab = permissionsSettled && canManage("diagnostics");
   const [busyOrderId, setBusyOrderId] = useState<string>();
   const [advanceError, setAdvanceError] = useState<string>();
   const [query, setQuery] = useState("");
@@ -214,6 +224,7 @@ const DiagnosticOrdersPage = () => {
   const [returning, setReturning] = useState<DiagnosticOrderQueueRow>();
   const [entering, setEntering] = useState<DiagnosticOrderQueueRow>();
   const [refusing, setRefusing] = useState<DiagnosticOrderQueueRow>();
+  const [withdrawing, setWithdrawing] = useState<DiagnosticOrderQueueRow>();
   const [scheduling, setScheduling] = useState<DiagnosticOrderQueueRow>();
   const [callingOff, setCallingOff] = useState<DiagnosticOrderQueueRow>();
   const [callingOffBusy, setCallingOffBusy] = useState(false);
@@ -272,7 +283,7 @@ const DiagnosticOrdersPage = () => {
       if (isSaveRetired(failure) || !save.belongs()) return;
       console.error("Error discarding an image upload:", failure);
       setImportCheck({
-        text: isSaveTimedOut(failure) ? failure.message : relayServerFailure(failure, "The upload could not be discarded. Refresh the worklist to see where it stands."),
+        text: isSaveTimedOut(failure) ? ownFailureSentence(failure) : relayServerFailure(failure, "The upload could not be discarded. Refresh the worklist to see where it stands."),
         bad: true,
       });
     } finally {
@@ -280,29 +291,77 @@ const DiagnosticOrdersPage = () => {
     }
   };
 
+  // A check is asked in this practice and sign-in; a change retires it, so its answer and notice never land elsewhere.
+  const checkScope = useSaveScope((practiceId ?? "") + "|" + (authSessionId() ?? ""), () => {
+    setCheckingImport(undefined);
+    setImportCheck(undefined);
+  });
+
+  // A check belongs to its exact upload and job; one whose row shows another upload is retired for good.
+  const checkableKeys = useMemo(
+    () => new Set(rows.map(checkKey).filter((key): key is string => Boolean(key))),
+    [rows],
+  );
+  const checkSaves = useRowOwnedSaves(checkScope, checkableKeys, !loading, (key) => {
+    setCheckingImport((held) => (held !== undefined && key.startsWith(held + "|") ? undefined : held));
+  });
+  // The page has one notice and one busy mark: only the newest check publishes them.
+  const latestCheck = useRef<RowSave>();
+
   // Files the study if its completion event was lost, or records the failure; either way the row re-reads.
   const checkImport = async (row: DiagnosticOrderQueueRow) => {
     const orderId = row.orderId;
     const upload = row.imageImport;
-    if (!orderId || !upload) return;
+    const key = checkKey(row);
+    if (!orderId || !upload || !key) return;
+    const check = checkSaves.start(key);
+    if (!check) return;
+    latestCheck.current = check;
+    const latest = () => check.belongs() && latestCheck.current === check;
+    const pinned = practiceId;
+    const owned = {
+      admit: () => {
+        check.transport.admit();
+        if (wpOrganization?.current?.id !== pinned) throw new SaveRetiredError();
+      },
+      signal: check.transport.signal,
+      organizationId: pinned,
+    };
     setCheckingImport(orderId);
     setImportCheck(undefined);
     try {
       // Without a job id the start answer was lost; resuming on the same upload finds or starts that job.
-      const jobId = upload.jobId ?? await resumeImport(upload.uploadId, { orderId });
+      const jobId = upload.jobId ?? await check.step(() => resumeImport(upload.uploadId, { orderId }, owned), true);
       if (!jobId) throw new Error("Could not find the job for this upload. Try again.");
-      const outcome = await reconcileImport(jobId, { orderId });
+      const outcome = await check.step(() => reconcileImport(jobId, { orderId }, owned), true);
+      if (!latest()) return;
+      // A study not provably this patient's: the upload stays as it is, and so does its Check again.
+      if (typeof outcome === "object" && "kind" in outcome) {
+        setImportCheck({ text: outcome.message, bad: true });
+        return;
+      }
       if (outcome === "processing") setImportCheck({ text: (row.test ?? "The study") + " is still being processed. Check again later.", bad: false });
       if (typeof outcome === "object") setImportCheck({ text: outcome.alreadyFiled, bad: true });
-      await recountImages(orderId);
+      // The worklist read is the list's own, under its own owner; this check only admits around it.
+      await check.step(() => recountImages(orderId));
     } catch (failure) {
+      if (isSaveRetired(failure) || !latest()) return;
       console.error("Error checking an image upload:", failure);
-      setImportCheck({ text: relayServerFailure(failure, "The upload could not be checked. Refresh the worklist to see where it stands."), bad: true });
+      setImportCheck({
+        text: isSaveTimedOut(failure) ? ownFailureSentence(failure) : relayServerFailure(failure, "The upload could not be checked. Refresh the worklist to see where it stands."),
+        bad: true,
+      });
     } finally {
-      setCheckingImport(undefined);
+      if (latest()) setCheckingImport(undefined);
     }
   };
   const { markDealtWith } = useRecordOrderRefusal();
+  const { resumeTransmission } = useSendOutDiagnosticOrder();
+  // Each opening of the order dialog is its own owner for a retry pressed in it, as are the practice and the sign-in.
+  const [viewingOpening, setViewingOpening] = useState(0);
+  useLayoutEffect(() => setViewingOpening((opening) => opening + 1), [viewing]);
+  const [retrying, setRetrying] = useState<string>();
+  const retryScope = useSaveScope(`${practiceId ?? ""}|${authSessionId() ?? ""}|${viewingOpening}`, () => setRetrying(undefined));
 
   const lens = lensFor(activeWorkspace);
 
@@ -362,7 +421,10 @@ const DiagnosticOrdersPage = () => {
   };
 
   const onEnter = (row: DiagnosticOrderQueueRow) => {
-    if (row.kind === "laboratory") setEntering(row);
+    if (row.kind === "laboratory") {
+      if (!permissionsSettled || !canManage("diagnostics")) return;
+      setEntering(row);
+    }
     else navigate(`/dashboard/diagnostic-orders/${row.orderId}/result`);
   };
 
@@ -375,6 +437,37 @@ const DiagnosticOrdersPage = () => {
       await reload();
     } catch (failure) {
       console.error("Error clearing the laboratory refusal:", failure);
+    }
+  };
+
+  /**
+   * The same electronic send handed on again; the server says when it has started or can no longer go. It belongs to
+   * the order dialog it was pressed in, this practice and this sign-in: closing or reopening the dialog, or either
+   * changing, retires it, so nothing late reaches a later dialog and a retry not yet sent never goes.
+   */
+  const onRetryTransmission = async (row: DiagnosticOrderQueueRow) => {
+    const orderId = row.orderId;
+    if (!orderId || retrying) return;
+    const operation = retryScope.start();
+    setRetrying(orderId);
+    setAdvanceError(undefined);
+    try {
+      const answer = await operation.step(() => resumeTransmission(orderId, operation.transport), true);
+      // An Akashic delivery is done once the laboratory has it; an electronic send once it is queued.
+      const stillOwed = row.deliveryOwed ? !answer?.akashic?.deliveredAt : answer?.transmission !== "queued";
+      setViewing(undefined);
+      setAdvanceError(!stillOwed ? undefined : row.deliveryOwed
+        ? "The laboratory has still not received this order. Try again shortly."
+        : "The electronic send is still not confirmed. Try again shortly, or send the requisition with the specimen.");
+      void reload();
+    } catch (err) {
+      if (isSaveRetired(err) || !operation.belongs()) return;
+      console.error("Error retrying an electronic send:", err);
+      setAdvanceError(outcomeUnknown(err)
+        ? `Whether the ${row.deliveryOwed ? "delivery" : "electronic send"} went through could not be confirmed. Reload to check before trying again.`
+        : isSaveTimedOut(err) ? ownFailureSentence(err) : relayServerFailure(err, `Could not retry the ${row.deliveryOwed ? "delivery" : "electronic send"}. Reload and check the order.`));
+    } finally {
+      if (operation.belongs()) setRetrying(undefined);
     }
   };
 
@@ -403,10 +496,10 @@ const DiagnosticOrdersPage = () => {
       return <Button className="btn btn-blue-ghost" onClick={() => setViewingResult(row)}>View result</Button>;
     }
     // An entered result is this test's next step, whatever its siblings are doing.
-    if (row.awaitingRelease && row.orderId) {
+    if (row.awaitingRelease && row.orderId && (row.kind !== "laboratory" || mayEnterLab)) {
       return <Button className="btn btn-blue" onClick={() => setReleasing(row)}>Review &amp; release</Button>;
     }
-    if (onTheBench(row) && row.orderId) {
+    if (onTheBench(row) && row.orderId && mayEnterLab) {
       return <Button className="btn btn-blue-ghost" onClick={() => onEnter(row)}>Enter result</Button>;
     }
     if (awaitingRedraw(row)) {
@@ -416,7 +509,8 @@ const DiagnosticOrdersPage = () => {
       return <Button className="btn btn-blue" onClick={() => setViewing(row)}>Review refusal</Button>;
     }
     const moves = row.orderId ? nextStatesFor(row.kind, row.state) : [];
-    if (row.state === "collected" && !row.sentOut && !row.akashicRoute && moves.includes("sent")) {
+    if (row.state === "collected" && !row.sentOut && !row.akashicRoute && moves.includes("sent")
+      && (row.kind !== "laboratory" || mayEnterLab)) {
       return <Button className="btn btn-blue-ghost" onClick={() => setSendingOut(row)}>Send out</Button>;
     }
     const move = lens === "imaging" && row.state ? DIRECT_MOVE[row.state] : undefined;
@@ -591,6 +685,8 @@ const DiagnosticOrdersPage = () => {
         </Alert>
       )}
 
+      <UnconfirmedWithdrawals rows={rows} onCheck={setWithdrawing} />
+
       {loading ? (
         <p className="ak-status-line bench-loading">
           <Loader2 className="h-4 w-4 animate-spin" />
@@ -653,15 +749,17 @@ const DiagnosticOrdersPage = () => {
           <QueueOrderDialog
             row={viewing}
             panelOf={panelOf(viewing)}
-            busy={Boolean(viewing?.orderId && busyOrderId === viewing.orderId)}
+            busy={Boolean(viewing?.orderId && (busyOrderId === viewing.orderId || retrying === viewing.orderId))}
             onClose={() => setViewing(undefined)}
             onAdvance={(row, state) => void onAdvance(row, state)}
             onSendOut={from(setSendingOut)}
             onSendToRead={sendsToBeRead(viewing) ? from(setSendingToRead) : undefined}
             onRefused={from(setRefusing)}
+            onWithdraw={from(setWithdrawing)}
             onRefusalDealtWith={(row) => void onRefusalDealtWith(row)}
             onRelease={from(setReleasing)}
             onEnter={from(onEnter)}
+            onRetryTransmission={(row) => void onRetryTransmission(row)}
           />
 
           <RecollectionNeededDialog row={viewingRejection} onClose={() => setViewingRejection(undefined)} />
@@ -685,6 +783,12 @@ const DiagnosticOrdersPage = () => {
             recount={recountImages}
           />
 
+          <WithdrawQueueOrderDialog
+            row={withdrawing}
+            onClose={() => setWithdrawing(undefined)}
+            onSettled={(orderId) => reload(orderId)}
+          />
+
           <RecordRefusalDialog
             row={refusing}
             onClose={() => setRefusing(undefined)}
@@ -703,6 +807,7 @@ const DiagnosticOrdersPage = () => {
           />
 
           <ReleaseResultDialog
+            withdrawn={!mayEnterLab}
             orderId={releasing?.orderId}
             test={releasing?.test}
             testCode={releasing?.testCode}
@@ -716,9 +821,11 @@ const DiagnosticOrdersPage = () => {
                 markReleased(releasing.orderId, isDiagnosticOrderState(state) ? state : undefined, returned);
               }
             }}
+            onOpenControls={() => navigate("/dashboard/bench")}
           />
 
           <AddAddendumDialog
+            withdrawn={!mayEnterLab}
             orderId={adding?.orderId}
             test={adding?.test}
             patient={adding?.patientDisplay}

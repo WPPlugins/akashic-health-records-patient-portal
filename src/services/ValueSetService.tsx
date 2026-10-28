@@ -393,6 +393,36 @@ const valueSetUrls: { [key: string]: string } = {
 
 const API_URL = environment.apiUrl;
 
+/** One LOINC question as the catalogue route returns it: answers already in their LOINC order. */
+export interface LoincCatalogueQuestion {
+    code: string;
+    text: string;
+    datatype: string | null;
+    answers: { code: string | null; display: string; sequence: number | null; score: number | null }[];
+    units: { unit: string }[];
+}
+
+/** One LOINC form or panel as the catalogue route returns it. */
+export interface LoincCatalogueForm {
+    code: string;
+    display: string;
+}
+
+// A catalogue answer without its list is a failed read, not an empty one.
+const catalogueResults = <T,>(response: { results?: unknown } | undefined): T[] => {
+    if (!Array.isArray(response?.results)) throw new Error('The LOINC catalogue answered without results.');
+    return response.results as T[];
+};
+
+// An absent expansion is a failed read, except when the server states the total is zero.
+const readExpansion = (response: any): { outcome: 'ok'; contains: any[] } | { outcome: 'unavailable' } => {
+    const expansion = response?.expansion;
+    if (!expansion) return { outcome: 'unavailable' };
+    if (Array.isArray(expansion.contains)) return { outcome: 'ok', contains: expansion.contains };
+    if (expansion.contains === undefined && expansion.total === 0) return { outcome: 'ok', contains: [] };
+    return { outcome: 'unavailable' };
+};
+
 export const useValueSetService = () => {
     const { get } = useHttpService();
     const cacheRef = useRef<Record<string, any>>({});
@@ -401,9 +431,6 @@ export const useValueSetService = () => {
     // literal, so when the old terminology host was retired every coded field went blank and
     // nothing in a stack switch would have caught it.
     const terminologyServerUrl = environment.terminologyApi;
-    const loincBaseUrl = 'https://clinicaltables.nlm.nih.gov';
-    const loincSearchUrl = `${loincBaseUrl}/api/loinc_items/v3/search`;
-    const loincFormsUrl = `${loincBaseUrl}/loinc_form_definitions`;
     // const fhirUrl = 'https://lforms-fhir.nlm.nih.gov/baseR4/Questionnaire';
     const ucumSystemUrl = 'http://unitsofmeasure.org';
 
@@ -493,14 +520,14 @@ export const useValueSetService = () => {
         return groupValueSet(expansion.contains || []);
     }, []);
 
-    const fetchValueSetInternal = useCallback(async (valueSetUrl: string, grouped: boolean = false, filter?: string): Promise<IValueSet[] | Record<string, IValueSet[]>> => {
+    const fetchValueSetInternalWithStatus = useCallback(async (valueSetUrl: string, grouped: boolean = false, filter?: string): Promise<{ outcome: 'ok'; results: IValueSet[] | Record<string, IValueSet[]> } | { outcome: 'unavailable' }> => {
         if (!valueSetUrl) {
             console.error('fetchValueSet called with no value set URL - look for a `valueSetUrls.<key>` that is not defined in the map.');
-            return grouped ? {} : [];
+            return { outcome: 'unavailable' };
         }
 
         const [baseUrl, version] = valueSetUrl.split('|');
-        const isTaskCode = baseUrl === valueSetUrls.taskCode;
+        const isTaskCode = baseUrl === valueSetUrls.taskCode.split('|')[0];
 
         let expandUrl = `${terminologyServerUrl}/ValueSet/$expand?url=${encodeURIComponent(baseUrl)}`;
 
@@ -528,8 +555,8 @@ export const useValueSetService = () => {
             // different value sets with their own versions. Neither substituted set is requested with
             // one today, and a caller that starts to would be asking a question this cannot answer.
             // Drug search: products first, then the rest of the published set. Each tier is asked
-            // for the page size; a tier that fails is a fallback trigger for the other, never an
-            // empty answer. Unfiltered fetches fall through - there is nothing to rank.
+            // for the page size; a failed products tier falls back to the parent, but a failed
+            // parent is unavailable. Unfiltered fetches fall through - there is nothing to rank.
             const tiers = filter ? searchTiersFor(baseUrl) : undefined;
             if (tiers && filter) {
                 const expandTier = (tierUrl: string) =>
@@ -538,15 +565,19 @@ export const useValueSetService = () => {
                             `&filter=${encodeURIComponent(filter)}&count=${tiers.limit}&incomplete-ok=true`,
                         { bypassAuth: true, bypassOrganization: true },
                     )
-                        .then((part) => part?.expansion?.contains as IValueSet[] | undefined)
+                        .then((part) => {
+                            const read = readExpansion(part);
+                            return read.outcome === 'ok' ? read.contains as IValueSet[] : undefined;
+                        })
                         .catch((error) => {
                             console.error(`Tier ${tierUrl} failed:`, error);
                             return undefined;
                         });
                 const [first, rest] = await Promise.all([expandTier(tiers.first), expandTier(baseUrl)]);
-                const contains = mergeSearchTiers(first, rest, tiers);
+                if (rest === undefined) return { outcome: 'unavailable' };
+                const contains = rest.length === 0 ? [] : mergeSearchTiers(first, rest, tiers);
                 const expansion = { contains };
-                return grouped ? groupValueSet(expansion) : processValueSet(expansion);
+                return { outcome: 'ok', results: grouped ? groupValueSet(expansion) : processValueSet(expansion) };
             }
 
             if (isSubstitutedValueSet(baseUrl)) {
@@ -555,74 +586,92 @@ export const useValueSetService = () => {
                         let url = `${terminologyServerUrl}/ValueSet/$expand?url=${encodeURIComponent(partUrl)}`;
                         if (filter) url += `&filter=${encodeURIComponent(filter)}`;
                         url += `&incomplete-ok=true`;
-                        return get<any>(url, { bypassAuth: true, bypassOrganization: true });
+                        return get<any>(url, { bypassAuth: true, bypassOrganization: true })
+                            .then((part) => readExpansion(part));
                     }),
                 );
-                const contains = mergeExpansionContains(parts.map((part) => part?.expansion?.contains));
+                if (parts.some((part) => part.outcome === 'unavailable')) {
+                    return { outcome: 'unavailable' };
+                }
+                const contains = mergeExpansionContains(parts.map((part) => part.outcome === 'ok' ? part.contains : undefined));
 
                 if (contains.length !== 0) {
                     const expansion = { contains };
-                    return grouped ? groupValueSet(expansion) : processValueSet(expansion);
+                    return { outcome: 'ok', results: grouped ? groupValueSet(expansion) : processValueSet(expansion) };
                 }
-                return [];
+                return { outcome: 'ok', results: grouped ? {} : [] };
             }
 
             const response = await get<any>(expandUrl, { bypassAuth: true, bypassOrganization: true });
+            const read = readExpansion(response);
 
-            if (response.expansion?.contains) {
-                if (grouped) {
-                    return groupValueSet(response.expansion);
-                }
-                return processValueSet(response.expansion);
+            if (read.outcome === 'ok') {
+                const expansion = { contains: read.contains };
+                return { outcome: 'ok', results: grouped ? groupValueSet(expansion) : processValueSet(expansion) };
             }
 
-            if (isTaskCode && (!response.expansion || !response.expansion.contains)) {
+            if (isTaskCode && version) {
                 const codeSystemUrl = `${terminologyServerUrl}/CodeSystem/task-code?version=${encodeURIComponent(version)}`;
-                const codeSystemResponse = await get<any>(codeSystemUrl, { bypassAuth: true });
+                const codeSystemResponse = await get<any>(codeSystemUrl, { bypassAuth: true, bypassOrganization: true });
 
-                if (codeSystemResponse.concept) {
+                if (Array.isArray(codeSystemResponse?.concept)) {
                     const valueSetItems: IValueSet[] = codeSystemResponse.concept.map((concept: any) => ({
                         code: concept.code,
                         display: concept.display || concept.code,
                         system: 'http://hl7.org/fhir/CodeSystem/task-code'
                     }));
 
-                    return valueSetItems;
+                    return { outcome: 'ok', results: valueSetItems };
                 }
             }
 
-            return [];
+            return { outcome: 'unavailable' };
         } catch (error) {
             console.error('Error fetching value set:', error);
 
             // For task-code, if the first approach fails, try a hardcoded fallback
             if (isTaskCode && version === '4.0.1') {
                 console.log('Using fallback for task-code 4.0.1');
-                return [
-                    { code: 'approve', display: 'Approve', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
-                    { code: 'fulfill', display: 'Fulfill', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
-                    { code: 'abort', display: 'Abort', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
-                    { code: 'replace', display: 'Replace', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
-                    { code: 'change', display: 'Change', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
-                    { code: 'suspend', display: 'Suspend', system: 'http://hl7.org/fhir/CodeSystem/task-code' }
-                ];
+                return {
+                    outcome: 'ok',
+                    results: [
+                        { code: 'approve', display: 'Approve', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
+                        { code: 'fulfill', display: 'Fulfill', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
+                        { code: 'abort', display: 'Abort', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
+                        { code: 'replace', display: 'Replace', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
+                        { code: 'change', display: 'Change', system: 'http://hl7.org/fhir/CodeSystem/task-code' },
+                        { code: 'suspend', display: 'Suspend', system: 'http://hl7.org/fhir/CodeSystem/task-code' }
+                    ]
+                };
             }
 
-            return [];
+            return { outcome: 'unavailable' };
         }
     }, [get, processValueSet, groupValueSet, terminologyServerUrl]);
+
+    const fetchValueSetInternal = useCallback(async (valueSetUrl: string, grouped: boolean = false, filter?: string): Promise<IValueSet[] | Record<string, IValueSet[]>> => {
+        const fetched = await fetchValueSetInternalWithStatus(valueSetUrl, grouped, filter);
+        if (fetched.outcome === 'unavailable') {
+            return grouped ? {} : [];
+        }
+        return fetched.results;
+    }, [fetchValueSetInternalWithStatus]);
 
     const fetchValueSet = useCallback(async (url: string, isRecord = false): Promise<any> => {
         if (cacheRef.current[url]) {
             return cacheRef.current[url];
         }
 
-        const result = await fetchValueSetInternal(url, isRecord);
+        const fetched = await fetchValueSetInternalWithStatus(url, isRecord);
 
-        cacheRef.current[url] = result;
+        if (fetched.outcome === 'unavailable') {
+            return isRecord ? {} : [];
+        }
 
-        return result;
-    }, [fetchValueSetInternal]);
+        cacheRef.current[url] = fetched.results;
+
+        return fetched.results;
+    }, [fetchValueSetInternalWithStatus]);
 
     /**
      * The IANA time zones, sorted for reading. `utils/timezoneOptions.ts` carries the reasoning, and
@@ -653,33 +702,26 @@ export const useValueSetService = () => {
         params.append('unit', unit);
 
         return get<{ total: number; results: IValueSet[]; }>(`${API_URL}/UCUM?${params.toString()}`);
-    }, [get, loincBaseUrl]);
+    }, [get]);
 
-    const searchQuestions = useCallback((searchTerm: string, type: 'question' | 'panel') => {
-        let url = `${loincSearchUrl}?`;
+    // The questionnaire builder catalogue, read through our own route. Unlike searchLoincCodes these throw on a failed
+    // read, so the builder can say the catalogue was unavailable instead of showing no matches.
+    const searchQuestions = useCallback(async (searchTerm: string): Promise<LoincCatalogueQuestion[]> => {
+        const params = new URLSearchParams({ catalogue: 'question', terms: searchTerm.trim() });
+        return catalogueResults<LoincCatalogueQuestion>(await get<{ results?: unknown }>(`${API_URL}/LOINC?${params.toString()}`));
+    }, [get]);
 
-        if (type === 'panel') {
-            url += `type=form_and_section&available=true`;
-        } else {
-            url += `type=question&ef=answers,units,datatype`;
-        }
+    const getLoincPanel = useCallback(async (code: string): Promise<any> => {
+        const params = new URLSearchParams({ catalogue: 'panel', code });
+        const response = await get<{ definition?: unknown }>(`${API_URL}/LOINC?${params.toString()}`);
+        if (!response?.definition || typeof response.definition !== 'object') throw new Error('The LOINC panel definition could not be read.');
+        return response.definition;
+    }, [get]);
 
-        url += `&terms=${encodeURIComponent(searchTerm)}&maxList=500`;
-
-        return get<any>(url);
-    }, [get, loincSearchUrl]);
-
-    const getLoincPanel = useCallback(async (code: string) => {
-        const url = `${loincFormsUrl}?loinc_num=${code}`;
-
-        return get<any>(url);
-    }, [get, loincFormsUrl]);
-
-    const searchQuestionnaires = useCallback((searchTerm: string) => {
-        const url = `${loincSearchUrl}?type=form_and_section&df=LOINC_NUM,text&available=true&maxList=&terms=${encodeURIComponent(searchTerm)}`;
-
-        return get<any>(url);
-    }, [get, loincSearchUrl]);
+    const searchQuestionnaires = useCallback(async (searchTerm: string): Promise<LoincCatalogueForm[]> => {
+        const params = new URLSearchParams({ catalogue: 'form', terms: searchTerm.trim() });
+        return catalogueResults<LoincCatalogueForm>(await get<{ results?: unknown }>(`${API_URL}/LOINC?${params.toString()}`));
+    }, [get]);
 
     /**
  * THROUGH OUR OWN ENDPOINT, not straight to NIH. Spencer's ruling, 2026-08-29: "wrap it".
@@ -897,6 +939,7 @@ export const useValueSetService = () => {
         fetchValueSet,
         fetchTimezoneOptions,
         fetchValueSetInternal,
+        fetchValueSetInternalWithStatus,
         clearCache,
         fetchFromLoinc,
         fetchUnit,

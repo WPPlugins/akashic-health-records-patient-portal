@@ -28,9 +28,10 @@ import { getOrganizationPolicyFlags } from "../../../config/bookingPolicy";
 import { readOrganizationNpi } from "../../../utils/organizationNpi";
 import { offersDiagnosticsSetup, readDiagnosticsDeclaration } from "../../../utils/organizationDiagnostics";
 import { acceptsInSystemReferrals, resolveOrgReferralRouting } from "../../../config/referralRouting";
-import { readOperatingScope, type OperatingScope } from "../../../utils/operatingScope";
+import { readOperatingScope } from "../../../utils/operatingScope";
 import { useOrganizationServiceContext } from "../../../services/OrganizationService";
 import type { BaaRecord } from "../../../services/BAAService";
+import { observedBaaActive, signedRecordFor, type SignProof } from "./BaaPage/baaSignOutcome";
 import {
   addressGate,
   buildSetupSteps,
@@ -46,6 +47,7 @@ import {
   type SetupStepId,
 } from "../../../utils/practiceSetupSteps";
 import { useRunWhenLeaving } from "../../../hooks/useRunWhenLeaving";
+import { useOwnedSettingSave } from "../../../hooks/useOwnedSettingSave";
 import { formatSingleAddress } from "../../../utils/fhirAddress";
 import { formatPhoneNumber } from "../../../utils/phoneNumber";
 import { locationTimeZoneOf, validLocationTimeZoneOf } from "../../../utils/practiceTimezone";
@@ -66,8 +68,10 @@ import FirstClinicianPanel from "./FirstClinicianPanel";
 import IdentityPanel from "./IdentityPanel";
 import IdentityFacts from "./IdentityFacts";
 import AddLocationForm from "./LocationsPage/AddLocationForm";
+import ConfirmPracticeOffice from "../../../components/ReceivingOffice/ConfirmPracticeOffice";
 import LocationTimeZoneRepair from "./LocationsPage/LocationTimeZoneRepair";
 import BaaSignForm from "./BaaPage/BaaSignForm";
+import MsaAcceptForm from "./BaaPage/MsaAcceptForm";
 import PracticeAddressPanel, { type View as AddressView } from "../../../components/PracticeAddress/PracticeAddressPanel";
 import OrganizationOwnerNotice from "../../../components/OrganizationOwnerNotice/OrganizationOwnerNotice";
 import ConfirmPracticeOwner from "./ConfirmPracticeOwner";
@@ -133,7 +137,10 @@ type PracticeDashboardPageProps = {
   /** False when this reader is never sent the BAA read (administrators only): a scope, not a failure. */
   baaReadable?: boolean;
   setupFacts: Omit<SetupFacts, "clinicianReady">;
+  /** What was observed now, with this practice's own receipt carried as its own fact (see signedRecordFor). */
   onBaaSigned: (record: BaaRecord) => void;
+  /** The owner accepted the MSA; the agreement status is read again. */
+  onMsaAccepted?: () => void;
   onOwnerChanged: () => void;
   /** The signed-in practitioner is the practice's accepted owner. */
   viewerIsOwner?: boolean;
@@ -150,7 +157,8 @@ type PracticeDashboardPageProps = {
   canViewStaff?: boolean;
   onSandboxRestored?: () => void;
   /** The practice chose to operate here; the page shows the full setup from the stored scope. */
-  onOperatingScopeChanged?: (scope: OperatingScope) => void;
+  /** The practice as stored after it switched to operating. */
+  onOperatingScopeChanged?: (organization: Organization) => void;
 };
 
 type Overlay =
@@ -160,6 +168,7 @@ type Overlay =
   | "agreements"
   | "clinician-readiness"
   | "setup-owner"
+  | "setup-msa"
   | "setup-baa"
   | "setup-location"
   | "setup-contact"
@@ -220,6 +229,12 @@ const OVERLAY_COPY: Record<Overlay, OverlayCopy> = {
     title: "Nominate your practice owner",
     step: "owner",
     subtitle: "the person accountable for this practice",
+  },
+  "setup-msa": {
+    title: "Accept the Master Subscription Agreement",
+    step: "msa",
+    subtitle: "your practice owner accepts it before the BAA",
+    unsaved: "The agreement hasn't been accepted. Accepting later leaves this step unfinished. Your other saved setup stays unchanged.",
   },
   "setup-baa": {
     title: "Sign your Business Associate Agreement",
@@ -288,6 +303,7 @@ const PracticeDashboardPage = ({
   baaReadable = true,
   setupFacts,
   onBaaSigned,
+  onMsaAccepted,
   onOwnerChanged,
   viewerIsOwner,
   shut,
@@ -334,8 +350,11 @@ const PracticeDashboardPage = ({
   // form out from under its own save; the form finishes and closes the step itself.
   const [locationStep, setLocationStep] = useState<LocationStep>({ mode: "add" });
   const locationFormUsed = useRef(false);
+  // Every open and close is a new opening; an answer for an earlier one changes nothing on screen.
+  const overlayOpening = useRef(0);
 
   const openOverlay = (overlay: Overlay) => {
+    overlayOpening.current += 1;
     overlayDirty.reset();
     if (overlay === "setup-location") {
       locationFormUsed.current = false;
@@ -368,6 +387,7 @@ const PracticeDashboardPage = ({
   }, [searchParams]);
 
   const closeOverlay = () => {
+    overlayOpening.current += 1;
     overlayDirty.reset();
     setActiveOverlay(null);
   };
@@ -387,6 +407,19 @@ const PracticeDashboardPage = ({
     requestCloseOverlay();
   });
 
+  // From the Services door the categories sheet also leads to the services themselves, where each is edited and
+  // turned on or off for booking. An unsaved category choice gets the same discard choice as any other way out.
+  const openServicesList = () => {
+    const to = "/dashboard/organization/healthcare-services";
+    if (overlayDirty.isDirty()) {
+      setLeavingTo(to);
+      setConfirmDiscard(true);
+      return;
+    }
+    closeOverlay();
+    sheetGuard.leaveTo(to);
+  };
+
   const clinicians = useClinicianReadiness();
   // Seating the clinician and giving them services or hours happen inside the setup sheet; read readiness again when
   // it closes, so the step does not stay "to do" until a reload.
@@ -395,24 +428,28 @@ const PracticeDashboardPage = ({
   const operatingScope = readOperatingScope(organization);
   const coordinatorAssigned = practitionersList.some(({ roles }) =>
     roles.some((role) => getOrganizationRoleCodes(role).includes("referral-coordinator")));
-  const { updateOperatingScope } = useOrganizationServiceContext();
-  const [operating, setOperating] = useState(false);
-  const [operateError, setOperateError] = useState<string>();
-  const startOperating = async () => {
-    setOperating(true);
-    setOperateError(undefined);
-    try {
-      await updateOperatingScope("full");
-      onOperatingScopeChanged?.("full");
-    } catch {
-      setOperateError("This practice could not be switched to operating. Nothing has changed; try again.");
-    } finally {
-      setOperating(false);
-    }
-  };
+  const { updateOperatingScope, fetchOrganizationAsCaller } = useOrganizationServiceContext();
+  const { setWpOrganization } = useAuthServiceContext();
+  // The switch belongs to this practice as opened here. When its answer is lost, what the practice stores is read
+  // before the switch is offered again; nothing is sent twice on its own.
+  const { state: operateState, save: saveOperating, check: checkOperating } = useOwnedSettingSave(organization?.id, {
+    read: (id, transport) => fetchOrganizationAsCaller(id, undefined, id, transport),
+    publish: setWpOrganization,
+  });
+  const operating = operateState.status === "saving" || operateState.status === "checking";
+  const operateHeld = operating || operateState.status === "unconfirmed";
+  const operateError = operateState.message
+    ?? (operateState.stored && readOperatingScope(operateState.stored) !== "full"
+      ? "The earlier switch could not be confirmed. This practice is currently set up to receive referrals."
+      : undefined);
+  const startOperating = () => saveOperating((transport) => updateOperatingScope("full", transport), {
+    onSaved: (answer) => { if (answer.organization) onOperatingScopeChanged?.(answer.organization); },
+    refusal: "This practice could not be switched to operating. Nothing has changed; try again.",
+  });
   const readyClinician = clinicians.readiness.find((r) => r.inPersonReady || r.telehealthReady);
   const setupSteps = buildSetupSteps({
     ...setupFacts,
+    ...(baaRecord?.currentUnconfirmed ? { baaActive: undefined } : {}),
     clinicianReady: clinicians.error ? undefined : clinicians.loading ? "checking" : Boolean(readyClinician),
     operatingScope,
     coordinatorAssigned,
@@ -492,7 +529,7 @@ const PracticeDashboardPage = ({
   const referralPolicy = resolveOrgReferralRouting(organization ?? undefined);
   const telehealthEnabled = resolveOrgAppointmentPolicy(organization ?? undefined).telehealthEnabled;
   const videoCard = videoVisitsCard({ telehealthEnabled, clinicians });
-  const baaActive = baaRecord === undefined ? undefined : baaRecord.status === "active";
+  const baaActive = observedBaaActive(baaRecord);
   const portalReady = baaActive && consentConfigured === true;
   const counts = typeof locationsCount === "number" && typeof peopleCount === "number" && typeof clinicianSeatCount === "number"
     ? { locations: locationsCount, people: peopleCount, seats: clinicianSeatCount }
@@ -588,8 +625,11 @@ const PracticeDashboardPage = ({
     .map((c) => c.display || c.code);
   const primaryZone = locationTimeZoneOf(primaryLocation);
   const setupDoneDetail: Partial<Record<SetupStepId, string>> = {
+    msa: baaRecord?.msa?.selected ? `Accepted ${formatDayMonthYear(baaRecord.msa.selected.acceptedAt)}.` : undefined,
     baa: baaRecord?.signedAt
-      ? `In force since ${formatDayMonthYear(baaRecord.signedAt)}${baaRecord.signedBy?.name ? `, signed by ${baaRecord.signedBy.name}` : ""}.`
+      ? baaRecord.currentUnconfirmed
+        ? `Signed ${formatDayMonthYear(baaRecord.signedAt)}; the agreement in force could not be confirmed just now.`
+        : `In force since ${formatDayMonthYear(baaRecord.signedAt)}${baaRecord.signedBy?.name ? `, signed by ${baaRecord.signedBy.name}` : ""}.`
       : undefined,
     location: primaryLocation
       ? [primaryLocation.address && formatSingleAddress(primaryLocation.address), primaryZone]
@@ -731,8 +771,24 @@ const PracticeDashboardPage = ({
     </div>
   );
 
+  if (statusRead === "noPractice") return (
+    <div className="practice-dashboard">
+      <div className="ak-page-body">
+        <section className="ak-card ak-card--panel" role="status" aria-label="Practice status">
+          <h1 className="ak-page-title">No practice selected</h1>
+          <p className="ak-body">Choose a practice to view its setup and current status.</p>
+        </section>
+      </div>
+    </div>
+  );
+
   return (
     <div className={`practice-dashboard${setup === "complete" ? " practice-dashboard--status" : " practice-dashboard--setup"}`}>
+      {baaRecord?.currentUnconfirmed && baaRecord.ownReceipt && (
+        <p role="status" className="text-sm text-ink-muted">
+          Your signature was recorded on {formatDayMonthYear(baaRecord.ownReceipt.signedAt)}; the agreement in force could not be confirmed just now.
+        </p>
+      )}
       <div className="practice-dashboard__header">
         {organization ? <PracticeMark organization={organization} size="lg" /> : (
           <div className="ak-org-mark ak-org-mark--lg" aria-hidden>
@@ -853,12 +909,14 @@ const PracticeDashboardPage = ({
           steps={setupSteps}
           doneDetail={setupDoneDetail}
           doneTitle={setupDoneTitle}
+          unavailableTitle={baaRecord?.currentUnconfirmed ? { baa: "Check current BAA standing" } : undefined}
           todoTitle={joinedInvitee ? { clinician: `Finish setting up ${joinedInvitee.name}` } : pendingInvitee ? { clinician: `${pendingInvitee.name} — invitation pending` } : undefined}
           todoDetail={joinedInvitee
             ? { clinician: "They have joined. Assign their seat, then add the services they provide and their working hours." }
-            : pendingInvitee ? { clinician: `Sent to ${pendingInvitee.email}. Waiting for them to accept and sign in.` } : undefined}
+            : pendingInvitee ? { clinician: `Sent to ${pendingInvitee.email}. Waiting for them to accept and sign in.` }
+            : operatingScope === "receiving" ? { location: "Your office address. Staff, including whoever works your referrals, are added under it." } : undefined}
           unavailableDetail={shut?.message}
-          laterNote={operatingScope === "receiving" ? "Locations, services and clinicians wait until this practice chooses to see its own patients here." : pendingInvitee && !joinedInvitee ? "No seat is held yet. Once they accept and sign in, assign their seat here." : undefined}
+          laterNote={operatingScope === "receiving" ? "More locations, services and clinicians wait until this practice chooses to see its own patients here." : pendingInvitee && !joinedInvitee ? "No seat is held yet. Once they accept and sign in, assign their seat here." : undefined}
           onOpenStep={openSetupStep}
           patientPagesStep={operatingScope === "receiving" ? undefined : (
             <PatientPagesDoor
@@ -899,13 +957,16 @@ const PracticeDashboardPage = ({
         <section className="ak-card ak-card--panel ak-card--rule practice-setup" aria-label="Operate here">
           <div className="ak-card__title">Set up to receive referrals</div>
           <div className="practice-setup__next">
-            Locations, services, schedules, clinician seats and billing stay out of the way until this practice
+            More locations, services, schedules, clinician seats and billing stay out of the way until this practice
             chooses to see its own patients here.
           </div>
           {operateError && <div className="practice-setup__next" role="alert">{operateError}</div>}
           <div className="practice-setup__actions">
-            <button type="button" className="btn btn-blue-ghost" disabled={operating} onClick={() => void startOperating()}>
-              {operating ? "Starting…" : "Start operating here"}
+            {operateState.status === "unconfirmed" ? (
+              <button type="button" className="btn btn-blue-ghost" onClick={() => void checkOperating()}>Check again</button>
+            ) : null}
+            <button type="button" className="btn btn-blue-ghost" disabled={operateHeld} onClick={() => void startOperating()}>
+              {operateState.status === "checking" ? "Checking…" : operating ? "Starting…" : "Start operating here"}
             </button>
           </div>
         </section>
@@ -1023,6 +1084,16 @@ const PracticeDashboardPage = ({
               </div>
             ) : locationStep.mode !== "add" && stepLocation ? (
               <LocationTimeZoneRepair location={stepLocation} help={PRIMARY_ZONE_HELP} onSaved={closeOverlay} />
+            ) : operatingScope === "receiving" ? (
+              <ConfirmPracticeOffice
+                canManage={canManageOrganization}
+                timezoneHelp={PRIMARY_ZONE_HELP}
+                onDirtyChange={(dirty) => {
+                  if (dirty) locationFormUsed.current = true;
+                  overlayDirty.report(dirty);
+                }}
+                onConfirmed={closeOverlay}
+              />
             ) : (
               <AddLocationForm
                 makePrimary
@@ -1069,8 +1140,48 @@ const PracticeDashboardPage = ({
               }
             />
           )}
+          {activeOverlay === "setup-msa" && (
+            baaRecord?.msa?.preview ? (
+              <MsaAcceptForm
+                key={baaRecord.msa.preview.version + baaRecord.msa.preview.factsDigest}
+                preview={baaRecord.msa.preview}
+                onDirtyChange={overlayDirty.report}
+                onRefresh={() => onMsaAccepted?.()}
+                onAccepted={() => {
+                  onMsaAccepted?.();
+                  closeOverlay();
+                }}
+              >
+                {({ body, actions }) => (
+                  <div className="space-y-4">
+                    {body}
+                    <OverlayActions>{actions}</OverlayActions>
+                  </div>
+                )}
+              </MsaAcceptForm>
+            ) : (
+              <div className="text-sm text-muted-foreground">The agreement could not be loaded. Close this and try again.</div>
+            )
+          )}
           {activeOverlay === "setup-baa" && (
-            baaRecord?.pending || baaRecord?.status === "pending" ? (
+            baaRecord?.currentUnconfirmed ? (
+              <div className="space-y-3">
+                <p>Your signature is recorded. The agreement now in force could not be confirmed.</p>
+                <button type="button" className="btn btn-blue-ghost" onClick={() => navigate("baa", { relative: "route" })}>
+                  View your agreement
+                </button>
+              </div>
+            ) : baaRecord?.status !== "active" && !baaRecord?.pending && baaRecord?.msa?.standing.state === "outstanding" ? (
+              // The first BAA follows the owner's MSA acceptance; the server refuses it until then.
+              <div className="space-y-3">
+                <div className="text-sm text-muted-foreground">
+                  Your practice owner accepts the Master Subscription Agreement before the first Business Associate Agreement.
+                </div>
+                <button type="button" className="btn btn-blue" onClick={() => openSetupStep("msa")}>
+                  Accept the agreement
+                </button>
+              </div>
+            ) : baaRecord?.pending || baaRecord?.status === "pending" ? (
               // A custom agreement awaiting counter-signature is managed where it can be withdrawn.
               <div className="space-y-3">
                 <div className="text-sm text-muted-foreground">
@@ -1086,10 +1197,11 @@ const PracticeDashboardPage = ({
                 htmlTemplateUrl={baaRecord?.htmlTemplateUrl}
                 published={baaRecord?.document}
                 onDirtyChange={overlayDirty.report}
-                onSigned={(record) => {
-                  onBaaSigned(record);
+                onSigned={((opened: number) => (record: BaaRecord, proof?: SignProof) => {
+                  if (overlayOpening.current !== opened) return;
+                  onBaaSigned(signedRecordFor(baaRecord, record, proof));
                   closeOverlay();
-                }}
+                })(overlayOpening.current)}
               >
                 {({ body, actions }) => (
                   <div className="space-y-4">
@@ -1109,7 +1221,16 @@ const PracticeDashboardPage = ({
             <IdentityPanel variant="contact-step" onDirtyChange={overlayDirty.report} onContactSaved={closeOverlay} onSaveFailedChange={setStepNotSaved} />
           )}
           {activeOverlay === "setup-services" && (
-            <PracticeCategoriesStep onDirtyChange={overlayDirty.report} onDone={closeOverlay} />
+            <>
+              {stepPosition.number === 0 && (
+                <PracticeDoor icon={<ClipboardPlus />} title="Your services"
+                  detail={services === undefined
+                    ? "Edit a service or turn it off for booking"
+                    : `Edit a service or turn it off for booking · ${services === 1 ? "1 service" : `${services} services`}`}
+                  onOpen={openServicesList} />
+              )}
+              <PracticeCategoriesStep onDirtyChange={overlayDirty.report} onDone={closeOverlay} />
+            </>
           )}
           </div>
           <OverlayFooter />

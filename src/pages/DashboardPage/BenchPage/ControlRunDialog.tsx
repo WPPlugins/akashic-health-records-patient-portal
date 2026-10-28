@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import type { Pending } from "./QualityControlStrip.tsx";
+import { ActWithdrawn } from "../DiagnosticOrdersPage/ActWithdrawn.tsx";
 import { dayAndTime } from "./benchTime.ts";
 import "./QualityControlStrip.css";
 
@@ -31,9 +32,11 @@ interface Props {
         outcome: "pass" | "fail";
     }) => Promise<void>;
     recordCorrectiveAction: (runId: string, action: string) => Promise<void>;
+    /** The caller may no longer make this write: the dialog stays readable and closable, and cannot send. */
+    withdrawn?: boolean;
 }
 
-export const ControlRunDialog = ({ pending, onClose, logRun, recordCorrectiveAction }: Props) => {
+export const ControlRunDialog = ({ pending, onClose, logRun, recordCorrectiveAction, withdrawn }: Props) => {
     const [lot, setLot] = useState("");
     const [level, setLevel] = useState("");
     // No outcome until one is chosen, so a run is never saved as passing by default.
@@ -162,9 +165,10 @@ export const ControlRunDialog = ({ pending, onClose, logRun, recordCorrectiveAct
                         </DialogDescription>
                     </div>
                 )}
+                {withdrawn ? <ActWithdrawn /> : null}
 
                 <DialogFooter>
-                    <Button className="btn btn-green" disabled={!submittable || busy} onClick={() => void submit()}>
+                    <Button className="btn btn-green" disabled={!submittable || busy || withdrawn} onClick={() => void submit()}>
                         {busy ? "Saving…" : loggingARun ? "Save control run" : "Save corrective action"}
                     </Button>
                 </DialogFooter>

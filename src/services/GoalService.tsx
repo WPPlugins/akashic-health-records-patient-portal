@@ -1,5 +1,6 @@
+import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
-import { isHeld, overlayHeldBundle, writtenSince } from '../utils/writeThroughHold';
+import { isHeld, overlayHeldBundle, viewerEpoch, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useMemo, useRef } from 'react';
 import {
     Bundle,
@@ -24,6 +25,9 @@ import type { SaveOperation, SaveTransport } from '../utils/saveOperation';
 
 const API_URL = environment.fhirClinicalApi;
 
+/** What a goal event's read found: the edition to show, that it is not there, that it could not be read, or nothing to act on. */
+export type GoalEventRead = { goal: Goal } | { gone: true } | { unavailable: true } | { retired: true };
+
 export const useGoalService = () => {
     const { get, post, put, delete: del } = useHttpService();
     const { patientState } = usePatientServiceContext();
@@ -42,6 +46,8 @@ export const useGoalService = () => {
     const [shouldReload, setShouldReload] = useState<boolean>(false);
     const [lastUpserted, setLastUpserted] = useState<string | null | undefined>(null);
     const [unsaved, setUnsaved] = useState<boolean>(false);
+    // Goals that changed but could not be read again: still shown, and said to be unchecked until a read answers.
+    const [uncheckedGoals, setUncheckedGoals] = useState<string[]>([]);
 
     const [goalsBundle, setGoalsBundle] = useState<Bundle<Goal> | null>(null);
     const goalsBundleRef = useRef<Bundle<Goal> | null>(null);
@@ -60,8 +66,12 @@ export const useGoalService = () => {
     // WHOSE RECORDS ARE THESE? The reset below fires only when there is NO patient, which moving
     // between two charts never is - so the previous patient's bundle survived the switch and was
     // served as a cache hit, with no request and nothing on screen to say the list was not theirs.
+    const readSequence = useRef(0);
+    const withheldAt = useRef(new Map<string, number>());
     const cacheOwner = useCacheOwner('Goal', () => {
         goalFloors.current.clear();
+        withheldAt.current.clear();
+        setUncheckedGoals([]);
         setLastUpserted(null);
         setGoalsBundle(null);
         setGoalsList([]);
@@ -71,6 +81,8 @@ export const useGoalService = () => {
     useEffect(() => {
         if (!patientState) {
             goalFloors.current.clear();
+            withheldAt.current.clear();
+            setUncheckedGoals([]);
             setGoalsBundle(null);
             setGoalsList([]);
             lastFetchTimeRef.current = 0;
@@ -79,7 +91,8 @@ export const useGoalService = () => {
     }, [patientState, cacheOwner.release]);
 
 
-    const fetchGoals = useCallback(async (patient: Patient, transport?: SaveTransport): Promise<Bundle<Goal>> => {
+    const fetchGoals = useCallback(async (patient: Patient, transport?: SaveTransport, options?: ReadOptions): Promise<Bundle<Goal>> => {
+        const startedAt = ++readSequence.current;
         const bundle = await fetchAllPagesAsBundle<Goal>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -87,13 +100,24 @@ export const useGoalService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Goal>>(`${API_URL}/Goal?${params.toString()}`, { ...transport });
+            return get<Bundle<Goal>>(`${API_URL}/Goal?${params.toString()}`, withRead({ ...transport }, options));
         });
+
+        // A goal found withheld comes back only when the server lists it in a search begun after that finding;
+        // a search begun earlier, or a copy held locally, never brings it back.
+        const served = new Set((bundle.entry ?? []).map((entry) => entry.resource?.id).filter(Boolean) as string[]);
+        served.forEach((id) => { if ((withheldAt.current.get(id) ?? Infinity) < startedAt) withheldAt.current.delete(id); });
+        const admitted = (id?: string) => !withheldAt.current.has(id ?? '');
 
         // Held writes back in front of the search, scoped to the patient being read - this service is a
         // singleton and staff move between charts, so one patient's held record must never appear on
         // another's list.
-        return overlayHeldBundle('Goal', bundle, (goal) => extractReferenceId(goal.subject) === patient.id) as Bundle<Goal>;
+        const overlaid = overlayHeldBundle('Goal', bundle, (goal) => extractReferenceId(goal.subject) === patient.id) as Bundle<Goal>;
+        const entries = overlaid.entry ?? [];
+        const kept = entries.filter((entry) => admitted(entry.resource?.id));
+        return kept.length === entries.length
+            ? overlaid
+            : { ...overlaid, entry: kept, ...(overlaid.total === undefined ? {} : { total: kept.length }) };
     }, [get, extractReferenceId]);
 
     const fetchGoalsWithPolling = useCallback(async (patient: Patient, forceReload = false): Promise<Bundle<Goal>> => {
@@ -183,8 +207,70 @@ export const useGoalService = () => {
             : kind === 'created' || prev.some((p) => p.id === goal.id) ? withNewer(prev, goal) : prev));
     }, [goalFloor]);
 
-    const fetchGoalHistory = useCallback(async (id: string): Promise<Bundle<Goal>> => {
-        return get<Bundle<Goal>>(`${API_URL}/Goal/${id}/_history`);
+    // Each change of patient is a new visit: a read asked for on an earlier visit answers no later one, the same patient included.
+    const patientVisit = useRef({ id: patientState?.id, visit: 0 });
+    useEffect(() => {
+        patientVisit.current = { id: patientState?.id, visit: patientVisit.current.visit + 1 };
+    }, [patientState?.id]);
+    const latestEventRead = useRef(new Map<string, Promise<GoalEventRead>>());
+    const eventReads = useRef(new WeakMap<object, Promise<GoalEventRead>>());
+    const markChecked = (goalId: string, checked: boolean) => setUncheckedGoals((prev) => (checked
+        ? prev.filter((id) => id !== goalId)
+        : prev.includes(goalId) ? prev : [...prev, goalId]));
+
+    // The goal read again, fresh, through the gated Goal read. The answer counts only for the viewer, patient visit
+    // and latest read it was asked for.
+    const readGoalAgain = useCallback((goalId: string): Promise<GoalEventRead> => {
+        const viewer = viewerEpoch();
+        const { id: patientId, visit } = patientVisit.current;
+        const holder: { read?: Promise<GoalEventRead> } = {};
+        const owns = () => viewer === viewerEpoch() && visit === patientVisit.current.visit
+            && latestEventRead.current.get(goalId) === holder.read;
+
+        holder.read = (async (): Promise<GoalEventRead> => {
+            let fresh: Goal;
+            try {
+                fresh = await get<Goal>(`${API_URL}/Goal/${encodeURIComponent(goalId)}`, { cache: 'no-store' });
+            } catch (error) {
+                if (!owns()) return { retired: true };
+                if ((error as { status?: unknown } | null)?.status === 404) {
+                    // Withheld for now, not deleted: the floor keeps it, so the same edition can return once it is published.
+                    withheldAt.current.set(goalId, ++readSequence.current);
+                    markChecked(goalId, true);
+                    setGoalsList((prev) => prev.filter((goal) => goal.id !== goalId));
+                    setGoalsBundle((prev) => (prev ? { ...prev, entry: (prev.entry ?? []).filter((entry) => entry.resource?.id !== goalId) } : prev));
+                    return { gone: true };
+                }
+                console.error(`Goal ${goalId} changed but could not be read again; what is shown is kept:`, error);
+                markChecked(goalId, false);
+                return { unavailable: true };
+            }
+            if (!owns() || extractReferenceId(fresh.subject) !== patientId) return { retired: true };
+            markChecked(goalId, true);
+            if (!goalFloor.learn(fresh)) return { retired: true };
+            withheldAt.current.delete(goalId);
+            setGoalsList((prev) => (isArchived(fresh) ? prev.filter((goal) => goal.id !== goalId) : withNewer(prev, fresh)));
+            return { goal: fresh };
+        })();
+
+        latestEventRead.current.set(goalId, holder.read);
+        return holder.read;
+    }, [get, extractReferenceId, goalFloor]);
+
+    // A goal event says only which goal changed, never what it says now. One event reaches every subscriber, so they share one read.
+    const readGoalForEvent = useCallback((goalId: string, event: object): Promise<GoalEventRead> => {
+        const shared = eventReads.current.get(event);
+        if (shared) return shared;
+        const read = readGoalAgain(goalId);
+        eventReads.current.set(event, read);
+        return read;
+    }, [readGoalAgain]);
+
+    /** Check again: the deliberate read of a goal that could not be checked when it changed. */
+    const recheckGoal = useCallback((goalId: string) => readGoalAgain(goalId), [readGoalAgain]);
+
+    const fetchGoalHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Goal>> => {
+        return get<Bundle<Goal>>(`${API_URL}/Goal/${id}/_history`, options);
     }, [get]);
 
     const createGoal = useCallback(async (goal: Goal, transport?: SaveTransport): Promise<Goal> => {
@@ -422,6 +508,9 @@ export const useGoalService = () => {
         recoverGoal,
         publishGoal,
         admitGoalEvent,
+        readGoalForEvent,
+        recheckGoal,
+        uncheckedGoals,
         fetchGoalHistory,
         createGoal,
         updateGoal,

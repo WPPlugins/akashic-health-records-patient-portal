@@ -41,18 +41,27 @@ export interface PatientAccessLogResponse {
     capped?: boolean;
     /** How far back the search reached, so the screen can say what it is a page OF. */
     windowDays?: number;
+    /** Where the window starts and the oldest time this page reached. */
+    windowStart?: string;
+    readBackTo?: string;
+    /** Where an older page resumes; absent once the window start is reached or the log cannot go further. */
+    older?: string;
+    /** The search came back short: nothing older exists in the window. */
+    reachedStart?: boolean;
+    /** Older events may exist but cannot be stepped to from here. */
+    stalled?: boolean;
 }
 
 export const usePatientAccessLogService = () => {
     const { get } = useHttpService();
 
     const fetchPatientAccessLog = useCallback(
-        (patientId: string, request: { signal?: AbortSignal; admit?: () => void } = {}): Promise<PatientAccessLogResponse> =>
+        (patientId: string, request: { signal?: AbortSignal; admit?: () => void } = {}, older?: string): Promise<PatientAccessLogResponse> =>
             // `patient` specifically, and never `subject`/`for`: the authorizer's
             // extractPatientIdFromQueryParams resolves those three in that order, and the handler accepts
             // only the first so the id it reads is provably the id that was authorized.
             get<PatientAccessLogResponse>(
-                `${API_URL}/patient-access-log?patient=${encodeURIComponent(patientId)}`,
+                `${API_URL}/patient-access-log?patient=${encodeURIComponent(patientId)}${older ? `&older=${encodeURIComponent(older)}` : ''}`,
                 request,
             ),
         [get],

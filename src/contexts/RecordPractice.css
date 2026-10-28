@@ -1,0 +1,21 @@
+/* The record's practice context on the shell: the choice, what it shows, and the way back to All practices.
+   It wraps on a phone, and the select never runs past the card. */
+#akashic-health-records-patient-portal-root .ahr-record-practice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+#akashic-health-records-patient-portal-root .ahr-record-practice__label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  font-weight: 600;
+}
+#akashic-health-records-patient-portal-root .ahr-record-practice__label select {
+  min-width: 0;
+  max-width: 100%;
+}

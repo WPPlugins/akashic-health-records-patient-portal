@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
+import type { SaveTransport } from '../utils/saveOperation';
 
 // - the organization Owner: the one person nobody else can remove.
 //
@@ -21,8 +22,41 @@ export interface PracticeOperability {
     message?: string;
 }
 
+/** One owner action as the server admits it; the same id and fingerprint are sent on every repeat. */
+export interface OwnerOperation {
+    id: string;
+    fingerprint: string;
+}
+
+/**
+ * Where an owner transition stands. `accepted` alone is designation; only `settled` says every stage the change of
+ * owner owes - roles, accountability, publication - is done. The operation id is given only to the person whose
+ * operation it is, with the ones of theirs a later change has superseded.
+ */
+export interface OwnerTransitionView {
+    operationId?: string;
+    fingerprint?: string;
+    generation?: number;
+    route?: 'accept' | 'nominate' | 'transfer-accept' | 'claim-confirm' | 'accept-link' | 'stranger-accept';
+    state: 'settling' | 'settled' | 'superseded';
+    completed?: boolean;
+    owed?: string[];
+    admittedAt?: string;
+    settledAt?: string;
+    yourEarlierOperations?: Array<{ operationId: string; state: string }>;
+}
+
 export interface OwnerState {
     status: 'none' | 'nominated' | 'accepted';
+    /** The latest owner transition, or this action's own on an action's answer. */
+    transition?: OwnerTransitionView;
+    /**
+     * Whether the accepted owner can still administer the practice. Distinct from settlement: a settled owner whose
+     * Admin role later ended needs recovery, and `unavailable` means their roles could not be read.
+     */
+    ownerStanding?: 'effective' | 'recovery-required' | 'unavailable';
+    /** The lawful next step when standing needs recovery. */
+    ownerRecovery?: 'role-repair-or-transfer' | 'support';
     /** How the practice came to exist; only a direct founder may name themselves. Absent means unknown. */
     foundingOrigin?: 'direct' | 'agency';
     /** Set only for the signed-in person an agency named as owner, while no owner has accepted. */
@@ -71,8 +105,8 @@ export const useOrganizationOwnerService = () => {
     const { get, post } = useHttpService();
 
     const fetchOwner = useCallback(
-        async (organizationId: string): Promise<OwnerState> =>
-            get<OwnerState>(`${API_URL}/Organization/${organizationId}/owner`),
+        async (organizationId: string, transport?: SaveTransport): Promise<OwnerState> =>
+            get<OwnerState>(`${API_URL}/Organization/${organizationId}/owner`, { ...transport }),
         [get],
     );
 
@@ -93,18 +127,21 @@ export const useOrganizationOwnerService = () => {
             practitionerId: string,
             attestation?: { statementVersion: string; attestedByName?: string },
             contractorAttestation?: { statementVersion: string; attestedByName?: string },
+            transport?: SaveTransport,
+            operation?: OwnerOperation,
         ): Promise<OwnerState> =>
             post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/nominate`, {
                 practitionerId,
                 ...(attestation ? { attestation } : {}),
                 ...(contractorAttestation ? { contractorAttestation } : {}),
-            }),
+                ...(operation ? { operation } : {}),
+            }, { ...transport }),
         [post],
     );
 
     const acceptOwner = useCallback(
-        async (organizationId: string, attestation: { statementVersion: string; attestedByName?: string }): Promise<OwnerState> =>
-            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/accept`, { attestation }),
+        async (organizationId: string, attestation: { statementVersion: string; attestedByName?: string }, transport?: SaveTransport, operation?: OwnerOperation): Promise<OwnerState> =>
+            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/accept`, { attestation, ...(operation ? { operation } : {}) }, { ...transport }),
         [post],
     );
 
@@ -116,20 +153,20 @@ export const useOrganizationOwnerService = () => {
  * only moment somebody is making a claim about who they are.
  */
     const declineOwner = useCallback(
-        async (organizationId: string): Promise<OwnerState> =>
-            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/accept`, { decision: 'decline' }),
+        async (organizationId: string, transport?: SaveTransport): Promise<OwnerState> =>
+            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/accept`, { decision: 'decline' }, { ...transport }),
         [post],
     );
 
     const startOwnerTransfer = useCallback(
-        async (organizationId: string, practitionerId: string): Promise<OwnerState> =>
-            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/transfer`, { practitionerId }),
+        async (organizationId: string, practitionerId: string, transport?: SaveTransport): Promise<OwnerState> =>
+            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/transfer`, { practitionerId }, { ...transport }),
         [post],
     );
 
     const acceptOwnerTransfer = useCallback(
-        async (organizationId: string, attestation: { statementVersion: string; attestedByName?: string }): Promise<OwnerState> =>
-            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/transfer/accept`, { attestation }),
+        async (organizationId: string, attestation: { statementVersion: string; attestedByName?: string }, transport?: SaveTransport, operation?: OwnerOperation): Promise<OwnerState> =>
+            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/transfer/accept`, { attestation, ...(operation ? { operation } : {}) }, { ...transport }),
         [post],
     );
 
@@ -145,9 +182,9 @@ export const useOrganizationOwnerService = () => {
  * without handing a browser an address it did not already have.
  */
     const startOwnerClaim = useCallback(
-        async (organizationId: string): Promise<{ sentTo: string; expiresAt: string }> =>
+        async (organizationId: string, transport?: SaveTransport): Promise<{ sentTo: string; expiresAt: string }> =>
             post<{ sentTo: string; expiresAt: string }>(
-                `${API_URL}/Organization/${organizationId}/owner/claim`, {},
+                `${API_URL}/Organization/${organizationId}/owner/claim`, {}, { ...transport },
             ),
         [post],
     );
@@ -163,15 +200,38 @@ export const useOrganizationOwnerService = () => {
             organizationId: string,
             code: string,
             attestation: { statementVersion: string; attestedByName?: string },
+            transport?: SaveTransport,
+            operation?: OwnerOperation,
         ): Promise<OwnerState> =>
             post<OwnerState>(
-                `${API_URL}/Organization/${organizationId}/owner/claim/confirm`, { code, attestation },
+                `${API_URL}/Organization/${organizationId}/owner/claim/confirm`, { code, attestation, ...(operation ? { operation } : {}) }, { ...transport },
             ),
+        [post],
+    );
+
+    /**
+     * Finishes an owner action the server already admitted, from its own operation. Nothing is asked again: the
+     * server resumes what that operation still owes, replays it when done, or says a later change superseded it.
+     */
+    const resumeOwnerOperation = useCallback(
+        async (
+            organizationId: string,
+            route: 'accept' | 'nominate' | 'transfer-accept' | 'claim-confirm',
+            operation: OwnerOperation,
+            nomineePractitionerId: string | undefined,
+            transport?: SaveTransport,
+        ): Promise<OwnerState> => {
+            const path = { accept: 'owner/accept', nominate: 'owner/nominate', 'transfer-accept': 'owner/transfer/accept', 'claim-confirm': 'owner/claim/confirm' }[route];
+            return post<OwnerState>(`${API_URL}/Organization/${organizationId}/${path}`, {
+                operation,
+                ...(route === 'nominate' ? { practitionerId: nomineePractitionerId } : {}),
+            }, { ...transport });
+        },
         [post],
     );
 
     return {
         fetchOwner, nominateOwner, acceptOwner, declineOwner, startOwnerTransfer, acceptOwnerTransfer,
-        startOwnerClaim, confirmOwnerClaim,
+        startOwnerClaim, confirmOwnerClaim, resumeOwnerOperation,
     };
 };

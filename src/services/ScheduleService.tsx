@@ -31,7 +31,9 @@ import { usePractitionerRoleServiceContext } from './PractitionerRoleService.tsx
 import { useAuthServiceContext } from './AuthService.tsx';
 import { formatFhirPeriod } from '../utils/fhirPeriod.tsx';
 import { asRecordChanged, ifMatch } from '../utils/recordChanged';
+import { markSearchStarted, overlayHeldBundle, overlayHeldPage, sameViewerSince, startSearch, writtenSince } from '../utils/writeThroughHold';
 import { isBookingHoldId } from '../utils/booking/bookingHold';
+import type { HeldTime } from '../utils/booking/busyTimes';
 
 const API_URL = environment.fhirBaseApi;
 
@@ -197,6 +199,13 @@ export const subtractBreaksFromWindow = (
     return segments.filter((seg) => seg.start < seg.end);
 };
 
+// Whether a slot is one a read of this schedule between start and end returns.
+const slotInWindow = (slot: Slot, schedule: Schedule, start?: string, end?: string): boolean => {
+    if (slot.schedule?.reference !== `Schedule/${schedule.id}`) return false;
+    const at = Date.parse(slot.start);
+    return (!start || at >= Date.parse(start)) && (!end || at <= Date.parse(end));
+};
+
 // The Location a schedule is for (native Schedule.actor Location reference).
 export const getScheduleLocationReference = (schedule?: Schedule): Reference | undefined =>
     (schedule?.actor ?? []).find((ref) => ref.reference?.startsWith('Location/'));
@@ -276,7 +285,8 @@ export const useScheduleService = () => {
  * must still return everything, which is the positive control the card asks for.
  */
     const fetchSchedules = useCallback(async (practitioner?: Practitioner, organizationId?: string): Promise<Bundle<Schedule>> => {
-        return fetchAllPagesAsBundle<Schedule>((pageParam) => {
+        const started = startSearch();
+        const searched = markSearchStarted(await fetchAllPagesAsBundle<Schedule>((pageParam) => {
             const params = new URLSearchParams();
 
             params.append('_count', searchPageSize('100'));
@@ -288,7 +298,12 @@ export const useScheduleService = () => {
             if (pageParam) params.set('page', pageParam);
 
             return get<Bundle<Schedule>>(`${API_URL}/Schedule?${params.toString()}`, { organizationId });
-        });
+        }), started);
+        // A schedule names no practice, so another practice's list only takes changes to the rows it found.
+        if (organizationId) return overlayHeldPage('Schedule', searched) as Bundle<Schedule>;
+        const practitionerReference = practitioner ? `Practitioner/${practitioner.id}` : undefined;
+        return overlayHeldBundle('Schedule', searched, (schedule) => !practitionerReference
+            || (schedule.actor ?? []).some((actor) => actor.reference === practitionerReference)) as Bundle<Schedule>;
     }, [get]);
 
     const fetchSchedule = useCallback(async (id: string): Promise<Schedule> => {
@@ -305,7 +320,7 @@ export const useScheduleService = () => {
         const cacheAge = now - lastFetchTimeRef.current;
         const cacheFresh = cacheAge < 5 * 60 * 1000;
 
-        if (!forceReload && !shouldReload && schedulesBundleRef.current && cacheFresh) {
+        if (!forceReload && !shouldReload && !writtenSince('Schedule', lastFetchTimeRef.current) && schedulesBundleRef.current && cacheFresh) {
             return schedulesBundleRef.current;
         }
 
@@ -463,7 +478,8 @@ export const useScheduleService = () => {
  * the appointments belonging to its own slots - so paging keeps a slot and its appointment together.
  */
     const fetchSlots = useCallback(async (schedule: Schedule, start?: string, end?: string, organizationId?: string): Promise<Bundle<Slot | Appointment>> => {
-        return fetchAllPagesAsBundle<Slot | Appointment>((pageParam) => {
+        const started = startSearch();
+        const searched = await fetchAllPagesAsBundle<Slot | Appointment>((pageParam) => {
             const params = new URLSearchParams();
 
             params.append('_count', searchPageSize('100'));
@@ -482,6 +498,26 @@ export const useScheduleService = () => {
 
             return get<Bundle<Slot | Appointment>>(`${API_URL}/Slot?${params.toString()}`, { organizationId });
         });
+        if (!sameViewerSince(started)) return { ...searched, entry: [], ...(searched.total === undefined ? {} : { total: 0 }) };
+        // Only the slots take the hold here; the booked visits this read brings are overlaid by the reader showing them.
+        const entries = searched.entry ?? [];
+        const visits = entries.filter((entry) => entry.resource?.resourceType !== 'Slot');
+        const slots = markSearchStarted({ ...searched, entry: entries.filter((entry) => entry.resource?.resourceType === 'Slot') } as Bundle<Slot>, started);
+        const overlaid = overlayHeldBundle('Slot', slots, (slot) => slotInWindow(slot, schedule, start, end));
+        if (overlaid === slots) return searched;
+        return { ...searched, entry: [...(overlaid.entry ?? []), ...visits], ...(overlaid.total === undefined ? {} : { total: overlaid.total }) } as Bundle<Slot | Appointment>;
+    }, [get]);
+
+    // When the schedule's practitioner is held anywhere, inside its open hours. Served by the org-authorization
+    // stack, not the FHIR base. An answer without a list is a failed read, never an empty day.
+    const fetchHeldTimes = useCallback(async (schedule: Schedule, start: string, end: string, organizationId?: string): Promise<HeldTime[]> => {
+        const params = new URLSearchParams({ start, end });
+        const answer = await get<{ held?: HeldTime[] }>(
+            `${environment.orgAuthorizationApi}/Schedule/${encodeURIComponent(schedule.id as string)}/held-times?${params.toString()}`,
+            { organizationId },
+        );
+        if (!Array.isArray(answer?.held)) throw new Error('Held times were not read.');
+        return answer.held;
     }, [get]);
 
     // A hold made for an action is sent only while that action still is, and cancelled with it.
@@ -862,6 +898,7 @@ export const useScheduleService = () => {
         deleteSchedule,
 
         fetchSlots,
+        fetchHeldTimes,
         createSlot,
         updateSlot,
         releaseBookingHold,

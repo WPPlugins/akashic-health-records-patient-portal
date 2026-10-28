@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { onViewerChange, viewerEpoch } from "../../../utils/writeThroughHold";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { Card } from "../../../components/ui/card";
 import { Button } from "../../../components/ui/button";
@@ -11,13 +12,14 @@ import {
   AlertDialogFooter,
   AlertDialogCancel,
 } from "../../../components/ui/alert-dialog";
-import type { CollaborationTeam, TeamMembership, TeamActionRequest } from "../../../services";
+import type { CollaborationTeam, TeamMembership, TeamActionRequest, TeamActionResponse } from "../../../services";
+import { usePatientInbox } from "../../../components/PatientInbox/patientInboxContext";
 
 type TeamWithMembers = CollaborationTeam & { members: TeamMembership[] };
 
 interface TeamLifecycleSectionProps {
   team: TeamWithMembers;
-  teamAction: (teamId: string, request: TeamActionRequest) => Promise<CollaborationTeam>;
+  teamAction: (teamId: string, request: TeamActionRequest) => Promise<TeamActionResponse>;
   onChanged: () => Promise<void>;
 }
 
@@ -30,71 +32,84 @@ interface TeamLifecycleSectionProps {
 // action is a plain Button inside the dialog, not AlertDialogAction, so it stays open on failure).
 export const TeamLifecycleSection = ({ team, teamAction, onChanged }: TeamLifecycleSectionProps) => {
   const navigate = useNavigate();
-  const [busy, setBusy] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [confirmDissolve, setConfirmDissolve] = useState<boolean>(false);
-  const [confirmReactivate, setConfirmReactivate] = useState<boolean>(false);
-
-  const handleWithdraw = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await teamAction(team.teamId, { action: "withdraw" });
-      await onChanged();
-      navigate("/dashboard/collaboration-teams");
-    } catch {
-      setError("Failed to withdraw from this team. Please try again.");
-      setBusy(false);
-    }
+  // The inbox's copy of this team takes the action's answer, so its thread stops offering a composer at once.
+  const { noteTeam } = usePatientInbox();
+  const epoch = useSyncExternalStore(onViewerChange, viewerEpoch);
+  const key = JSON.stringify([team.teamId, team.patientId, epoch]);
+  const opening = useRef({ key });
+  if (opening.current.key !== key) opening.current = { key };
+  const owner = opening.current;
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const retained = useRef<{ owner: typeof owner; request: TeamActionRequest }>();
+  const inflight = useRef<typeof owner>();
+  const [state, setState] = useState<{ owner: typeof owner; busy: boolean; error?: string;
+    hold?: 'unknown' | 'owed' | 'changed'; settled?: string; dissolve: boolean; reactivate: boolean }>({ owner,
+      busy: false, dissolve: false, reactivate: false });
+  const current = state.owner === owner ? state : { owner, busy: false, dissolve: false, reactivate: false };
+  if (retained.current?.owner !== owner) retained.current = undefined;
+  const stored = team.lastDecision;
+  if (!retained.current && team.lifecycleCleanupOwed && stored?.cleanup === 'owed' && current.settled !== stored.id) {
+    retained.current = { owner, request: { action: stored.action, basis: stored.basis, decisionId: stored.id,
+      ...(stored.name !== undefined ? { name: stored.name } : {}) } };
+  }
+  const pendingRequest = retained.current?.request;
+  const hold = current.hold ?? (pendingRequest && team.lifecycleCleanupOwed ? 'owed' : undefined);
+  const { busy, error, dissolve: confirmDissolve, reactivate: confirmReactivate } = current;
+  const belongs = () => mounted.current && opening.current === owner && viewerEpoch() === epoch;
+  const publish = (next: Partial<typeof state>) => {
+    if (belongs()) setState(previous => ({ ...(previous.owner === owner ? previous : current), ...next, owner }));
   };
-
-  const handleRejoin = async () => {
-    setBusy(true);
-    setError(null);
+  const setConfirmDissolve = (value: boolean) => publish({ dissolve: value });
+  const setConfirmReactivate = (value: boolean) => publish({ reactivate: value });
+  const run = async (action?: TeamActionRequest['action']) => {
+    if (!belongs() || inflight.current === owner || busy || hold === 'changed') return;
+    if (!pendingRequest && !action) return;
+    const request = pendingRequest ?? { action: action!, basis: team.lifecycleRevision ?? 0, decisionId: crypto.randomUUID() };
+    retained.current = { owner, request };
+    inflight.current = owner;
+    publish({ busy: true, error: undefined });
     try {
-      await teamAction(team.teamId, { action: "rejoin" });
+      const answer = await teamAction(team.teamId, request);
+      if (!belongs()) return;
+      if (!answer || answer.team?.teamId !== team.teamId || answer.team.patientId !== team.patientId
+        || !['committed', 'adopted'].includes(answer.decision) || !['complete', 'owed'].includes(answer.cleanup)) {
+        throw new Error('The original team decision could not be confirmed');
+      }
+      const owed = answer.cleanup === 'owed';
+      publish({ hold: owed ? 'owed' : undefined, settled: owed ? undefined : request.decisionId, dissolve: false, reactivate: false });
+      if (!owed) retained.current = undefined;
+      noteTeam(answer.team);
+      if (!belongs()) return;
       await onChanged();
-    } catch {
-      setError("Failed to rejoin this team. Please try again.");
+      if (!belongs()) return;
+      if (!owed && (request.action === 'withdraw' || request.action === 'dissolve')) navigate('/dashboard/collaboration-teams');
+    } catch (failure) {
+      if (!belongs()) return;
+      const code = (failure as { body?: { code?: string } })?.body?.code;
+      if (code === 'TEAM_CHANGED') publish({ hold: 'changed', error: 'This team changed. Reload it before trying again.' });
+      else if (code === 'TEAM_CLEANUP_OWED') publish({ hold: 'changed', error: 'Continue the original team action before making another change.' });
+      else publish({ hold: 'unknown', error: 'We could not confirm this team action. Try again to check the same decision.' });
     } finally {
-      setBusy(false);
+      if (belongs() && inflight.current === owner) { inflight.current = undefined; publish({ busy: false }); }
     }
   };
-
-  const handleDissolve = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await teamAction(team.teamId, { action: "dissolve" });
-      await onChanged();
-      navigate("/dashboard/collaboration-teams");
-    } catch {
-      setError("Failed to dissolve this team. Please try again.");
-      setBusy(false);
-      setConfirmDissolve(false);
-    }
-  };
-
-  const handleReactivate = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await teamAction(team.teamId, { action: "reactivate" });
-      await onChanged();
-    } catch {
-      setError("Failed to reactivate this team. Please try again.");
-      setConfirmReactivate(false);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleWithdraw = () => run('withdraw');
+  const handleRejoin = () => run('rejoin');
+  const handleDissolve = () => run('dissolve');
+  const handleReactivate = () => run('reactivate');
+  const continuation = pendingRequest && (hold === 'unknown' || hold === 'owed') ? <div className="space-y-2">
+    {hold === 'owed' && <p>Done. Some members are still being updated; continue to finish.</p>}
+    <Button className="btn btn-blue" disabled={busy} onClick={() => void run()}>{hold === 'owed' ? 'Continue' : 'Try again'}</Button>
+  </div> : null;
 
   if (team.status === "dissolved") {
     return (
       <Card className="team-section-card ak-card--flat p-4 space-y-3">
+      {continuation}
         <p className="text-sm text-secondary">This team has been dissolved.</p>
         {error && <p className="text-sm text-destructive">{error}</p>}
-        <Button className="btn btn-blue-ghost-sm" disabled={busy} onClick={() => setConfirmReactivate(true)}>
+        <Button className="btn btn-blue-ghost-sm" disabled={busy || Boolean(pendingRequest)} onClick={() => setConfirmReactivate(true)}>
           Reactivate
         </Button>
         <AlertDialog
@@ -112,8 +127,8 @@ export const TeamLifecycleSection = ({ team, teamAction, onChanged }: TeamLifecy
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel className="btn btn-amber" disabled={busy}>Leave it dormant</AlertDialogCancel>
-              <Button className="btn btn-blue" disabled={busy} onClick={() => void handleReactivate()}>
+              <AlertDialogCancel className="btn btn-amber" disabled={busy || Boolean(pendingRequest)}>Keep it closed</AlertDialogCancel>
+              <Button className="btn btn-blue" disabled={busy || Boolean(pendingRequest)} onClick={() => void handleReactivate()}>
                 {busy ? "Reactivating..." : "Reactivate"}
               </Button>
             </AlertDialogFooter>
@@ -125,6 +140,7 @@ export const TeamLifecycleSection = ({ team, teamAction, onChanged }: TeamLifecy
 
   return (
     <Card className="team-section-card ak-card--flat p-4 space-y-3">
+      {continuation}
       {/* THE DECK'S WORDS, AND IT CHOSE THEM FOR A REASON IT WRITES DOWN: "a patient reaching for
           the exit may want the reversible door". "Step back" sounds reversible and "Withdraw" does
           not, which matters most to somebody who is about to press one of these by mistake. */}
@@ -145,16 +161,16 @@ export const TeamLifecycleSection = ({ team, teamAction, onChanged }: TeamLifecy
           than Dissolve, because the object of the verb is the thing worth being sure about. */}
       <div className="team-section-actions flex gap-2 flex-wrap">
         {team.status === "active" && (
-          <Button className="btn btn-blue-ghost-sm" disabled={busy} onClick={() => void handleWithdraw()}>
+          <Button className="btn btn-blue-ghost-sm" disabled={busy || Boolean(pendingRequest)} onClick={() => void handleWithdraw()}>
             Step back
           </Button>
         )}
         {team.status === "dormant" && (
-          <Button className="btn btn-blue-ghost-sm" disabled={busy} onClick={() => void handleRejoin()}>
+          <Button className="btn btn-blue-ghost-sm" disabled={busy || Boolean(pendingRequest)} onClick={() => void handleRejoin()}>
             Rejoin
           </Button>
         )}
-        <Button className="btn btn-red-ghost-sm" disabled={busy} onClick={() => setConfirmDissolve(true)}>
+        <Button className="btn btn-red-ghost-sm" disabled={busy || Boolean(pendingRequest)} onClick={() => setConfirmDissolve(true)}>
           Dissolve the team
         </Button>
       </div>
@@ -174,8 +190,8 @@ export const TeamLifecycleSection = ({ team, teamAction, onChanged }: TeamLifecy
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel className="btn btn-amber" disabled={busy}>Keep the team</AlertDialogCancel>
-            <Button className="btn btn-red" disabled={busy} onClick={() => void handleDissolve()}>
+            <AlertDialogCancel className="btn btn-amber" disabled={busy || Boolean(pendingRequest)}>Keep the team</AlertDialogCancel>
+            <Button className="btn btn-red" disabled={busy || Boolean(pendingRequest)} onClick={() => void handleDissolve()}>
               {busy ? "Dissolving..." : "Dissolve"}
             </Button>
           </AlertDialogFooter>

@@ -290,7 +290,7 @@ export const VideoTileGrid = ({ layout = 'gallery', hideSelf = false, canPutAway
                     this a practitioner cannot tell a dead camera from a quiet room mid clinical visit. */}
                 {!crowd && !selfOnStage && selfPutAway && (
                     <button type="button" onClick={() => setSelfPutAway(false)}
-                        className="absolute bottom-2 right-2 inline-flex items-center gap-1.5 rounded-md bg-paper px-3 py-1.5 text-xs !text-white">
+                        className="ahr-video-tile__control absolute bottom-2 right-2 inline-flex items-center gap-1.5 rounded-md bg-paper px-3 py-1.5 text-xs">
                         <Video aria-hidden className="h-4 w-4" />Show my video
                     </button>
                 )}
@@ -312,7 +312,7 @@ export const VideoTileGrid = ({ layout = 'gallery', hideSelf = false, canPutAway
                     <span className="ahr-video-tile__name">you</span>
                     {canPutAway && (
                         <button type="button" aria-label="Put my video away" onClick={() => setSelfPutAway(true)}
-                            className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded bg-paper !text-white">
+                            className="ahr-video-tile__control absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded bg-paper">
                             <Minus aria-hidden className="h-3.5 w-3.5" />
                         </button>
                     )}

@@ -14,7 +14,10 @@ import { buildOwnGoal, buildOwnReading, type NewOwnGoalInput } from '../../../..
 import { goalPractice } from '../../../../utils/goalAuthorship';
 import { AKASHIC_GOAL_DIRECTION_EXTENSION, AKASHIC_GOAL_START_VALUE_EXTENSION } from '../../../../utils/goalProgress';
 import { formatFhirHumanName } from '../../../../utils/fhirHumanName';
-import { startOwnedSave, useSaveScope, type SaveOperation } from '../../../../utils/saveOperation';
+import { isSaveRetired, startOwnedSave, useSaveScope, type SaveOperation } from '../../../../utils/saveOperation';
+import { operationPartiesOf, useObservationOperation, type EarlierSave } from '../../../../hooks/useObservationOperation';
+import { OPERATION_UNAVAILABLE_MESSAGE, operationNotYetAdmitted, operationReused, operationUnconfirmed } from '../../../../utils/observationOperation';
+import { RecoveryFull, RecoveryUnavailable } from '../../../../utils/messaging/sendRecovery';
 
 // Every goal the patient has, with its progress worked out from the readings that exist.
 //
@@ -50,7 +53,13 @@ export interface GoalRows {
     /** Change a goal from the goal modal. Who may is decided by the page, as the server does. `opening`: the sheet's. */
     editOwnGoal: (goal: Goal, input: Omit<NewOwnGoalInput, 'patient'>, opening?: SaveOperation) => Promise<void>;
     /** One reading against a goal the patient logs themselves. */
-    logReading: (goal: Goal, value: number) => Promise<void>;
+    /** `opening`: the goal detail's, so leaving that goal retires a reading not yet sent. */
+    logReading: (goal: Goal, value: number, opening?: SaveOperation) => Promise<void>;
+    /** An earlier logged reading whose save was never confirmed; no other is logged until it is settled. */
+    readingEarlier?: EarlierSave;
+    checkReading: () => Promise<void>;
+    finishReading: () => Promise<void>;
+    newReading: () => void;
     /** A goal sheet's opening: retired on close, and by another patient or viewer. */
     startOpening: () => SaveOperation;
     /** Each goal being read back after a refused or unconfirmed save, and whether its read failed. */
@@ -62,7 +71,8 @@ export interface GoalRows {
 export const useGoalRows = (goals: Goal[]): GoalRows => {
     const { patientState } = usePatientServiceContext();
     const viewerIsPatient = useViewerIsPatient();
-    const { fetchObservations, createObservation } = useObservationServiceContext();
+    const observationService = useObservationServiceContext();
+    const { fetchObservations, createObservationOnce } = observationService;
     const { fetchCarePlans } = useCarePlanServiceContext();
     const { createGoal, updateGoal, recoverGoal } = useGoalServiceContext();
     // Saves and recoveries belong to this patient and viewer; another of either retires them.
@@ -86,7 +96,16 @@ export const useGoalRows = (goals: Goal[]): GoalRows => {
             .finally(() => owner.retire());
     }, [recoverGoal, saveScope]);
     const { fetchTasks } = useTaskServiceContext();
-    const { currentUser, currentOrganization, wpOrganization } = useAuthServiceContext();
+    const signedIn = useAuthServiceContext();
+    const { currentUser, currentOrganization, wpOrganization } = signedIn;
+    // A logged reading is one save under one operation id; one never confirmed is checked before another is logged.
+    const reading = useObservationOperation('goal-reading', operationPartiesOf(signedIn, patientState?.id), observationService);
+    // The goal opening the held reading was logged from: another goal never sends its own value under that id.
+    const readingFrom = useRef<{ operationId: string; opening?: SaveOperation }>();
+    useEffect(() => {
+        if (viewerIsPatient) void reading.opening();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [patientState?.id, viewerIsPatient]);
     const organizationId = currentOrganization?.id ?? wpOrganization?.current?.id ?? undefined;
     const staffAuthor = currentUser?.fhir?.resourceType === 'Practitioner' && currentUser.fhir.id
         ? currentUser.fhir
@@ -211,17 +230,59 @@ export const useGoalRows = (goals: Goal[]): GoalRows => {
      * NOTHING IS WRITTEN TO THE GOAL. Progress is derived, so the only thing a reading changes is what
      * observations exist - and re-reading them is how every surface showing this goal moves at once.
      */
-    const logReading = useCallback(async (goal: Goal, value: number) => {
+    const logReading = useCallback(async (goal: Goal, value: number, opening?: SaveOperation) => {
         if (!patientState) return;
 
-        await createObservation(buildOwnReading({
-            goal,
-            patient: patientState,
-            value,
-            now: new Date().toISOString(),
-        }));
-        await load();
-    }, [patientState, createObservation, load]);
+        // This goal's opening, patient and viewer only: leaving any of them retires the reading before it is sent.
+        const operation = opening ? startOwnedSave(opening) : saveScope.start();
+        let operationId: string;
+        try {
+            operationId = await reading.begin();
+        } catch (holdError) {
+            if (isSaveRetired(holdError)) return;
+            if (holdError instanceof RecoveryUnavailable || holdError instanceof RecoveryFull) throw new Error(OPERATION_UNAVAILABLE_MESSAGE);
+            throw holdError;
+        }
+        const from = readingFrom.current;
+        if (from?.operationId === operationId && from.opening !== opening) {
+            reading.unconfirmed(operationId);
+            return;
+        }
+        readingFrom.current = { operationId, opening };
+        try {
+            // A confirmed answer settles its own operation, even one that arrives after the goal moved on.
+            await operation.step(async () => {
+                const created = await createObservationOnce(buildOwnReading({
+                    goal,
+                    patient: patientState,
+                    value,
+                    now: new Date().toISOString(),
+                }), operationId, operation.transport);
+                reading.settled(operationId);
+                return created;
+            }, true);
+        } catch (error) {
+            // Its goal left with the reading perhaps sent: still held for this patient, and checked before any other is logged.
+            if (isSaveRetired(error) || !operation.belongs()) {
+                reading.unconfirmed(operationId);
+                return;
+            }
+            // Not confirmed, fenced unsaved, or its id already used: kept, and checked first. Refused: nothing was written.
+            if (operationUnconfirmed(error) || operationNotYetAdmitted(error) || operationReused(error)) {
+                reading.unconfirmed(operationId);
+                return;
+            }
+            reading.settled(operationId);
+            throw error;
+        }
+        if (operation.belongs()) await load();
+    }, [patientState, createObservationOnce, load, saveScope, reading.begin, reading.settled, reading.unconfirmed]);
+    const checkReading = useCallback(async () => {
+        if ((await reading.check())?.saved) await load();
+    }, [reading.check, load]);
+    const finishReading = useCallback(async () => {
+        if ((await reading.finish())?.saved) await load();
+    }, [reading.finish, load]);
 
     return useMemo(() => {
         const items: GoalListItem[] = [];
@@ -255,9 +316,13 @@ export const useGoalRows = (goals: Goal[]): GoalRows => {
             setOwnGoal,
             editOwnGoal,
             logReading,
+            readingEarlier: reading.earlier,
+            checkReading,
+            finishReading,
+            newReading: reading.startNew,
             startOpening,
             recoveries,
             recover,
         };
-    }, [goals, observations, plans, tasks, patientState?.id, patientState?.name, viewerIsPatient, staffAuthor?.id, organizationId, loadingProgress, progressFailed, setOwnGoal, editOwnGoal, logReading, startOpening, recoveries, recover]);
+    }, [goals, observations, plans, tasks, patientState?.id, patientState?.name, viewerIsPatient, staffAuthor?.id, organizationId, loadingProgress, progressFailed, setOwnGoal, editOwnGoal, logReading, reading.earlier, reading.startNew, checkReading, finishReading, startOpening, recoveries, recover]);
 };

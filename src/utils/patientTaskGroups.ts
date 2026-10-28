@@ -1,5 +1,5 @@
 import type { Appointment, Task } from 'fhir/r4';
-import { resolveTaskAppointment } from '../services/TaskService.tsx';
+import { awaitsUnresolvedNextAppointment, resolveTaskAppointment } from '../services/TaskService.tsx';
 
 /**
  * THE PATIENT'S TASK LIST GROUPS THE ITEMS THAT SHARE AN APPOINTMENT OR A DUE DATE.
@@ -26,13 +26,14 @@ import { resolveTaskAppointment } from '../services/TaskService.tsx';
  * rather than falling out of a list whose whole promise is completeness.
  */
 export interface PatientTaskGroup {
-  /** Stable across renders; `appointment:{id}`, `date:{yyyy-mm-dd}` or `undated`. */
+  /** Stable across renders; `appointment:{id}`, `date:{yyyy-mm-dd}`, `next-appointment` or `undated`. */
   key: string;
   /**
    * `appointment` groups carry no heading text of their own - the caller renders the visit, which it
-   * already knows how to phrase. `date` carries the ISO date and `undated` carries nothing.
+   * already knows how to phrase. `date` carries the ISO date; `next-appointment` and `undated` carry
+   * nothing. `next-appointment` holds open tasks owed by a next visit not yet seen, which have a deadline.
    */
-  kind: 'appointment' | 'date' | 'undated';
+  kind: 'appointment' | 'date' | 'next-appointment' | 'undated';
   appointment?: Appointment;
   dueDate?: string;
   tasks: Task[];
@@ -67,11 +68,8 @@ export function groupPatientTasks(
   for (const task of tasks) {
     // The shared resolver, never a second one: its own note is that one resolver and one map are
     // what stop two surfaces disagreeing about which visit a task belongs to.
-    //
-    // IT RETURNS NOTHING FOR A TASK ASSIGNED "due by your next appointment". That is resolved once
-    // at assignment and stored as a frozen date with NO appointment reference, so no join can reach
-    // it - a limitation that belongs to its own card. Such a task lands in its due-date group here,
-    // which is honest: we know the day it is due and we genuinely do not know the visit.
+    // A next-appointment task with no visit this reader can see and no date is still owed by that
+    // visit, so it is grouped as such below rather than as having no deadline.
     const appointment = resolveTaskAppointment(task, appointments as Appointment[]);
 
     if (appointment?.id) {
@@ -87,6 +85,11 @@ export function groupPatientTasks(
     const day = dayOf(task.restriction?.period?.end);
     if (day) {
       place(`date:${day}`, () => ({ key: `date:${day}`, kind: 'date', dueDate: day, tasks: [] }), task);
+      continue;
+    }
+
+    if (awaitsUnresolvedNextAppointment(task, appointment)) {
+      place('next-appointment', () => ({ key: 'next-appointment', kind: 'next-appointment', tasks: [] }), task);
       continue;
     }
 
@@ -125,7 +128,8 @@ export function groupPatientTasks(
     if (past(group)) return `0${group.appointment?.start ?? ''}`;
     if (group.kind === 'appointment') return `1${group.appointment?.start ?? '9999'}`;
     if (group.kind === 'date') return `1${group.dueDate ?? '9999'}`;
-    return '2';
+    if (group.kind === 'next-appointment') return '2';
+    return '3';
   };
 
   return groups.sort((a, b) => sortKey(a).localeCompare(sortKey(b)));

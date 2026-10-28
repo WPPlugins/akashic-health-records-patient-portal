@@ -1,5 +1,6 @@
 import type { Practitioner, PractitionerRole, Reference } from 'fhir/r4';
 import { isClinicianEnabled } from './clinicianEnabled';
+import { practitionerIdOfRole, seatCapacityAdmits, type SeatStanding } from './seatStanding';
 import { holdsClinicalRole } from './staffRoleCatalog';
 
 /**
@@ -27,9 +28,9 @@ import { holdsClinicalRole } from './staffRoleCatalog';
  * ORDERED it and who TYPED it. A receptionist transcribing a phone order is ordinary practice, so the
  * recorder stays open to whoever is entering it. Only the requester narrows.
  */
-export const mayPrescribe = (roles: readonly PractitionerRole[] = []): boolean =>
+export const mayPrescribe = (roles: readonly PractitionerRole[], seat: SeatStanding | null): boolean =>
     holdsClinicalRole(roles) && roles.some(
-        (role) => role.active !== false && isClinicianEnabled(role),
+        (role) => role.active !== false && isClinicianEnabled(role) && seatCapacityAdmits(practitionerIdOfRole(role), seat),
     );
 
 /**
@@ -43,7 +44,8 @@ export const mayPrescribe = (roles: readonly PractitionerRole[] = []): boolean =
  */
 export const prescriberOptions = (
     staff: ReadonlyArray<{ practitioner: Practitioner; roles: PractitionerRole[] }>,
-    alreadyNamed?: Reference | ReadonlyArray<Reference | undefined> | undefined,
+    alreadyNamed: Reference | ReadonlyArray<Reference | undefined> | undefined,
+    seat: SeatStanding | null,
 ): Practitioner[] => {
     const named = new Set(
         (Array.isArray(alreadyNamed) ? alreadyNamed : [alreadyNamed])
@@ -54,7 +56,7 @@ export const prescriberOptions = (
     );
 
     return staff
-        .filter((entry) => mayPrescribe(entry.roles)
+        .filter((entry) => mayPrescribe(entry.roles, seat)
             || (entry.practitioner.id !== undefined && named.has(entry.practitioner.id)))
         .map((entry) => entry.practitioner);
 };

@@ -76,13 +76,22 @@ export const invitationStateOf = (invitation: ClinicianInvitation, { seated }: {
             revocable: true,
         };
     }
+    if (invitation.delivery === 'unconfirmed') {
+        return {
+            words: 'Invitation email not confirmed',
+            tone: 'attention',
+            detail: 'The invitation is saved, but we could not confirm its email was sent. It may still arrive. Sending another link makes only the newest one work. No seat is assigned.',
+            action: 'resend',
+            revocable: true,
+        };
+    }
     if (invitation.delivery === 'failed' || invitation.delivery === 'not-sent') {
         return {
             words: 'Invitation not sent',
             tone: 'danger',
             detail: invitation.delivery === 'not-sent'
                 ? 'The practice has no usable staff sign-in address to link to. Set one, then retry.'
-                : 'The invitation is saved but the email did not go. No seat is assigned.',
+                : 'The invitation is saved, but its email could not be sent. No seat is assigned.',
             action: 'retry',
             revocable: true,
         };

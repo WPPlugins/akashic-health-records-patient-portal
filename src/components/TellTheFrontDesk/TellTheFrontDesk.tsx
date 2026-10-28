@@ -1,7 +1,7 @@
 // Sends to the front-desk pool and never reads it: a sender without a messages grant cannot open the
 // thread, so the dialog says no reply will appear here. Renders nothing without a patient.
 
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Practitioner } from 'fhir/r4';
 import { toast } from 'sonner';
 import {
@@ -16,6 +16,10 @@ import { mayOfferFrontDeskDoor } from '../../utils/messaging/frontDeskDoor';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Textarea } from '../ui/textarea';
+import { namedSend } from '../../utils/messaging/sendOperation';
+import { MAY_HAVE_BEEN_SENT } from '../../hooks/useHeldSendOperations';
+import { useScopedSendRecovery } from '../../hooks/useScopedSendRecovery';
+import EarlierSendCheck from '../messages/EarlierSendCheck';
 
 interface TellTheFrontDeskProps {
     /** The patient the sender already has in front of them. Nothing renders without one. */
@@ -30,8 +34,21 @@ const FrontDeskNoteDoor = ({ patientId, organizationId }: TellTheFrontDeskProps 
     const { mayCall } = useCapabilityServiceContext();
     const { resolveFrontDeskNoteThread, createCommunicationForThread, createCommunication } = useCommunicationServiceContext();
     const [open, setOpen] = useState(false);
+    // Every open and close starts a new dialog lifetime: a send pressed in an earlier one publishes nothing here.
+    const lifetime = useRef(0);
+    const changeOpen = (next: boolean) => {
+        lifetime.current += 1;
+        setOpen(next);
+    };
     const [note, setNote] = useState("");
     const [sending, setSending] = useState(false);
+    const recovery = useScopedSendRecovery('front-desk-note', `frontdesk:${patientId}`);
+    useLayoutEffect(() => {
+        setSending(false);
+        return recovery.reopen();
+    }, [open, patientId, organizationId, recovery.reopen]);
+    // Bumped on every keystroke: an answer clears only the draft it was sent from.
+    const revision = useRef(0);
 
     // A practice with no receptionist has nobody on the desk, so the door is not offered there.
     const orgIdsWithFrontDesk = useMemo(
@@ -58,43 +75,59 @@ const FrontDeskNoteDoor = ({ patientId, organizationId }: TellTheFrontDeskProps 
 
     const send = async () => {
         const text = note.trim();
-        if (!text || sending) return;
+        if (!text || sending || recovery.waits) return;
+        const sentIn = lifetime.current;
+        const attempt = recovery.begin(undefined, () => lifetime.current === sentIn);
+        const drafted = revision.current;
         setSending(true);
-        try {
+        const result = await recovery.run(attempt, `frontdesk:${patientId}|${text}`, async (operation, leaving) => {
             // RESOLVE, never open. openFrontDeskThread also FETCHES the conversation, and a sender who
             // only holds this door is refused that read - correctly. Asking anyway would turn a
             // working send into an error on screen.
             // THE ASIDE POOL, not the patient one. The patient-facing thread is a conversation they are
             // a party to; a note about them is not, and sharing that thread made it a disclosure.
             const thread = await resolveFrontDeskNoteThread(patientId);
+            attempt.admit();
             // Addressed to the OFFICE. Naming the patient here is what put the note in their inbox - they
             // are the subject of this thread, which the thread record already carries.
             const message = createCommunicationForThread(text, thread.threadId, currentUser?.fhir as Practitioner, [
                 { reference: `Organization/${thread.organizationId ?? organizationId}` },
             ]);
-            await createCommunication(message);
-            setNote("");
-            setOpen(false);
+            leaving();
+            return createCommunication(namedSend(message, operation), operation);
+        });
+        if (lifetime.current !== sentIn || result.state === 'retired') return;
+        setSending(false);
+        if (result.state === 'sent') {
+            if (revision.current === drafted) {
+                setNote("");
+                changeOpen(false);
+            }
             // It says WHO has it, because the sender cannot open the thread to see for themselves.
             toast.success("The front desk has it");
-        } catch (error) {
-            const said = (error as { body?: { message?: string } })?.body?.message;
-            // A refusal and a network failure read the same to the sender, so say the thing that is
-            // true of both: it did not go. The server denial is named in its own response, and this
-            // screen never claims a send that did not happen.
-            toast.error(said ?? "That did not reach the front desk - nothing was sent");
-        } finally {
-            setSending(false);
+            return;
         }
+        if (result.state === 'not-sent') {
+            toast.error(result.reason);
+            return;
+        }
+        if (result.unsure) {
+            toast.error("Not confirmed: the front desk may already have it. " + MAY_HAVE_BEEN_SENT);
+            return;
+        }
+        const said = (result.error as { body?: { message?: string } })?.body?.message;
+        // The server denial is named in its own response. The send stays held until Check answers whether
+        // an earlier attempt of it arrived, so this screen never claims that nothing was sent.
+        toast.error(said ?? "That did not reach the front desk. Check before sending it again.");
     };
 
     return (
         <>
-            <Button type="button" className="btn btn-blue-ghost" onClick={() => setOpen(true)}>
+            <Button type="button" className="btn btn-blue-ghost" onClick={() => changeOpen(true)}>
                 Tell the front desk
             </Button>
 
-            <Dialog open={open} onOpenChange={setOpen}>
+            <Dialog open={open} onOpenChange={changeOpen}>
                 <DialogContent>
                     <DialogHeader className="text-start">
                         <DialogTitle>Tell the front desk</DialogTitle>
@@ -107,13 +140,18 @@ const FrontDeskNoteDoor = ({ patientId, organizationId }: TellTheFrontDeskProps 
                         aria-label="What the front desk should know"
                         placeholder="What should the desk know before this patient checks in?"
                         value={note}
-                        onChange={(e) => setNote(e.target.value)}
+                        onChange={(e) => {
+                            revision.current += 1;
+                            setNote(e.target.value);
+                        }}
                         rows={4}
                     />
 
+                    <EarlierSendCheck recovery={recovery} />
+
                     {/* No Cancel in a modal, and Save on the right: the button standard. */}
                     <DialogFooter>
-                        <Button type="button" className="btn btn-blue" disabled={!note.trim() || sending} onClick={send}>
+                        <Button type="button" className="btn btn-blue" disabled={!note.trim() || sending || recovery.waits} onClick={send}>
                             {sending ? "Sending..." : "Send"}
                         </Button>
                     </DialogFooter>

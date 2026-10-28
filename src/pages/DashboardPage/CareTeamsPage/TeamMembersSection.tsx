@@ -44,6 +44,8 @@ const removedBy = (removal: RemovedTeamMember, patientId: string, viewerRefs: st
   if (!removal.removedByRef) return "";
   if (viewerRefs.includes(removal.removedByRef)) return " by you";
   if (removal.removedByRef === `Patient/${patientId}`) return " by the patient";
+  // A team member may take back an outside invitation they or a colleague sent.
+  if (removal.removedByRef.startsWith("Practitioner/")) return " by a team member";
   return " by someone acting for the patient";
 };
 

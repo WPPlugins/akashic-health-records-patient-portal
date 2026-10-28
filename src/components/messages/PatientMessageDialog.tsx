@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Communication, CommunicationRequest, Patient, Reference } from "fhir/r4";
 import { Send } from "lucide-react";
 import {
@@ -13,6 +13,15 @@ import { useCommunicationManager } from "../../hooks/useCommunicationManager";
 import { useAuthServiceContext, useCommunicationServiceContext } from "../../services";
 import { resolveCounterpartyReference, toSelfReference } from "../../utils/messaging/counterparty";
 import { replyRecipientsFor } from "../../utils/messaging/poolThread";
+import { namedSend } from "../../utils/messaging/sendOperation";
+import { MAY_HAVE_BEEN_SENT, useHeldSendOperations } from "../../hooks/useHeldSendOperations";
+import { describeServerRefusal } from "../../utils/serverRefusalMessage";
+import { onViewerChange, viewerEpoch } from "../../utils/writeThroughHold";
+import { useChatSendRecovery } from "../../hooks/useChatSendRecovery";
+import { closeAnswerOf, recoveryOwner, scopeDigest, type UnresolvedSend } from "../../utils/messaging/sendRecovery";
+
+const activeReplies = new Map<string, { live: boolean }>();
+const replyKeys = new Map<string, string>();
 
 /**
  * A conversation, read and answered WHERE THE PATIENT IS. R5,.
@@ -53,6 +62,76 @@ const Conversation = ({ request }: { request: CommunicationRequest }) => {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [unsure, setUnsure] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
+  const opening = useRef({ live: true, epoch: viewerEpoch() });
+  const held = useHeldSendOperations();
+  const recovery = useChatSendRecovery();
+  const [pending, setPending] = useState<{ scope: string; sends: UnresolvedSend[] }>();
+  const [readFailed, setReadFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [checking, setChecking] = useState(false);
+  const [notice, setNotice] = useState<string>();
+
+  useEffect(() => {
+    const here = { live: true, epoch: viewerEpoch() };
+    opening.current = here;
+    const retire = onViewerChange(() => { here.live = false; });
+    return () => {
+      here.live = false;
+      for (const [operationId, owner] of activeReplies) if (owner === here) activeReplies.delete(operationId);
+      retire();
+    };
+  }, []);
+
+  useEffect(() => {
+    const here = opening.current;
+    setPending(undefined);
+    setReadFailed(false);
+    void scopeDigest([...recovery.place, currentUser?.fhir?.resourceType, currentUser?.fhir?.id, request.id, "patient-overview"])
+      .then((scope) => {
+        if (!here.live) return;
+        const sends = recovery.store.unresolved(scope).filter((send) => !activeReplies.get(send.operationId)?.live);
+        setPending({ scope, sends });
+      }).catch(() => { if (here.live) setReadFailed(true); });
+  }, [recovery, currentUser?.fhir?.resourceType, currentUser?.fhir?.id, request.id, revision]);
+
+  const checkReplies = async () => {
+    const here = opening.current;
+    if (!pending || checking || !here.live) return;
+    setChecking(true);
+    let unknown = false;
+    let sent = false;
+    let notSent = false;
+    for (const send of pending.sends) {
+      try {
+        const answer = closeAnswerOf(await recovery.close(send.operationId, () => {
+          if (!here.live || viewerEpoch() !== here.epoch) throw new Error("This conversation was closed.");
+        }));
+        if (!here.live) return;
+        if (answer.state === "unknown") unknown = true;
+        else {
+          recovery.store.settle(send.operationId);
+          if (answer.state === "sent") sent = true;
+          else notSent = true;
+          const key = replyKeys.get(send.operationId);
+          if (answer.state === "sent" && key?.startsWith(request.id + "|")) {
+            const words = key.slice((request.id + "|").length);
+            setDraft((current) => current === words ? "" : current);
+          }
+          if (key) held.settle(key);
+          replyKeys.delete(send.operationId);
+          activeReplies.delete(send.operationId);
+        }
+      } catch { unknown = true; }
+    }
+    if (!here.live) return;
+    setNotice(unknown ? "Your earlier reply could not be checked. Try again in a moment."
+      : sent && notSent ? "Some earlier replies were sent and some were not. Read the conversation before writing again."
+        : sent ? "Your earlier reply was sent." : "Your earlier reply was not sent. You can try again.");
+    setChecking(false);
+    setRevision((value) => value + 1);
+  };
 
   const self = currentUser?.fhir as Patient | undefined;
   const selfReference = toSelfReference(self);
@@ -77,25 +156,59 @@ const Conversation = ({ request }: { request: CommunicationRequest }) => {
   );
 
   const send = async () => {
-    if (!draft.trim() || !self) return;
+    const here = opening.current;
+    if (!draft.trim() || !self || sending || !pending || pending.sends.length || readFailed || !here.live || viewerEpoch() !== here.epoch) return;
     setSending(true);
     setFailed(false);
+    setUnsure(false);
+    setRefusal(undefined);
+    const words = draft;
+    const key = request.id + "|" + words;
+    const operation = { ...held.take(key), admit: () => {
+      if (!here.live || viewerEpoch() !== here.epoch) throw new Error("This conversation was closed.");
+    } };
     try {
+      operation.admit();
+      const earlier = recovery.store.unresolved(pending.scope).filter((send) => send.operationId !== operation.operationId && !activeReplies.get(send.operationId)?.live);
+      if (earlier.length) { setPending({ scope: pending.scope, sends: earlier }); return; }
+      recovery.store.reserve(pending.scope, operation.operationId, recoveryOwner());
+      activeReplies.set(operation.operationId, here);
+      replyKeys.set(operation.operationId, key);
       await createCommunication(
-        createCommunicationForThread(
-          draft,
-          request.id as string,
-          self,
-          replyRecipientsFor(request, counterparty, selfReference),
+        namedSend(
+          createCommunicationForThread(
+            words,
+            request.id as string,
+            self,
+            replyRecipientsFor(request, counterparty, selfReference),
+          ),
+          operation,
         ),
+        operation,
       );
-      setDraft("");
-    } catch {
+      if (!here.live || viewerEpoch() !== here.epoch) return;
+      held.settle(key);
+      try { recovery.store.settle(operation.operationId); replyKeys.delete(operation.operationId); }
+      catch { setReadFailed(true); }
+      setDraft((current) => current === words ? "" : current);
+    } catch (error) {
+      if (!here.live || viewerEpoch() !== here.epoch) return;
+      const unknown = held.settle(key, error);
+      setUnsure(unknown);
+      if (!unknown) {
+        try { recovery.store.settle(operation.operationId); replyKeys.delete(operation.operationId); }
+        catch { setReadFailed(true); }
+      }
+      setRefusal(describeServerRefusal(error, "Your reply was not sent"));
       // Said on screen, never swallowed. A reply that vanished silently is worse than one that failed
       // loudly: the patient believes their practice has been told something it has not.
       setFailed(true);
     } finally {
-      setSending(false);
+      if (here.live && viewerEpoch() === here.epoch) {
+        activeReplies.delete(operation.operationId);
+        setSending(false);
+        setRevision((value) => value + 1);
+      }
     }
   };
 
@@ -110,7 +223,7 @@ const Conversation = ({ request }: { request: CommunicationRequest }) => {
         </DialogDescription>
       </DialogHeader>
 
-      <div className="max-h-72 space-y-2 overflow-y-auto thin-scrollbar" aria-label="Conversation">
+      <div className="max-h-72 space-y-2 overflow-y-auto thin-scrollbar" aria-label="Conversation" aria-busy={!pending && !readFailed}>
         {messages.length === 0 ? (
           <p className="text-sm text-secondary">No messages in this conversation yet.</p>
         ) : (
@@ -134,6 +247,13 @@ const Conversation = ({ request }: { request: CommunicationRequest }) => {
       </div>
 
       <div className="space-y-2">
+        {(readFailed || (pending?.sends.length ?? 0) > 0) && (
+          <div role={failed ? "status" : "alert"} className="text-sm text-destructive">
+            {readFailed ? "Earlier replies could not be checked. Close and reopen this conversation to try again." : "An earlier reply is unconfirmed. Check it before sending another."}
+            {!readFailed && <button type="button" onClick={() => void checkReplies()} disabled={checking}>{checking ? "Checking…" : "Check it"}</button>}
+          </div>
+        )}
+        {notice && <p role="status">{notice}</p>}
         <label className="sr-only" htmlFor="patient-message-reply">
           Your reply
         </label>
@@ -147,7 +267,9 @@ const Conversation = ({ request }: { request: CommunicationRequest }) => {
         />
         {failed && (
           <p role="alert" className="text-sm text-destructive">
-            Your reply was not sent. Please try again.
+            {unsure
+              ? "Your reply was not confirmed. " + MAY_HAVE_BEEN_SENT
+              : refusal}
           </p>
         )}
       </div>
@@ -156,7 +278,7 @@ const Conversation = ({ request }: { request: CommunicationRequest }) => {
         <button
           type="button"
           className="btn btn-blue"
-          disabled={!draft.trim() || sending}
+          disabled={!draft.trim() || sending || !pending || pending.sends.length > 0 || readFailed}
           onClick={() => void send()}
         >
           <Send size={16} aria-hidden="true" /> {sending ? "Sending…" : "Send"}
@@ -166,7 +288,13 @@ const Conversation = ({ request }: { request: CommunicationRequest }) => {
   );
 };
 
-export const PatientMessageDialog = ({ open, onOpenChange, request }: PatientMessageDialogProps) => (
+export const PatientMessageDialog = ({ open, onOpenChange, request }: PatientMessageDialogProps) => {
+  const { currentUser, currentOrganization, actingAs } = useAuthServiceContext();
+  const [epoch, setEpoch] = useState(viewerEpoch);
+  useEffect(() => onViewerChange(() => setEpoch(viewerEpoch())), []);
+  const identity = JSON.stringify([currentUser?.fhir?.resourceType, currentUser?.fhir?.id,
+    currentOrganization?.id, actingAs?.subjectPatientId, request?.id, epoch]);
+  return (
   <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="max-w-md">
       {/* ⚠️ WHAT THIS GUARD ACTUALLY DOES, measured rather than assumed: Radix already unmounts
@@ -174,9 +302,10 @@ export const PatientMessageDialog = ({ open, onOpenChange, request }: PatientMes
           from subscribing to the messaging manager — putting the hooks inside `Conversation` is. What
           this guard covers is the other case: open with nothing to show, where the body would read
           `request.id` off undefined. Both matter; only one of them is this line. */}
-      {request && <Conversation request={request} />}
+      {request && <Conversation key={identity} request={request} />}
     </DialogContent>
   </Dialog>
-);
+  );
+};
 
 export default PatientMessageDialog;

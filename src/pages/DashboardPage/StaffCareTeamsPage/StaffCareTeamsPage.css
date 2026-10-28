@@ -83,3 +83,11 @@
     flex-wrap: wrap;
   }
 }
+
+/* An unbound invitee is named by email alone; a long address wraps inside its row instead of widening the page. */
+#akashic-health-records-patient-portal-root .ahr-emailed-invitees {
+  overflow-wrap: anywhere;
+}
+#akashic-health-records-patient-portal-root .ahr-emailed-invitees .team-member-identity {
+  min-width: 0;
+}

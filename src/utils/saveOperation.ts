@@ -26,6 +26,8 @@ export class SaveRetiredError extends Error {
 
 /** The deadline passed. `mayHaveSaved`: a write was in flight, so whether it landed is not known. */
 export class SaveTimedOutError extends Error {
+    // A protected member makes the class nominal: no other error, whatever its fields, passes as this one.
+    protected readonly ownedNotice!: true;
     constructor(public readonly mayHaveSaved: boolean) {
         super(mayHaveSaved ? TIMED_OUT_MAY_HAVE_SAVED : TIMED_OUT_NOTHING_SAVED);
         this.name = 'SaveTimedOutError';
@@ -53,6 +55,13 @@ export const isSaveTimedOut = (error: unknown): error is SaveTimedOutError =>
 export interface SaveTransport {
     admit: () => void;
     signal: AbortSignal;
+    /**
+     * Called once the request is handed to the network, after its last admit: from then on it may reach the server
+     * whatever becomes of the save. A request stopped before this was never sent.
+     */
+    onSend?: () => void;
+    /** Serializes final session validation and synchronous send after token/proof preparation. */
+    dispatch?: (prepare: () => Promise<() => Promise<Response>>) => Promise<Response>;
 }
 
 export interface SaveOperation {

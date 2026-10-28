@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ServiceRequest } from "fhir/r4";
-import { useHttpService } from "../services/HttpService.tsx";
+import { UnreadableWriteAnswerError, useHttpService } from "../services/HttpService.tsx";
 import { environment } from "../environments/environment.ts";
 import { relayServerFailure } from "../utils/fetchFailureMessage";
 
@@ -34,6 +34,12 @@ export interface InboundRequisition {
   patientName?: string;
   patientBirthDate?: string;
   theirOrderCode?: string;
+  /** Our own code for the test, as the sending practice's reviewed pairing with us names it. Akashic orders only. */
+  ourTestCode?: string;
+  /** The test as the sender coded it, LOINC as a rule. */
+  ourTestCoding?: { system?: string; code?: string; display?: string };
+  /** The sending practice's account with us. */
+  accountNumber?: string;
   note?: string;
   receivedAt?: string;
   /** Who a person matched it to. Matched is not accepted: there is no order until somebody accepts. */
@@ -92,6 +98,8 @@ export interface AcceptedRequisition {
 }
 
 const ORDER_API = environment.fhirBaseApi;
+// A FHIR resource id.
+const REQUISITION_ID = /^[A-Za-z0-9\-.]{1,64}$/;
 // The contact route is served by the clinical stack.
 const CONTACT_API = environment.fhirClinicalApi;
 
@@ -108,6 +116,7 @@ export const useInboundRequisitions = () => {
   const [refusedHere, setRefusedHere] = useState<RefusedRequisition[]>([]);
   const [refusedUnreadable, setRefusedUnreadable] = useState(false);
   const [refusedPartial, setRefusedPartial] = useState(false);
+  const [requisitionsPartial, setRequisitionsPartial] = useState(false);
   const [refusedWindowDays, setRefusedWindowDays] = useState<number>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -118,6 +127,7 @@ export const useInboundRequisitions = () => {
     try {
       const found = await get<{
         requisitions?: InboundRequisition[];
+        requisitionsPartial?: boolean;
         refused?: RefusedRequisition[];
         refusedUnreadable?: boolean;
         refusedPartial?: boolean;
@@ -126,6 +136,7 @@ export const useInboundRequisitions = () => {
         `${ORDER_API}/inbound-requisition`,
       );
       setListed(found?.requisitions ?? []);
+      setRequisitionsPartial(found?.requisitionsPartial === true);
       setListedRefused(found?.refused ?? []);
       setRefusedUnreadable(found?.refusedUnreadable === true);
       setRefusedPartial(found?.refusedPartial === true);
@@ -138,18 +149,22 @@ export const useInboundRequisitions = () => {
     }
   }, [get]);
 
+  // The operation names this one entry: sent again after a lost answer, the server finds what it stored.
+  // Only a reply naming a valid requisition id confirms it; any other 2xx may have stored it, so it stays unsettled.
   const log = useCallback(
-    async (requisition: Omit<InboundRequisition, "requisitionId" | "receivedAt">) => {
-      const created = await post<{ requisitionId?: string; requisition?: InboundRequisition }>(
+    async (requisition: Omit<InboundRequisition, "requisitionId" | "receivedAt">, operationId: string) => {
+      const created = await post<{ requisitionId?: string; requisition?: InboundRequisition; receivedAt?: string }>(
         `${ORDER_API}/inbound-requisition`,
-        requisition,
+        { ...requisition, operationId },
       );
-      if (created?.requisitionId) {
-        setSaved((held) => [
-          ...held,
-          { ...requisition, ...created.requisition, requisitionId: created.requisitionId, receivedAt: new Date().toISOString() },
-        ]);
+      if (typeof created?.requisitionId !== "string" || !REQUISITION_ID.test(created.requisitionId)) {
+        throw new UnreadableWriteAnswerError();
       }
+      const requisitionId = created.requisitionId;
+      setSaved((held) => [
+        ...held.filter((row) => row.requisitionId !== requisitionId),
+        { ...requisition, ...created.requisition, requisitionId, receivedAt: created.receivedAt ?? new Date().toISOString() },
+      ]);
       return created;
     },
     [post],
@@ -249,7 +264,7 @@ export const useInboundRequisitions = () => {
   }, [load]);
 
   return {
-    requisitions, refused, refusedUnreadable, refusedPartial, refusedWindowDays,
+    requisitions, requisitionsPartial, refused, refusedUnreadable, refusedPartial, refusedWindowDays,
     loading, error, reload: load, log, match, accept, refuse, recordContact, findCandidates,
   };
 };

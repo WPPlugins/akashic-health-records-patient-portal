@@ -16,6 +16,8 @@ import { Input } from "../../../components/ui/input";
 import { useReferralWorkbenchService, type ReferralConfirmedFaxDetails, type ReferralPatientCandidate } from "../../../services/ReferralWorkbenchService";
 import type { ReferralFax } from "../../../hooks/useReferralQueue";
 import ReferralFaxReading from "./ReferralFaxReading";
+import ReferralFaxOriginal from "./ReferralFaxOriginal";
+import { useCapabilityServiceContext } from "../../../services/CapabilityService";
 import { stillOpen, type ReferralRequestScope } from "../../../utils/referralRequestScope";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
@@ -81,6 +83,10 @@ export const MatchReferralToPatientDialog = ({
   scope,
 }: MatchReferralToPatientDialogProps) => {
   const { findReferralPatientCandidates, linkReferralToPatient } = useReferralWorkbenchService();
+  // Read as the referrals page reads its controls: another practice's capabilities say nothing about this one.
+  const capability = useCapabilityServiceContext();
+  const capabilityHere = !capability.organizationId || !scope?.organizationId || capability.organizationId === scope.organizationId;
+  const mayOpenOriginal = (capabilityHere ? capability.mayCall("POST", "/referral/*/fax-document") : undefined) !== false;
 
   const [term, setTerm] = useState("");
   const [results, setResults] = useState<ReferralPatientCandidate[] | null>(null);
@@ -165,6 +171,11 @@ export const MatchReferralToPatientDialog = ({
         </DialogHeader>
 
         <div className="ak-overlay__body space-y-4">
+          {referral && fax?.document === "held" && (
+            // Keyed apart from the reading beside it: two siblings sharing a key leave one mounted when the item changes.
+            <ReferralFaxOriginal key={"original-" + referral.referralId} referralId={referral.referralId} scope={scope}
+              allowed={mayOpenOriginal} disabled={saving} />
+          )}
           {referral && fax?.document === "held" && (
             <ReferralFaxReading
               key={referral.referralId}

@@ -15,16 +15,23 @@ import { ChevronRight, Edit, FileText, Pill, Plus } from "lucide-react";
 import { Button } from "../../../../components/ui/button";
 import { Sheet, SheetContent } from "../../../../components/ui/sheet";
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { medicationNameOf } from '../../../../utils/medicationName';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const MedicationRequests = () => {
   const { standing: recordStanding } = useChartRecordStanding();
   const navigate = useNavigate();
   const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const seatStanding = useSeatStanding();
   const { loading, error, medicationRequestsList, freshness: recordFreshness } = useFhirMedicationRequests();
   const [selectedMedicationRequest, setSelectedMedicationRequest] =
     useState<MedicationRequest | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+  // The record's practice context: its own prescriptions under a named practice; the empty state speaks for the whole record.
+  const practiceView = useRecordPracticeView(medicationRequestsList, recordPracticeId);
+  useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedMedicationRequest(null); });
 
   useFhirMedicationRequestBroadcast();
   useFhirMedicationRequestTargetedBroadcast({
@@ -68,7 +75,7 @@ const MedicationRequests = () => {
    * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
    * came back refused. A refusal that arrives after the typing has already spent the work.
    */
-  const seat = mayEditRecord({
+  const seat = mayEditRecord({ seatStanding,
       resourceType: 'MedicationRequest',
       viewerIsStaff: Boolean(userRole)
           && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -164,7 +171,8 @@ const MedicationRequests = () => {
       ) : (
         medicationRequestsList.length !== 0 && (
           <div className="space-y-2 mt-3">
-            {medicationRequestsList.map(
+            <RecordPracticeNote view={practiceView} />
+            {practiceView.shown.map(
               (medicationRequest: MedicationRequest) => {
                 return (
                   <div
@@ -187,13 +195,9 @@ const MedicationRequests = () => {
                         />
 
                         <div className="space-y-1">
-                          <p className="font-bold flex gap-4 items-center text-lg">
-                            <span>
-                              {medicationRequest?.medicationCodeableConcept
-                                ?.text
-                                ? medicationRequest.medicationCodeableConcept
-                                    .text
-                                : "No name provided"}
+                          <p className="font-bold flex flex-wrap gap-x-4 gap-y-1 items-center text-lg">
+                            <span className="min-w-0 break-words">
+                              {medicationNameOf(medicationRequest) ?? "No name provided"}
                             </span>
                             <span className="chip capitalize">
                               {medicationRequest.status

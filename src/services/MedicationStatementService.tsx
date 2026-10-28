@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
 import type { SaveTransport } from '../utils/saveOperation';
 import { olderThan, withNewer } from '../utils/versionOrder';
@@ -19,7 +20,7 @@ import { useAuthServiceContext } from './AuthService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
-import { formatFhirCodeableConcept } from '../utils/fhirCodeableConcept.tsx';
+import { medicationNameOf } from '../utils/medicationName';
 import { formatFhirPeriod } from '../utils/fhirPeriod.tsx';
 import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedResource';
 import { statusLabel } from '../utils/fhirStatusVocabulary';
@@ -149,7 +150,7 @@ export const useMedicationStatementService = () => {
 
     // THE AUTHORIZED SEARCH AS SERVED, for history discovery (the snapshot): every id the server returned under this read's
     // own policy, before any current-list floor. What the current list suppresses never decides what history may ask for.
-    const searchMedicationStatementsForHistory = useCallback(async (patient: Patient): Promise<Bundle<MedicationStatement>> => {
+    const searchMedicationStatementsForHistory = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<MedicationStatement>> => {
         const bundle = await fetchAllPagesAsBundle<MedicationStatement>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -157,7 +158,7 @@ export const useMedicationStatementService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<MedicationStatement>>(`${API_URL}/MedicationStatement?${params.toString()}`);
+            return get<Bundle<MedicationStatement>>(`${API_URL}/MedicationStatement?${params.toString()}`, options);
         });
         return overlayHeldBundle('MedicationStatement', bundle, (statement) => statementPatientId(statement) === patient.id) as Bundle<MedicationStatement>;
     }, [get, statementPatientId]);
@@ -251,8 +252,8 @@ export const useMedicationStatementService = () => {
         return read;
     }, [get, medicationStatementsList, medicationFloor, showCurrent]);
 
-    const fetchMedicationStatementHistory = useCallback(async (id: string): Promise<Bundle<MedicationStatement>> => {
-        return get<Bundle<MedicationStatement>>(`${API_URL}/MedicationStatement/${id}/_history`);
+    const fetchMedicationStatementHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<MedicationStatement>> => {
+        return get<Bundle<MedicationStatement>>(`${API_URL}/MedicationStatement/${id}/_history`, options);
     }, [get]);
 
     // `transport`: the save this belongs to. Its answer is published to the list only while that save still belongs.
@@ -510,7 +511,7 @@ export const useMedicationStatementService = () => {
             return 'Unknown Medication Statement';
         }
 
-        const medicationName = formatFhirCodeableConcept(medicationStatement.medicationCodeableConcept) || 'Unknown Medication';
+        const medicationName = medicationNameOf(medicationStatement) ?? 'Unknown Medication';
         // - the human label, never the code. `statusLabel` returns `undefined` for a code we
         // have no words for, and this omits the status entirely in that case rather than falling back to
         // the raw value - the fallback IS the defect. `utils/fhirStatusVocabulary.ts`

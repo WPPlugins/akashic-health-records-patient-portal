@@ -1,6 +1,7 @@
 import { ArrowRight } from 'lucide-react';
 import DemoEntranceBanner from './DemoEntranceBanner';
 import { DEMO_ROLES, DEMO_STAFF_ROLES, demoAppOrigin, demoEntryUrl, type DemoRole } from '../../utils/demoEntrance';
+import DemoExitLink from './DemoExitLink';
 
 // One role choice: what this role is, the three things to try, and the way in. A link rather than a
 // button, because choosing a role goes somewhere; nothing is asked or kept on this page.
@@ -60,6 +61,7 @@ const DemoLanding = ({ origin = demoAppOrigin() }: { origin?: string }) => (
                     ))}
                 </ul>
             </section>
+            <p><DemoExitLink /></p>
         </main>
     </div>
 );

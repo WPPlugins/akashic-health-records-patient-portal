@@ -1,9 +1,12 @@
-import React, { useCallback, useContext, useEffect, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { HandHeart } from 'lucide-react';
 import {
     useRelatedPersonServiceContext,
+    type InvitationStatus,
     type PendingInvitation,
 } from '../../services/RelatedPersonService.tsx';
+import { HttpError } from '../../services/HttpService.tsx';
+import type { SaveTransport } from '../../utils/saveOperation';
 import { useActAs } from '../../hooks/useActAs';
 import { readMyProxies } from '../../hooks/useMyProxies';
 import { useAuthServiceContext } from '../../services/AuthService.tsx';
@@ -30,8 +33,31 @@ import { DemoVisitRoleContext } from '../../pages/Demo/DemoRoleSwitch';
 // patient answers twice and how the second answer contradicts the first.
 //
 // ZERO WordPress: Tailwind + lucide only.
+
+const ENDED_TEXT = 'This invitation was to act as a guardian of someone who has since turned 18, so it can no longer be accepted. '
+    + 'They can invite you themselves if they want your help.';
+const UNCHECKED_TEXT = 'We couldn\u2019t check whether this invitation can still be accepted. Nothing was changed.';
+const NOT_CONFIRMED_TEXT = 'We couldn\u2019t confirm whether that went through. Nothing more was sent; try again.';
+
+const isEndedRefusal = (error: unknown): boolean => error instanceof HttpError && error.status === 403
+    && (error.body as { code?: unknown } | undefined)?.code === 'guardianship-ended';
+
+// A transport for one request of this banner: refused before it leaves, and cancelled, once the banner has moved on.
+const ownedTransport = (alive: () => boolean): SaveTransport => {
+    const controller = new AbortController();
+    return {
+        signal: controller.signal,
+        admit: () => {
+            if (alive()) return;
+            controller.abort();
+            throw new DOMException('This was put aside before it was sent.', 'AbortError');
+        },
+        onSend: () => undefined,
+    };
+};
+
 const RelatedPersonInvitationNotice: React.FC = () => {
-    const { fetchMyPendingInvitations, acceptCaregiverInvite, declineCaregiverInvite } =
+    const { fetchMyPendingInvitations, readInvitationStatus, acceptCaregiverInvite, declineCaregiverInvite } =
         useRelatedPersonServiceContext();
     const { actingAs } = useActAs();
     const { currentUser } = useAuthServiceContext();
@@ -53,9 +79,24 @@ const RelatedPersonInvitationNotice: React.FC = () => {
      * `unknown` - the gate has not finished asking - is treated like unanswered.
      */
     const mandatoryGateIsClear = useFirstSignInGateStatus() === 'clear';
+    // An answer belongs to the account, practice and gate opening it was asked under. A gate that closes retires that
+    // opening for good: opening it again admits new answers only, never one started before.
+    const gateClear = useRef(mandatoryGateIsClear);
+    const gateOpening = useRef(0);
+    if (gateClear.current !== mandatoryGateIsClear) {
+        if (!mandatoryGateIsClear) gateOpening.current += 1;
+        gateClear.current = mandatoryGateIsClear;
+    }
+    const owner = useCallback(() => {
+        const viewer = lifetime();
+        const opening = gateOpening.current;
+        return () => viewer() && gateClear.current && gateOpening.current === opening;
+    }, [lifetime]);
 
     const [invitations, setInvitations] = useState<PendingInvitation[]>([]);
-    const [busyFor, setBusyFor] = useState<string | null>(null);
+    // Busy belongs to the answer that set it: shown only while that answer's opening lives, cleared only by that answer.
+    const [busy, setBusy] = useState<{ id: string; alive: () => boolean } | null>(null);
+    const busyFor = busy?.alive() ? busy.id : null;
     const [error, setError] = useState<string | null>(null);
     const [outcome, setOutcome] = useState<string | null>(null);
     const [loadFailed, setLoadFailed] = useState(false);
@@ -71,64 +112,93 @@ const RelatedPersonInvitationNotice: React.FC = () => {
         if (actingAs || !mandatoryGateIsClear || inDemoVisit) return;
 
         let cancelled = false;
+        const opening = owner();
+        const alive = () => !cancelled && opening();
         (async () => {
             try {
-                const result = await fetchMyPendingInvitations();
-                if (cancelled) return;
+                const result = await fetchMyPendingInvitations(ownedTransport(alive));
+                if (!alive()) return;
                 setInvitations(result);
                 setLoadFailed(false);
             } catch (err) {
                 console.error('Failed to load pending invitations:', err);
-                if (!cancelled) setLoadFailed(true);
+                if (alive()) setLoadFailed(true);
             }
         })();
 
         return () => { cancelled = true; };
-    }, [fetchMyPendingInvitations, actingAs, mandatoryGateIsClear, inDemoVisit, reloadToken]);
+    }, [fetchMyPendingInvitations, actingAs, mandatoryGateIsClear, inDemoVisit, reloadToken, owner]);
+
+    const settle = (id: string, acceptability: PendingInvitation['acceptability']) =>
+        setInvitations((current) => current.map((item) => (item.id === id ? { ...item, acceptability } : item)));
 
     const answer = useCallback(async (invitation: PendingInvitation, decision: 'accept' | 'decline') => {
-        // The account, practice and screen that answered. An answer the server admitted stands; what follows it
+        // The account, practice, gate and screen that answered. An answer the server admitted stands; what follows it
         // (the wait, the sentence, the busy state) is this banner's only while it is still that one.
-        const alive = lifetime();
-        const owner = accountId;
-        setBusyFor(invitation.id);
+        const alive = owner();
+        const account = accountId;
+        const mine = { id: invitation.id, alive };
+        setBusy(mine);
         setError(null);
         const inviter = formatFhirHumanName(invitation.invitedBy?.name, { emptyText: 'That person' });
+        const gone = () => setInvitations((current) => current.filter((item) => item.id !== invitation.id));
+        const accepted = () => {
+            // Only this account waits for the link, by this invitation's own id, asking the server once if it never shows.
+            if (account) {
+                void announceAcceptedLink(
+                    { relatedPersonId: invitation.id, subjectName: inviter },
+                    { accountId: account, read: (signal, admit) => readMyProxies(get, signal, account, admit) },
+                    async (signal) => (await readInvitationStatus(invitation.id, { ...ownedTransport(alive), signal })).state,
+                    alive,
+                );
+            }
+            gone();
+            // Acceptance, not access: what the person can now do is shown by their list once it holds the link.
+            setOutcome(`You accepted ${inviter}'s invitation.`);
+        };
+        // What the server holds for this invitation, when the answer was lost, malformed or not a plain success.
+        const fromStatus = async (failure?: unknown) => {
+            let status: InvitationStatus;
+            try {
+                status = await readInvitationStatus(invitation.id, ownedTransport(alive));
+            } catch {
+                if (alive()) setError(failure !== undefined ? relayServerFailure(failure, NOT_CONFIRMED_TEXT) : NOT_CONFIRMED_TEXT);
+                return;
+            }
+            if (!alive()) return;
+            if (status?.relatedPersonId !== invitation.id) setError(NOT_CONFIRMED_TEXT);
+            else if (status.state === 'accepted') accepted();
+            else if (status.state === 'ended') settle(invitation.id, 'ended');
+            else if (status.state === 'closed') { gone(); setOutcome(`${inviter}'s invitation is no longer open.`); }
+            else if (status.state === 'unavailable') settle(invitation.id, 'unavailable');
+            else setError(failure !== undefined ? relayServerFailure(failure, NOT_CONFIRMED_TEXT) : NOT_CONFIRMED_TEXT);
+        };
         try {
             if (decision === 'accept') {
-                const accepted = await acceptCaregiverInvite(invitation.id);
+                const answered = await acceptCaregiverInvite(invitation.id, ownedTransport(alive));
                 if (!alive()) return;
-                // The server's own answer names the link; every proxy list waits for that one to show.
-                // The wait is for the account that accepted, with its own reader for a screen that mounts no list.
-                if (accepted?.id && owner) {
-                    void announceAcceptedLink(
-                        { relatedPersonId: accepted.id, subjectName: inviter },
-                        { accountId: owner, read: (signal) => readMyProxies(get, signal, owner) },
-                    );
-                }
-            } else {
-                // A REAL DECLINE, against a real route. The Family page's "Not now" only hid the row, so
-                // it returned on reload and the inviter still could not tell a refusal from silence.
-                await declineCaregiverInvite(invitation.id);
-                if (!alive()) return;
+                // Only an answer naming this very invitation is its acceptance; anything else is checked with the server.
+                if (answered?.resourceType === 'RelatedPerson' && answered.id === invitation.id) accepted();
+                else await fromStatus();
+                return;
             }
-
-            // REMOVED LOCALLY rather than re-fetched, so it disappears on every screen the moment it is
-            // answered - a re-read would return the same shorter list one round trip later, and in
-            // between, the row just answered would still be on screen with live buttons.
-            setInvitations((current) => current.filter((item) => item.id !== invitation.id));
-
-            setOutcome(decision === 'accept'
-                ? `You now have access to ${inviter}'s record.`
-                // Says the answer is FINAL rather than implying it can be undone here. A decline is an
-                // answer; the way back is a new invitation from them, not a control on this banner.
-                : `${inviter} has been told you declined. Nothing was added to your account.`);
+            // A REAL DECLINE, against a real route. The Family page's "Not now" only hid the row, so
+            // it returned on reload and the inviter still could not tell a refusal from silence.
+            await declineCaregiverInvite(invitation.id, ownedTransport(alive));
+            if (!alive()) return;
+            // REMOVED LOCALLY rather than re-fetched, so it disappears on every screen the moment it is answered.
+            gone();
+            // Says the answer is FINAL rather than implying it can be undone here.
+            setOutcome(`${inviter} has been told you declined. Nothing was added to your account.`);
         } catch (err) {
-            if (alive()) setError(relayServerFailure(err, 'That could not be completed.'));
+            if (!alive()) return;
+            if (decision === 'accept' && isEndedRefusal(err)) settle(invitation.id, 'ended');
+            else if (decision === 'accept') await fromStatus(err);
+            else setError(relayServerFailure(err, 'That could not be completed.'));
         } finally {
-            if (alive()) setBusyFor(null);
+            setBusy((current) => (current === mine ? null : current));
         }
-    }, [acceptCaregiverInvite, declineCaregiverInvite, accountId, get, lifetime]);
+    }, [acceptCaregiverInvite, declineCaregiverInvite, readInvitationStatus, accountId, get, owner]);
 
     if (actingAs || !mandatoryGateIsClear) return null;
 
@@ -176,10 +246,16 @@ const RelatedPersonInvitationNotice: React.FC = () => {
                         )}
                     </p>
 
-                    <p className="mt-1 text-sm text-ink-muted">
-                        Nothing has been shared yet. If you were not expecting this, decline it &mdash; your
-                        account stays exactly as it is.
-                    </p>
+                    {invitation.acceptability === 'ended' ? (
+                        <p className="mt-1 text-sm text-ink-muted" data-testid={`ended-${invitation.id}`}>{ENDED_TEXT}</p>
+                    ) : invitation.acceptability === 'unavailable' ? (
+                        <p className="mt-1 text-sm text-ink-muted" data-testid={`unchecked-${invitation.id}`}>{UNCHECKED_TEXT}</p>
+                    ) : (
+                        <p className="mt-1 text-sm text-ink-muted">
+                            Nothing has been shared yet. If you were not expecting this, decline it &mdash; your
+                            account stays exactly as it is.
+                        </p>
+                    )}
 
                     {/* Destructive left, affirmative right, matching the settled pattern on the family
                         screens. Decline is a real answer here, so it is a button rather than a dismissal. */}
@@ -193,15 +269,23 @@ const RelatedPersonInvitationNotice: React.FC = () => {
                         >
                             Decline
                         </button>
-                        <button
-                            type="button"
-                            className={`btn btn-green-sm ${busyFor === invitation.id ? 'btn-busy' : ''}`}
-                            disabled={busyFor === invitation.id}
-                            onClick={() => void answer(invitation, 'accept')}
-                            data-testid={`accept-${invitation.id}`}
-                        >
-                            Accept
-                        </button>
+                        {/* An ended invitation is never offered; an unchecked one is checked again, not accepted blind. */}
+                        {invitation.acceptability === 'unavailable' && (
+                            <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setReloadToken((n) => n + 1)} data-testid={`recheck-${invitation.id}`}>
+                                Check again
+                            </button>
+                        )}
+                        {invitation.acceptability !== 'ended' && invitation.acceptability !== 'unavailable' && (
+                            <button
+                                type="button"
+                                className={`btn btn-green-sm ${busyFor === invitation.id ? 'btn-busy' : ''}`}
+                                disabled={busyFor === invitation.id}
+                                onClick={() => void answer(invitation, 'accept')}
+                                data-testid={`accept-${invitation.id}`}
+                            >
+                                Accept
+                            </button>
+                        )}
                     </div>
                 </div>
             ))}

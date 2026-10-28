@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePracticeAgencyRemoval } from '../../../hooks/usePracticeAgencyRemoval';
+import { SaveRetiredError } from '../../../utils/saveOperation';
 import { Building2, Loader2, ShieldOff, X } from 'lucide-react';
 
 import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui/card.tsx';
@@ -17,6 +19,7 @@ import { EmptyState } from '../../../components/ui/empty-state.tsx';
 import { StripeCheckoutModal } from '../../SubscriptionPage/StripeCheckoutModal.tsx';
 import {
     useOrganizationContractorsService,
+    type AssumeSubscriptionResult,
     type OrganizationContractorRow,
 } from '../../../services/OrganizationContractorsService.tsx';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
@@ -105,7 +108,7 @@ const FREE_BASIC_MODE = 'free_basic';
 const CONTRACTOR_PAYER = 'contractor';
 const ORGANIZATION_PAYER = 'organization';
 
-const isLive = (row: OrganizationContractorRow) => !row.revokedAt;
+const isLive = (row: OrganizationContractorRow) => !Object.prototype.hasOwnProperty.call(row, 'revokedAt');
 
 const onDate = (value?: string) => {
     if (!value) return undefined;
@@ -129,79 +132,145 @@ interface ContractorAccessSectionProps {
 
 const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: ContractorAccessSectionProps) => {
     const { listContractors, revokeContractor, assumeSubscription } = useOrganizationContractorsService();
+    const removal = usePracticeAgencyRemoval(organizationId, revokeContractor);
     // The billing fact, from the read that already carries it - no new request, and no second opinion
     // about money assembled on this page.
-    const { billingMode, subscriptionPayer } = useBillingContext();
+    const { billingMode, subscriptionPayer, refreshBilling } = useBillingContext();
 
-    const [rows, setRows] = useState<OrganizationContractorRow[]>([]);
+    const [rowView, setRowView] = useState<{ opening?: string; rows: OrganizationContractorRow[] }>();
+    const rows = rowView?.opening === removal.opening ? rowView?.rows ?? [] : [];
     const [loading, setLoading] = useState(false);
     const [attempted, setAttempted] = useState(false);
     const [error, setError] = useState<string>();
 
+    const [confirmingOpening, setConfirmingOpening] = useState<string>();
     const [confirming, setConfirming] = useState<OrganizationContractorRow>();
     const [busy, setBusy] = useState(false);
     const [actionError, setActionError] = useState<string>();
     const [notice, setNotice] = useState<string>();
 
-    const [checkoutSecret, setCheckoutSecret] = useState<string | null>(null);
+    // Each carries the practice it was made for, so the render before the opening closes cannot show it elsewhere.
+    const [checkout, setCheckout] = useState<{ secret: string; organizationId: string } | null>(null);
+    const [zeroCostOffer, setZeroCostOffer] = useState<{ message?: string; organizationId: string }>();
+    // ONE OPENING PER PRACTICE AND OWNER STANDING. A takeover request, its answer, the question it asks and the
+    // checkout it opens belong to the opening they were made in. A change of practice or of Owner standing closes
+    // it and all of them with it; coming back opens a new one, so nothing from before is shown again. The server
+    // keeps any operation already sent, and the next press asks it afresh.
+    const opening = useRef(0);
+    useEffect(() => {
+        setZeroCostOffer(undefined);
+        setCheckout(null);
+        setBusy(false);
+        // Closed on any change of practice or Owner standing, and when the section goes.
+        return () => { opening.current += 1; };
+    }, [organizationId, viewerIsOwner]);
+    // Present and for this practice: with no practice known yet, nothing compares equal to it.
+    const zeroCostOpen = Boolean(zeroCostOffer && organizationId && zeroCostOffer.organizationId === organizationId) && viewerIsOwner === true;
+    const checkoutSecret = checkout && organizationId && checkout.organizationId === organizationId && viewerIsOwner === true ? checkout.secret : null;
+    const admissionFor = (mine: number) => () => {
+        if (opening.current !== mine) throw new SaveRetiredError();
+    };
 
+    const readSequence = useRef(0);
     const load = useCallback(async () => {
+        const admit = removal.capture();
+        try { admit(); } catch { return; }
+        const sequence = ++readSequence.current;
         setLoading(true);
         setError(undefined);
-
         try {
-            const result = await listContractors();
-            setRows(result?.contractors ?? []);
-            onRowsRead?.(result?.contractors ?? []);
+            const result = await listContractors(admit, organizationId);
+            admit();
+            if (sequence !== readSequence.current) return;
+            if (!result || !Array.isArray(result.contractors)) throw new Error('The contractor list was unreadable.');
+            setRowView({ opening: removal.opening, rows: result.contractors });
+            onRowsRead?.(result.contractors);
         } catch (failure) {
-            // A DENIAL AND AN EMPTY PRACTICE ARE DIFFERENT FACTS, and on this screen the reassuring
-            // direction is the wrong one to be wrong in: "nobody manages this practice" is exactly what
-            // somebody auditing it must not be told by mistake.
-            setError(relayServerFailure(failure, 'The connection failed, or you do not have access to this list.'));
+            try { admit(); } catch { return; }
+            if (sequence === readSequence.current) setError(relayServerFailure(failure, 'The connection failed, or you do not have access to this list.'));
         } finally {
-            setAttempted(true);
-            setLoading(false);
+            try {
+                admit();
+                if (sequence === readSequence.current) { setAttempted(true); setLoading(false); }
+            } catch { /* The current opening owns its read state. */ }
         }
-    }, [listContractors, onRowsRead]);
+    }, [listContractors, onRowsRead, organizationId, removal.opening]);
 
     useEffect(() => {
-        if (!organizationId) return;
-        void load();
+        setConfirming(undefined);
+        setNotice(undefined);
+        setActionError(undefined);
+        setAttempted(false);
+        if (organizationId) void load();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [organizationId]);
+    }, [organizationId, removal.opening]);
 
     const handleRevoke = async (row: OrganizationContractorRow) => {
-        setBusy(true);
-        setActionError(undefined);
-
-        try {
-            await revokeContractor(row.contractorId);
+        if (confirmingOpening !== removal.opening) return;
+        const admit = removal.capture();
+        const result = await removal.start(row.contractorId, agencyName(row));
+        try { admit(); } catch { return; }
+        if (result?.kind === 'fenced') {
             setConfirming(undefined);
-            // NOT REMOVED FROM THE LIST BY HAND. Re-reading is what proves the access actually ended -
-            // splicing the row out locally would show a severed relationship whether or not the server
-            // agreed, which is the one thing this screen must never do.
+            setNotice('The original access was ended. Current access is checked separately. Your subscription is unchanged.');
             await load();
-            setNotice(`${agencyName(row)} no longer has access. Your subscription is unchanged.`);
-        } catch (failure) {
-            setActionError(relayServerFailure(failure, 'We could not end this contractor’s access. Nothing was changed.'));
-        } finally {
-            setBusy(false);
         }
+    };
+
+    // An answer for an opening this screen no longer shows is dropped rather than shown here.
+    const settleAssume = (result: AssumeSubscriptionResult, mine: number, askedFor: string) => {
+        if (opening.current !== mine) return;
+        if ('clientSecret' in result) {
+            setCheckout({ secret: result.clientSecret, organizationId: askedFor });
+            return;
+        }
+        if (result.state === 'confirm') {
+            setZeroCostOffer({ message: result.message, organizationId: askedFor });
+            return;
+        }
+        setZeroCostOffer(undefined);
+        setNotice(result.message);
+        void refreshBilling();
     };
 
     const handleAssume = async () => {
         if (!organizationId) return;
+        const mine = opening.current;
+
+        setBusy(true);
+        setActionError(undefined);
+        setNotice(undefined);
+
+        try {
+            settleAssume(await assumeSubscription(organizationId, window.location.href, false, admissionFor(mine)), mine, organizationId);
+        } catch (failure) {
+            if (opening.current === mine) {
+                setActionError(relayServerFailure(failure, 'We could not open the takeover checkout. Nothing was charged.'));
+            }
+        } finally {
+            if (opening.current === mine) setBusy(false);
+        }
+    };
+
+    // The Owner's confirmation, and the only request that ends the agency's subscription.
+    const handleConfirmZeroCost = async () => {
+        if (!organizationId || !zeroCostOpen) return;
+        const mine = opening.current;
 
         setBusy(true);
         setActionError(undefined);
 
         try {
-            const result = await assumeSubscription(organizationId, window.location.href);
-            setCheckoutSecret(result.clientSecret);
+            settleAssume(await assumeSubscription(organizationId, window.location.href, true, admissionFor(mine)), mine, organizationId);
         } catch (failure) {
-            setActionError(relayServerFailure(failure, 'We could not open the takeover checkout. Nothing was charged.'));
+            if (opening.current === mine) {
+                setActionError(relayServerFailure(
+                    failure,
+                    'We did not hear back about taking billing back. Nothing was charged. Open this again in a minute to see where it stands.',
+                ));
+            }
         } finally {
-            setBusy(false);
+            if (opening.current === mine) setBusy(false);
         }
     };
 
@@ -283,7 +352,7 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
                     />
                 )}
 
-                {actionError && !confirming && (
+                {actionError && !confirming && !zeroCostOpen && (
                     <Alert variant="destructive">
                         <AlertDescription>{actionError}</AlertDescription>
                     </Alert>
@@ -328,10 +397,11 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
 
                         <Button
                             variant="outline"
-                            disabled={busy}
+                            disabled={busy || removal.busy || !removal.ready}
                             onClick={() => {
                                 setActionError(undefined);
                                 setNotice(undefined);
+                                setConfirmingOpening(removal.opening);
                                 setConfirming(row);
                             }}
                         >
@@ -420,6 +490,33 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
                     </div>
                 )}
 
+                {removal.error && !confirming && (
+                    <Alert variant="destructive"><AlertDescription>{removal.error}</AlertDescription></Alert>
+                )}
+                {/* A saved request is not a live agency, so it is a row under a rule in this card, not a box. */}
+                {removal.rows.length > 0 && (
+                    <section aria-label="Saved access requests">
+                        <hr className="ak-rule" />
+                        <p className="ak-card__title">Saved access requests</p>
+                        <ul className="mt-1 space-y-3">
+                            {removal.rows.map(intent => {
+                                const result = removal.results[intent.operationId];
+                                return <li key={intent.operationId}>
+                                    <p className="ak-card__description">{intent.name} — {intent.operationId}</p>
+                                    <p className="ak-card__meta">Requested {intent.createdAt}</p>
+                                    <p className="ak-card__description">{result?.kind === 'fenced' ? 'The original access was ended. Current access is checked separately.' : 'The original result is unconfirmed.'}</p>
+                                    {result?.originalActor && <p className="ak-card__meta">Original actor: {result.originalActor.pool} / {result.originalActor.sub}; admitted {result.admittedAt}; generation {result.fencedGeneration}; revision {result.revision}.</p>}
+                                    {result?.kind === 'fenced' && <p className="ak-card__meta">Recorded role/evidence work: {result.cleanup}. Evidence handoff: {result.handoff}. Evidence storage is unverified.</p>}
+                                    <div className="mt-2 flex flex-wrap gap-2">
+                                        <Button variant="outline" disabled={removal.busy} onClick={() => void removal.run(intent, 'status')}>Check request</Button>
+                                        <Button variant="outline" disabled={removal.busy} onClick={() => void removal.run(intent, 'resume')}>Resume request</Button>
+                                    </div>
+                                </li>;
+                            })}
+                        </ul>
+                    </section>
+                )}
+
                 {ended.length > 0 && (
                     <div>
                         <p className="ak-card__title">Access that has ended</p>
@@ -435,14 +532,14 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
             </CardContent>
 
             <AlertDialog
-                open={Boolean(confirming)}
+                open={Boolean(confirming && confirmingOpening === removal.opening)}
                 onOpenChange={(open) => {
-                    if (!open && !busy) setConfirming(undefined);
+                    if (!open && !busy && !removal.busy) setConfirming(undefined);
                 }}
             >
                 <AlertDialogContent>
                     {/* admin-v2 "End agency access": closing is the way out, so no Cancel button. */}
-                    <AlertDialogCancel variant="ghost" size="icon-sm" aria-label="Close" className="absolute right-4 top-4" disabled={busy}>
+                    <AlertDialogCancel variant="ghost" size="icon-sm" aria-label="Close" className="absolute right-4 top-4" disabled={busy || removal.busy}>
                         <X />
                     </AlertDialogCancel>
                     <AlertDialogHeader>
@@ -461,15 +558,51 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
                             <AlertDescription>{actionError}</AlertDescription>
                         </Alert>
                     )}
+                    {removal.error && <Alert variant="destructive"><AlertDescription>{removal.error}</AlertDescription></Alert>}
                     <AlertDialogFooter>
                         {/* A plain Button, not AlertDialogAction, so the dialog stays open on failure
                             instead of closing over an error nobody read. */}
                         <Button
                             variant="destructive"
-                            disabled={busy}
+                            disabled={busy || removal.busy || !removal.ready}
                             onClick={() => confirming && void handleRevoke(confirming)}
                         >
-                            {busy ? 'Ending…' : 'End access'}
+                            {removal.busy ? 'Ending…' : 'End access'}
+                        </Button>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+
+            <AlertDialog
+                open={zeroCostOpen}
+                onOpenChange={(open) => {
+                    if (!open && !busy) {
+                        setZeroCostOffer(undefined);
+                        setActionError(undefined);
+                    }
+                }}
+            >
+                <AlertDialogContent>
+                    <AlertDialogCancel variant="ghost" size="icon-sm" aria-label="Close" className="absolute right-4 top-4" disabled={busy || removal.busy}>
+                        <X />
+                    </AlertDialogCancel>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Take billing back with nothing to pay?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            {zeroCostOffer?.message ?? 'Nothing is billed on this practice’s subscription now. Taking billing back ends the contractor subscription and puts this practice on Free Basic in its own name. Nothing is charged and no card is needed.'}
+                        </AlertDialogDescription>
+                        <AlertDialogDescription>
+                            The contractor’s access is not affected. You can add clinicians or add-ons later, billed to you.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    {actionError && (
+                        <Alert variant="destructive">
+                            <AlertDescription>{actionError}</AlertDescription>
+                        </Alert>
+                    )}
+                    <AlertDialogFooter>
+                        <Button disabled={busy} onClick={() => void handleConfirmZeroCost()}>
+                            {busy ? 'Taking billing back…' : 'Move to Free Basic'}
                         </Button>
                     </AlertDialogFooter>
                 </AlertDialogContent>
@@ -478,10 +611,10 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
             <StripeCheckoutModal
                 clientSecret={checkoutSecret}
                 onPaymentComplete={() => {
-                    setCheckoutSecret(null);
+                    setCheckout(null);
                     void load();
                 }}
-                onDismiss={() => setCheckoutSecret(null)}
+                onDismiss={() => setCheckout(null)}
             />
         </Card>
     );

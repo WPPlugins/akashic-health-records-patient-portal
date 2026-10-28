@@ -90,6 +90,40 @@ export interface CampaignSendingIdentitySettings {
     dnsRecords: DnsRecord[];
 }
 
+export type CampaignSetupStepState = 'not-started' | 'issued' | 'unknown' | 'confirmed';
+
+/** A new or changed sending domain on its way to replacing the selection. Its records come only from confirmed steps. */
+export interface CampaignSendingSetup {
+    attemptId: string;
+    domain: string;
+    phase: 'admitted' | 'steps-running' | 'provider-ready';
+    /** Why it cannot continue on its own: provider-mismatch, provider-unconfirmed, uncertain-call, configuration, superseded. */
+    held?: string;
+    steps: Record<'identity' | 'dkim' | 'mailFrom', CampaignSetupStepState>;
+    dnsRecords: DnsRecord[];
+}
+
+/** The sending identity as the server stores it: each owner with its own records, and the revision every action names. */
+export interface CampaignSendingState {
+    revision: number;
+    selected: { identity: CampaignSendingIdentity; selectionId: string; dnsRecords: DnsRecord[] } | null;
+    setup: CampaignSendingSetup | null;
+}
+
+export interface CampaignSendingAnswer {
+    organization?: Organization;
+    sending: CampaignSendingState;
+    /** Present when SES could not be read; the stored status stands. */
+    provider?: 'unavailable';
+}
+
+export type CampaignSendingRequest =
+    | { domain: string; basisRevision: number; replaceAttemptId?: string }
+    | { clear: 'selected'; selectionId: string; basisRevision: number }
+    | { clear: 'setup'; attemptId: string; basisRevision: number };
+
+export type CampaignSendingCheck = { selectionId: string } | { attemptId: string };
+
 export const resolveCampaignSendingIdentity = (
     organization: Organization | undefined | null,
 ): CampaignSendingIdentity | null => {

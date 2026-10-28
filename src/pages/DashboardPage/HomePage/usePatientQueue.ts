@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Appointment,
   Communication,
@@ -25,6 +25,7 @@ import {
   type AkashicTaskKind,
 } from "../../../services";
 import { formatRelativeTime } from "../../../utils/formatRelativeTime.ts";
+import { visitListProvesNoneBooked } from "../../../utils/visitListProvesNoneBooked.ts";
 import {
   getThreadOrganizationId,
   resolveCounterpartyReference,
@@ -42,6 +43,9 @@ import { openReferrals, usePatientHomeReferrals } from "./patientHomeReferrals.t
 import { referralDay, type PatientReferral } from "../../../utils/patientReferrals.ts";
 import { taskName } from "../../../utils/taskName.ts";
 import { isStandingPlanInstruction } from "../../../utils/planActivity.ts";
+import { packetOfTask } from "../../../utils/packetMembers.ts";
+import type { PacketSummary } from "../../../services/QuestionnairePacketService.ts";
+import { mayMissRecentWrite } from "../../../utils/recentWritesUnresolved.ts";
 
 /**
  * Feeds the ranked queue from the four sources the summary band already reads., slice 2.
@@ -184,6 +188,7 @@ export const taskItems = (
   tasks: Task[],
   appointments: Appointment[] = [],
   organizations: Organization[] = [],
+  noneBookedIsKnown = true,
 ): QueueItem[] =>
   // `isPatientsOwnTask` FIRST. `Task?patient=<id>` returns every Task this patient is the SUBJECT of,
   // and a referral the practice must send is one of those - it was appearing here as something the
@@ -207,7 +212,7 @@ export const taskItems = (
     // one: this row said "your next appointment" while the Tasks page, which does pass it, said
     // "Due by: next appointment on Fri, Aug 28, 2026 at 1:00 PM". Two surfaces, one task, two answers -
     // the exact thing a shared producer exists to prevent, reintroduced by not feeding it.
-    dueLine: getCustomTaskDueDisplay(task, resolveTaskAppointment(task, appointments)),
+    dueLine: getCustomTaskDueDisplay(task, resolveTaskAppointment(task, appointments), Date.now(), noneBookedIsKnown),
     organizationName: orgNameOf(task.owner, organizations),
     practitionerName: task.requester?.display,
     // "Start form" HAS TO REACH THE FORM. This asked `isCustomTask` alone, so a QUESTIONNAIRE task -
@@ -239,6 +244,45 @@ export const taskItems = (
       ? { kind: "task" as const, taskId: task.id as string }
       : undefined,
   }));
+
+/**
+ * An open packet is one item, counted once, with the submitted count over every form it was assigned. It opens the
+ * first form still open, in assigned order, on the same task screen as any form; with none it goes to the Tasks page.
+ */
+export const packetItems = (
+  packets: PacketSummary[],
+  tasks: Task[],
+  appointments: Appointment[] = [],
+  organizations: Organization[] = [],
+  noneBookedIsKnown = true,
+): QueueItem[] =>
+  packets.filter((packet) => packet.lifecycle === "open").map((packet) => {
+    const ordered = [...packet.members].sort((a, b) => a.position - b.position);
+    const forms = ordered.map((member) => ({
+      member,
+      task: member.taskId ? tasks.find((task) => task.id === member.taskId) : undefined,
+    }));
+    const next = forms.find(({ member, task }) => member.state === "open" && task && hasPatientFacingTaskScreen(task))?.task;
+    const started = forms.some(({ member, task }) => member.state === "submitted" || task?.status === "in-progress");
+    return {
+      id: packet.id,
+      kind: "form" as const,
+      kindLabel: "Packet",
+      actionLabel: next ? (started ? "Continue packet" : "Start packet") : "View packet",
+      title: packet.title || "Forms from your practice",
+      since: packet.assignedOn ?? packet.publishedAt,
+      due: next?.restriction?.period?.end ?? next?.executionPeriod?.end ?? packet.due?.date,
+      dueLine: next
+        ? getCustomTaskDueDisplay(next, resolveTaskAppointment(next, appointments), Date.now(), noneBookedIsKnown)
+        : packet.due?.date ? `Due by: ${formatCustomTaskDueDate(packet.due.date)}` : undefined,
+      progressLine: `${packet.progress.submitted} of ${packet.progress.total} submitted`,
+      organizationName: packet.organizationId
+        ? orgNameOf({ reference: `Organization/${packet.organizationId}` }, organizations)
+        : undefined,
+      to: LIST_ROUTE_FOR_KIND.form,
+      opens: next ? { kind: "task" as const, taskId: next.id as string } : undefined,
+    };
+  });
 
 /** A referral the patient still has to book is one of their tasks, listed and counted with them. */
 export const referralItems = (referrals: PatientReferral[]): QueueItem[] =>
@@ -436,8 +480,12 @@ export const messageItems = (
       };
     });
 
-export const usePatientQueue = (now: Date = new Date()): QueueTierView[] => {
-  const { appointmentsList } = useFhirAppointments({ autoLoad: false });
+/** `packets` is the admitted packet summary, when known; until then a packet form is listed as any other form. */
+/** `readerIsHelper`: a helper's visit read can withhold sensitive visits, so finding none proves nothing. */
+export const usePatientQueue = (now: Date = new Date(), packets?: PacketSummary[], readerIsHelper = false): QueueTierView[] => {
+  const appointmentRead = useFhirAppointments({ autoLoad: false });
+  const { appointmentsList } = appointmentRead;
+  const noneBookedIsKnown = visitListProvesNoneBooked(appointmentRead, readerIsHelper);
   // LOADED HERE, not borrowed from the appointment card beside it: a queue that relied on another
   // component to read the clinicians' roles lost its practice marks the day that component was not
   // mounted. The provider shares one read between them and keeps it, so this adds no request.
@@ -478,10 +526,26 @@ export const usePatientQueue = (now: Date = new Date()): QueueTierView[] => {
       to: `/dashboard/my-invoices?invoice=${encodeURIComponent(invoice.id)}`,
     }));
 
+    // A summarised packet is listed once, as itself, where its first form would have been; its forms are not
+    // listed again beside it. One with no form listed here still has its place, at the end.
+    const grouped = new Set((packets ?? []).map((packet) => packet.id));
+    const packetById = new Map(packetItems(packets ?? [], tasksList ?? [], appointmentsList ?? [], organizations, noneBookedIsKnown)
+      .map((item) => [item.id, item]));
+    const forms: QueueItem[] = [];
+    for (const task of tasksList ?? []) {
+      const packetId = packetOfTask(task);
+      if (!packetId || !grouped.has(packetId)) {
+        forms.push(...taskItems([task], appointmentsList ?? [], organizations, noneBookedIsKnown));
+      } else if (packetById.has(packetId)) {
+        forms.push(packetById.get(packetId) as QueueItem);
+        packetById.delete(packetId);
+      }
+    }
+    forms.push(...packetById.values());
     return buildPatientQueue(
       [
         ...appointmentItems(appointmentsList ?? [], now, practitionersList ?? [], organizations),
-        ...taskItems(tasksList ?? [], appointmentsList ?? [], organizations),
+        ...forms,
         ...referralItems(referrals ?? []),
         ...messageItems(
           patientCommunicationRequests ?? [],
@@ -495,7 +559,7 @@ export const usePatientQueue = (now: Date = new Date()): QueueTierView[] => {
       ],
       now,
     );
-  }, [appointmentsList, practitionersList, tasksList, patientCommunicationRequests, getUnreadCountForRequest, messagingIdentity, unpaid, referrals, now]);
+  }, [appointmentsList, noneBookedIsKnown, practitionersList, tasksList, patientCommunicationRequests, getUnreadCountForRequest, messagingIdentity, unpaid, referrals, now, packets]);
 };
 
 /** How many things the queue is actually asking of the patient - the "N things need you." lead line. */
@@ -504,11 +568,20 @@ export const queueTotal = (tiers: QueueTierView[]): number =>
 
 /**
  * Whether the queue's own reads have answered. An empty queue may only say "nothing needs you" once the
- * appointments and tasks behind it were read; while they load, or after one fails, it says so instead.
+ * appointments and tasks behind it were read; while they load, or after one fails, it says so instead. A task
+ * list that answered but may be missing a recent change (`incomplete`) is not a settled one either.
  */
-export const usePatientQueueStatus = (): { loading: boolean; failed: boolean } => {
+export const usePatientQueueStatus = (): {
+    loading: boolean;
+    failed: boolean;
+    incomplete: boolean;
+    /** A fresh check of this patient's tasks is out. */
+    checking: boolean;
+    recheckTasks: () => void;
+} => {
     // Read from the services, which every loader shares; a non-loading hook instance never sees its reads.
-    const patientId = usePatientServiceContext().patientState?.id;
+    const patient = usePatientServiceContext().patientState;
+    const patientId = patient?.id;
     const appointments = useAppointmentServiceContext();
     const tasks = useTaskServiceContext();
     const referrals = usePatientHomeReferrals();
@@ -516,5 +589,20 @@ export const usePatientQueueStatus = (): { loading: boolean; failed: boolean } =
     const bills = usePatientBillsCheck();
     const failed = Boolean(patientId) && (appointments.appointmentsFailedFor === patientId || tasks.tasksFailedFor === patientId || referrals.failed || bills.failed);
     const answered = appointments.cachedForPatientId === patientId && tasks.cachedForPatientId === patientId && referrals.referrals !== undefined && !bills.loading;
-    return { loading: Boolean(patientId) && !failed && !answered, failed };
+    const incomplete = Boolean(patientId) && tasks.cachedForPatientId === patientId && mayMissRecentWrite(tasks.tasksBundle);
+    // A fresh read of this patient's tasks, never the cached answer. Only the latest check for the patient on screen
+    // ends the checking state; a failure is the task read's own, which the queue already says.
+    const [checking, setChecking] = useState(false);
+    const latestCheck = useRef(0);
+    useEffect(() => { latestCheck.current += 1; setChecking(false); }, [patientId]);
+    const { fetchTasksWithPolling } = tasks;
+    const recheckTasks = useCallback(() => {
+        if (!patient) return;
+        const check = ++latestCheck.current;
+        setChecking(true);
+        void fetchTasksWithPolling(patient, true).catch(() => undefined).finally(() => {
+            if (latestCheck.current === check) setChecking(false);
+        });
+    }, [patient, fetchTasksWithPolling]);
+    return { loading: Boolean(patientId) && !failed && !answered, failed, incomplete, checking, recheckTasks };
 };

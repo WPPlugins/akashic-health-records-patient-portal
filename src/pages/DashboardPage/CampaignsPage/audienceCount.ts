@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CampaignSegment, CampaignAudiencePreview, SuppressionCounts } from '../../../services/CampaignService';
 import { segmentsEqual } from './campaignSegment';
 import type { RefusalReason } from './campaignRefusal';
@@ -74,32 +74,38 @@ const TOO_LARGE = 'This audience is too large to count here. Narrow the segment 
 export function useAudienceCount(previewAudience: PreviewFn) {
     const [state, setState] = useState<AudienceCountState>(IDLE);
 
-    const reset = useCallback(() => setState(IDLE), []);
+    const generation = useRef(0);
+    useEffect(() => () => { generation.current += 1; }, []);
+    const reset = useCallback(() => { generation.current += 1; setState(IDLE); }, []);
 
     const count = useCallback(async (segment: CampaignSegment) => {
-        setState({ kind: 'counting', chunks: 0 });
+        const mine = ++generation.current;
+        const publish = (next: AudienceCountState) => { if (mine === generation.current) setState(next); };
+        publish({ kind: 'counting', chunks: 0 });
 
         let cursor: string | null = null;
         let restarted = false;
 
         for (let chunks = 0; chunks < MAX_COUNT_CHUNKS; chunks += 1) {
+            if (mine !== generation.current) return;
             let result: CampaignAudiencePreview;
             try {
                 result = await previewAudience(segment, cursor);
             } catch (error) {
+                if (mine !== generation.current) return;
                 // 410 Gone: the walk this cursor names can no longer be added to. Restart from the
                 // beginning ONCE. A second 410 means restarting is not working, and looping on it
                 // would be the indefinite-spinner failure this cap exists to prevent.
                 if (error instanceof HttpError && error.status === 410 && !restarted) {
                     restarted = true;
                     cursor = null;
-                    setState({ kind: 'counting', chunks: chunks + 1 });
+                    publish({ kind: 'counting', chunks: chunks + 1 });
                     continue;
                 }
                 // Everything else STOPS, including 422 truncated - re-running an identical
                 // segment truncates identically, so a retry cannot terminate.
                 const refusal = readRefusal(error);
-                setState({
+                publish({
                     kind: 'failed',
                     reason: refusal.reason,
                     message: refusal.message,
@@ -109,8 +115,9 @@ export function useAudienceCount(previewAudience: PreviewFn) {
                 return;
             }
 
+            if (mine !== generation.current) return;
             if (result.done) {
-                setState({
+                publish({
                     kind: 'counted',
                     segment,
                     eligible: result.eligible,
@@ -122,12 +129,12 @@ export function useAudienceCount(previewAudience: PreviewFn) {
             }
 
             cursor = result.cursor;
-            setState({ kind: 'counting', chunks: chunks + 1 });
+            publish({ kind: 'counting', chunks: chunks + 1 });
         }
 
         // The cap. Its remedy is the same as a truncated walk's, and its message must not read as a
         // server error - nothing failed, the audience is simply larger than we will count here.
-        setState({
+        publish({
             kind: 'failed', reason: 'preview-truncated', message: TOO_LARGE,
             mustNarrow: true, retryable: false,
         });

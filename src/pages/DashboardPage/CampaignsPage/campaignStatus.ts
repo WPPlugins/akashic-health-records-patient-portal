@@ -1,3 +1,4 @@
+import { campaignDispatchComplete, campaignDispatchSummary } from './campaignReport';
 import type { Campaign, CampaignNotConfigured } from '../../../services/CampaignService';
 
 //
@@ -22,12 +23,12 @@ import type { Campaign, CampaignNotConfigured } from '../../../services/Campaign
 export const NOT_CONFIGURED_COPY: Record<CampaignNotConfigured, { title: string; fix: string }> = {
     'no-sending-identity': {
         title: 'Your sending domain is not verified yet',
-        fix: 'Verify your domain in Organization → Marketing email, then publish the DNS records it gives you. '
+        fix: 'Verify your domain in Marketing email setup, then publish the DNS records it gives you. '
             + 'Marketing email is sent as your practice, so it cannot go out until that is done.',
     },
     'no-postal-address': {
         title: 'Your practice needs a postal address',
-        fix: 'Add your mailing address in Organization → Marketing email. Marketing email must legally '
+        fix: 'Check your primary address or optional override in Marketing email setup. Marketing email must legally '
             + 'carry a physical address (CAN-SPAM), so we will not send without one.',
     },
     'no-timezone': {
@@ -59,9 +60,27 @@ export function describeCampaign(campaign: Campaign): { label: string; detail: s
     // CHECKED BEFORE `status`, DELIBERATELY. A blocked campaign's status is `sending` - it looks
     // healthy and busy, and it will never send anything. This is the single most important line in
     // the file; without it the product repeats exactly the silence the smoke exposed.
-    if (campaign.notConfigured) {
+    if (campaign.notConfigured && campaign.protocolVersion !== 2) {
         const copy = NOT_CONFIGURED_COPY[campaign.notConfigured];
         return { label: 'Cannot send', detail: copy ? copy.title : 'This campaign cannot be sent yet.', tone: 'warn' };
+    }
+
+    if (campaign.protocolVersion === 2 && campaign.status !== 'draft') {
+        const summary = campaignDispatchSummary(campaign) + (campaign.notConfigured ? ` ${NOT_CONFIGURED_COPY[campaign.notConfigured]?.title ?? 'Current dispatch prerequisites are not ready.'}` : '');
+        if (campaign.status === 'cancelled') return { label: 'Cancelled', tone: 'stopped',
+            detail: `New dispatch has stopped. Messages already in flight may still arrive. ${summary}` };
+        if (campaign.status === 'failed') return { label: 'Failed', tone: 'warn', detail: `${campaign.failureReason ?? 'Dispatch could not finish.'} ${summary}` };
+        if (campaign.status === 'sent') {
+            const complete = campaignDispatchComplete(campaign);
+            return { label: complete ? 'Dispatch complete' : 'Dispatch pending', tone: complete ? 'good' : 'warn',
+                detail: `${summary} Delivery is reported separately.` };
+        }
+        if (campaign.status === 'scheduled') return { label: 'Scheduled', tone: 'active',
+            detail: `${campaign.scheduledFor ? `Starts ${new Date(campaign.scheduledFor).toLocaleString()}.` : 'Waiting to start.'} ${summary}` };
+        const legs = Object.values(campaign.execution?.legs ?? {});
+        const unknown = legs.some(leg => leg?.state === 'unknown') || Object.values(campaign.channelCounts ?? {}).some(counts => (counts?.unknown ?? 0) > 0);
+        const blocked = !!campaign.notConfigured || legs.some(leg => leg?.state === 'blocked');
+        return { label: unknown ? 'Dispatch outcome unknown' : blocked ? 'Dispatch paused' : 'Dispatching', tone: unknown || blocked ? 'warn' : 'active', detail: summary };
     }
 
     switch (campaign.status) {
@@ -126,3 +145,8 @@ export const isEditable = (campaign: Campaign): boolean => campaign.status === '
 /** Cancel is offered only where it does something - i.e. the sender still holds it. */
 export const isCancellable = (campaign: Campaign): boolean =>
     campaign.status === 'scheduled' || campaign.status === 'sending';
+
+/** A blocked setting opens the existing Marketing setup door at its own section. */
+export const campaignSetupDestination = (reason: CampaignNotConfigured | undefined): string | undefined =>
+    reason === 'no-postal-address' ? '/dashboard/campaigns/sending-domain#mailing-address'
+        : reason === 'no-sending-identity' ? '/dashboard/campaigns/sending-domain#sending-domain' : undefined;

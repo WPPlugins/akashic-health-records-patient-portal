@@ -3,12 +3,14 @@ import { buildFieldTimeline } from '../../utils/fieldHistory/buildFieldTimeline'
 import { demographicTimeline } from '../../utils/fieldHistory/demographicTimeline';
 import type { FieldTimeline } from '../../utils/fieldHistory/buildFieldTimeline';
 import { correlateMyHistory, correlateProvenance } from '../../utils/fieldHistory/correlateProvenance';
-import type { MyHistoryEvent } from '../../utils/history/collapseHistory';
 import { useFieldHistoryFetch } from '../../utils/fieldHistory/useFieldHistoryFetch';
 import { readRecordCreation } from '../../utils/fieldHistory/recordCreation';
 import type { RecordCreation } from '../../utils/fieldHistory/recordCreation';
-import type { ResourceHistoryFetchResult } from '../../utils/fieldHistory/useFieldHistoryFetch';
+import type { ActorFallbackRead, ReadOwner, ResourceHistoryFetchResult } from '../../utils/fieldHistory/useFieldHistoryFetch';
+import type { FieldTimelineEntry } from '../../utils/fieldHistory/buildFieldTimeline';
 import { isPermanentDenial } from '../../utils/fetchFailureMessage';
+import { authSessionId } from '../../services/authStorage';
+import { onViewerChange, viewerEpoch, writeThroughViewer } from '../../utils/writeThroughHold';
 
 /** How many `_history`+`Provenance` fetches (Task 4) run concurrently during `activate()`. */
 const CONCURRENCY_LIMIT = 6;
@@ -43,14 +45,26 @@ async function runWithConcurrencyLimit<T>(
     await Promise.all(Array.from({ length: poolSize }, () => runNext()));
 }
 
+/**
+ * What one record's attribution read covered: `complete`, `incomplete` (partial, failed or unsaid, so no author is
+ * chosen), or `none` before it is read. `retry` reads that record again, reads only.
+ */
+export interface FieldAttribution {
+    state: 'complete' | 'incomplete' | 'none';
+    retrying: boolean;
+    retry: () => void;
+}
+
 export interface FieldHistoryContextValue {
     isActive: boolean;
     loading: boolean;
     /** Fetches history for every currently-registered resource (bounded concurrency), then goes active. Fire-and-forget. */
     activate: () => void;
     deactivate: () => void;
-    /** Idempotent: registering the same resourceType/id again is a no-op. Never churns a render. */
-    register: (resourceType: string, id: string) => void;
+    /** Counted per record: returns its removal, and the last removal retires that record's reads. Never churns a render. */
+    register: (resourceType: string, id: string) => () => void;
+    /** What the latest read of one record's attribution covered, with a retry for it. */
+    attributionFor: (resourceType: string, id: string) => FieldAttribution;
     /** After a save while history shows: re-reads the saved field until its edit lands. Returns a cancel. */
     refresh: (resourceType: string, id: string, path?: string) => () => void;
     /** True only when every registered resource was read and has its initial version. */
@@ -99,7 +113,8 @@ const DEFAULT_FIELD_HISTORY_CONTEXT: FieldHistoryContextValue = {
     reportShownField: () => () => {},
     activate: () => {},
     deactivate: () => {},
-    register: () => {},
+    register: () => () => {},
+    attributionFor: () => ({ state: 'none', retrying: false, retry: () => {} }),
     refresh: () => () => {},
     getFieldHistory: () => null,
 };
@@ -125,22 +140,18 @@ export function useFieldHistoryScope(): FieldHistoryScopeValue | null {
 }
 
 /**
- * Registers `resourceType`/`id` with the nearest `FieldHistoryProvider` on mount (and again
- * whenever `resourceType`/`id` change). A missing/empty `id` (e.g. an unsaved, not-yet-created
- * record) is a deliberate no-op -- there is no `_history` to fetch for a resource that doesn't
- * exist yet. Registration only ever adds; there is no unregister -- `register` is idempotent by
- * design (a re-mount or a second scope for the same resource costs nothing), and a provider is
- * expected to be scoped to the view it fetches history for, not mounted for the lifetime of the
- * whole app.
+ * Registers `resourceType`/`id` with the nearest `FieldHistoryProvider` while mounted. A missing/empty `id` (an
+ * unsaved record) is a no-op: there is no `_history` to fetch. Two scopes of one record share it; the record leaves
+ * only when its last scope does.
  */
 export function useRegisterFieldHistoryResource(resourceType: string, id?: string): void {
     const { register } = useFieldHistory();
 
     useEffect(() => {
         if (!id) {
-            return;
+            return undefined;
         }
-        register(resourceType, id);
+        return register(resourceType, id);
     }, [register, resourceType, id]);
 }
 
@@ -167,19 +178,6 @@ export const FieldHistoryScope: React.FC<{
     );
 };
 
-/**
- * The field-history feature's context provider: tracks which resources are in view (via
- * `register`), fetches their `_history`+`Provenance` on `activate()`, and answers per-field
- * timeline queries (`getFieldHistory`) built from Tasks 2/3 once active.
- *
- * Two caches, both ref-backed (no render churn from populating them):
- * - `resourceCacheRef` (`type/id` -> `{ versions, provenances }`) -- the Task 4 fetch results.
- * - `fieldCacheRef` (`type/id/path` -> `FieldTimeline | null`) -- the built-and-correlated
- * timeline per field, memoizing the Task 2 (`buildFieldTimeline`) + Task 3
- * (`correlateProvenance`) work across the many `getFieldHistory` calls a single render can make
- * (752 `renderField` call sites). Cleared on every successful `activate()` so a re-activation
- * (fresh fetch) is reflected rather than serving stale computed timelines.
- */
 // When a saved field's history is re-read: soon, then wider, out to the couple of minutes it can take.
 const REFRESH_DELAYS_MS = [2_000, 6_000, 15_000, 35_000, 75_000, 150_000];
 
@@ -196,18 +194,44 @@ const fieldSize = (entry: ResourceHistoryFetchResult | undefined, path?: string)
         : buildFieldTimeline(entry.versions, path, '')).entries.length;
 };
 
-export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-    const { fetchResourceHistory, fetchActorFallback } = useFieldHistoryFetch();
+/** One registered record's latest owned read: its history, or why it could not be read, and its filtered fallback. */
+interface RecordRead {
+    result?: ResourceHistoryFetchResult;
+    failure?: 'refused' | 'broken';
+    fallback?: ActorFallbackRead;
+}
 
-    const registeredRef = useRef<Map<string, { resourceType: string; id: string }>>(new Map());
-    const resourceCacheRef = useRef<Map<string, ResourceHistoryFetchResult>>(new Map());
+// Who is reading, as which session, viewer and practice: work begun under one never publishes under another.
+const readingContext = (): string => `${authSessionId() ?? ''}|${writeThroughViewer() ?? ''}|${viewerEpoch()}`;
+
+/** Entries whose attribution was not all read: their values stand, and no author is chosen for them. */
+const withoutAuthors = (entries: FieldTimelineEntry[]): FieldTimelineEntry[] =>
+    entries.map((entry) => ({ ...entry, who: undefined, whoConfidence: 'incomplete' }));
+
+/** Whether a read covered the whole attribution: all its Provenance, a whole filtered fallback, or verified rows. */
+const attributionOf = (read: RecordRead | undefined): FieldAttribution['state'] => {
+    const result = read?.result;
+    if (!result) return 'none';
+    if (result.demographicRows) return 'complete';
+    if (result.provenanceRefused) return read.fallback?.complete ? 'complete' : 'incomplete';
+    return result.attribution === 'complete' ? 'complete' : 'incomplete';
+};
+
+/**
+ * Tracks the records in view (`register`), reads their history and attribution on `activate()`, and answers per-field
+ * timelines (`getFieldHistory`). Reads live in `readsRef`, written only by work the current reader still owns; built
+ * timelines are memoized in `fieldCacheRef` and rebuilt whenever a newer read is published.
+ */
+export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+    const { fetchResourceHistory, readActorFallback } = useFieldHistoryFetch();
+
+    const registeredRef = useRef<Map<string, { resourceType: string; id: string; count: number }>>(new Map());
+    const readsRef = useRef<Map<string, RecordRead>>(new Map());
     const fieldCacheRef = useRef<Map<string, FieldTimeline | null>>(new Map());
-    // Fallback actors when Provenance is refused. A ref, not state: getFieldHistory reads it and
-    // must not re-render the tree when it arrives.
-    const myHistoryRef = useRef<MyHistoryEvent[]>([]);
-    // Guards against a slow, superseded activate() (one a deactivate()/newer activate() has since
-    // overtaken) re-flipping isActive/loading after the fact.
+    // A superseded activation (deactivated, reactivated, or under another reader) publishes nothing.
     const generationRef = useRef(0);
+    // Each record's latest read: an older retry or refresh of the same record publishes nothing.
+    const attemptRef = useRef<Map<string, number>>(new Map());
 
     const [isActive, setIsActive] = useState(false);
     const [loading, setLoading] = useState(false);
@@ -218,6 +242,7 @@ export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ childr
     const [historyRefused, setHistoryRefused] = useState(false);
     const [historyComplete, setHistoryComplete] = useState(false);
     const [verifiedOnly, setVerifiedOnly] = useState(false);
+    const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
     const shownRef = useRef<Map<string, boolean>>(new Map());
     const [shownFields, setShownFields] = useState({ count: 0, changed: 0 });
     const reportShownField = useCallback((key: string, changed: boolean) => {
@@ -233,31 +258,165 @@ export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ childr
         };
     }, []);
     const [creations, setCreations] = useState<RecordCreation[]>([]);
-    // Bumped when a refresh lands, so fields re-ask getFieldHistory.
+    // Bumped when a read is published, so fields re-ask getFieldHistory.
     const [revision, setRevision] = useState(0);
     const refreshTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
     const isActiveRef = useRef(false);
     isActiveRef.current = isActive;
     const unmountedRef = useRef(false);
+    // Reads in flight, each with whether it still belongs to the current reader: a retired one is cancelled at once.
+    const liveReadsRef = useRef(new Set<{ still: () => boolean; stop: AbortController }>());
+    const sweep = () => liveReadsRef.current.forEach(({ still, stop }) => { if (!still()) stop.abort(); });
+
+    // A new session, viewer or practice retires every read in the render that sees it, before an old one can publish.
+    const contextRef = useRef(readingContext());
+    const retireIfMoved = useCallback(() => {
+        const now = readingContext();
+        if (contextRef.current === now) return;
+        contextRef.current = now;
+        generationRef.current += 1;
+        readsRef.current.clear();
+        fieldCacheRef.current.clear();
+        attemptRef.current.clear();
+        refreshTimersRef.current.forEach(clearTimeout);
+        refreshTimersRef.current.clear();
+        sweep();
+    }, []);
+    retireIfMoved();
+    const context = contextRef.current;
+
     // Set again on every setup: StrictMode runs setup, cleanup, setup on one mounted provider.
     useEffect(() => {
         unmountedRef.current = false;
         const timers = refreshTimersRef.current;
         return () => {
             unmountedRef.current = true;
+            generationRef.current += 1;
             timers.forEach(clearTimeout);
             timers.clear();
+            sweep();
         };
     }, []);
 
+    /**
+     * One record, read whole: its history, then the filtered fallback when its Provenance was refused. Every request is
+     * admitted only while `still()` holds, and cancelled once it does not, so retired work starts no later stage.
+     */
+    const readRecord = useCallback(async (resourceType: string, id: string, still: () => boolean): Promise<RecordRead> => {
+        const live = { still, stop: new AbortController() };
+        const owner: ReadOwner = {
+            admit: () => {
+                if (still()) return;
+                live.stop.abort();
+                throw new DOMException('This field-history read was retired.', 'AbortError');
+            },
+            signal: live.stop.signal,
+        };
+        liveReadsRef.current.add(live);
+        try {
+            let result: ResourceHistoryFetchResult;
+            try {
+                result = await fetchResourceHistory(resourceType, id, owner);
+            } catch (err) {
+                if (live.stop.signal.aborted) return { failure: 'broken' };
+                // The record itself is on screen, so a 404 on its history is the server refusing it without saying so.
+                const status = (err as { status?: unknown } | null | undefined)?.status;
+                console.error(`Failed to load field history for ${resourceKey(resourceType, id)}:`, err);
+                return { failure: typeof status === 'number' && (isPermanentDenial(status) || status === 404) ? 'refused' : 'broken' };
+            }
+            if (!result.provenanceRefused || live.stop.signal.aborted) return { result };
+            return { result, fallback: await readActorFallback(resourceType, id, owner) };
+        } finally {
+            liveReadsRef.current.delete(live);
+        }
+    }, [fetchResourceHistory, readActorFallback]);
+
+    /** True while this work still belongs to the current reader, activation and (when given) record attempt. */
+    const owns = (generation: number, readContextAt: string, key?: string, attempt?: number) =>
+        !unmountedRef.current && generationRef.current === generation && contextRef.current === readContextAt
+        && readingContext() === readContextAt && (key === undefined || attemptRef.current.get(key) === attempt);
+
+    // What the published reads establish together, recomputed from them alone.
+    const summarize = () => {
+        const targets = Array.from(registeredRef.current.entries());
+        const reads = targets.map(([key]) => readsRef.current.get(key));
+        const fetched = reads.flatMap((read) => (read?.result ? [read.result] : []));
+        const failed = fetched.length < targets.length;
+        const broke = reads.some((read) => !read?.result && read?.failure !== 'refused');
+        const unedited = !failed && targets.length > 0
+            && fetched.every((entry) => entry.versions.length === 1 && entry.versions[0].meta?.versionId === '1');
+        setNothingEverEdited(unedited);
+        // An unedited record has no change to attribute, so it names who created it instead.
+        setCreations(unedited
+            ? targets.flatMap(([key, { resourceType, id }]) => {
+                const read = readsRef.current.get(key);
+                return read?.result ? [readRecordCreation(read.result, read.fallback?.events ?? [], resourceType, id)] : [];
+            })
+            : []);
+        const unavailable = targets.length > 0 && fetched.length === 0;
+        setHistoryUnavailable(unavailable);
+        setHistoryRefused(unavailable && !broke);
+        // Verified edits alone cannot say every change is accounted for.
+        const anyVerifiedOnly = fetched.some((entry) => entry.demographicRows !== undefined);
+        setVerifiedOnly(anyVerifiedOnly);
+        setHistoryComplete(!anyVerifiedOnly && targets.length > 0 && !failed);
+    };
+
+    // The record's computed timelines are rebuilt from its newest published read.
+    const forgetFields = (key: string) => {
+        for (const cached of Array.from(fieldCacheRef.current.keys())) {
+            if (cached.startsWith(`${key}/`)) fieldCacheRef.current.delete(cached);
+        }
+    };
+
     const register = useCallback((resourceType: string, id: string) => {
-        // Set on a ref, not state -- registering a resource must never trigger a re-render by
-        // itself; it only matters the next time activate() runs.
-        registeredRef.current.set(resourceKey(resourceType, id), { resourceType, id });
+        // On a ref, not state: registering never re-renders by itself; it matters to the next read.
+        const key = resourceKey(resourceType, id);
+        const entry = registeredRef.current.get(key);
+        if (entry) entry.count += 1;
+        else registeredRef.current.set(key, { resourceType, id, count: 1 });
+        let removed = false;
+        return () => {
+            const current = registeredRef.current.get(key);
+            if (removed || !current) return;
+            removed = true;
+            current.count -= 1;
+            if (current.count > 0) return;
+            // Its last scope left: its reads are retired with it, and a later answer for it publishes nothing.
+            registeredRef.current.delete(key);
+            attemptRef.current.set(key, (attemptRef.current.get(key) ?? 0) + 1);
+            readsRef.current.delete(key);
+            forgetFields(key);
+            refreshTimersRef.current.forEach((timer, chain) => {
+                if (!chain.startsWith(`${key}#`)) return;
+                clearTimeout(timer);
+                refreshTimersRef.current.delete(chain);
+            });
+            sweep();
+            // What the overlay says of the records together, such as who created them, no longer counts this one.
+            if (isActiveRef.current && !unmountedRef.current) {
+                summarize();
+                setRevision((n) => n + 1);
+            }
+        };
     }, []);
 
+    /**
+     * A newer read of one record replaces the last whatever its size. One that failed keeps the values already read
+     * but no longer vouches for who made them.
+     */
+    const publish = (key: string, read: RecordRead) => {
+        const previous = readsRef.current.get(key)?.result;
+        readsRef.current.set(key, read.result || !previous
+            ? read
+            : { result: { ...previous, provenances: [], provenanceRefused: false, provenanceUnreadable: true, attribution: 'unreadable' } });
+        forgetFields(key);
+    };
+
     const activate = useCallback(() => {
+        retireIfMoved();
         const generation = ++generationRef.current;
+        const at = contextRef.current;
         setLoading(true);
         setNothingEverEdited(false);
         setHistoryUnavailable(false);
@@ -266,104 +425,71 @@ export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ childr
         setVerifiedOnly(false);
         setCreations([]);
 
-        const targets = Array.from(registeredRef.current.values());
+        const targets = Array.from(registeredRef.current.entries()).map(([key, { resourceType, id }]) =>
+            ({ key, resourceType, id, attempt: attemptRef.current.get(key) ?? 0 }));
 
         const run = async () => {
-            let anyRefused = false;
-            let historyReadFailed = false;
-            let historyReadBroke = false;
-            let successfulReads = 0;
-
-            await runWithConcurrencyLimit(targets, CONCURRENCY_LIMIT, async ({ resourceType, id }) => {
-                try {
-                    const result = await fetchResourceHistory(resourceType, id);
-                    resourceCacheRef.current.set(resourceKey(resourceType, id), result);
-                    anyRefused = anyRefused || result.provenanceRefused;
-                    successfulReads++;
-                } catch (err) {
-                    historyReadFailed = true;
-                    // The record itself is on screen, so a 404 on its history is the server refusing
-                    // it without saying so (an affiliation-only org), not a missing record.
-                    const status = (err as { status?: unknown } | null | undefined)?.status;
-                    if (!(typeof status === 'number' && (isPermanentDenial(status) || status === 404))) {
-                        historyReadBroke = true;
-                    }
-                    // Isolated per-resource: one resource's _history fetch failing (e.g. a 404 on
-                    // a type/gateway mismatch) must not block the rest of the pool or the overall
-                    // activation -- it just leaves that resource with no cached data, so
-                    // getFieldHistory degrades to null for its fields (matches Task 4's own
-                    // Provenance-failure isolation philosophy).
-                    console.error(
-                        `Failed to load field history for ${resourceKey(resourceType, id)}:`,
-                        err
-                    );
-                }
+            // Collected here and published only if this activation still owns the screen when all are in.
+            const collected: { key: string; attempt: number; read: RecordRead }[] = [];
+            await runWithConcurrencyLimit(targets, CONCURRENCY_LIMIT, async ({ key, resourceType, id, attempt }) => {
+                const still = () => owns(generation, at) && registeredRef.current.has(key) && (attemptRef.current.get(key) ?? 0) === attempt;
+                collected.push({ key, attempt, read: await readRecord(resourceType, id, still) });
             });
-
-            // Patients are refused GET /R4/Provenance by design and have my-history instead, so
-            // fall back to that for the actor. One call for the whole activation, not per resource,
-            // and only when something was actually refused. Isolated: a failure here just leaves
-            // the overlay unable to name anyone, as before.
-            // One request per refused resource, filtered to that resource.
-            if (anyRefused) {
-                const rows = await Promise.all(
-                    targets
-                        .filter(({ resourceType, id }) =>
-                            resourceCacheRef.current.get(resourceKey(resourceType, id))?.provenanceRefused)
-                        .map(({ resourceType, id }) => fetchActorFallback(resourceType, id)),
-                );
-                myHistoryRef.current = rows.flat();
+            if (!owns(generation, at)) return;
+            for (const { key, attempt, read } of collected) {
+                if (registeredRef.current.has(key) && (attemptRef.current.get(key) ?? 0) === attempt) readsRef.current.set(key, read);
             }
-
-            if (generationRef.current !== generation) {
-                // A deactivate() or a newer activate() ran while this pool was in flight --
-                // discard this pass's completion rather than resurrecting isActive/loading.
-                return;
-            }
-
-            // Partial, failed, or empty reads cannot establish that nothing was edited.
-            const fetched = targets
-                .map(({ resourceType, id }) => resourceCacheRef.current.get(resourceKey(resourceType, id)))
-                .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
-
-            const unedited = !historyReadFailed && targets.length > 0 && fetched.length === targets.length &&
-                fetched.every((entry) => entry.versions.length === 1 && entry.versions[0].meta?.versionId === '1');
-            setNothingEverEdited(unedited);
-            // An unedited record has no change to attribute, so it names who created it instead.
-            setCreations(unedited
-                ? targets.flatMap(({ resourceType, id }) => {
-                    const entry = resourceCacheRef.current.get(resourceKey(resourceType, id));
-                    return entry ? [readRecordCreation(entry, myHistoryRef.current, resourceType, id)] : [];
-                })
-                : []);
-            const unavailable = targets.length > 0 && historyReadFailed && successfulReads === 0;
-            setHistoryUnavailable(unavailable);
-            setHistoryRefused(unavailable && !historyReadBroke);
-            // Verified edits alone cannot say every change is accounted for.
-            const anyVerifiedOnly = fetched.some((entry) => entry.demographicRows !== undefined);
-            setVerifiedOnly(anyVerifiedOnly);
-            setHistoryComplete(!anyVerifiedOnly && targets.length > 0 && !historyReadFailed && fetched.length === targets.length);
-
             fieldCacheRef.current.clear();
+            summarize();
             setLoading(false);
             setIsActive(true);
         };
 
         void run();
-    }, [fetchResourceHistory, fetchActorFallback]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [readRecord, retireIfMoved]);
+
+    /** Reads one record again, reads only, under the current reader; the answer replaces the last if still wanted. */
+    const retry = useCallback((resourceType: string, id: string) => {
+        retireIfMoved();
+        const key = resourceKey(resourceType, id);
+        if (!isActiveRef.current || unmountedRef.current || !registeredRef.current.has(key)) return;
+        const generation = generationRef.current;
+        const at = contextRef.current;
+        const attempt = (attemptRef.current.get(key) ?? 0) + 1;
+        attemptRef.current.set(key, attempt);
+        setRetrying((now) => new Set(now).add(key));
+        void readRecord(resourceType, id, () => owns(generation, at, key, attempt)).then((read) => {
+            if (owns(generation, at, key, attempt)) {
+                publish(key, read);
+                summarize();
+                setRevision((n) => n + 1);
+            }
+            if (!unmountedRef.current) {
+                setRetrying((now) => {
+                    const next = new Set(now);
+                    next.delete(key);
+                    return next;
+                });
+            }
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [readRecord, retireIfMoved]);
 
     // A save's history lands late (the Provenance is written from a queue, then indexed), so the saved
     // field is re-read on a widening schedule until its own edit is attributed. Per field, so two saves
     // close together each wait for their own row; the caller cancels on unmount or a record switch.
     const refresh = useCallback((resourceType: string, id: string, path?: string) => {
+        retireIfMoved();
         if (!isActiveRef.current || unmountedRef.current) return () => {};
         const key = resourceKey(resourceType, id);
         const chain = `${key}#${path ?? '*'}`;
         const generation = generationRef.current;
-        const before = resourceCacheRef.current.get(key);
+        const at = contextRef.current;
+        const before = readsRef.current.get(key)?.result;
         const fieldBefore = fieldSize(before, path);
-        const landed = (result: ResourceHistoryFetchResult) => {
-            if (fieldSize(result, path) <= fieldBefore) return false;
+        const landed = (result: ResourceHistoryFetchResult | undefined) => {
+            if (!result || fieldSize(result, path) <= fieldBefore) return false;
             if (result.demographicRows || result.provenanceRefused) return true;
             // Each new version has its own Provenance before the edit can say who made it.
             return result.provenances.length - (before?.provenances.length ?? 0)
@@ -373,20 +499,16 @@ export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ childr
         const attempt = (index: number) => {
             refreshTimersRef.current.set(chain, setTimeout(() => {
                 refreshTimersRef.current.delete(chain);
-                const next = () => {
-                    if (!cancelled && generationRef.current === generation && index + 1 < REFRESH_DELAYS_MS.length) attempt(index + 1);
-                };
-                void fetchResourceHistory(resourceType, id).then((result) => {
-                    if (cancelled || generationRef.current !== generation) return;
-                    if (historySize(result) > historySize(resourceCacheRef.current.get(key))) {
-                        resourceCacheRef.current.set(key, result);
-                        for (const cached of Array.from(fieldCacheRef.current.keys())) {
-                            if (cached.startsWith(`${key}/`)) fieldCacheRef.current.delete(cached);
-                        }
-                        setRevision((n) => n + 1);
-                    }
-                    if (!landed(result)) next();
-                }, next);
+                if (cancelled || !owns(generation, at) || !registeredRef.current.has(key)) return;
+                const mine = (attemptRef.current.get(key) ?? 0) + 1;
+                attemptRef.current.set(key, mine);
+                void readRecord(resourceType, id, () => !cancelled && owns(generation, at, key, mine)).then((read) => {
+                    if (cancelled || !owns(generation, at, key, mine)) return;
+                    publish(key, read);
+                    summarize();
+                    setRevision((n) => n + 1);
+                    if (!landed(read.result) && index + 1 < REFRESH_DELAYS_MS.length) attempt(index + 1);
+                });
             }, REFRESH_DELAYS_MS[index]));
         };
         const pending = refreshTimersRef.current.get(chain);
@@ -394,16 +516,19 @@ export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ childr
         attempt(0);
         return () => {
             cancelled = true;
+            sweep();
             const timer = refreshTimersRef.current.get(chain);
             if (timer) clearTimeout(timer);
             refreshTimersRef.current.delete(chain);
         };
-    }, [fetchResourceHistory]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [readRecord, retireIfMoved]);
 
     const deactivate = useCallback(() => {
         generationRef.current++;
         refreshTimersRef.current.forEach(clearTimeout);
         refreshTimersRef.current.clear();
+        sweep();
         setLoading(false);
         setIsActive(false);
         setNothingEverEdited(false);
@@ -412,7 +537,20 @@ export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ childr
         setHistoryComplete(false);
         setVerifiedOnly(false);
         setCreations([]);
+        setRetrying(new Set());
     }, []);
+
+    // Another reader closes the overlay: nothing read for the last one is shown or kept.
+    useEffect(() => onViewerChange(() => {
+        retireIfMoved();
+        deactivate();
+    }), [retireIfMoved, deactivate]);
+    const seenContext = useRef(context);
+    useEffect(() => {
+        if (seenContext.current === context) return;
+        seenContext.current = context;
+        deactivate();
+    }, [context, deactivate]);
 
     const getFieldHistory = useCallback(
         (resourceType: string, id: string, path: string, label: string): FieldTimeline | null => {
@@ -426,7 +564,8 @@ export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ childr
                 return cached;
             }
 
-            const resource = resourceCacheRef.current.get(resourceKey(resourceType, id));
+            const read = readsRef.current.get(resourceKey(resourceType, id));
+            const resource = read?.result;
             if (!resource) {
                 // Not yet fetched (e.g. registered after the last activate()) -- no data to show.
                 fieldCacheRef.current.set(fieldCacheKey, null);
@@ -446,23 +585,31 @@ export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ childr
                 return null;
             }
 
-            const entries = resource.provenanceRefused
-                ? correlateMyHistory(timeline.entries, myHistoryRef.current, resourceType, id)
-                : correlateProvenance(
-                    timeline.entries,
-                    resource.provenances,
-                    resource.provenanceRefused,
-                );
+            // An author is chosen only from a whole attribution; otherwise the values stand without one.
+            let entries: FieldTimelineEntry[];
+            if (attributionOf(read) !== 'complete') entries = withoutAuthors(timeline.entries);
+            else if (resource.provenanceRefused) entries = correlateMyHistory(timeline.entries, read.fallback?.events ?? [], resourceType, id);
+            else entries = correlateProvenance(timeline.entries, resource.provenances, false);
 
             const correlated: FieldTimeline = { ...timeline, entries };
 
             fieldCacheRef.current.set(fieldCacheKey, correlated);
             return correlated;
         },
-        // revision: a refreshed resource must be re-read by every field showing it.
+        // revision: a newly published read must be re-read by every field showing it.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [isActive, revision]
+        [isActive, revision, context]
     );
+
+    const attributionFor = useCallback((resourceType: string, id: string): FieldAttribution => {
+        const key = resourceKey(resourceType, id);
+        return {
+            state: isActive ? attributionOf(readsRef.current.get(key)) : 'none',
+            retrying: retrying.has(key),
+            retry: () => retry(resourceType, id),
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isActive, revision, context, retrying, retry]);
 
     const value = useMemo<FieldHistoryContextValue>(
         () => ({
@@ -479,10 +626,11 @@ export const FieldHistoryProvider: React.FC<{ children: ReactNode }> = ({ childr
             activate,
             deactivate,
             register,
+            attributionFor,
             refresh,
             getFieldHistory,
         }),
-        [isActive, loading, nothingEverEdited, creations, historyUnavailable, historyRefused, historyComplete, verifiedOnly, shownFields, reportShownField, activate, deactivate, register, refresh, getFieldHistory]
+        [isActive, loading, nothingEverEdited, creations, historyUnavailable, historyRefused, historyComplete, verifiedOnly, shownFields, reportShownField, activate, deactivate, register, attributionFor, refresh, getFieldHistory]
     );
 
     return (

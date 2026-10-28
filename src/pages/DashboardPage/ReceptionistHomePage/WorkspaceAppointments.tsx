@@ -4,7 +4,7 @@ import { CalendarCheck2, CalendarDays, Clock4, HousePlus } from "lucide-react";
 import { useAuthServiceContext } from "../../../services";
 import { useFhirAppointments } from "../../../hooks";
 import { categorizePatientAppointments } from "../../../utils/patientAppointmentCategorization";
-import { wasDeclinedByPractice } from "../../../utils/appointmentCancellation";
+import { cancellationExplanation } from "../../../utils/appointmentCancellation";
 import { Skeleton } from "../../../components/ui/skeleton";
 import {
   formatDateForDisplay,
@@ -24,10 +24,6 @@ const cancelledHistory = (appointments: Appointment[]) =>
   appointments
     .filter((appointment) => appointment.status === "cancelled")
     .sort((a, b) => startMs(b) - startMs(a));
-
-const cancellationReason = (appointment: Appointment) =>
-  appointment.cancelationReason?.text ||
-  appointment.cancelationReason?.coding?.find((coding) => coding.display)?.display;
 
 // Read-only appointments list for the receptionist workspace modal. Reuses the patient's appointments from context
 // (useFhirAppointments) + categorization, but renders plain clickable rows that drill IN PLACE (onOpenAppointment)
@@ -92,9 +88,12 @@ export default function WorkspaceAppointments({
       <div className="mt-1 flex flex-wrap gap-4 text-xs text-secondary">
         {appointment.start && (
           <>
-            <span className="flex items-center gap-1">
-              <CalendarDays size={13} /> {getDaysDifference(appointment.start)}
-            </span>
+            {/* A cancelled visit is history: its date stays, but it is not counted down to. */}
+            {appointment.status !== "cancelled" && (
+              <span className="flex items-center gap-1">
+                <CalendarDays size={13} /> {getDaysDifference(appointment.start)}
+              </span>
+            )}
             <span className="flex items-center gap-1">
               <CalendarDays size={13} />{" "}
               {formatDateForDisplay(appointment.start)}
@@ -111,18 +110,12 @@ export default function WorkspaceAppointments({
     </button>
   );
 
-  const renderCancelledRow = (appointment: Appointment) => {
-    const reason = cancellationReason(appointment);
-    return (
-      <div key={appointment.id} className="opacity-75">
-        {renderRow(appointment)}
-        <p className="mt-1 px-1 text-xs text-secondary">
-          {wasDeclinedByPractice(appointment) ? "Request declined" : "Cancelled"}
-          {reason ? ": " + reason : ""}
-        </p>
-      </div>
-    );
-  };
+  const renderCancelledRow = (appointment: Appointment) => (
+    <div key={appointment.id} className="opacity-75">
+      {renderRow(appointment)}
+      <p className="mt-1 px-1 text-xs text-secondary">{cancellationExplanation(appointment)}</p>
+    </div>
+  );
 
   return (
     <div className="space-y-5 py-2">

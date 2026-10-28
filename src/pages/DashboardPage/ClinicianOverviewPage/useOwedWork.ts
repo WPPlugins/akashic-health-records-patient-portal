@@ -7,6 +7,7 @@ import {
     type ResultAwaitingReview,
 } from '../../../hooks/useResultsAwaitingReview';
 import type { OverviewMessageRow } from '../../../utils/overviewMessageFeed';
+import type { SendOperation } from '../../../utils/messaging/sendOperation';
 import { deriveOwedWork, isDraftOwed, type OwedWork } from './owedWork';
 
 export interface OwedWorkState {
@@ -23,7 +24,7 @@ export interface OwedWorkState {
     messages: OverviewMessageRow[];
     /** The results behind the count, in the same set the count came from. */
     results: ResultAwaitingReview[];
-    sendReply: (row: OverviewMessageRow, text: string) => Promise<void>;
+    sendReply: (row: OverviewMessageRow, text: string, send?: SendOperation) => Promise<void>;
     /**
  * - take a conversation out of this list without sending anything.
  *

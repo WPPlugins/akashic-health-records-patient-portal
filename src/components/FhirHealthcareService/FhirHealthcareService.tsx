@@ -31,6 +31,7 @@ import { onlySites } from '../../utils/roomLocation';
 // - WordPress's ToggleControl, swapped for the ui/* adapter. Same props, same JSX;
 // only `__nextHasNoMarginBottom` is dropped, which means nothing outside WordPress.
 import { ToggleControl } from '../ui/toggle-control';
+import { ServiceTypeField } from '../ServiceTypeSearch/ServiceTypeField';
 
 interface FhirHealthcareServiceProps {
     elevated?: boolean;
@@ -48,7 +49,6 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
 
     // value sets
     const [serviceCategory, setServiceCategory] = useState<IValueSet[]>([]);
-    const [serviceType, setServiceType] = useState<IValueSet[]>([]);
     const [practiceCodes, setPracticeCodes] = useState<IValueSet[]>([]);
     const [serviceProvisionConditions, setServiceProvisionConditions] = useState<IValueSet[]>([]);
     const [program, setProgram] = useState<IValueSet[]>([]);
@@ -74,7 +74,6 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
             try {
                 const [
                     serviceCategoryValueSet,
-                    serviceTypeValueSet,
                     practiceCodesValueSet,
                     serviceProvisionConditionsValueSet,
                     programValueSet,
@@ -82,7 +81,6 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                     serviceReferralMethodValueSet
                 ] = await Promise.all([
                     fetchValueSet(valueSetUrls.serviceCategory),
-                    fetchValueSet(valueSetUrls.serviceType),
                     fetchValueSet(valueSetUrls.practiceCodes),
                     fetchValueSet(valueSetUrls.serviceProvisionConditions),
                     fetchValueSet(valueSetUrls.program),
@@ -91,7 +89,6 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                 ]);
 
                 setServiceCategory(serviceCategoryValueSet);
-                setServiceType(serviceTypeValueSet);
                 setPracticeCodes(practiceCodesValueSet);
                 setServiceProvisionConditions(serviceProvisionConditionsValueSet);
                 setProgram(programValueSet);
@@ -242,13 +239,9 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
 
                                     <Spacer margin={spacerMargin}/>
 
-                                    {/* type */}
-                                    <FhirCodeableConcept label="Type of service that may be delivered or performed"
-                                                         context="type"
-                                                         options={serviceType}
-                                                         multiple={true}
-                                                         loading={loading}
-                                                         disabled={disabled}/>
+                                    {/* type: a SNOMED concept from the scoped search, which booking routes by; the
+                                        HL7 service-type list is not one the server accepts */}
+                                    <ServiceTypeField disabled={disabled}/>
 
                                     <Spacer margin={spacerMargin}/>
 

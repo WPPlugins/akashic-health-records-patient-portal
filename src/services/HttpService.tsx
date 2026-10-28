@@ -5,9 +5,11 @@ import { withClientVersion } from '../config/clientManifest';
 import { useAuthServiceContext } from './AuthService.tsx';
 import { emitBillingLimitError } from './BillingContext.tsx';
 import { dpopHeaderFor } from '../utils/dpopRequestHeader';
-import { demoTabAtLoad } from './authStorage';
+import { authSessionId, credentials, demoTabAtLoad } from './authStorage';
 import { noteDemoRefusal } from './demoTab';
 import { holdResponse, startWrite } from '../utils/writeThroughHold';
+import type { SaveTransport } from '../utils/saveOperation';
+import type { ServedAnswer } from '../hooks/anchorView/readOptions';
 
 // Thrown by the HTTP helpers on a non-ok response, carrying the HTTP status so callers can tell a
 // genuine "cannot resolve" (404 / 403) from a transient failure (5xx / network / throttle) instead of
@@ -40,7 +42,13 @@ export class HttpError extends Error {
         super(message);
         this.name = 'HttpError';
     }
+
+    /** A refused write's own response headers, on the writes that read headers: some say what the server did first. */
+    header?: (name: string) => string | null;
 }
+
+/** Answer admission still checks ownership; a send-only capability check can distinguish a completed write. */
+export type RequestAdmission = (phase?: 'answer') => void;
 
 interface FetchOptions extends RequestInit {
     bypassAuth?: boolean;
@@ -50,10 +58,15 @@ interface FetchOptions extends RequestInit {
     /**
      * The operation this request belongs to (a save's `transport.admit`). Called before the request starts, again
      * after the token and proof waits - immediately before anything is sent - and before the answer is published to
-     * a shared cache; it throws once that operation is retired or out of time, so a request prepared for one person
+     * a shared cache (phase `answer`); it throws once that operation is retired or out of time, so a request prepared for one person
      * or record is never sent, or held, under another. Pair it with `signal` so a request already sent is cancelled.
      */
-    admit?: () => void;
+    admit?: RequestAdmission;
+    /** Called once, immediately before the request is handed to `fetch` (see `SaveTransport.onSend`). */
+    onSend?: () => void;
+    dispatch?: SaveTransport['dispatch'];
+    /** A read's own answer, headers and exact body text, for an original view's receipt; see hooks/anchorView. */
+    onResponse?: (answer: ServedAnswer) => void | Promise<void>;
 }
 
 /**
@@ -131,14 +144,17 @@ export const useHttpService = () => {
     const { getValidToken, wpOrganization, actingAsRef } = useAuthServiceContext();
 
     const fetchWithAuth = useCallback(async (url: string, options: FetchOptions = {}): Promise<Response> => {
-        const { admit, ...requestOptions } = options;
+        const { admit, onSend, dispatch, ...requestOptions } = options;
         admit?.();
         const fetchOptions: RequestInit = { ...requestOptions };
         fetchOptions.headers = fetchOptions.headers || {};
+        // The committed session the token below belongs to; a request is never sent under a session that replaced it.
+        let tokenEpoch: string | null = null;
 
         if (!options.bypassAuth) {
             try {
                 const token = await getValidToken();
+                tokenEpoch = credentials().epochOf(token);
                 fetchOptions.headers = {
                     ...fetchOptions.headers,
                     'Authorization': `Bearer ${token}`
@@ -190,11 +206,33 @@ export const useHttpService = () => {
             // console.log(`${options.method || 'GET'} ${url}`);
         }
 
+        if (dispatch) {
+            const response = await dispatch(async () => {
+                // Recheck the committed session inside the caller's lock, after its admission wait.
+                if (!options.bypassAuth && !(tokenEpoch === null ? authSessionId() === null : await credentials().stillCommitted(tokenEpoch))) {
+                    throw new Error('The sign-in changed before this request was sent, so it was not sent.');
+                }
+                return () => {
+                    if (fetchOptions.signal?.aborted) throw new DOMException('The request was cancelled before it was sent.', 'AbortError');
+                    admit?.();
+                    onSend?.();
+                    return fetch(url, withClientVersion(url, fetchOptions));
+                };
+            });
+            if (demoTabAtLoad) void noteDemoRefusal(response.clone());
+            return response;
+        }
+
+        // The session the token was issued under is admitted again from the record itself, after every wait above.
+        if (!options.bypassAuth && !(tokenEpoch === null ? authSessionId() === null : await credentials().stillCommitted(tokenEpoch))) {
+            throw new Error('The sign-in changed before this request was sent, so it was not sent.');
+        }
         // Preparing the token and proof can outlast the caller; one cancelled meanwhile is never sent.
         if (fetchOptions.signal?.aborted) throw new DOMException('The request was cancelled before it was sent.', 'AbortError');
-        // The token and proof waits above can be long; whatever this request belongs to is checked again here,
-        // with the practice and acted-for headers it is about to carry, before anything leaves.
+        // Whatever this request belongs to is checked again here, with the practice and acted-for headers it is
+        // about to carry, before anything leaves.
         admit?.();
+        onSend?.();
         const response = await fetch(url, withClientVersion(url, fetchOptions));
         if (demoTabAtLoad) void noteDemoRefusal(response.clone());
         return response;
@@ -258,7 +296,8 @@ export const useHttpService = () => {
                 });
 
                 if (errorMessages.length > 0) {
-                    throw new HttpError(response.status, errorMessages.join('\n'), responseBody, awsErrorType);
+                    // One line per problem: the store repeats a structural sentence once per field it finds it in.
+                    throw new HttpError(response.status, [...new Set(errorMessages)].join('\n'), responseBody, awsErrorType);
                 } else {
                     // OperationOutcome without error/fatal issues - show all issues
                     const allMessages = issues.map((issue: any) =>
@@ -278,9 +317,10 @@ export const useHttpService = () => {
     }, []);
 
     const get = useCallback(async <T,>(url: string, options: FetchOptions = {}): Promise<T> => {
+        const { onResponse, ...requestOptions } = options;
         const response = await fetchWithAuth(url, {
             method: 'GET',
-            ...options,
+            ...requestOptions,
             headers: {
                 'Accept': 'application/json',
                 'Content-Type': 'application/json',
@@ -289,7 +329,12 @@ export const useHttpService = () => {
         });
 
         await handleErrorResponse(response);
-        return response.json();
+        if (!onResponse) return response.json();
+        // The exact text is what a receipt digests; the read answers the same parsed body either way.
+        const text = await response.text();
+        const body = JSON.parse(text) as T;
+        try { await onResponse({ header: (name: string) => response.headers.get(name), text }); } catch { /* A receipt never fails the read. */ }
+        return body;
     }, [fetchWithAuth, handleErrorResponse]);
 
     const post = useCallback(async <T,>(url: string, data: any, options: FetchOptions = {}): Promise<T> => {
@@ -309,7 +354,7 @@ export const useHttpService = () => {
         await handleErrorResponse(response);
         const body = await readWriteAnswer(response);
         // An answer for an operation that has moved on is not published, even to the write-through hold.
-        options.admit?.();
+        options.admit?.('answer');
         holdResponse('POST', url, body, startedIn);
         return body;
     }, [fetchWithAuth, handleErrorResponse]);
@@ -331,7 +376,7 @@ export const useHttpService = () => {
         await handleErrorResponse(response);
         const body = await readWriteAnswer(response);
         // An answer for an operation that has moved on is not published, even to the write-through hold.
-        options.admit?.();
+        options.admit?.('answer');
         holdResponse('PUT', url, body, startedIn);
         return body;
     }, [fetchWithAuth, handleErrorResponse]);
@@ -353,7 +398,7 @@ export const useHttpService = () => {
         await handleErrorResponse(response);
         const body = await readWriteAnswer(response);
         // An answer for an operation that has moved on is not published, even to the write-through hold.
-        options.admit?.();
+        options.admit?.('answer');
         holdResponse('PATCH', url, body, startedIn);
         return body;
     }, [fetchWithAuth, handleErrorResponse]);
@@ -375,7 +420,7 @@ export const useHttpService = () => {
 
         const body = await readDeleteBody<T>(response);
         // An answer for an operation that has moved on is not published, even to the write-through hold.
-        options.admit?.();
+        options.admit?.('answer');
         holdResponse('DELETE', url, body, startedIn);
         return body;
     }, [fetchWithAuth, handleErrorResponse]);
@@ -413,20 +458,26 @@ export const useHttpService = () => {
             }
         });
 
-        await handleErrorResponse(response);
+        try {
+            await handleErrorResponse(response);
+        } catch (error) {
+            if (error instanceof HttpError) error.header = (name: string) => response.headers.get(name);
+            throw error;
+        }
 
         // Bound to the Response's own Headers rather than a snapshot, so `null` vs `''` survives.
         const header = (name: string) => response.headers.get(name);
 
         const answer = method === 'DELETE' ? await readDeleteBody<T>(response) : await readWriteAnswer(response);
         // An answer for an operation that has moved on is not published, even to the write-through hold.
-        options.admit?.();
+        options.admit?.('answer');
         holdResponse(method, url, answer, startedIn);
         return { data: answer, header };
     }, [fetchWithAuth, handleErrorResponse]);
 
     return {
         fetchWithAuth,
+        handleErrorResponse,
         get,
         post,
         put,

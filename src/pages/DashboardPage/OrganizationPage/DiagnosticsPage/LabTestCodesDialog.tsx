@@ -29,6 +29,7 @@ import {
     type PairingRow,
 } from "./labTestCodes.ts";
 import "./DiagnosticsPage.css";
+import { EmptyState } from "../../../../components/ui/empty-state";
 
 export type TestCodesTarget = { connection: LabConnection } | undefined;
 
@@ -173,10 +174,11 @@ const Pairing = ({ connection, onClose, saveTestMappings }: {
                 ) : catalogueError ? (
                     <p className="ak-notice ak-notice--error" role="alert">{catalogueError}</p>
                 ) : rows.length === 0 ? (
-                    <p className="diagnostics-note">
-                        Your catalogue has no laboratory test with a standard code yet. Add one under Our test
-                        catalogue first.
-                    </p>
+                    <EmptyState
+                        size="compact"
+                        title="Your catalogue has no laboratory test with a standard code yet."
+                        description="Add one under Our test catalogue first."
+                    />
                 ) : (
                     <div className="diagnostics-pairings-scroll">
                         <table className="diagnostics-pairings">

@@ -41,6 +41,7 @@ import {
 } from '../../hooks';
 import { FhirResource, Reference } from 'fhir/r4';
 import { prescriberOptions } from '../../utils/prescribers';
+import { useSeatStanding } from '../../utils/seatStanding';
 // - WordPress's ToggleControl, swapped for the ui/* adapter. Same props, same JSX;
 // only `__nextHasNoMarginBottom` is dropped, which means nothing outside WordPress.
 import { ToggleControl } from '../ui/toggle-control';
@@ -96,7 +97,8 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
     const requesterValue = watch('requester');
     const namedRequesters = ((requesterValue ?? []) as { reference?: Reference }[])
         .map((entry) => entry?.reference);
-    const prescribers = prescriberOptions(practitionersList, namedRequesters);
+    const seatStanding = useSeatStanding();
+    const prescribers = prescriberOptions(practitionersList, namedRequesters, seatStanding);
 
     useEffect(() => {
         const loadValueSets = async () => {

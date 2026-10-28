@@ -14,7 +14,8 @@ import { Input } from "../../../components/ui/input.tsx";
 import { Label } from "../../../components/ui/label.tsx";
 import { Textarea } from "../../../components/ui/textarea.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../components/ui/select.tsx";
-import { relayServerFailure } from "../../../utils/fetchFailureMessage";
+import { useDiagnosticPublicationOperation } from "../../../hooks/useDiagnosticPublicationOperation";
+import { ActWithdrawn } from "./ActWithdrawn.tsx";
 import {
     CRITICAL_FINDING_CHANNELS,
     useReleaseDiagnosticResult,
@@ -24,7 +25,7 @@ import { useDiagnosticResult } from "../../../hooks/useDiagnosticResult.ts";
 import { useDiagnosticCatalogue } from "../../../hooks/useDiagnosticCatalogue.ts";
 import { measurementsFromCatalogue } from "./RecordDiagnosticResult/measurementsFromCatalogue.ts";
 import "./ReleaseResultDialog.css";
-import { qualityControlNotice } from "../../../utils/qualityControlNotice";
+import { controlRunLine, qualityControlNotice } from "../../../utils/qualityControlNotice";
 
 // Reviewing and releasing one test. The entered values are read back first so nobody signs off a
 // value they have not seen, and nothing is releasable until they are. Release makes this test final
@@ -52,11 +53,15 @@ interface Props {
     onClose: () => void;
     /** The state the server set, so the row can move without re-reading a lagging projection. */
     onReleased: (state?: string, returned?: { outcome: string; version?: number; at?: string }) => void;
+    /** The caller may no longer make this write: the dialog stays readable and closable, and cannot send. */
+    withdrawn?: boolean;
+    /** Where the control records are, offered beside a control warning; the dialog closes on the way. */
+    onOpenControls?: () => void;
 }
 
-const ReleaseResultDialog = ({ orderId, test, testCode, testCodeSystem, patient, detail, inPanel, siblings, signing, orderedBy, readBy, onClose, onReleased }: Props) => {
+const ReleaseResultDialog = ({ orderId, test, testCode, testCodeSystem, patient, detail, inPanel, siblings, signing, orderedBy, readBy, onClose, onReleased, withdrawn, onOpenControls }: Props) => {
     const release = useReleaseDiagnosticResult();
-    const { result, error: readError, loading } = useDiagnosticResult(orderId);
+    const { result, error: readError, loading, loadMore } = useDiagnosticResult(orderId);
     const { orderables } = useDiagnosticCatalogue();
     const defined = useMemo(
         () => measurementsFromCatalogue(test, "laboratory", orderables, testCode, testCodeSystem),
@@ -72,30 +77,24 @@ const ReleaseResultDialog = ({ orderId, test, testCode, testCodeSystem, patient,
     const [how, setHow] = useState<CriticalFindingChannel>("telephone");
     const [readBack, setReadBack] = useState(false);
     const [note, setNote] = useState("");
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string>();
+    const operation = useDiagnosticPublicationOperation('release', orderId, patient, result, !withdrawn, release, (saved, closed) => {
+        onReleased(saved.state, saved.returned);
+        if (closed) onClose();
+    });
+    const { busy, notice: error } = operation;
 
     if (!orderId) return null;
 
+    // Control runs are a laboratory instrument's; an imaging read has none to show.
+    const qcNotice = result && !signing ? qualityControlNotice(result.qualityControl, test) : undefined;
+    const qcRun = qcNotice ? controlRunLine(result?.qualityControl) : undefined;
+
     // Nothing is released unseen, and a call that names nobody is not a record of a call.
-    const submittable = Boolean(result) && (!telling || told.trim().length > 0);
+    const submittable = operation.available && !operation.pending && (!telling || told.trim().length > 0);
 
     const submit = async () => {
-        setBusy(true);
-        setError(undefined);
-        try {
-            const saved = await release(
-                orderId,
-                telling ? { told, how, readBack, ...(note ? { note } : {}) } : undefined,
-            );
-            onReleased(saved?.state, saved?.returned);
-            onClose();
-        } catch (failure) {
-            console.error("Error releasing a diagnostic result:", failure);
-            setError(relayServerFailure(failure, "That result could not be released. Nothing changed."));
-        } finally {
-            setBusy(false);
-        }
+        await operation.run(telling ? { criticalFinding: { told: told.trim(), how, readBack,
+            ...(note.trim() ? { note: note.trim() } : {}) } } : undefined);
     };
 
     return (
@@ -110,9 +109,16 @@ const ReleaseResultDialog = ({ orderId, test, testCode, testCodeSystem, patient,
                     {detail ? <span>{detail}</span> : null}
                 </div>
 
-                {/* Control runs are a laboratory instrument's; an imaging read has none to show. */}
-                {result && !signing && qualityControlNotice(result.qualityControl, test) ? (
-                    <p className="release-qc" role="status">{qualityControlNotice(result.qualityControl, test)}</p>
+                {qcNotice ? (
+                    <div className="release-qc" role="status">
+                        <p>{qcNotice}</p>
+                        {qcRun ? <p className="release-qc-run">{qcRun}</p> : null}
+                        {onOpenControls ? (
+                            <Button className="btn btn-blue-ghost release-qc-open" disabled={busy} onClick={() => { onClose(); onOpenControls(); }}>
+                                Open control records
+                            </Button>
+                        ) : null}
+                    </div>
                 ) : null}
                 {result?.qualityControl?.outcome === "outside" ? (
                     <p className="release-note">
@@ -221,9 +227,20 @@ const ReleaseResultDialog = ({ orderId, test, testCode, testCodeSystem, patient,
                         <AlertDescription>{error}</AlertDescription>
                     </Alert>
                 ) : null}
+                {withdrawn ? <ActWithdrawn /> : null}
 
                 <DialogFooter>
-                    <Button className="btn btn-green" disabled={!submittable || busy} onClick={() => void submit()}>
+                    {operation.earlier.map(status => <Button key={status.operationId} disabled={busy}
+                        onClick={() => void operation.run(undefined, status.operationId)}>
+                        Check earlier release{status.startedAt ? ` (${new Date(status.startedAt).toLocaleString()})` : ''}
+                    </Button>)}
+                    {result?.operations?.cursor ? <Button disabled={loading || busy} onClick={loadMore}>
+                        Read more saved actions
+                    </Button> : null}
+                    {operation.pending ? <Button className="btn btn-blue" disabled={busy} onClick={() => void operation.run()}>
+                        Check / continue this release
+                    </Button> : null}
+                    <Button className="btn btn-green" disabled={!submittable || busy || withdrawn} onClick={() => void submit()}>
                         {busy ? (signing ? "Signing…" : "Releasing…") : signing ? "Sign & release" : "Release result"}
                     </Button>
                 </DialogFooter>

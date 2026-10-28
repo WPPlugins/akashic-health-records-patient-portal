@@ -60,8 +60,15 @@ export interface TelehealthGate {
   serviceEligible: (schedule: Schedule, serviceId: string) => boolean;
 }
 
+/** What the service catalogue behind a context can be said to be, and which services owe a delete answer. */
+export interface ServiceBasisFacts {
+  state: 'complete' | 'checking' | 'unavailable';
+  unconfirmed: string[];
+}
+
 export interface BookabilityContext {
   audience: BookabilityAudience;
+  serviceBasis?: ServiceBasisFacts;
   now: Date;
   anyLocation: string;
   examGate: ExamGate;

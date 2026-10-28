@@ -20,6 +20,8 @@ import { DismissibleAlert } from "../../../../components/ui/dismissible-alert";
 import { useMyProxies } from "../../../../hooks/useMyProxies";
 import { describeProxyCannotAddToRecord, mayAddToRecordAsProxy, proxyStanding } from "../../../../utils/proxyFormAuthority";
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { medicationNameOf } from '../../../../utils/medicationName';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const MedicationStatements = ({
   isHomePage = false,
@@ -52,6 +54,9 @@ const MedicationStatements = ({
   const setSelectedMedicationStatement = (statement: MedicationStatement | null) =>
     setOpening(statement ? { statement, scope: displayScope, patientId: patientState?.id } : null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+  // The record's practice context: its own medicines under a named practice; the empty state speaks for the whole record.
+  const practiceView = useRecordPracticeView(medicationStatementsList, recordPracticeId);
+  useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedMedicationStatement(null); });
   const [confirmingNoMedications, setConfirmingNoMedications] =
     useState<boolean>(false);
 
@@ -205,7 +210,9 @@ const MedicationStatements = ({
             <p>
               {hasConfirmedNoCurrentMedications
                 ? "You indicated that you are not currently taking any medications."
-                : "Add medications you take, or record that you take none."}
+                : isAuthorizedToEdit()
+                  ? "Add medications you take, or record that you take none."
+                  : "Medications will appear here once they are added."}
             </p>
             {isAuthorizedToEdit() && (
               <div className="flex flex-col sm:flex-row gap-2 justify-center">
@@ -246,7 +253,8 @@ const MedicationStatements = ({
         ) : (
           medicationStatementsList.length !== 0 && (
             <div className="ak-card-list mt-3">
-              {medicationStatementsList.map(
+              <RecordPracticeNote view={practiceView} />
+              {practiceView.shown.map(
                 (medicationStatement: MedicationStatement) => {
                   return (
                     <div
@@ -271,13 +279,9 @@ const MedicationStatements = ({
                           />
 
                           <div className="space-y-1">
-                            <p className="font-bold flex gap-4 items-center text-lg">
-                              <span>
-                                {medicationStatement?.medicationCodeableConcept
-                                  ?.text
-                                  ? medicationStatement
-                                      .medicationCodeableConcept.text
-                                  : "No name provided"}
+                            <p className="font-bold flex flex-wrap gap-x-4 gap-y-1 items-center text-lg">
+                              <span className="min-w-0 break-words">
+                                {medicationNameOf(medicationStatement) ?? "No name provided"}
                               </span>
                               <span className="chip capitalize">
                                 {medicationStatement.status

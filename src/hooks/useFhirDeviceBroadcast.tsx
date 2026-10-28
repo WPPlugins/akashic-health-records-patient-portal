@@ -1,65 +1,46 @@
 import { useEffect } from 'react';
-import { Device } from 'fhir/r4';
-import {
-    useDeviceServiceContext,
-    useFhirServiceContext,
-    usePatientServiceContext,
-    useWebSocketServiceContext
-} from '../services';
-import { isArchived } from '../utils/archivedResource';
+import { useDeviceServiceContext, usePatientServiceContext, useWebSocketServiceContext } from '../services';
+import { useSaveScope, type SaveOperation } from '../utils/saveOperation';
 
 export const useFhirDeviceBroadcast = () => {
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
-    const { devicesList, setDevicesList } = useDeviceServiceContext();
+    const { fetchDevicesWithPolling } = useDeviceServiceContext();
     const { patientState } = usePatientServiceContext();
-    const { extractReferenceId } = useFhirServiceContext();
+    const patientId = patientState?.id;
+    const scope = useSaveScope(patientId ? `Device-list/${patientId}` : undefined);
 
     useEffect(() => {
-        if (!patientState) {
-            return;
-        }
-
-        const handleDeviceEvent = (cloudEvent: any) => {
-            const device: Device = cloudEvent.data;
-            const eventType = cloudEvent.type;
-            const patientId = extractReferenceId(device.patient);
-
-            if (patientState.id === patientId) {
-                switch (eventType) {
-                    case 'com.akashichealthrecords.fhir.device.created':
-                        // The list has two writers: this broadcast, and the service's own refetch after a write
-                        // (several of which POLL until the new id appears). Refetch first and the list already holds
-                        // the record, so an unconditional append put a SECOND copy of it on screen - observed on a
-                        // patient's questionnaire answers, where one submission rendered as two completed forms.
-                        // Keeping the broadcast's copy rather than skipping: its body is at least as fresh.
-                        setDevicesList(prev =>
-                            prev.some(p => p.id === device.id)
-                                ? prev.map(p => p.id === device.id ? device : p)
-                                : [...prev, device]
-                        );
-                        break;
-                    case 'com.akashichealthrecords.fhir.device.updated':
-                        setDevicesList(prev =>
-                            isArchived(device)
-                                ? prev.filter(p => p.id !== device.id)
-                                : prev.map(p => p.id === device.id ? device : p)
-                        );
-                        break;
-                    case 'com.akashichealthrecords.fhir.device.deleted':
-                        setDevicesList(prev => prev.filter(p => p.id !== device.id));
-                        break;
-                }
+        if (!patientId || !patientState) return;
+        const patient = { ...patientState, id: patientId };
+        let live = true;
+        let active: SaveOperation | undefined;
+        const events = [
+            'com.akashichealthrecords.fhir.device.created',
+            'com.akashichealthrecords.fhir.device.updated',
+            'com.akashichealthrecords.fhir.device.deleted',
+        ];
+        const handleDeviceEvent = async (event: { type?: string; data?: { id?: string; resourceType?: string } }) => {
+            if (!live || !event?.type || !events.includes(event.type)
+                || typeof event.data?.id !== 'string' || !/^[A-Za-z0-9.-]+$/.test(event.data.id)
+                || (event.data.resourceType && event.data.resourceType !== 'Device')) return;
+            active?.retire();
+            const operation = scope.start();
+            active = operation;
+            try {
+                // The service publishes only its authorized list; a pushed record never enters the cache.
+                await operation.step(() => fetchDevicesWithPolling(patient, true, operation.transport));
+            } catch {
+                return;
+            } finally {
+                operation.retire();
+                if (active === operation) active = undefined;
             }
         };
-
-        subscribe('com.akashichealthrecords.fhir.device.created', handleDeviceEvent);
-        subscribe('com.akashichealthrecords.fhir.device.updated', handleDeviceEvent);
-        subscribe('com.akashichealthrecords.fhir.device.deleted', handleDeviceEvent);
-
+        for (const event of events) subscribe(event, handleDeviceEvent);
         return () => {
-            unsubscribe('com.akashichealthrecords.fhir.device.created', handleDeviceEvent);
-            unsubscribe('com.akashichealthrecords.fhir.device.updated', handleDeviceEvent);
-            unsubscribe('com.akashichealthrecords.fhir.device.deleted', handleDeviceEvent);
+            live = false;
+            active?.retire();
+            for (const event of events) unsubscribe(event, handleDeviceEvent);
         };
-    }, [patientState, subscribe, unsubscribe, extractReferenceId, devicesList]);
+    }, [patientId, patientState, fetchDevicesWithPolling, subscribe, unsubscribe, scope]);
 };

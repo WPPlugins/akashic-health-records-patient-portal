@@ -63,6 +63,9 @@ export const useActAs = () => {
         setIsActingAsEntering,
         actingAsEnded,
         acknowledgeActingAsEnded,
+        actingAsEntryNotice,
+        noteActingAsEntryFailed,
+        acknowledgeActingAsEntryNotice,
     } = useAuthServiceContext();
     const { get, post } = useHttpService();
 
@@ -101,16 +104,20 @@ export const useActAs = () => {
         // Set first so the X-Acting-As header is live for the validation GET itself - the check
         // must prove the acting-as view actually works, not just that the subject Patient exists.
         setActingAs(target);
+        const attempt = actingAsSessionRef.current;
 
         // ENTERING STAYS FAIL-CLOSED, and the asymmetry with revalidate below is the point.
         // Nothing has been shown yet, the person is standing here waiting for an answer, and a
         // refusal is visible to them as the switch not happening. Neither of those is true of a
         // check that runs by itself on a still page seconds later.
         const entryCheck = await validateSubject(target.subjectPatientId);
+        // A later entry, exit, sign-out or change of viewer owns the context now; this answer changes nothing.
+        if (actingAsSessionRef.current !== attempt) return false;
         if (entryCheck !== 'ok') {
-            // ANNOUNCED: nothing ended here, because nothing had started. The person is standing
-            // in front of the switch not happening, and that is the announcement.
+            // ANNOUNCED: nothing ended here, because nothing had started. The notice says why the switch did not
+            // happen, since entering remounted the dialog that asked.
             setActingAs(null, { announced: true });
+            noteActingAsEntryFailed(target, entryCheck === 'revoked' ? 'refused' : 'unknown');
             setIsActingAsEntering(false);
             return false;
         }
@@ -124,7 +131,7 @@ export const useActAs = () => {
         // same precedent as logout()'s window.location.reload() (AuthService.tsx:357).
         window.location.reload();
         return true;
-    }, [setActingAs, setIsActingAsEntering, validateSubject]);
+    }, [actingAsSessionRef, noteActingAsEntryFailed, setActingAs, setIsActingAsEntering, validateSubject]);
 
     const exit = useCallback(async (): Promise<void> => {
         const captured = actingAs;
@@ -195,5 +202,7 @@ export const useActAs = () => {
         isEntering: isActingAsEntering,
         actingAsEnded,
         acknowledgeActingAsEnded,
+        actingAsEntryNotice,
+        acknowledgeActingAsEntryNotice,
     };
 };

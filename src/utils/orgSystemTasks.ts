@@ -3,6 +3,7 @@ import { PRACTICE_TYPE_SYSTEM, STAFF_WORKSPACES } from './staffRoleCatalog';
 import type { OrgOnboardingPersistedStatus } from './orgOnboardingStatus';
 import { ORGANIZATION_DEFAULT_APPOINTMENT_DURATION_EXTENSION_URL } from '../services/OrganizationService';
 import { ORG_LOGO_EXTENSION_URL } from '../config/organizationExtensions';
+import { MSA_ROUTE } from './msaAgreement';
 import { acceptsInSystemReferrals } from '../config/referralRouting';
 
 export type OrgSystemTaskAction =
@@ -146,6 +147,8 @@ export type OrgSystemTasksInput = {
  * contradiction this card is about, and it is the safe-looking default.
  */
   baaActive?: boolean;
+  /** The owner's MSA acceptance. OMITTED while unknown, and while no MSA is published, like `baaActive`. */
+  msaAccepted?: boolean;
   /**
  * - WHICH TRACK THIS ORGANIZATION IS ONBOARDING ON.
  *
@@ -223,6 +226,7 @@ export function buildOrgSystemTasks(
     siteTransportSecure,
     ownerAssigned,
     baaActive,
+    msaAccepted,
     operatingScope = 'full',
     hasReferralCoordinator,
   } = input;
@@ -299,6 +303,23 @@ export function buildOrgSystemTasks(
 
   // - OMITTED, not defaulted, until the BAA record has answered. See `baaActive` on the input
   // type: an unknown BAA rendered as "Sign a BAA" in red beside a card saying the agreement is in force.
+  if (msaAccepted !== undefined) {
+    steps.push({
+      id: 'msa',
+      required: true,
+      title: 'Accept the Master Subscription Agreement',
+      shortLabel: 'Accept the MSA',
+      actionLabel: 'Review and accept',
+      whatItDoes:
+        'Your practice owner reads and accepts the Master Subscription Agreement, the terms your practice uses Akashic under.',
+      whyItMatters:
+        'It comes before your first Business Associate Agreement. Later updates have their own acceptance and never change a BAA you have signed.',
+      action: { kind: 'route', route: MSA_ROUTE },
+      liveOnly: true,
+      liveComplete: msaAccepted,
+    });
+  }
+
   if (baaActive !== undefined) {
     steps.push({
       id: 'baa',
@@ -572,10 +593,10 @@ export function buildOrgSystemTasks(
  *
  * It runs HERE, after every step has been authored and before `order` is derived, so the visible
  * "Step N of M" is computed over what this org is actually shown. Filtering after numbering would
- * leave a five-step track labelled "Step 6 of 13".
+ * leave a six-step track labelled "Step 6 of 13".
  *
  * AN ALLOW-LIST, AND THE DIRECTION IS THE ARGUMENT. A deny-list would silently ADD every future
- * onboarding step to a track whose whole purpose is to be five steps long - a step about clinician
+ * onboarding step to a track whose whole purpose is to be short - a step about clinician
  * seats would appear in front of a referral coordinator with nobody having decided it should. With an
  * allow-list a new step is absent until somebody names it here, which is a decision rather than a
  * drift.
@@ -589,7 +610,9 @@ export function buildOrgSystemTasks(
     // sequence: identity, then owner and the BAA they sign, then the coordinator and where
     // referrals land.
     // The owner-before-BAA pair is a settled ruling and is preserved inside this order, not despite it.
-    const RECEIVING_TRACK = ['contact', 'owner', 'baa'];
+    // The office location comes before the coordinator: staff are only added under a practice with an
+    // address and a site, so without it the coordinator step leads to a staff page that cannot be used.
+    const RECEIVING_TRACK = ['contact', 'owner', 'msa', 'baa', 'location'];
     const kept = RECEIVING_TRACK
       .map((id) => steps.find((step) => step.id === id))
       .filter((step): step is (typeof steps)[number] => step !== undefined);

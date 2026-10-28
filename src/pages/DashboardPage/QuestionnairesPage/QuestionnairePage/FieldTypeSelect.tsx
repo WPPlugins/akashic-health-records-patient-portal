@@ -23,7 +23,8 @@ const FieldTypeSelect = ({ path, options }: Props) => {
 
     return (
         <div className="flex flex-col">
-            <label className="text-sm font-medium mb-1 flex items-center">Field type</label>
+            {/* The select carries its own hidden label; this is its visible caption, read once. */}
+            <span className="text-sm font-medium mb-1 flex items-center" aria-hidden="true">Field type</span>
             <CustomSelectControl label="Field type"
                                  hideLabelFromVision
                                  options={[PLACEHOLDER, ...choices]}

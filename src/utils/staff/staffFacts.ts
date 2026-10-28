@@ -32,7 +32,7 @@ interface Input {
     practitioner: Practitioner;
     roles: PractitionerRole[];
     /** From `getProviderReadiness`. NEVER re-derived here. */
-    booking: { staffBookable: boolean; blockers: readonly BookabilityBlocker[] };
+    booking: { staffBookable: boolean; blockers: readonly BookabilityBlocker[]; basis?: 'confirmed' | 'checking' | 'unavailable' };
     // `now` LIVED HERE and is gone: this module stopped deriving absence, and it was the only fact
     // that needed a clock. A required parameter nothing reads is one every caller has to invent.
     /** Whether the invitation has been accepted, where the caller knows. See the default below. */

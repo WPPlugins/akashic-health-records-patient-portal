@@ -79,7 +79,8 @@ export const PATIENT_HOME_DOORS: PatientHomeDoor[] = [
     // trailing slash, so it never matched `/dashboard/patient` itself. Invisible until gave the
     // drawer group a route of its own and the index became a destination the coverage test could see.
     // The door already lands on it, so it plainly owns it.
-    owns: ["/dashboard/my-appointments", "/dashboard/patient"],
+    // Records brought in from another health system join this record, so their connections open behind this door too.
+    owns: ["/dashboard/my-appointments", "/dashboard/patient", "/dashboard/my-records/connections"],
     ownsPrefix: "/dashboard/patient/",
     // Spencer, 2026-08-21: *"if it says my visits and results then labs and imaging
     // should be there since they are results."* The record index is where they are - its Test results

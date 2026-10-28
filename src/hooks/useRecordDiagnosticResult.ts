@@ -1,4 +1,6 @@
 import { useCallback } from "react";
+import type { SaveTransport } from "../utils/saveOperation";
+import type { RequestAdmission } from "../services/HttpService.tsx";
 import { useHttpService } from "../services/HttpService.tsx";
 import { environment } from "../environments/environment.ts";
 import type { DiagnosticOrderState } from "../utils/diagnosticOrderQueue";
@@ -29,9 +31,19 @@ export interface ResultObservationInput {
   unit?: string;
 }
 
-export interface RecordDiagnosticResultRequest {
+import type { EntryBasis } from "../utils/resultEntryOperation";
+export { newEntryOperation, type EntryBasis } from "../utils/resultEntryOperation";
+
+
+export interface RecordDiagnosticResultCommand {
+  resumeStored?: false;
   orderId: string;
+  /** Names this entry, so a retry after a lost answer finishes it rather than filing a second result. */
+  operationId: string;
+  basis: EntryBasis;
+  supersedes?: string;
   observations: ResultObservationInput[];
+  sourceAssertion?: 'measured-here' | 'my-own-report' | 'from-another-record';
   /** Imaging impression, the line a reader acts on. A study's narrative is its result: it has no analyte and value. */
   conclusion?: string;
   /** Imaging findings, filed beside the impression. */
@@ -56,11 +68,26 @@ export interface RecordDiagnosticResultRequest {
   report?: { key: string; contentType: string; title?: string };
 }
 
+export interface ResumeStoredDiagnosticResultRequest {
+  orderId: string;
+  operationId: string;
+  basis: EntryBasis;
+  resumeStored: true;
+}
+
+export type RecordDiagnosticResultRequest = RecordDiagnosticResultCommand | ResumeStoredDiagnosticResultRequest;
+
+export type EntryOutcome = "completed" | "not-admitted" | "open-own" | "open-other" | "superseded" | "refused" | "changed";
+
 export interface RecordedDiagnosticResult {
   orderId?: string;
   reportId?: string;
   observationIds?: string[];
   state?: DiagnosticOrderState;
+  entryOutcome?: EntryOutcome;
+  operationId?: string;
+  /** The entry had already completed; this is what it saved. */
+  replayed?: boolean;
 }
 
 /**
@@ -88,38 +115,36 @@ export const useRecordDiagnosticResult = () => {
   const { post } = useHttpService();
 
   return useCallback(
-    async (request: RecordDiagnosticResultRequest): Promise<RecordedDiagnosticResult> =>
+    async (request: RecordDiagnosticResultRequest, transport?: Partial<SaveTransport> | RequestAdmission): Promise<RecordedDiagnosticResult> =>
       post<RecordedDiagnosticResult>(
         `${environment.fhirBaseApi}/diagnostic-order/${request.orderId}/result`,
         {
-          // OMITTED WHEN THERE ARE NONE, never sent as an empty array - and it is the ordinary
-          // imaging case rather than an edge one. An X-ray has images and a narrative and no discrete
-          // measurements, so a findings-only report is what an imaging department files every day.
-          // FHIR forbids an empty repeating element (the property must be absent instead), so
-          // `observations: []` reached HealthLake as `result: []` and the write was refused with
-          // "Array cannot be empty" - while this screen's own caption told the technologist that
-          // measurements were optional.
-          //
-          // Both siblings below were already written this way. This was the one field that was not,
-          // which is the whole defect.
-          ...(request.observations.length
-            ? {
-              observations: request.observations.map((observation) => ({
-                code: {
-                  text: observation.name.trim(),
-                  // No system, matching the coding the catalogue stores on the analyte.
-                  ...(observation.code ? { coding: [{ code: observation.code, display: observation.name.trim() }] } : {}),
-                },
-                ...valueOf(observation),
-              })),
-            }
-            : {}),
-          ...(request.conclusion?.trim() ? { conclusion: request.conclusion.trim() } : {}),
-          // Sent even when empty: its presence is what marks the report as findings and impression.
-          ...(request.findings !== undefined ? { findings: request.findings.trim() } : {}),
-          ...(request.imagingStudyId ? { imagingStudyId: request.imagingStudyId } : {}),
-          ...(request.report ? { report: request.report } : {}),
+          operationId: request.operationId,
+          basis: request.basis,
+          ...(request.resumeStored === true ? { resumeStored: true } : {
+            ...(request.sourceAssertion ? { sourceAssertion: request.sourceAssertion } : {}),
+            ...(request.supersedes ? { supersedes: request.supersedes } : {}),
+            // FHIR omits empty repeating fields, including narrative-only imaging results.
+            ...(request.observations.length
+              ? {
+                observations: request.observations.map((observation) => ({
+                  code: {
+                    text: observation.name.trim(),
+                    // No system, matching the coding the catalogue stores on the analyte.
+                    ...(observation.code ? { coding: [{ code: observation.code, display: observation.name.trim() }] } : {}),
+                  },
+                  ...valueOf(observation),
+                })),
+              }
+              : {}),
+            ...(request.conclusion?.trim() ? { conclusion: request.conclusion.trim() } : {}),
+            // Sent even when empty: its presence is what marks the report as findings and impression.
+            ...(request.findings !== undefined ? { findings: request.findings.trim() } : {}),
+            ...(request.imagingStudyId ? { imagingStudyId: request.imagingStudyId } : {}),
+            ...(request.report ? { report: request.report } : {}),
+          }),
         },
+        ...(transport ? [typeof transport === "function" ? { admit: transport } : { ...transport }] : []),
       ),
     [post],
   );

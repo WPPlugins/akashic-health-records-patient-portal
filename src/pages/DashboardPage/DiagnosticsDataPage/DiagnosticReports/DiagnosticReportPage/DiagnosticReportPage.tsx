@@ -34,7 +34,7 @@ import {
 import FhirValueSetSearch from '../../../../../components/FhirValueSetSearch/FhirValueSetSearch.tsx';
 import LoincCodeSearch from '../../../../../components/LoincCodeSearch/LoincCodeSearch.tsx';
 import { Label } from '../../../../../components/ui/label';
-import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
+import { describeWriteFailure, ownFailureSentence } from '../../../../../utils/fetchFailureMessage';
 import { isRecordChanged } from '../../../../../utils/recordChanged';
 import { isReportPartlySaved, saveReportOverItsVersion } from '../../../../../utils/reportSave';
 import { isSaveRetired, isSaveTimedOut, outcomeUnknown, useSaveScope, TIMED_OUT_MAY_HAVE_SAVED, type SaveOperation, type SaveTransport } from '../../../../../utils/saveOperation';
@@ -380,7 +380,7 @@ const EditDiagnosticReportPage: React.FC = () => {
                 return;
             }
             setError(isSaveTimedOut(err)
-                ? err.message
+                ? ownFailureSentence(err)
                 : describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} diagnostic report`));
         } finally {
             if (operation.belongs()) setSubmitting(false);

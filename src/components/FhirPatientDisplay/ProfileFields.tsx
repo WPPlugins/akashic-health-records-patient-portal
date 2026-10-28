@@ -16,7 +16,7 @@ export const ProfileRow = ({ children }: { children: ReactNode }) => (
 /** The label; while the section's history is on, a changed field's label opens its history. */
 const ProfileFieldLabel = ({ label, path }: { label: string; path?: string }) => {
   const scope = useFieldHistoryScope();
-  const { isActive, getFieldHistory } = useFieldHistory();
+  const { isActive, getFieldHistory, attributionFor } = useFieldHistory();
   const [open, setOpen] = useState(false);
   const timeline = isActive && scope?.id && path ? getFieldHistory(scope.resourceType, scope.id, path, label) : null;
 
@@ -31,7 +31,14 @@ const ProfileFieldLabel = ({ label, path }: { label: string; path?: string }) =>
         <span className="sr-only">View history of</span>{" "}{label}
         <History aria-hidden="true" />
       </button>
-      <FieldHistoryModal label={label} timeline={timeline} open={open} onClose={() => setOpen(false)} layout="list" />
+      <FieldHistoryModal
+        label={label}
+        timeline={timeline}
+        open={open}
+        onClose={() => setOpen(false)}
+        layout="list"
+        attribution={scope?.id ? attributionFor(scope.resourceType, scope.id) : undefined}
+      />
     </>
   );
 };

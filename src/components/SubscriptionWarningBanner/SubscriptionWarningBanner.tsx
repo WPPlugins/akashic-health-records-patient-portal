@@ -3,6 +3,7 @@ import { AlertTriangle } from 'lucide-react';
 import { useBillingContext } from '../../services/BillingContext.tsx';
 import { useAuthServiceContext } from '../../services';
 import { resolveSubscriptionWarning } from './subscriptionWarningCopy';
+import { useSponsoredBilling } from './useSponsoredBilling';
 
 /**
  * The failing-card banner, at the top of every staff view.
@@ -17,11 +18,13 @@ import { resolveSubscriptionWarning } from './subscriptionWarningCopy';
  * it cannot.
  */
 export const SubscriptionWarningBanner: React.FC = () => {
-    const { dunning } = useBillingContext();
+    const { dunning, billingMode } = useBillingContext();
     const { userRole, USER_ROLES } = useAuthServiceContext();
     const [dismissed, setDismissed] = useState(false);
 
-    const warning = resolveSubscriptionWarning(dunning, userRole === USER_ROLES.ADMIN);
+    const isAdmin = userRole === USER_ROLES.ADMIN;
+    const sponsorship = useSponsoredBilling(billingMode, isAdmin && Boolean(dunning) && dunning?.stage !== 'none');
+    const warning = resolveSubscriptionWarning(dunning, isAdmin, sponsorship);
 
     if (!warning) return null;
     // Dismissal is honoured only where the copy allows it. At the all-staff stage the flag is false,

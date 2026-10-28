@@ -19,6 +19,14 @@ import { formatPhoneNumber } from '../../../../utils/phoneNumber';
 import { formatFhirHumanName } from '../../../../utils/fhirHumanName.tsx';
 import { baaSignErrorMessage, isAgreementChanged } from './baaSignErrors';
 import { isBaaFormDirty } from './baaSignDraft';
+import { isSaveRetired, startSaveOperation } from '../../../../utils/saveOperation';
+import { onViewerChange } from '../../../../utils/writeThroughHold';
+import { environment } from '../../../../environments/environment.ts';
+import {
+    CHECK_UNAVAILABLE, EARLIER_UNCONFIRMED, NOT_TRACKED, NOT_YET_CONFIRMED, SIGN_AGAIN_WARNING, SIGN_UNCONFIRMED,
+    intentDigest, observeBaa, onHeldAttemptsChange, readHeldAttempts, receiptStanding, reserveAttempt, settleAttempt, signReceiptOf, updateAttempt,
+    type BaaObservation, type HeldRead, type SignProof, type SignScope,
+} from './baaSignOutcome';
 import './BaaSignModal.css';
 
 export interface BaaSignFormParts {
@@ -33,7 +41,8 @@ interface BaaSignFormProps {
     htmlTemplateUrl?: string;
     /** The published agreement in force. When set it is the text shown and the version signed. */
     published?: PublishedBaaDocument | null;
-    onSigned: (record: BaaRecord) => void;
+    /** `proof` says whether this attempt's own answer is known, or only what the agreement now shows. */
+    onSigned: (record: BaaRecord, proof?: SignProof) => void;
     onDirtyChange?: (dirty: boolean) => void;
     // The Sign Akashic BAA modal and the setup guide's BAA panel frame the same form differently.
     children: (parts: BaaSignFormParts) => React.ReactNode;
@@ -87,9 +96,71 @@ const PublishedAgreement = ({ agreement }: { agreement: PublishedBaaDocument }) 
     </div>
 );
 
+// A refusal the route answered before writing anything: it settles only the attempt it answered.
+const refusedBeforeWrite = (error: unknown): boolean => {
+    const status = (error as { status?: unknown } | null)?.status;
+    return typeof status === 'number' && status >= 400 && status < 500;
+};
+
+const signedNote = (observation: Extract<BaaObservation, { kind: 'signed' }>): string => {
+    const signedBy = observation.record.signedBy as { name?: unknown; title?: unknown } | undefined;
+    const name = typeof signedBy?.name === 'string' && signedBy.name ? signedBy.name : undefined;
+    const title = typeof signedBy?.title === 'string' && signedBy.title ? signedBy.title : undefined;
+    const edition = observation.edition ? ` (version ${observation.edition})` : '; its version could not be confirmed';
+    return `This practice's agreement is signed${edition}${name ? ` by ${name}${title ? `, ${title}` : ''}` : ''}.`;
+};
+
 const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onDirtyChange, children }: BaaSignFormProps) => {
     const { wpOrganization, currentUser } = useAuthServiceContext();
     const { signBaa, getBaa } = useBAAService();
+    const viewer = currentUser?.fhir?.id ? `${currentUser.fhir.resourceType}/${currentUser.fhir.id}` : undefined;
+    const practiceId = wpOrganization.current?.id;
+    const scopeKey = practiceId && viewer ? JSON.stringify([practiceId, viewer, environment.fhirBaseApi]) : undefined;
+    const scopeOf = (): SignScope | undefined => (scopeKey && practiceId && viewer
+        ? { practiceId, viewer, apiOrigin: environment.fhirBaseApi } : undefined);
+    const scopeNow = useRef(scopeOf);
+    scopeNow.current = scopeOf;
+    const heldIn = (scope: SignScope | undefined): HeldRead => (scope ? readHeldAttempts(scope) : { held: [], unreadable: false });
+    const [held, setHeld] = useState<HeldRead>(() => heldIn(scopeOf()));
+    const [checking, setChecking] = useState(false);
+    const [checkNote, setCheckNote] = useState<string | null>(null);
+    // Signing again after an unconfirmed attempt is a new act: offered only once Check found nothing yet,
+    // and only after the warning is acknowledged and the agreement confirmed again.
+    const [mayResign, setMayResign] = useState(false);
+    const [resignAcknowledged, setResignAcknowledged] = useState(false);
+    const [isSaving, setIsSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    // Each opening is its own identity, set up by its effect: an answer commits only into the opening it
+    // started in. Another viewer or practice is a new opening with its own state, while every attempt still
+    // kept in this tab stays held for it to Check.
+    const opening = useRef<object | null>(null);
+    const reopen = () => {
+        const fresh = {};
+        opening.current = fresh;
+        setIsSaving(false);
+        setChecking(false);
+        setCheckNote(null);
+        setError(null);
+        setMayResign(false);
+        setResignAcknowledged(false);
+        setHeld(heldIn(scopeNow.current()));
+        return fresh;
+    };
+    useEffect(() => {
+        reopen();
+        const stopViewer = onViewerChange(reopen);
+        const stopHeld = onHeldAttemptsChange(() => setHeld(heldIn(scopeNow.current())));
+        // A cleanup always comes before the next setup, so whatever opening is current ends here.
+        return () => {
+            stopViewer();
+            stopHeld();
+            opening.current = null;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [scopeKey]);
+    const isHeld = held.unreadable || held.held.length > 0;
+    const signHeld = isHeld && !(mayResign && resignAcknowledged);
 
     const orgPhone = formatPhoneNumber(wpOrganization.current?.telecom?.find((t) => t.system === 'phone')?.value ?? '');
 
@@ -117,8 +188,6 @@ const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onD
     useEffect(() => { setAgreement(published ?? null); }, [published]);
     const [checkedRead, setCheckedRead] = useState(false);
     const [checkedBind, setCheckedBind] = useState(false);
-    const [isSaving, setIsSaving] = useState(false);
-    const [error, setError] = useState<string | null>(null);
 
     const dirty = isBaaFormDirty(form, initialForm, checkedRead || checkedBind);
     const missing = REQUIRED_FIELDS.filter(([field]) => !String(form[field] ?? '').trim()).map(([, label]) => label);
@@ -147,22 +216,61 @@ const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onD
             setError('You must check both acknowledgment boxes before signing.');
             return;
         }
+        if (signHeld || isSaving) return;
+        const scope = scopeOf();
+        const mine = opening.current;
+        const owns = () => mine !== null && opening.current === mine && wpOrganization.current?.id === scope?.practiceId;
+        const edition = agreement?.version ?? null;
+        const kept = { v: 1 as const, edition, priorSignedAt: null, intentDigest: null, createdAt: new Date().toISOString() };
+        // Kept before anything is awaited: a reload while the signature is out still finds it.
+        let own = scope ? reserveAttempt(scope, kept) : undefined;
+        if (!scope || !own) {
+            setError(NOT_TRACKED);
+            return;
+        }
         setIsSaving(true);
         setError(null);
+        setCheckNote(null);
+        // Owned while this opening, its practice and its viewer all still hold - checked after every wait.
+        const operation = startSaveOperation(owns);
+        const current = () => operation.belongs();
+        // Set once the request is handed to the network: one stopped before that was never sent.
+        let sent = false;
+        const transport = { ...operation.transport, onSend: () => { sent = true; } };
         try {
-            const signed = await signBaa({
+            own = updateAttempt(own, { ...kept, intentDigest: await intentDigest([
+                scope.practiceId, edition, form.signerName, form.signerTitle, form.orgName, form.orgAddress, form.orgPhone,
+            ]) });
+            const answer = await signBaa({
                 ...form,
                 signingAttestation: { statementVersion: BAA_SIGNING_ATTESTATION.version },
-                ...(agreement ? { documentVersion: agreement.version } : {}),
-            });
-            // The sign response is confirmed server state; a failed re-read must not undo it.
-            const record = await getBaa().catch((): BaaRecord => ({
-                ...signed,
-                type: 'default',
-                signedBy: { name: form.signerName, title: form.signerTitle, orgName: form.orgName },
-            }));
-            onSigned(record);
+                ...(edition !== null ? { documentVersion: edition } : {}),
+            }, { transport, organizationId: scope.practiceId });
+            const receipt = signReceiptOf(answer, scope.practiceId);
+            if (!receipt) throw new Error(SIGN_UNCONFIRMED);
+            settleAttempt(own);
+            // The receipt is recorded server state; a read that fails or lags beside it must not undo it.
+            const observation = observeBaa(await getBaa(operation.transport).catch(() => undefined), scope.practiceId);
+            if (!current()) return;
+            const standing = receiptStanding(receipt, observation);
+            const record: BaaRecord = observation.kind === 'signed' && standing !== 'confirmation-pending'
+                ? observation.record as unknown as BaaRecord
+                : { ...receipt, type: 'default', signedBy: { name: form.signerName, title: form.signerTitle, orgName: form.orgName } };
+            onSigned(record, { proof: 'receipt', receipt, standing });
         } catch (e: unknown) {
+            // Never handed to the network, so it cannot have been recorded: its kept attempt goes.
+            if (!sent) settleAttempt(own);
+            if (!current() || isSaveRetired(e)) return;
+            if (sent && !refusedBeforeWrite(e)) {
+                // Nothing of ours answered, or not with a real receipt: the signature may have been recorded.
+                setError(SIGN_UNCONFIRMED);
+                setHeld(readHeldAttempts(scope));
+                setMayResign(false);
+                setResignAcknowledged(false);
+                return;
+            }
+            if (sent) settleAttempt(own);
+            setHeld(readHeldAttempts(scope));
             // THE REFUSALS THIS ROUTE CAN NOW RETURN ARE NOT FAILURES TO RETRY, and a bare
             // "Failed to sign BAA. Please try again." would send an admin round a loop that cannot end.
             // Read the server's `reason` CODE, never its prose: the copy is allowed to change, and a
@@ -170,14 +278,44 @@ const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onD
             setError(baaSignErrorMessage(e));
             if (isAgreementChanged(e)) {
                 // Show the agreement now in force. Having read different text, the signer confirms again.
-                const current = await getBaa().catch(() => undefined);
-                if (current) setAgreement(current.document ?? null);
+                const now = await getBaa(operation.transport).catch(() => undefined);
+                if (!current()) return;
+                if (now) setAgreement(now.document ?? null);
                 setCheckedRead(false);
                 setCheckedBind(false);
             }
         } finally {
-            setIsSaving(false);
+            if (current()) setIsSaving(false);
         }
+    };
+
+    // Read-only: it never signs. What it finds is what the agreement is now, not what an earlier attempt did.
+    const check = async () => {
+        const scope = scopeOf();
+        if (!scope || checking) return;
+        const mine = opening.current;
+        const operation = startSaveOperation(() => mine !== null && opening.current === mine && wpOrganization.current?.id === scope.practiceId);
+        setChecking(true);
+        setCheckNote(null);
+        const observation = observeBaa(await getBaa(operation.transport).catch(() => undefined), scope.practiceId);
+        if (!operation.belongs()) return;
+        setChecking(false);
+        setHeld(readHeldAttempts(scope));
+        if (observation.kind === 'signed') {
+            setCheckNote(signedNote(observation));
+            setMayResign(false);
+            onSigned(observation.record as unknown as BaaRecord, { proof: 'observed-standing' });
+            return;
+        }
+        if (observation.kind === 'unsigned') {
+            setCheckNote(NOT_YET_CONFIRMED);
+            setMayResign(true);
+            setResignAcknowledged(false);
+            setCheckedRead(false);
+            setCheckedBind(false);
+            return;
+        }
+        setCheckNote(CHECK_UNAVAILABLE);
     };
 
     const set = (field: keyof SignBaaRequest) => (value: string) =>
@@ -214,7 +352,7 @@ const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onD
                     type="button"
                     className={`btn btn-green${isSaving ? ' btn-busy' : ''}`}
                     onClick={handleSign}
-                    disabled={isSaving || missing.length > 0 || !checkedRead || !checkedBind}
+                    disabled={isSaving || signHeld || missing.length > 0 || !checkedRead || !checkedBind}
                 >
                     Sign agreement
                 </button>
@@ -229,6 +367,28 @@ const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onD
                         <DismissibleAlert status="error" onDismiss={() => setError(null)}>
                             {error}
                         </DismissibleAlert>
+                        <Spacer margin="1" />
+                    </>
+                )}
+                {isHeld && (
+                    <>
+                        <div className="flex flex-col gap-2" role="status">
+                            <p className="text-sm">{EARLIER_UNCONFIRMED}</p>
+                            {checkNote && <p className="text-sm">{checkNote}</p>}
+                            <div>
+                                <button type="button" className="btn btn-blue-ghost" onClick={() => void check()} disabled={checking || isSaving}>
+                                    Check
+                                </button>
+                            </div>
+                            {mayResign && (
+                                <CheckboxControl
+                                    label={SIGN_AGAIN_WARNING}
+                                    checked={resignAcknowledged}
+                                    onChange={setResignAcknowledged}
+                                    disabled={isSaving}
+                                />
+                            )}
+                        </div>
                         <Spacer margin="1" />
                     </>
                 )}

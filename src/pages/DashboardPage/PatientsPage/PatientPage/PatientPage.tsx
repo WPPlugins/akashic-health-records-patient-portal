@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { Outlet, useNavigate, useParams, useLocation } from "react-router-dom";
 import { Controller, FormProvider, useForm } from "react-hook-form";
 import { InputControl } from '../../../../components/ui/input-control';
@@ -47,6 +47,9 @@ import {
 } from "../../../../utils/patientFieldAbsence";
 import "./PatientPage.css";
 import { chartWaitsForRoutePatient } from "./chartWaitsForRoutePatient";
+import { RecordPracticeBar, RecordPracticeProvider, isRecordReadingPath } from "../../../../contexts/RecordPracticeContext";
+import { isOrglessPatientsHost } from "../../../../utils/hostedMount";
+import { onViewerChange, viewerEpoch } from "../../../../utils/writeThroughHold";
 
 interface NewPatientFormData {
   email: string;
@@ -159,6 +162,13 @@ const PatientPage = () => {
   // The stream and the visit or result opened from it: one page in the deck, drawn on the paper with
   // no shell card and no browse row, since the stream carries its own at the foot of the list.
   const isRecordStream = isPatient && (isRecordIndex || /^\/dashboard\/patient\/(visit|result)\//.test(location.pathname));
+  // The neutral portal's record reads across the patient's practices, so it carries one practice context: All
+  // practices or one of theirs, named on every record page. A new patient, helper or viewer starts at All.
+  const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+  const governsRecordPractice = isPatient && isOrglessPatientsHost();
+  const showsRecordPractice = governsRecordPractice && isRecordReadingPath(location.pathname);
+  // A record-update notification opens on the practice it came from, once the patient is known.
+  const arrivalPractice = patientState?.id ? (location.state as { recordPractice?: string } | null)?.recordPractice : undefined;
   // Spencer, 2026-08-25 - Tasks is its own destination, not a leaf of the record, so the shell
   // announces it by its own name. The ROUTE still nests it (`PatientTasks` renders inside this
   // shell's Outlet and takes its patient from it), so this is a path test rather than a route move.
@@ -835,7 +845,9 @@ const PatientPage = () => {
                 </div>
                 </ChartRecordStandingProvider>
               ) : (
+                <RecordPracticeProvider scope={`${patientState?.id ?? ""}|${viewer}`} enabled={governsRecordPractice} arrival={arrivalPractice}>
                 <CardContent className={isTasks || isOwnInsurance || isRecordStream || (isPatient && isFamilyHistory) ? "p-0" : "p-2"}>
+                  {showsRecordPractice && <RecordPracticeBar />}
                   {/* Card 276 — the patient's own way around their record. `PatientChartSidebar`
                       above renders for STAFF only (`!isPatient`), so until this existed a patient
                       who opened their own chart could not go anywhere from it: all 36 record
@@ -864,6 +876,7 @@ const PatientPage = () => {
                   )}
                   <Outlet />
                 </CardContent>
+                </RecordPracticeProvider>
               )}
 
               {showFlagModal &&

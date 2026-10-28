@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Spinner } from "../ui/spinner";
 import { useNavigate } from 'react-router-dom';
 import { InputControl } from '../ui/input-control';
@@ -7,11 +7,12 @@ import { Modal } from '../ui/wp-modal-shim';
 import { useCapabilityServiceContext } from '../../services/CapabilityService';
 import type { Organization } from 'fhir/r4';
 import { useAuthServiceContext } from '../../services';
-import { useDuplicateMatchServiceContext, DuplicateMatchSummary } from '../../services/DuplicateMatchService.tsx';
+import { useDuplicateMatchServiceContext, DuplicateMatchSummary, DuplicateMatchConfirmResponse } from '../../services/DuplicateMatchService.tsx';
 import './DuplicateMatchPrompt.css';
 import { relayServerFailure } from '../../utils/fetchFailureMessage';
 
-type Step = 'choose' | 'otp' | 'done';
+type Step = 'choose' | 'otp' | 'resume' | 'done';
+type ModalCommand = { readonly opening: object; readonly attempt: object; readonly match: Readonly<DuplicateMatchSummary> };
 
 // The organization whose portal the patient is currently signed in through (the WP entry
 // context). A duplicate match is patient-to-patient and cross-org by nature, so no single
@@ -84,6 +85,24 @@ const DuplicateMatchPrompt = () => {
     // Offered only where there is somewhere useful to go. The verification path ends at a finished
     // action and needs no door; the household path ends at something the patient may want to act on.
     const [offerFamilyLink, setOfferFamilyLink] = useState(false);
+    // Each Review is a new opening, even for the same match. A command keeps its original match,
+    // but only this opening's latest attempt may publish an answer, refusal or busy-state cleanup.
+    const mounted = useRef(true);
+    const opening = useRef<object | null>(null);
+    const attempt = useRef<object | null>(null);
+    const renderedOpening = opening.current;
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; opening.current = null; attempt.current = null; };
+    }, []);
+    const ownsPublication = (command: ModalCommand) => mounted.current
+        && opening.current === command.opening && attempt.current === command.attempt;
+    const beginCommand = (): ModalCommand | undefined => {
+        if (!activeMatch || !renderedOpening || opening.current !== renderedOpening || !mounted.current) return;
+        const command = { opening: renderedOpening, attempt: {}, match: { ...activeMatch } };
+        attempt.current = command.attempt;
+        return command;
+    };
 
     // Staff can have matches, but Family & caregivers is a patient-only destination.
     const resourceType = currentUser?.fhir?.resourceType;
@@ -104,6 +123,8 @@ const DuplicateMatchPrompt = () => {
     }, [canHaveMatches, fetchOpenMatches]);
 
     const closeModal = useCallback(() => {
+        opening.current = null;
+        attempt.current = null;
         setActiveMatch(null);
         setStep('choose');
         setMaskedEmail('');
@@ -115,8 +136,11 @@ const DuplicateMatchPrompt = () => {
     }, []);
 
     const handleReview = (match: DuplicateMatchSummary) => {
+        opening.current = {};
+        attempt.current = null;
+        setIsBusy(false);
         setActiveMatch(match);
-        setStep('choose');
+        setStep(match.continuation ? 'resume' : 'choose');
         setCode('');
         setMaskedEmail('');
         setDoneMessage('');
@@ -125,70 +149,102 @@ const DuplicateMatchPrompt = () => {
     };
 
     const handleThisIsMe = async () => {
-        if (!activeMatch) {
-            return;
-        }
+        const command = beginCommand();
+        if (!command) return;
 
         setIsBusy(true);
         setError(undefined);
 
         try {
-            const { maskedEmail: email } = await requestChallenge(activeMatch.matchId);
+            const { maskedEmail: email } = await requestChallenge(command.match.matchId);
+            if (!ownsPublication(command)) return;
 
             setMaskedEmail(email);
             setCode('');
             setStep('otp');
         } catch (err) {
+            if (!ownsPublication(command)) return;
             console.error('Failed to request duplicate match challenge:', err);
             setError('Could not send a verification code. Try again later.');
         } finally {
-            setIsBusy(false);
+            if (ownsPublication(command)) setIsBusy(false);
         }
     };
 
-    const handleVerify = async () => {
-        if (!activeMatch) {
-            return;
+    const applyOriginalResult = (command: ModalCommand, result: DuplicateMatchConfirmResponse) => {
+        if (!ownsPublication(command)) return;
+        const original = command.match;
+        const unfinished = result.continuation && result.continuation !== 'complete';
+        const message = result.status === 'linked'
+            ? 'Your accounts are linked.'
+                + (result.reLogin ? ` Please sign in with ${result.survivorMaskedEmail} to continue.` : '')
+                + (result.duplicateDisablePending ? ' Closing the duplicate sign-in is still pending.' : '')
+                + (unfinished ? ' Some follow-up work remains.' : '')
+            : 'Your account link is not yet confirmed. You can continue your original request.';
+        setDoneMessage(message);
+        if (unfinished) {
+            const continuation = result.continuation as DuplicateMatchSummary['continuation'];
+            const linkStatus = result.status === 'linked' ? 'linked' as const : 'pending' as const;
+            setActiveMatch({ ...original, continuation, linkStatus, supportRequired: result.supportRequired });
+            setMatches(previous => ownsPublication(command) ? previous.map(match => match.matchId === original.matchId ? { ...match, continuation, linkStatus, supportRequired: result.supportRequired } : match) : previous);
+            setStep('resume');
+        } else {
+            setMatches(previous => ownsPublication(command) ? previous.filter(match => match.matchId !== original.matchId) : previous);
+            setStep('done');
         }
+    };
+    const handleResume = async () => {
+        const command = beginCommand();
+        if (!command) return;
+        setIsBusy(true); setError(undefined);
+        try { applyOriginalResult(command, await confirmMatch(command.match.matchId, code || undefined)); }
+        catch (err) {
+            if (!ownsPublication(command)) return;
+            setError(serverMessage(err) ?? 'Could not continue your original request. Try again later.');
+            if ((err as { status?: number })?.status === 401 && command.match.linkStatus !== 'linked') {
+                setActiveMatch({ ...command.match, continuation: 'verification-required' });
+            }
+        } finally { if (ownsPublication(command)) setIsBusy(false); }
+    };
+
+    const handleVerify = async () => {
+        const command = beginCommand();
+        if (!command) return;
 
         setIsBusy(true);
         setError(undefined);
 
         try {
-            const result = await confirmMatch(activeMatch.matchId, code);
-            const message = result.reLogin
-                ? `Your accounts are now linked. Please log out and sign in with ${result.survivorMaskedEmail} going forward — this login has been closed.`
-                : 'Your accounts are now linked.';
-
-            setDoneMessage(message);
-            setMatches((prev) => prev.filter((match) => match.matchId !== activeMatch.matchId));
-            setStep('done');
+            const result = await confirmMatch(command.match.matchId, code);
+            applyOriginalResult(command, result);
         } catch (err) {
+            if (!ownsPublication(command)) return;
             console.error('Failed to confirm duplicate match:', err);
             setError(serverMessage(err) ?? 'Could not verify that code. Try again, or contact support if this continues.');
         } finally {
-            setIsBusy(false);
+            if (ownsPublication(command)) setIsBusy(false);
         }
     };
 
     const handleResend = async () => {
-        if (!activeMatch) {
-            return;
-        }
+        const command = beginCommand();
+        if (!command) return;
 
         setIsBusy(true);
         setError(undefined);
 
         try {
-            const { maskedEmail: email } = await requestChallenge(activeMatch.matchId);
+            const { maskedEmail: email } = await requestChallenge(command.match.matchId);
+            if (!ownsPublication(command)) return;
 
             setMaskedEmail(email);
             setCode('');
         } catch (err) {
+            if (!ownsPublication(command)) return;
             console.error('Failed to resend duplicate match challenge:', err);
             setError(serverMessage(err) ?? 'Could not resend the code. Try again later.');
         } finally {
-            setIsBusy(false);
+            if (ownsPublication(command)) setIsBusy(false);
         }
     };
 
@@ -425,6 +481,19 @@ const DuplicateMatchPrompt = () => {
 
     const renderModalContent = () => {
         switch (step) {
+            case 'resume':
+                return <div className="ahr-dup-match-modal__actions">
+                    {error && <DismissibleAlert status="error">{error}</DismissibleAlert>}
+                    <p>{doneMessage || (activeMatch?.linkStatus === 'linked' ? 'Your accounts are linked. Some follow-up work remains.' : 'Your original account-link request is unfinished.')}</p>
+                    {activeMatch?.supportRequired && activeMatch.continuation !== 'support-required' && <p>One earlier action needs support. You can continue the remaining work on your original request.</p>}
+                    {activeMatch?.continuation === 'support-required'
+                        ? <p>A previous action has an unconfirmed result. Contact support before trying again.</p>
+                        : <button type="button" className="btn btn-blue" disabled={isBusy}
+                            onClick={activeMatch?.continuation === 'verification-required' ? handleThisIsMe : handleResume}>
+                            {isBusy ? <Spinner /> : activeMatch?.continuation === 'verification-required' ? 'Send a new verification code' : 'Continue original request'}
+                        </button>}
+                    <button type="button" className="btn btn-blue-ghost" onClick={closeModal}>Close</button>
+                </div>;
             case 'otp':
                 return renderOtpStep();
             case 'done':
@@ -446,7 +515,8 @@ const DuplicateMatchPrompt = () => {
                         could not stay there. */}
                     <span className="ahr-dup-match-banner__row">
                         <span className="ahr-dup-match-banner__text">
-                            We noticed another account with similar information (matched on: {match.matchedOn.join(', ')}).
+                            {match.continuation ? (match.linkStatus === 'linked' ? 'Your linked accounts have unfinished follow-up work.' : 'Your original account-link request is unfinished.')
+                                : <>We noticed another account with similar information (matched on: {match.matchedOn.join(', ')}).</>}
                         </span>
 
                         {/* 🔵 CARD 240 / B59 — THIS IS A BLUE CONTROL, and it is the highest-consequence

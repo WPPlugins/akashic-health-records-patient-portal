@@ -99,6 +99,8 @@ import { useAppointmentStatusHolds } from './useAppointmentStatusHolds';
 import { settleUnknownWrite, writeOutcomeUnknown } from '../../../utils/appointmentWriteOutcome';
 import { isRecordChanged } from '../../../utils/recordChanged';
 import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
+import { useCancelledVisitResave } from './useCancelledVisitResave';
+import { useDetailsOpening } from './useDetailsOpening';
 import { revealWhenDrawn } from './revealWhenDrawn';
 
 
@@ -1267,6 +1269,24 @@ const AppointmentsPage = () => {
         void refreshSelectedPatientAppointments();
     };
 
+    // A cancelled visit saved again exactly as it is: the server closes its visit records the cancellation left open.
+    // It belongs to this opening of the details, which closing, editing or opening the patient ends.
+    const handleCancelledVisitResaved = useCallback((saved: Appointment) => {
+        publishAppointment(saved);
+        void loadAppointments();
+        void refreshSelectedPatientAppointments();
+    }, [publishAppointment, loadAppointments, refreshSelectedPatientAppointments]);
+    const handleCancelledVisitReloaded = useCallback((current: Appointment) => {
+        publishAppointment(current);
+        void loadAppointments();
+    }, [publishAppointment, loadAppointments]);
+    // A new opening each time the details are shown, however they came back (Back from the patient, closing Edit).
+    const detailsOpeningKey = useDetailsOpening(showAppointmentDetails, selectedAppointment?.id);
+    const cancelledResave = useCancelledVisitResave(selectedAppointment, detailsOpeningKey, {
+        onSaved: handleCancelledVisitResaved,
+        onReloaded: handleCancelledVisitReloaded,
+    });
+
     const handleSelectedAppointmentStatusChange = useCallback(async (
         nextStatus: ReceptionistAppointmentStatus,
     ) => {
@@ -1794,6 +1814,15 @@ const AppointmentsPage = () => {
                 statusStale={heldStatus?.kind === 'stale'}
                 onReloadStatus={() => void handleReloadSelectedAppointment()}
                 statusNote={appointmentStatusNote}
+                cancelledResave={selectedAppointment?.status === 'cancelled' ? {
+                    onResave: () => void cancelledResave.resave(),
+                    saving: cancelledResave.saving,
+                    note: cancelledResave.note,
+                    error: cancelledResave.error,
+                    visitRecordLine: cancelledResave.visitRecordLine,
+                    standing: cancelledResave.standing,
+                    onReload: () => void cancelledResave.reload(),
+                } : undefined}
                 onOpenChange={handleAppointmentDetailsOpenChange}
                 onEdit={handleEditSelectedAppointment}
                 onStatusChange={handleSelectedAppointmentStatusChange}

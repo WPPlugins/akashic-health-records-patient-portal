@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { RECORD_ACTIONS } from '../../../utils/recordActions';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 import type { Encounter, Patient, Practitioner } from 'fhir/r4';
@@ -12,6 +12,11 @@ import { isSaveRetired, outcomeUnknown, useSaveScope, TIMED_OUT_MAY_HAVE_SAVED }
 import type { Condition } from 'fhir/r4';
 import type { RecordProposal } from '../../../utils/recordProposals';
 import type { CataloguedKind } from '../../../utils/recordFieldCatalogue.generated';
+import { EarlierSaveNotice } from '../../../components/EarlierSaveNotice/EarlierSaveNotice';
+import { operationPartiesOf, useObservationOperation, type EarlierOutcome } from '../../../hooks/useObservationOperation';
+import { useObservationServiceContext } from '../../../services/ObservationService';
+import { OPERATION_NOT_SAVED_MESSAGE, OPERATION_REUSED_MESSAGE, OPERATION_UNAVAILABLE_MESSAGE, operationNotYetAdmitted, operationReused, operationUnconfirmed } from '../../../utils/observationOperation';
+import { RecoveryFull, RecoveryUnavailable } from '../../../utils/messaging/sendRecovery';
 
 /**
  * The one proposed item currently being added, and the write behind it.
@@ -47,7 +52,8 @@ export const FileProposedItem: React.FC<Props> = ({
     proposal, patient, encounter, onFiled, onClose,
 }) => {
     const fileRecordItem = useFileRecordItem();
-    const { currentUser } = useAuthServiceContext();
+    const signedIn = useAuthServiceContext();
+    const { currentUser } = signedIn;
 
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string>();
@@ -57,6 +63,7 @@ export const FileProposedItem: React.FC<Props> = ({
     const { linkDiagnosisToItsEncounter } = useConditionServiceContext();
     // Filed with no answer: it may be on record, so it is not filed again from here.
     const [unconfirmed, setUnconfirmed] = useState(false);
+    const filing = useRef(false);
     // A diagnosis stored without its visit link: only the link is offered again, never the diagnosis.
     const [unlinked, setUnlinked] = useState<Condition>();
     // This item, for this patient and the person signed in: another retires its filing and what it was showing.
@@ -85,6 +92,22 @@ export const FileProposedItem: React.FC<Props> = ({
             if (operation.belongs()) setSaving(false);
         }
     };
+    // A reading is filed under one operation id; an earlier filing of it never confirmed is checked when this opens.
+    const isReading = proposal.kind === 'observation';
+    const reading = useObservationOperation(`visit-note-item:${proposal.id}`, operationPartiesOf(signedIn, patient?.id), useObservationServiceContext());
+    useEffect(() => {
+        if (isReading) void reading.opening();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isReading, proposal.id, patient?.id]);
+    const settleEarlier = async (outcome: Promise<EarlierOutcome>) => {
+        const result = await outcome;
+        if (result?.saved) {
+            onFiled(proposal.id, {});
+            onClose();
+        } else if (result) {
+            setError('The earlier filing was refused, so nothing was saved from it.');
+        }
+    };
     const patientName = patient ? formatFhirHumanName(patient.name) : '';
 
     const save = async (values: Record<string, unknown>) => {
@@ -99,17 +122,33 @@ export const FileProposedItem: React.FC<Props> = ({
             await linkToVisit(unlinked);
             return;
         }
-        if (unconfirmed) return;
+        if (unconfirmed || filing.current) return;
+        // One filing at a time: a second press while this one prepares or sends files nothing more.
+        filing.current = true;
         const operation = scope.start();
         setSaving(true);
         setError(undefined);
+        let operationId: string | undefined;
         try {
+            if (isReading) {
+                try {
+                    operationId = await reading.begin();
+                } catch (holdError) {
+                    if (holdError instanceof RecoveryUnavailable || holdError instanceof RecoveryFull) {
+                        if (operation.belongs()) setError(OPERATION_UNAVAILABLE_MESSAGE);
+                        return;
+                    }
+                    throw holdError;
+                }
+            }
             await fileRecordItem(proposal.kind as CataloguedKind, values, {
                 patient,
                 encounter,
                 practitioner: currentUser?.fhir as Practitioner | undefined,
                 operation,
+                operationId,
             });
+            if (operationId) reading.settled(operationId);
             if (!operation.belongs()) return;
             onFiled(proposal.id, values);
             onClose();
@@ -123,11 +162,24 @@ export const FileProposedItem: React.FC<Props> = ({
                 setError(DIAGNOSIS_NOT_LINKED_MESSAGE);
                 return;
             }
-            if (outcomeUnknown(err)) {
+            if (outcomeUnknown(err) || (isReading && operationUnconfirmed(err))) {
                 setUnconfirmed(true);
                 setError(TIMED_OUT_MAY_HAVE_SAVED);
                 return;
             }
+            if (isReading && operationReused(err)) {
+                setUnconfirmed(true);
+                setError(OPERATION_REUSED_MESSAGE);
+                return;
+            }
+            // Fenced unsaved by the server: checked, then finished under the same operation, never filed again blind.
+            if (operationId && operationNotYetAdmitted(err)) {
+                setError(OPERATION_NOT_SAVED_MESSAGE);
+                reading.unconfirmed(operationId);
+                return;
+            }
+            // Refused with nothing written: the next filing is a new one.
+            if (operationId) reading.settled(operationId);
 
             /*
                 ONLY THE SERVER'S OWN WORDS ARE RELAYED, and that is the whole premise of
@@ -142,6 +194,7 @@ export const FileProposedItem: React.FC<Props> = ({
                 ? relayServerFailure(err, FAILED)
                 : FAILED);
         } finally {
+            filing.current = false;
             if (operation.belongs()) setSaving(false);
         }
     };
@@ -153,7 +206,7 @@ export const FileProposedItem: React.FC<Props> = ({
             onClose={onClose}
             onSave={save}
             saving={saving}
-            held={unconfirmed}
+            held={unconfirmed || (isReading && Boolean(reading.earlier))}
             locked={Boolean(unlinked)}
             saveLabel={unlinked ? 'Link to this visit' : undefined}
             /*
@@ -165,6 +218,14 @@ export const FileProposedItem: React.FC<Props> = ({
                 hides it, so the save appeared to do nothing at all.
             */
             error={error}
+            notice={isReading && reading.earlier ? (
+                <EarlierSaveNotice
+                    earlier={reading.earlier}
+                    onCheck={() => void settleEarlier(reading.check())}
+                    onFinish={() => void settleEarlier(reading.finish())}
+                    onStartNew={() => { setError(undefined); reading.startNew(); }}
+                />
+            ) : undefined}
             // Titled by kind, as the deck draws it; the item itself is in the body's first band.
             title={kindLabel}
             closeLabel={`Close ${kindLabel.toLowerCase()} without saving`}

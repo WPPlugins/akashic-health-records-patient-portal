@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -80,7 +81,7 @@ export const useDeviceRequestService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchDeviceRequests = useCallback(async (patient: Patient): Promise<Bundle<DeviceRequest>> => {
+    const fetchDeviceRequests = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<DeviceRequest>> => {
         return overlayHeldBundle('DeviceRequest', await fetchAllPagesAsBundle<DeviceRequest>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -88,7 +89,7 @@ export const useDeviceRequestService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<DeviceRequest>>(`${API_URL}/DeviceRequest?${params.toString()}`);
+            return get<Bundle<DeviceRequest>>(`${API_URL}/DeviceRequest?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<DeviceRequest>;
     }, [get]);
 
@@ -145,8 +146,8 @@ export const useDeviceRequestService = () => {
         return get<DeviceRequest>(`${API_URL}/DeviceRequest/${id}`);
     }, [get, deviceRequestsList]);
 
-    const fetchDeviceRequestHistory = useCallback(async (id: string): Promise<Bundle<DeviceRequest>> => {
-        return get<Bundle<DeviceRequest>>(`${API_URL}/DeviceRequest/${id}/_history`);
+    const fetchDeviceRequestHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<DeviceRequest>> => {
+        return get<Bundle<DeviceRequest>>(`${API_URL}/DeviceRequest/${id}/_history`, options);
     }, [get]);
 
     const createDeviceRequest = useCallback(async (deviceRequest: DeviceRequest): Promise<DeviceRequest> => {

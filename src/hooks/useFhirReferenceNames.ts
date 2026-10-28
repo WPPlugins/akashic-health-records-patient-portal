@@ -53,6 +53,8 @@ const REF_KEY_DELIMITER = ',';
 
 export function useFhirReferenceNames(
     refs: readonly (string | undefined)[],
+    /** Whose reads these are (a viewer). A new scope drops every name and attempt of the last one, and its late answers. */
+    scope?: string | number,
 ): ReferenceNameResolution {
     const { fetchPractitioner } = usePractitionerServiceContext();
     const { fetchPatient } = usePatientServiceContext();
@@ -62,6 +64,14 @@ export function useFhirReferenceNames(
     // Synchronous, so several rows naming one person in the same tick cannot each start a fetch. It is
     // also the only thing that stops a ref being re-read: once here it stays here for the hook's life.
     const attemptedRef = useRef<Set<string>>(new Set());
+    const scopeRef = useRef(scope);
+    const [scopedFor, setScopedFor] = useState(scope);
+    if (scopedFor !== scope) {
+        setScopedFor(scope);
+        setResolved({});
+        attemptedRef.current = new Set();
+        scopeRef.current = scope;
+    }
 
     // A STRING key rather than the array: the caller's list is a fresh array on every render, and
     // depending on the reference would re-run this effect on every unrelated redraw.
@@ -78,6 +88,7 @@ export function useFhirReferenceNames(
             .filter((ref) => ref && !attemptedRef.current.has(ref) && parseParticipantReference(ref));
         if (toFetch.length === 0) return;
         toFetch.forEach((ref) => attemptedRef.current.add(ref));
+        const readFor = scopeRef.current;
 
         void (async () => {
             const results = await Promise.all(
@@ -113,13 +124,15 @@ export function useFhirReferenceNames(
             // clobber. A cancellation gate here has already shipped a real defect in the video roster's
             // version of this loop: the superseded run discarded a result the id could never
             // be retried for, stranding that participant on the fallback for the whole call.
+            // Except across a change of scope: the next scope reads afresh, so an answer for the last one is dropped.
+            if (scopeRef.current !== readFor) return;
             setResolved((previous) => {
                 const next = { ...previous };
                 for (const [ref, name] of results) next[ref] = name;
                 return next;
             });
         })();
-    }, [refsKey, fetchPractitioner, fetchPatient, fetchRelatedPerson]);
+    }, [refsKey, scope, fetchPractitioner, fetchPatient, fetchRelatedPerson]);
 
     return useMemo(() => {
         const names: Record<string, string> = {};

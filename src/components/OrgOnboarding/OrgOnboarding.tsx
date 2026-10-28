@@ -21,6 +21,7 @@ import {
 import { getProviderReadiness } from '../../utils/practitionerBookingReadiness';
 import { isClinicianEnabled } from '../../utils/clinicianEnabled';
 import { useStaffBookabilityContext } from '../../hooks/useStaffBookabilityContext';
+import { useServiceCatalogueBasis } from '../../hooks/useServiceCatalogueBasis';
 import { useAuthServiceContext, useStaffPermissionServiceContext } from '../../services';
 import OnboardingTaskFocus from './OnboardingTaskFocus';
 import ProviderReadinessAlert from './ProviderReadinessAlert';
@@ -140,7 +141,9 @@ const OrgOnboarding = ({
   // longer show a green tick for a provider no patient can actually book.
   // (An earlier comment here claimed the receptionist booking page also used this helper - it does not. The
   // consumers are this file, UsersPage, and the alert below.)
-  const bookabilityCtx = useStaffBookabilityContext({ practitioners });
+  // Readiness stands on a verified catalogue: until then no provider counts as ready, and none is named as not ready.
+  const serviceBasis = useServiceCatalogueBasis();
+  const bookabilityCtx = useStaffBookabilityContext({ practitioners, serviceBasis });
   const providerReadiness = useMemo(
     () => practitioners.map((p) => getProviderReadiness(p, schedulesList, bookabilityCtx)),
     [practitioners, schedulesList, bookabilityCtx],
@@ -148,7 +151,8 @@ const OrgOnboarding = ({
   const providers = providerReadiness.filter((r) => r.isProvider);
   // Only providers with a real GAP. A provider the practice deliberately keeps staff-book-only is not
   // "not ready" - alerting on that would flag a correct decision as a fault.
-  const notReadyProviders = providers.filter((r) => !r.staffBookable);
+  const notReadyProviders = providers.filter((r) => !r.staffBookable && r.basis === 'confirmed');
+  const servicesUnverified = providers.some((r) => r.basis !== 'confirmed');
   const practitionerWorkspaceExists = providers.length > 0;
   // Read off the ROLE rather than derived from a blocker, deliberately: the seat is a fact about the
   // person and is true whether or not they have a schedule yet. Deriving it from bookability would
@@ -170,7 +174,7 @@ const OrgOnboarding = ({
   // "Ready" = the practice can take appointments for this provider AT ALL (Spencer, 2026-07-28:
   // bookable-by-anyone counts). Using patient-self-bookable here would leave the step permanently incomplete
   // for a practice that deliberately keeps its providers behind the front desk.
-  const practitionerBookingReady = providers.some((r) => r.staffBookable);
+  const practitionerBookingReady = providers.some((r) => r.staffBookable && r.basis === 'confirmed');
   const focusPractitionerId =
     (providers.find((r) => !r.staffBookable) ?? providers[0])?.practitioner?.id;
 
@@ -501,7 +505,7 @@ const OrgOnboarding = ({
           </button>
 
           {/* pinned alert — only once schedules have loaded, so it can't flash a false "can't be booked" */}
-          {!collapsed && schedulesLoaded && <ProviderReadinessAlert providers={notReadyProviders} />}
+          {!collapsed && schedulesLoaded && <ProviderReadinessAlert providers={notReadyProviders} servicesUnverified={servicesUnverified} onRetry={() => void serviceBasis.retry()} />}
 
           {/* scrollable list */}
           <div className={`min-h-0 flex-1 overflow-y-auto ${collapsed ? 'hidden' : ''}`}>

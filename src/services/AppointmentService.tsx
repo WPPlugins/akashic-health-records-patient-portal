@@ -18,9 +18,12 @@ import { useCacheOwner } from '../utils/cacheOwner';
 import { holdWrite, markSearchStarted, overlayHeld, overlayHeldBundle, sameViewerSince, startSearch, startWrite, writtenSince } from '../utils/writeThroughHold';
 import { appointmentInQuery } from '../utils/appointmentHoldScope';
 import { usePatientServiceContext } from './PatientService.tsx';
+import { useFollowAppointmentChanges } from './useFollowAppointmentChanges';
 import { ifMatch } from '../utils/recordChanged';
-import { APPOINTMENT_FOLLOW_UP_HEADER, asAppointmentChanged, parseAppointmentFollowUps } from '../utils/appointmentVersion';
+import { knownVisitRecordsHeader, visitScopeOf } from '../utils/knownVisitRecords';
+import { APPOINTMENT_FOLLOW_UP_HEADER, asAppointmentChanged, parseAppointmentFollowUps, visitEncounterOutcomeOf, withVisitEncounterOutcome } from '../utils/appointmentVersion';
 import type { SaveTransport } from '../utils/saveOperation';
+import { BOOKING_OPERATION_HEADER, BookingUnconfirmedError, isBookingUnconfirmedAnswer, type BookingCheck } from '../utils/booking/bookingOperation';
 import type {
     MyVisitInvitation,
     VisitInviteeProjection,
@@ -30,6 +33,10 @@ import type {
 } from '../types/visitInvitation.ts';
 
 const API_URL = environment.fhirBaseApi;
+// The booking operation check is served beside the request-answer settle route, where its stack has room.
+const BOOKING_CHECK_API_URL = environment.orgAuthorizationApi;
+// Coming back to the page reads the list again only when it is at least this old, unless notices may have been missed.
+export const RETURN_REREAD_FLOOR_MS = 30 * 1000;
 
 export interface AppointmentUpdateOptions {
     /** The version of the Appointment this edit was made against (see appointmentVersion). */
@@ -461,6 +468,14 @@ export const useAppointmentService = () => {
         lastFetchTimeRef.current = 0;
     }, []);
 
+    // A change may have been made elsewhere while no notice could reach this page: only a list this patient
+    // already has is read again, and within the floor only when notices may have been missed.
+    const rereadAfterAbsence = useCallback((missed = false) => {
+        if (!patientState?.id || !cacheOwner.isCurrentFor(patientState.id)) return;
+        if (!missed && Date.now() - lastFetchTimeRef.current < RETURN_REREAD_FLOOR_MS) return;
+        markAppointmentsStale();
+    }, [patientState?.id, cacheOwner.isCurrentFor, markAppointmentsStale]);
+
     const createAppointment = useCallback(
         async (
             appointment: Appointment,
@@ -478,18 +493,36 @@ export const useAppointmentService = () => {
  */
             replacesAppointmentId?: string,
             organizationId?: string,
+            // The booking operation kept on this device before the send; a retry of it can never book twice.
+            operationId?: string,
         ): Promise<Appointment> => {
             const params = new URLSearchParams();
             if (ctaToken) params.set('cta', ctaToken);
             if (replacesAppointmentId) params.set('replaces', replacesAppointmentId);
             const query = params.toString() ? `?${params.toString()}` : '';
-            const created = await post<Appointment>(`${API_URL}/Appointment${query}`, appointment, { organizationId });
+            const created = await post<Appointment>(`${API_URL}/Appointment${query}`, appointment,
+                operationId ? { organizationId, headers: { [BOOKING_OPERATION_HEADER]: operationId } } : { organizationId });
+            if (isBookingUnconfirmedAnswer(created)) throw new BookingUnconfirmedError(operationId);
             // The shared hold keeps what the server answered until a search has it.
             markAppointmentsStale(created?.id);
             return created;
         },
         [post, markAppointmentsStale],
     );
+
+    // What became of a booking whose answer was lost, asked by its operation alone: no payload, no new Slot.
+    const checkBookingOperation = useCallback(async (operationId: string, organizationId?: string): Promise<BookingCheck<Appointment>> => {
+        let answer: Appointment;
+        try {
+            answer = await get<Appointment>(`${BOOKING_CHECK_API_URL}/Appointment/_booking-operation/${encodeURIComponent(operationId)}`,
+                organizationId ? { organizationId } : {});
+        } catch (error) {
+            return { kind: 'failed', error };
+        }
+        if (isBookingUnconfirmedAnswer(answer)) return { kind: 'unconfirmed' };
+        markAppointmentsStale(answer?.id);
+        return { kind: 'booked', appointment: answer };
+    }, [get, markAppointmentsStale]);
 
     // Names the version the edit was made against, and, where no practice is selected, the visit's own practice for
     // this request. A refusal is a RecordChangedError and nothing was saved. What the server saved but could not
@@ -498,12 +531,15 @@ export const useAppointmentService = () => {
         let written: Awaited<ReturnType<typeof writeWithHeaders<Appointment>>>;
         try {
             written = await writeWithHeaders<Appointment>('PUT', `${API_URL}/Appointment/${appointment.id}`, appointment, {
-                headers: ifMatch(options.basedOn),
+                // The visit's records this viewer already knows of, so the server reads them by id before it ends,
+                // advances or creates one: a search can miss an old one.
+                headers: { ...ifMatch(options.basedOn), ...knownVisitRecordsHeader(visitScopeOf(appointment)) },
                 ...(options.organizationId ? { organizationId: options.organizationId } : {}),
                 ...(options.transport ?? {}),
             });
         } catch (error) {
-            throw asAppointmentChanged(error);
+            // What the failed save did to the visit's record rides on whatever shape the failure takes.
+            throw withVisitEncounterOutcome(asAppointmentChanged(error), visitEncounterOutcomeOf(error));
         }
         const followUps = parseAppointmentFollowUps(written.header(APPOINTMENT_FOLLOW_UP_HEADER));
         if (followUps.length > 0) options.onFollowUp(followUps);
@@ -786,6 +822,16 @@ export const useAppointmentService = () => {
         [get],
     );
 
+    // The same list with the server's own limit said: `truncated` when it stopped before reading every page, so a
+    // shorter list is never taken for the whole one.
+    const fetchMyVisitInvitationsPage = useCallback(
+        async (): Promise<{ invitations: MyVisitInvitation[]; truncated: boolean }> => {
+            const response = await get<{ invitations?: MyVisitInvitation[]; truncated?: boolean }>(`${API_URL}/my-visit-invitations`);
+            return { invitations: response.invitations ?? [], truncated: response.truncated === true };
+        },
+        [get],
+    );
+
     // The caller's ACCEPTED team video visits in a date range, for their own calendar (team video slice 0 contract,
     // section 6): the same self-scoped route, so a practitioner from another organization or with none sees the visit.
     const fetchMyVisitCalendar = useCallback(
@@ -800,10 +846,12 @@ export const useAppointmentService = () => {
     // propose / approve / withdraw / set-allowed. The server derives WHICH party the caller is from their
     // auth context - the client never asserts it, and a receptionist's delegation is recorded server-side
     // as acting on the practitioner's behalf rather than as the practitioner consenting.
+    // `admit` is asked before the request leaves and again before its answer is used; `onSend` marks the moment it leaves,
+    // so a caller can stop a change it no longer stands by without losing one that was already sent.
     const updateVisitInvitation = useCallback(
-        (request: VisitInvitationRequest): Promise<VisitInvitationWriteResult> =>
+        (request: VisitInvitationRequest, transport?: { admit?: () => void; onSend?: () => void }): Promise<VisitInvitationWriteResult> =>
             put<VisitInvitationWriteResult>(
-                `${API_URL}/appointment-visit-invitation`, request),
+                `${API_URL}/appointment-visit-invitation`, request, transport ? { admit: transport.admit, onSend: transport.onSend } : undefined),
         [put],
     );
 
@@ -861,13 +909,16 @@ export const useAppointmentService = () => {
         fetchAppointment,
         fetchAppointmentHistory,
         createAppointment,
+        checkBookingOperation,
         updateAppointment,
         holdServerChangedAppointments,
+        rereadAfterAbsence,
         deleteAppointment,
         getActiveFutureAppointmentForPractitioner,
 
         fetchVisitInvitation,
         fetchMyVisitInvitations,
+        fetchMyVisitInvitationsPage,
         fetchMyVisitCalendar,
         updateVisitInvitation,
         respondToVisitInvitation,
@@ -883,6 +934,8 @@ const AppointmentServiceContext = createContext<ReturnType<typeof useAppointment
 
 export const AppointmentServiceProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const appointmentService = useAppointmentService();
+    const { patientState } = usePatientServiceContext();
+    useFollowAppointmentChanges(appointmentService, patientState?.id);
 
     return (
         <AppointmentServiceContext.Provider value={appointmentService}>

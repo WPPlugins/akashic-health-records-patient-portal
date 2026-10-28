@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -17,7 +18,7 @@ import { useHttpService } from './HttpService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
-import { formatFhirCodeableConcept } from '../utils/fhirCodeableConcept.tsx';
+import { medicationNameOf } from '../utils/medicationName';
 import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedResource';
 import { statusLabel } from '../utils/fhirStatusVocabulary';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
@@ -86,7 +87,7 @@ export const useMedicationRequestService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchMedicationRequests = useCallback(async (patient: Patient): Promise<Bundle<MedicationRequest>> => {
+    const fetchMedicationRequests = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<MedicationRequest>> => {
         return overlayHeldBundle('MedicationRequest', await fetchAllPagesAsBundle<MedicationRequest>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -94,7 +95,7 @@ export const useMedicationRequestService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<MedicationRequest>>(`${API_URL}/MedicationRequest?${params.toString()}`);
+            return get<Bundle<MedicationRequest>>(`${API_URL}/MedicationRequest?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<MedicationRequest>;
     }, [get]);
 
@@ -152,8 +153,8 @@ export const useMedicationRequestService = () => {
         return get<MedicationRequest>(`${API_URL}/MedicationRequest/${id}`);
     }, [get, medicationRequestsList]);
 
-    const fetchMedicationRequestHistory = useCallback(async (id: string): Promise<Bundle<MedicationRequest>> => {
-        return get<Bundle<MedicationRequest>>(`${API_URL}/MedicationRequest/${id}/_history`);
+    const fetchMedicationRequestHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<MedicationRequest>> => {
+        return get<Bundle<MedicationRequest>>(`${API_URL}/MedicationRequest/${id}/_history`, options);
     }, [get]);
 
     const createMedicationRequest = useCallback(async (medicationRequest: MedicationRequest, transport?: SaveTransport): Promise<MedicationRequest> => {
@@ -388,7 +389,7 @@ export const useMedicationRequestService = () => {
             return 'Unknown Medication Request';
         }
 
-        const medicationName = formatFhirCodeableConcept(medicationRequest.medicationCodeableConcept) || 'Unknown Medication';
+        const medicationName = medicationNameOf(medicationRequest) ?? 'Unknown Medication';
         // - the human label, never the code. `statusLabel` returns `undefined` for a code we
         // have no words for, and this omits the status entirely in that case rather than falling back to
         // the raw value - the fallback IS the defect. `utils/fhirStatusVocabulary.ts`

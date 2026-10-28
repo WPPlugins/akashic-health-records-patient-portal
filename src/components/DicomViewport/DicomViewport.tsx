@@ -30,9 +30,10 @@ import type { WadoRsFrame } from './healthImagingToWadoRs.ts';
 import { useAnnotationAutosave } from './useAnnotationAutosave.ts';
 import { toMeasurementRows } from './measurementRows.ts';
 import type { MeasurementRow } from './measurementRows.ts';
-import { MeasurementPanel } from './MeasurementPanel.tsx';
+import { MeasurementPanel, type PromotionStatusOutcome } from './MeasurementPanel.tsx';
 import type { StoredAnnotation, StoredAnnotationState } from './annotationKeying.ts';
-import type { PromotedMeasurement, PromotionRequest } from '../../services/ImagingMeasurementService.tsx';
+import type { PromotedMeasurement, PromotionRequest, PromotionResult, PromotionOperationStatus } from '../../services/ImagingMeasurementService.tsx';
+import type { AnnotationEdition, OwnedAnnotationRequest, SaveAnswer, SavedAnnotations } from '../../services/ImagingAnnotationService.tsx';
 import './DicomViewport.css';
 
 export interface DicomViewportProps {
@@ -62,7 +63,17 @@ export interface DicomViewportProps {
     // useAnnotationAutosave, which must merge them into every save so a load-time drop does not
     // become a save-time erasure the moment autosave fires.
     unresolvedAnnotations: StoredAnnotation[];
-    onSave: (state: StoredAnnotationState) => Promise<void>;
+    // The edition the caller's load answered: null for nothing saved, 'loading' until it answers, 'failed' when it
+    // could not be read - which holds saving and promotion while the images stay usable.
+    loadedEdition: AnnotationEdition | null | 'loading' | 'failed';
+    // A save over the edition this view saw, sent as this view's own request.
+    onSave: (state: StoredAnnotationState, basedOn: AnnotationEdition | null, owned: OwnedAnnotationRequest) => Promise<SaveAnswer>;
+    // GET only: what is saved now, for Check saved measurements.
+    onRead: (owned: OwnedAnnotationRequest) => Promise<SavedAnnotations>;
+    // Reloads the saved measurements into a fresh view; the caller has the practitioner confirm any loss first.
+    onReload?: () => void;
+    // Told whether this view holds drawings that are not saved and cannot be saved now, so closing it can say so.
+    onUnsavedChange?: (unsaved: boolean) => void;
     // SAME SPLIT AS onSave: this component owns Cornerstone, the caller owns services. It decides
     // WHEN the chart is asked what it already holds - the answer is only meaningful for the uids
     // currently drawn, and this is the only side that knows those - while the caller decides HOW.
@@ -75,7 +86,20 @@ export interface DicomViewportProps {
     // Passed through from the panel exactly as it composed it. Which measurements to chart, and which
     // angle each drawn angle is, are decisions made in the panel where the clinician made them; this
     // component's only contribution is the guarantee below that the pending autosave landed first.
-    onPromote: (measurements: PromotionRequest[]) => Promise<void>;
+    // Promotion names the edition this view's flush admitted, so the server charts that edition's values and no later.
+    // `operation` is minted here, at the press - never by the caller - so a retried press is a new one.
+    onPromote: (
+        measurements: PromotionRequest[], basedOn: AnnotationEdition, owned: OwnedAnnotationRequest, operation: string
+    ) => Promise<PromotionResult>;
+    // Read-only. Scoped to this study by the caller; polled alongside every chart refresh so a
+    // promotion that outlived its own request (a reload, a closed tab) is still found and offered
+    // Check/Continue the next time this study is open. Rejects when the status cannot be read.
+    onPromotionStatus?: (owned: OwnedAnnotationRequest) => Promise<{ operations: PromotionOperationStatus[] }>;
+    // Carries forward exactly the not-dispatched tokens named, for the operation named - never a new plan.
+    // Uids named with no token make it a read-only recovery of that operation's outcome.
+    onContinuePromotion?: (
+        operation: string, effects: { annotationUid: string; withdrawal?: string }[], owned: OwnedAnnotationRequest
+    ) => Promise<PromotionResult>;
 }
 
 // Two uid lists are the same list when they hold the same ids in the same order. Used to hold the
@@ -89,7 +113,10 @@ const sameUids = (left: string[], right: string[]): boolean =>
 // validated the persisted document's shape before producing `initialAnnotations`, so this is a
 // defensive backstop against something slipping past that, not the primary drop-detection path
 // (that count comes from the caller's fromStored call and is surfaced there).
-const looksLikeAnnotation = (value: Record<string, unknown>): boolean =>
+// An effect whose write may or may not have landed: only an answer naming it can resolve it.
+const isUnresolved = (clinical: string): boolean => clinical === 'unknown' || clinical === 'admission-unknown';
+
+const looksLikeAnnotation =(value: Record<string, unknown>): boolean =>
     typeof value.data === 'object' && value.data !== null;
 
 // GUARDS THE DOCUMENT-LEVEL DELETE/BACKSPACE LISTENER BELOW, NOT ANYTHING SCOPED TO THE CANVAS.
@@ -163,9 +190,15 @@ export const DicomViewport: React.FC<DicomViewportProps> = ({
     aside,
     initialAnnotations,
     unresolvedAnnotations,
+    loadedEdition,
     onSave,
+    onRead,
+    onReload,
+    onUnsavedChange,
     onRefreshChartState,
-    onPromote
+    onPromote,
+    onPromotionStatus,
+    onContinuePromotion
 }) => {
     const elementRef = useRef<HTMLDivElement>(null);
 
@@ -196,6 +229,14 @@ export const DicomViewport: React.FC<DicomViewportProps> = ({
 
     const [promoted, setPromoted] = useState<PromotedMeasurement[]>([]);
 
+    // Operations the server has not yet finished with, for this study - polled read-only, never
+    // written here. Belongs to the opening that asked, exactly like `promoted` above.
+    const [outstanding, setOutstanding] = useState<PromotionOperationStatus[]>([]);
+    // Until a status read answers, nothing shows that no earlier write is pending: promotion stays off.
+    const [statusAvailable, setStatusAvailable] = useState(false);
+    // Writes this opening sent whose outcome is unproved. An unknown effect is kept until an answer names it.
+    const [localHolds, setLocalHolds] = useState<{ since: number; status: PromotionOperationStatus }[]>([]);
+
     // STARTS FALSE, AND THAT IS THE SAFE DIRECTION. Before the first lookup returns, whether these
     // measurements are already charted is genuinely unknown - a study opened with measurements
     // restored from a previous session may well have been promoted already. Starting true would offer
@@ -208,13 +249,22 @@ export const DicomViewport: React.FC<DicomViewportProps> = ({
     // refuses them anyway (allowedRoles: [PRACTITIONERS]), but a hook that subscribes and fires
     // doomed requests on every render is its own bug. `enabled: canMeasure` is what keeps it from
     // subscribing at all when it should not.
-    const { status: autosaveStatus, flush } = useAnnotationAutosave({
+    const { status: autosaveStatus, hold, dirty, flush, checkSaved, promotionRequest } = useAnnotationAutosave({
         studyId,
         frames,
         enabled: canMeasure,
+        loadedEdition,
         save: onSave,
+        read: onRead,
         unresolved: unresolvedAnnotations
     });
+    const unsaved = Boolean(hold) && dirty;
+    useEffect(() => { onUnsavedChange?.(unsaved); }, [unsaved, onUnsavedChange]);
+    const [checking, setChecking] = useState(false);
+    const reload = useCallback(() => {
+        if (unsaved && !window.confirm('Reloading shows your saved measurements in place of this view. Drawings made here that are not saved will be lost.')) return;
+        onReload?.();
+    }, [unsaved, onReload]);
 
     // The auth provider is re-registered on every change rather than only at mount: the token getter
     // and the acting-as reader both close over React state that moves during a session.
@@ -698,14 +748,15 @@ export const DicomViewport: React.FC<DicomViewportProps> = ({
     // would overwrite the newer answer with a staler one.
     const chartLookupRef = useRef(0);
 
-    const refreshChartState = useCallback(async (annotationUids: string[]): Promise<void> => {
+    // `belongs`, when given, is the opening the lookup was asked for: a retired one publishes nothing.
+    const refreshChartState = useCallback(async (annotationUids: string[], belongs?: () => boolean): Promise<void> => {
         const lookup = chartLookupRef.current + 1;
         chartLookupRef.current = lookup;
 
         try {
             const charted = await onRefreshChartState(annotationUids);
 
-            if (chartLookupRef.current !== lookup) return;
+            if (chartLookupRef.current !== lookup || (belongs && !belongs())) return;
 
             setPromoted(charted);
 
@@ -724,42 +775,218 @@ export const DicomViewport: React.FC<DicomViewportProps> = ({
             // list it would render as "nothing is charted yet".
             console.error('DicomViewport: could not confirm which measurements are already charted:', chartError instanceof Error ? chartError.message : chartError);
 
-            if (chartLookupRef.current !== lookup) return;
+            if (chartLookupRef.current !== lookup || (belongs && !belongs())) return;
 
             setPromoted([]);
             setChartStateAvailable(false);
         }
     }, [onRefreshChartState]);
 
+    // Only the newest status read may publish: an older answer landing last would erase a newer pending write.
+    const statusReadRef = useRef(0);
+    // One order for status reads, named recoveries and holds: an answer to a request issued before a hold
+    // was installed cannot speak for the attempt that installed it, whatever it names.
+    const orderRef = useRef(0);
+
+    // A failed or unreadable read keeps what is already pending and turns promotion off until one answers.
+    const refreshPromotionStatus = useCallback(async (): Promise<PromotionStatusOutcome> => {
+        if (!onPromotionStatus) return 'available';
+
+        const read = statusReadRef.current + 1;
+        statusReadRef.current = read;
+        const issued = ++orderRef.current;
+        const { owned, belongs } = promotionRequest();
+
+        try {
+            const status = await onPromotionStatus(owned);
+
+            if (!belongs()) return 'retired';
+            if (statusReadRef.current !== read) return 'superseded';
+
+            setOutstanding(status.operations);
+            // Only a listing of the held operation itself resolves its unknown effects: an absent one may still land.
+            setLocalHolds(current => current.flatMap(hold => {
+                const listed = status.operations.find(op => op.operation === hold.status.operation)?.effects ?? [];
+                const effects = hold.status.effects.filter(effect => {
+                    if (hold.since >= issued) return true;
+                    const named = listed.find(entry => entry.annotationUid === effect.annotationUid);
+                    if (named && !isUnresolved(named.clinical)) return false;
+                    return isUnresolved(effect.clinical);
+                });
+                return effects.length > 0 ? [{ ...hold, status: { ...hold.status, effects } }] : [];
+            }));
+            setStatusAvailable(true);
+            return 'available';
+        } catch (statusError) {
+            console.error('DicomViewport: could not read promotion status:', statusError instanceof Error ? statusError.message : statusError);
+
+            if (!belongs()) return 'retired';
+            if (statusReadRef.current !== read) return 'superseded';
+
+            setStatusAvailable(false);
+            return 'unavailable';
+        }
+    }, [onPromotionStatus, promotionRequest]);
+
+    // An unknown or incomplete answer is held as its operation's own pending row, so To chart stays off
+    // for its uids even when the follow-up status read fails.
+    const holdUnresolved = useCallback((result: PromotionResult, annotationUids: string[]): void => {
+        if (result.kind !== 'unknown' && result.kind !== 'incomplete') return;
+
+        const effects = result.kind === 'unknown'
+            ? annotationUids.map(annotationUid => ({ annotationUid, clinical: 'unknown' as const, evidence: 'pending' as const }))
+            : result.effects.filter(effect => effect.clinical !== 'charted' && effect.clinical !== 'amended' && effect.clinical !== 'unchanged');
+
+        if (effects.length === 0) return;
+
+        // A newer hold keeps any uid of the earlier one it does not answer for.
+        const since = ++orderRef.current;
+        setLocalHolds(current => {
+            const earlier = current.find(held => held.status.operation === result.operation)?.status.effects ?? [];
+            const named = new Set(effects.map(effect => effect.annotationUid));
+            const kept = earlier.filter(effect => !named.has(effect.annotationUid));
+            return [...current.filter(held => held.status.operation !== result.operation), { since, status: { operation: result.operation, effects: [...kept, ...effects] } }];
+        });
+    }, []);
+
+    // A held effect stands in for the server's entry for the same uid: it may be newer than the server's row.
+    const heldByOperation = new Map(localHolds.map(hold => [hold.status.operation, hold.status]));
+    const pending = [
+        ...outstanding.map(op => {
+            const hold = heldByOperation.get(op.operation);
+            if (!hold) return op;
+            const heldUids = new Set(hold.effects.map(effect => effect.annotationUid));
+            return { operation: op.operation, effects: [...op.effects.filter(effect => !heldUids.has(effect.annotationUid)), ...hold.effects] };
+        }),
+        ...localHolds.filter(hold => !outstanding.some(op => op.operation === hold.status.operation)).map(hold => hold.status)
+    ];
+
     useEffect(() => {
         if (!canMeasure) {
             setPromoted([]);
             setChartStateAvailable(false);
+            setOutstanding([]);
+            setLocalHolds([]);
+            setStatusAvailable(false);
             return;
         }
 
         void refreshChartState(chartUids);
-    }, [canMeasure, chartUids, refreshChartState]);
+        void refreshPromotionStatus();
+    }, [canMeasure, chartUids, refreshChartState, refreshPromotionStatus]);
 
-    const promote = useCallback(async (measurements: PromotionRequest[]): Promise<void> => {
+    const promote = useCallback(async (measurements: PromotionRequest[]): Promise<PromotionResult> => {
+        // Minted here, at the press, beside the owned request - never by the caller, so a retried
+        // press is always a new operation.
+        const operation = crypto.randomUUID();
         // Promotion reads the value from the SAVED document, so the pending autosave has to land first
         // - otherwise a caliper drawn a second ago is on screen and in the panel but absent from the
         // document, and the server correctly refuses a uid it cannot find. Accepting a client-supplied
         // value for unsaved annotations would remove the guarantee that a charted number equals what
         // was measured, so a failed flush abandons the promotion instead.
-        const saved = await flush();
+        // Captured at the press: the promotion is sent, and its answer shown, only as this opening and practice.
+        const { owned, belongs } = promotionRequest();
+        const edition = await flush();
 
-        if (!saved) {
+        if (!edition) {
             throw new Error('DicomViewport: measurements could not be saved, so none were sent to the chart');
         }
 
-        await onPromote(measurements);
+        if (!belongs()) return { kind: 'retired' };
+
+        let result: PromotionResult;
+        try {
+            result = await onPromote(measurements, edition, owned, operation);
+        } catch (error) {
+            if (!belongs()) return { kind: 'retired' };
+            throw error;
+        }
+
+        if (!belongs()) return { kind: 'retired' };
+
+        holdUnresolved(result, measurements.map(measurement => measurement.annotationUid));
 
         // Re-read for the WHOLE list, not just what was promoted: the panel renders one chart state
         // for every row, and refreshing a subset of it would leave the rest reading from an answer
         // that is now one promotion out of date.
-        await refreshChartState(chartUids);
-    }, [flush, onPromote, refreshChartState, chartUids]);
+        await refreshChartState(chartUids, belongs);
+
+        if (!belongs()) return { kind: 'retired' };
+
+        void refreshPromotionStatus();
+
+        return result;
+    }, [flush, onPromote, refreshChartState, refreshPromotionStatus, holdUnresolved, chartUids, promotionRequest]);
+
+    // Same owned transport and belongs() guard as promote() above: a Continue answered after the
+    // opening moved on publishes nothing either.
+    const continueOperation = useCallback(async (
+        operation: string, effects: { annotationUid: string; withdrawal: string }[]
+    ): Promise<PromotionResult> => {
+        if (!onContinuePromotion) return { kind: 'unknown', operation };
+
+        const { owned, belongs } = promotionRequest();
+
+        let result: PromotionResult;
+        try {
+            result = await onContinuePromotion(operation, effects, owned);
+        } catch (error) {
+            if (!belongs()) return { kind: 'retired' };
+            throw error;
+        }
+
+        if (!belongs()) return { kind: 'retired' };
+
+        holdUnresolved(result, effects.map(effect => effect.annotationUid));
+        await refreshChartState(chartUids, belongs);
+
+        if (!belongs()) return { kind: 'retired' };
+
+        void refreshPromotionStatus();
+
+        return result;
+    }, [onContinuePromotion, refreshChartState, refreshPromotionStatus, holdUnresolved, chartUids, promotionRequest]);
+
+    // Named recovery: no tokens, so nothing is sent clinically. A held uid clears only on an answer for
+    // it - terminal, or not-dispatched without a token (proved never admitted, so it may be saved anew).
+    const recoverOperation = useCallback(async (operation: string, annotationUids: string[]): Promise<PromotionResult> => {
+        if (!onContinuePromotion) return { kind: 'unknown', operation };
+
+        const { owned, belongs } = promotionRequest();
+        const issued = ++orderRef.current;
+
+        let result: PromotionResult;
+        try {
+            result = await onContinuePromotion(operation, annotationUids.map(annotationUid => ({ annotationUid })), owned);
+        } catch (error) {
+            if (!belongs()) return { kind: 'retired' };
+            throw error;
+        }
+
+        if (!belongs()) return { kind: 'retired' };
+
+        if (result.kind === 'settled' || result.kind === 'incomplete') {
+            const answered = new Map(result.effects.map(effect => [effect.annotationUid, effect]));
+
+            setLocalHolds(current => current.flatMap(hold => {
+                if (hold.status.operation !== operation || hold.since >= issued) return [hold];
+                const effects = hold.status.effects.flatMap(effect => {
+                    const answer = answered.get(effect.annotationUid);
+                    if (!answer || isUnresolved(answer.clinical)) return [effect];
+                    return answer.clinical === 'not-dispatched' && answer.withdrawal ? [answer] : [];
+                });
+                return effects.length > 0 ? [{ ...hold, status: { operation, effects } }] : [];
+            }));
+        }
+
+        await refreshChartState(chartUids, belongs);
+
+        if (!belongs()) return { kind: 'retired' };
+
+        void refreshPromotionStatus();
+
+        return result;
+    }, [onContinuePromotion, refreshChartState, refreshPromotionStatus, chartUids, promotionRequest]);
 
     const step = useCallback((delta: number) => {
         // The buttons are disabled until ready, but the canvas is focusable and its arrow keys are
@@ -915,6 +1142,23 @@ export const DicomViewport: React.FC<DicomViewportProps> = ({
                             </Text>
                         </FlexItem>
                     )}
+                    {canMeasure && hold && (
+                        <FlexItem>
+                            <Text className="dicom-viewport-autosave-status dicom-viewport-autosave-status-error" role="status">
+                                {hold === 'load' && 'Saved measurements could not be loaded, so saving is paused.'}
+                                {hold === 'changed' && 'Your saved measurements changed in another window or session, so saving is paused.'}
+                                {hold === 'unknown' && 'A save could not be confirmed, so saving is paused.'}
+                            </Text>{' '}
+                            {hold === 'unknown' ? (
+                                <button type="button" className="btn btn-blue-ghost" disabled={checking}
+                                        onClick={() => { setChecking(true); void checkSaved().finally(() => setChecking(false)); }}>
+                                    Check saved measurements
+                                </button>
+                            ) : onReload ? (
+                                <button type="button" className="btn btn-blue-ghost" onClick={reload}>Reload saved measurements</button>
+                            ) : null}
+                        </FlexItem>
+                    )}
                     <FlexItem>
                         <Text className="dicom-viewport-hint">
                             Drag to adjust brightness and contrast. Right-drag to zoom, middle-drag to pan, scroll to move through images.
@@ -932,7 +1176,12 @@ export const DicomViewport: React.FC<DicomViewportProps> = ({
                         <MeasurementPanel rows={rows}
                                           promoted={promoted}
                                           chartStateAvailable={chartStateAvailable}
-                                          onPromote={promote}/>
+                                          onPromote={promote}
+                                          outstanding={pending}
+                                          promotionStatusAvailable={!onPromotionStatus || statusAvailable}
+                                          onContinue={onContinuePromotion ? continueOperation : undefined}
+                                          onCheck={refreshPromotionStatus}
+                                          onRecover={onContinuePromotion ? recoverOperation : undefined}/>
                     )}
                     {aside}
                 </div>

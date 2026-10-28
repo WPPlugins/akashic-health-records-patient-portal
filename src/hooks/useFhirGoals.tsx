@@ -20,6 +20,9 @@ interface UseFhirGoalsReturn {
     clearError: () => void;
     goalsBundle: ReturnType<typeof useGoalServiceContext>['goalsBundle'];
     goalsList: ReturnType<typeof useGoalServiceContext>['goalsList'];
+    /** Goals that changed but could not be read again; they stay shown until a read answers. */
+    uncheckedGoals: string[];
+    recheckGoal: (goalId: string) => void;
 }
 
 export const useFhirGoals = (options: UseFhirGoalsOptions = {}): UseFhirGoalsReturn => {
@@ -34,7 +37,9 @@ export const useFhirGoals = (options: UseFhirGoalsOptions = {}): UseFhirGoalsRet
         cachedForPatientId,
         fetchGoalsWithPolling,
         goalsBundle,
-        goalsList
+        goalsList,
+        uncheckedGoals,
+        recheckGoal
     } = useGoalServiceContext();
 
     const [loading, setLoading] = useState(false);
@@ -86,6 +91,8 @@ export const useFhirGoals = (options: UseFhirGoalsOptions = {}): UseFhirGoalsRet
         loadGoals,
         clearError,
         goalsBundle,
-        goalsList
+        goalsList,
+        uncheckedGoals,
+        recheckGoal: (goalId: string) => { void recheckGoal(goalId); }
     };
 };

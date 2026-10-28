@@ -26,7 +26,7 @@ import {
     type SentOut,
 } from "../../../hooks/useSendOutDiagnosticOrder.ts";
 import { useLabConnections, type LabConnection } from "../../../hooks/useLabConnections.ts";
-import SendMethodField from "./SendMethodField.tsx";
+import SendMethodField, { reviewedPairing } from "./SendMethodField.tsx";
 import "./SendOutDialog.css";
 
 // Sending a test out to a laboratory the practice does not run.
@@ -78,13 +78,21 @@ const SendOutDialog = ({ orderId, test, testCode, testCodeSystem, patient, order
         setNpi("");
         setName("");
         setAccountNumber("");
-        setTheirOrderCode("");
         setNote("");
         setFax(undefined);
         setMethod("paper");
         setSent(undefined);
         setError(undefined);
     }, [orderId]);
+
+    // Their order code follows the laboratory: one the practice set up brings its reviewed pairing for this test,
+    // and any other laboratory starts empty, so one laboratory's code is never sent to the next.
+    const chosenNpi = npi.trim();
+    const configured = ours.find((lab) => lab.npi === chosenNpi);
+    const pairedCode = reviewedPairing(configured, { system: testCodeSystem, code: testCode })?.theirCode ?? "";
+    useEffect(() => {
+        setTheirOrderCode(pairedCode);
+    }, [orderId, chosenNpi, pairedCode]);
 
     // What one coordinator learned about reaching this laboratory, so the next one does not phone to
     // find out. Best effort: a registry that will not answer must not stop a specimen leaving.
@@ -195,6 +203,8 @@ const SendOutDialog = ({ orderId, test, testCode, testCodeSystem, patient, order
                     <p className="send-out-note" role="status">
                         {sent.akashic
                             ? `Delivered to ${name || "the laboratory"} through Akashic. Awaiting their acceptance; acceptance does not mean the specimen was received.`
+                            : sent.transmission === "refused" || sent.transmission === "unconfirmed"
+                            ? `Saved, but the electronic send to ${name || "the laboratory"} was not confirmed. Retry it from the order, or send the requisition with the specimen.`
                             : sent.transmitting
                             ? `Queued for electronic delivery to ${name || "the laboratory"}. Delivery has not been confirmed, and delivery does not prove the laboratory accepted the order or received the specimen.`
                             : `Requisition prepared for ${name || "the laboratory"}. Printing it does not confirm delivery; send it with the specimen.`}

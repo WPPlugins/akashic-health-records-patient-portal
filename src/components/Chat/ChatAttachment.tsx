@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { File } from "lucide-react";
 import { usePhotoUploadService } from "../../services/PhotoUploadService";
 import { SCAN_HOLD_WORDS, scanHoldOf } from "../../utils/uploadScanHold";
@@ -78,19 +78,17 @@ export const ChatAttachment = ({ file, isImage, mine, opening }: { file: ChatFil
   if (isImage && link) {
     return (
       <div>
-        <img
-          src={link}
-          alt={file.name}
-          role="button"
-          tabIndex={0}
-          className="max-w-full max-h-72 rounded-md cursor-pointer border border-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-          onKeyDown={(event: React.KeyboardEvent) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
-            void open();
-          }}
+        <button
+          type="button"
+          className="block max-w-full rounded-md p-0 border-0 bg-transparent cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
           onClick={() => void open()}
-        />
+        >
+          <img
+            src={link}
+            alt={file.name}
+            className="max-w-full max-h-72 rounded-md border border-border"
+          />
+        </button>
         <div className={`mt-2 text-xs ${muted}`}>
           {file.name} ({file.size})
         </div>

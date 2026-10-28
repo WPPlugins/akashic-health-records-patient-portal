@@ -36,6 +36,7 @@ import {
     getCustomTaskDueDisplay,
     getTaskAppointmentId,
     getTaskStatusDisplay,
+    resolveTaskAppointment,
 } from '../../../../services/TaskService.tsx';
 import { TaskStatusRow, type TaskStatusTone } from '../../../../components/tasks/TaskStatusRow';
 import { TaskFacts, dueFactValue } from '../../../../components/tasks/TaskFacts';
@@ -51,8 +52,10 @@ import {
     useFhirQuestionnaireResponseBroadcast,
     useFhirQuestionnaireResponses,
     useFhirTaskBroadcast,
-    useFhirTasks
+    useFhirTasks,
+    useFhirAppointments,
 } from '../../../../hooks';
+import { readsForAnother, visitListProvesNoneBooked } from '../../../../utils/visitListProvesNoneBooked';
 import {
     emptyQuestionnaireSubmissionRefusal,
     QuestionnaireSubmissionAction
@@ -73,11 +76,15 @@ import { relayServerFailure } from '../../../../utils/fetchFailureMessage';
 import {
     AUTOSAVE_DEBOUNCE_MS,
     describeAutosave,
+    savedAnswerRefusal,
     shouldAutosave,
     type AutosaveState,
 } from '../../../../utils/questionnaireAutosave';
 import { oneAtATime } from '../../../../utils/oneAtATime';
 import { submittedAtOf } from '../../../../utils/questionnaireFirstSubmission';
+import { onViewerChange, viewerEpoch } from '../../../../utils/writeThroughHold';
+import { continuePacketAnswer, isPinnedEdition, packetAnswerId, packetPinOf, PIN_UNREADABLE, validatePacketAnswer } from '../../../../utils/packetAnswerContinuation';
+import { ORGANIZATION_TAG_SYSTEM } from '../../../../utils/carePlanAuthorship';
 
 // `saveForLater` is gone with the button. It was left in the union after the control was removed, so
 // the dialog still carried a "Save for Later" label on a branch nothing could reach - a name for a
@@ -128,11 +135,13 @@ export interface TaskPageProps {
     taskId?: string;
     /** How to leave when embedded. Absent = navigate up, exactly as before. */
     onExit?: () => void;
+    /** Route container dismissals through the current form save barrier. */
+    registerExitGuard?: (guard: () => void) => () => void;
     /** The patient's practices, to name a task's owner that carries only a reference. */
     organizations?: Organization[];
 }
 
-const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPageProps = {}) => {
+const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerExitGuard }: TaskPageProps = {}) => {
     const { id: routeId } = useParams();
     const id = propTaskId ?? routeId;
     const navigate = useNavigate();
@@ -164,11 +173,13 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
      */
     const embedded = !!onExit;
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
-    const { actingAs } = useAuthServiceContext();
+    const auth = useAuthServiceContext();
+    const { actingAs } = auth;
     const { patientState } = usePatientServiceContext();
     const { fetchTask, updateTask } = useTaskServiceContext();
     const {
         fetchQuestionnaire,
+        fetchQuestionnaireEdition,
         fetchQuestionnaireResponse,
         transformFromFhirQuestionnaire,
         createQuestionnaireResponse,
@@ -176,7 +187,8 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
         transformToFhirQuestionnaireResponse,
         fetchQuestionnaireResponseHistory
     } = useQuestionnaireServiceContext();
-    const { fetchAppointment } = useAppointmentServiceContext();
+    const { fetchAppointment, appointmentsFailedFor, shouldReload } = useAppointmentServiceContext();
+    const appointmentRead = useFhirAppointments({ autoLoad: false });
     const { extractReferenceId, createReferenceObject } = useFhirServiceContext();
 
     const [loading, setLoading] = useState(false);
@@ -185,8 +197,14 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
     const [error, setError] = useState<string | undefined>();
     // - what the autosave has done, said under the form. Never optimistic: `saved` is set
     // only after the write resolves, because a patient told their answers are safe will close the tab.
+    const savedStanding = useRef<'saved-withdrawn' | 'saved-unconfirmed' | undefined>(undefined);
     const [autosave, setAutosave] = useState<AutosaveState>({ kind: 'idle' });
     const [questionnaireLoading, setQuestionnaireLoading] = useState(false);
+    const [readState, setReadState] = useState<'pending' | 'ready' | 'failed'>('pending');
+    const readable = useRef(false);
+    const readRun = useRef(0);
+    const heldUnsentDraft = useRef<FieldValues | undefined>(undefined);
+    const openingViewer = useRef(viewerEpoch());
     const [task, setTask] = useState<Task | undefined>();
     const [questionnaire, setQuestionnaire] = useState<Questionnaire | undefined>();
     const [existingQuestionnaireResponse, setExistingQuestionnaireResponse] = useState<QuestionnaireResponse | undefined>();
@@ -195,6 +213,26 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
     // both. Saves now queue, and the created response is held in a ref because a queued save closed over
     // state from before that create landed. It is kept against the task it belongs to, not cleared by an
     // effect: the task-loading effect re-runs whenever the task list changes, which the autosave itself causes.
+    const opening = useRef<object | undefined>({});
+    const recoveryEpoch = useRef(0);
+    useEffect(() => {
+        opening.current = {};
+        return () => { opening.current = undefined; };
+    }, []);
+    const recoverPacketAnswer = (form: Task, readCurrent: () => boolean = () => true) => {
+        const owner = opening.current;
+        const current = () => owner !== undefined && opening.current === owner
+            && viewerEpoch() === openingViewer.current && readCurrent();
+        const admit = () => { if (!current()) throw new Error('This form opening has ended.'); };
+        const subjectPatientId = patientState?.id;
+        if (packetAnswerId(form) && (!subjectPatientId || form.for?.reference !== `Patient/${subjectPatientId}`)) {
+            throw new Error('This form does not belong to the current patient.');
+        }
+        return continuePacketAnswer(form, {
+            readResponse: id => fetchQuestionnaireResponse(id, { subjectPatientId: subjectPatientId!, admit }), readTask: id => fetchTask(id, { fresh: true }), writeTask: updateTask,
+            current,
+        });
+    };
     const saveQueue = useRef(oneAtATime());
     const createdResponse = useRef<{ taskId?: string; response?: QuestionnaireResponse }>({});
     const [showConfirmationDialog, setShowConfirmationDialog] = useState(false);
@@ -295,13 +333,16 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
             return undefined;
         }
 
-        return emptyQuestionnaireSubmissionRefusal(
-            transformToFhirQuestionnaireResponse(data, questionnaire, patientState, task),
-            action
-        );
+        // A form that cannot be answered on its pinned edition is refused here too, rather than thrown in a click.
+        let response: QuestionnaireResponse;
+        try { response = transformToFhirQuestionnaireResponse(data, questionnaire, patientState, task); }
+        catch (error) { return (error as Error).message; }
+        return emptyQuestionnaireSubmissionRefusal(response, action);
     };
 
     useEffect(() => {
+        const owner = opening.current;
+        const current = () => owner !== undefined && opening.current === owner && viewerEpoch() === openingViewer.current;
         const initTask = async () => {
             if (!id || task) {
                 return;
@@ -311,16 +352,18 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
             setError(undefined);
             try {
                 const response: Task = await fetchTask(id);
+                if (!current()) return;
                 setTask(response);
 
                 if (isQuestionnaireTask(response)) {
                     await loadQuestionnaire(response);
                 }
             } catch (error) {
+                if (!current()) return;
                 console.error('Failed to load task:', error);
                 setError(relayServerFailure(error, 'Failed to load task.'));
             } finally {
-                setLoading(false);
+                if (current()) setLoading(false);
             }
         };
 
@@ -330,18 +373,35 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
     const loadQuestionnaire = async (task: Task | undefined) => {
         if (!task) return;
 
+        const owner = opening.current;
+        const run = ++readRun.current;
+        const current = () => owner !== undefined && opening.current === owner
+            && viewerEpoch() === openingViewer.current && run === readRun.current;
+        const admit = () => { if (!current()) throw new Error('This form opening has ended.'); };
+        if (heldUnsentDraft.current && questionnaire) heldUnsentDraft.current = getValues();
+        readable.current = false;
+        setReadState('pending');
+        setError(undefined);
+        setQuestionnaire(undefined);
         setQuestionnaireLoading(true);
 
         try {
             const questionnaireId = extractReferenceId(task.focus);
 
             if (questionnaireId) {
+                if (packetAnswerId(task) && (!patientState?.id || task.for?.reference !== `Patient/${patientState.id}`)) throw new Error('This form does not belong to the current patient.');
                 // The answers are read before the form and on their own, so a deleted form cannot hide them.
                 const responseId = extractReferenceId(task.output?.[0]?.valueReference);
-                let questionnaireResponse: QuestionnaireResponse | undefined = undefined
+                const recovered = !responseId ? await recoverPacketAnswer(task, current) : undefined;
+                admit();
+                if (recovered) setTask(recovered.task);
+                let questionnaireResponse: QuestionnaireResponse | undefined = recovered?.response;
 
-                if (responseId) {
-                    questionnaireResponse = await fetchQuestionnaireResponse(responseId as string);
+                if (responseId || recovered) {
+                    questionnaireResponse = recovered?.response ?? await fetchQuestionnaireResponse(responseId as string,
+                        packetAnswerId(task) ? { subjectPatientId: patientState!.id!, admit } : undefined);
+                    admit();
+                    validatePacketAnswer(task, questionnaireResponse, responseId ?? packetAnswerId(task)!);
                     setExistingQuestionnaireResponse(questionnaireResponse);
                     createdResponse.current = { taskId: task.id, response: questionnaireResponse };
                     // A form picked up again already has its answers saved, and says when, as the
@@ -352,16 +412,35 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
                     }
                 }
 
-                const loadedQuestionnaire = await fetchQuestionnaire(questionnaireId as string);
+                // A packet form is read only at the edition it pins, for its own practice: never today's form instead.
+                const pin = packetPinOf(task);
+                const practice = task.meta?.tag?.find(tag => tag.system === ORGANIZATION_TAG_SYSTEM)?.code;
+                if (pin && !practice) throw new Error(PIN_UNREADABLE);
+                const loadedQuestionnaire = pin
+                    ? await fetchQuestionnaireEdition(pin, { organizationId: practice!, admit })
+                    : await fetchQuestionnaire(questionnaireId as string);
+                admit();
+                if (!loadedQuestionnaire || loadedQuestionnaire.resourceType !== 'Questionnaire' || (loadedQuestionnaire.item !== undefined && !Array.isArray(loadedQuestionnaire.item))) throw new Error('The questionnaire could not be read.');
+                if (pin && !isPinnedEdition(loadedQuestionnaire, pin)) throw new Error(PIN_UNREADABLE);
                 const transformedQuestionnaire = transformFromFhirQuestionnaire(loadedQuestionnaire, questionnaireResponse);
 
-                reset(transformedQuestionnaire);
+                if (!questionnaireResponse && heldUnsentDraft.current) {
+                    reset(heldUnsentDraft.current, { keepDefaultValues: true });
+                } else {
+                    reset(transformedQuestionnaire);
+                }
+                heldUnsentDraft.current = undefined;
                 setQuestionnaire(loadedQuestionnaire);
-            }
+                readable.current = true;
+                setReadState('ready');
+            } else { throw new Error('The questionnaire reference could not be read.'); }
         } catch (error) {
+            if (!current()) return;
+            setReadState('failed');
             console.error('Failed to load questionnaire:', error);
+            setError(relayServerFailure(error, 'The saved answers could not be checked. Reload this form before continuing.'));
         } finally {
-            setQuestionnaireLoading(false);
+            if (current()) setQuestionnaireLoading(false);
         }
     };
 
@@ -395,10 +474,20 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
         };
     }, [patientState, task, subscribe, unsubscribe, id, navigate]);
 
-    const handleQuestionnaireSubmission = (data: FieldValues, isCompleted: boolean): Promise<void> =>
-        saveQueue.current(() => saveQuestionnaireResponse(data, isCompleted));
+    const handleQuestionnaireSubmission = (data: FieldValues, isCompleted: boolean): Promise<void> => {
+        const owner = opening.current;
+        const observedRecovery = recoveryEpoch.current;
+        return saveQueue.current(() => saveQuestionnaireResponse(data, isCompleted, owner, observedRecovery));
+    };
 
-    const saveQuestionnaireResponse = async (data: FieldValues, isCompleted: boolean) => {
+    const saveQuestionnaireResponse = async (data: FieldValues, isCompleted: boolean, owner: object | undefined, observedRecovery: number) => {
+        const checkOpening = () => {
+            if (!readable.current || viewerEpoch() !== openingViewer.current) throw new Error('This form is not ready to save. Retry reading it first.');
+            if (task && packetAnswerId(task) && (owner === undefined || opening.current !== owner)) throw new Error('This form opening has ended. Reopen it to continue.');
+            if (observedRecovery !== recoveryEpoch.current) throw new Error('Previously saved answers were recovered. Review them before continuing.');
+        };
+        checkOpening();
+        if (savedStanding.current) throw new Error('Reload the saved answers before continuing.');
         if (!task) {
             return;
         }
@@ -418,8 +507,9 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
  */
         // A closed task may be written only while its answers are still amendable.
         if (isClosedTask(task) && amendableNow() !== true) {
-            setError('These answers were used at your visit, so they are part of your record now. Message the front desk if something in them is wrong.');
-            return;
+            const message = 'These answers were used at your visit, so they are part of your record now. Message the front desk if something in them is wrong.';
+            setError(message);
+            throw new Error(message);
         }
 
         const action: QuestionnaireSubmissionAction = isCompleted ? 'submit' : 'saveForLater';
@@ -450,24 +540,57 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
             const existing = remembered ?? existingQuestionnaireResponse;
 
             if (existing) {
+                checkOpening();
                 questionnaireResponse = await updateQuestionnaireResponse({
                     id: existing.id,
-                    ...fhirQuestionnaireResponse
-                });
+                    ...fhirQuestionnaireResponse,
+                    meta: { ...fhirQuestionnaireResponse.meta, versionId: existing.meta?.versionId }
+                }, { admit: checkOpening });
                 // The new version is what the comparison is made against, so it replaces the old one.
                 if (createdResponse.current.taskId === task.id) {
                     createdResponse.current = { taskId: task.id, response: questionnaireResponse };
                 }
                 setExistingQuestionnaireResponse(questionnaireResponse);
             } else {
-                questionnaireResponse = await createQuestionnaireResponse(fhirQuestionnaireResponse, task.id);
+                // A prior first write can have succeeded without returning its answer or Task link.
+                // Show that saved version before accepting edits; never replace it with this unseen draft.
+                let recovered: Awaited<ReturnType<typeof recoverPacketAnswer>>;
+                try {
+                    recovered = await recoverPacketAnswer(task, () => {
+                        checkOpening();
+                        return true;
+                    });
+                } catch (readError) {
+                    // Retire queued saves as well as the visible Submit; retain the unsent draft.
+                    checkOpening();
+                    heldUnsentDraft.current = data;
+                    readable.current = false;
+                    recoveryEpoch.current += 1;
+                    setReadState('failed');
+                    throw readError;
+                }
+                if (recovered) {
+                    recoveryEpoch.current += 1;
+                    createdResponse.current = { taskId: task.id, response: recovered.response };
+                    setExistingQuestionnaireResponse(recovered.response);
+                    setTask(recovered.task);
+                    reset(transformFromFhirQuestionnaire(questionnaire as Questionnaire, recovered.response));
+                    throw new Error('Previously saved answers were recovered. Review them before continuing.');
+                }
+                checkOpening();
+                questionnaireResponse = await createQuestionnaireResponse(fhirQuestionnaireResponse, task.id, { admit: checkOpening });
                 createdResponse.current = { taskId: task.id, response: questionnaireResponse };
                 setExistingQuestionnaireResponse(questionnaireResponse);
             }
 
+            checkOpening();
+            const taskToLink = packetAnswerId(task) ? await fetchTask(task.id as string, { fresh: true }) : task;
+            if (packetAnswerId(task) && ['cancelled', 'entered-in-error', 'failed', 'rejected', 'draft'].includes(taskToLink.status)) {
+                throw new Error('Your answers were saved, but this form is no longer available to answer.');
+            }
             const updatedTask = {
-                ...task,
-                status: isCompleted ? 'completed' : 'in-progress',
+                ...taskToLink,
+                status: isCompleted || taskToLink.status === 'completed' ? 'completed' : 'in-progress',
                 output: [
                     {
                         type: { text: 'QuestionnaireResponse' },
@@ -476,7 +599,10 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
                 ]
             } as Task;
 
-            const savedTask = await updateTask(updatedTask);
+            if (packetAnswerId(task) && !taskToLink.meta?.versionId) throw new Error('Reload this form to read its current version.');
+            checkOpening();
+            const savedTask = await updateTask(updatedTask, packetAnswerId(task)
+                ? { headers: { 'If-Match': `W/"${taskToLink.meta?.versionId}"` }, admit: checkOpening } : undefined);
             setTask(savedTask);
 
             /*
@@ -494,7 +620,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
  they are still filling in is the louder version of the same mistake.
 
  `isCompleted` is the only caller distinction and it is sufficient: `true` is the Submit button,
- `false` is the autosave and nothing else now that Save for Later is gone.
+ `false` saves a draft for autosave or Close.
  */
             if (isCompleted) {
                 setAmending(false);
@@ -503,6 +629,14 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
                 setTimeout(() => leave(), 3_000);
             }
         } catch (error) {
+            const standing = savedAnswerRefusal(error);
+            if (standing) {
+                savedStanding.current = standing;
+                setAutosave({ kind: standing });
+                setSuccess(undefined);
+                setError(describeAutosave({ kind: standing }));
+                throw error;
+            }
             console.error('Failed to handle questionnaire submission:', error);
 
             // THE DEFECT THIS CLOSES. Until now this catch did nothing but `console.error` - which no
@@ -547,9 +681,49 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
     const submittingRef = useRef(false);
     submittingRef.current = submitting;
     const autosaveInFlight = useRef(false);
+    const closeInFlight = useRef(false);
+    const [closing, setClosing] = useState(false);
+
+    // Close owns its flush until both answer and Task have answered. Unmount still retires it.
+    const closeForm = async () => {
+        if (closeInFlight.current || submittingRef.current) return;
+        const owner = opening.current;
+        if (savedStanding.current) {
+            setError(describeAutosave({ kind: savedStanding.current }));
+            return;
+        }
+        if (autosaveTimer.current) {
+            clearTimeout(autosaveTimer.current);
+            autosaveTimer.current = undefined;
+        }
+        if (heldUnsentDraft.current && !readable.current) {
+            setError('Your draft is still here. Retry reading the saved answers before closing.');
+            return;
+        }
+        if (!isDirtyRef.current || !questionnaire || proxyCannotComplete) {
+            leave();
+            return;
+        }
+        const refusal = emptySubmissionRefusal(getValues(), 'saveForLater');
+        if (refusal) { setError(refusal); return; }
+        closeInFlight.current = true;
+        setClosing(true);
+        setAutosave({ kind: 'saving' });
+        try {
+            await handleQuestionnaireSubmission(getValues(), false);
+            if (opening.current === owner && owner !== undefined) leave();
+        } catch {
+            // The save path has kept the draft and its failure on this opening.
+        } finally {
+            closeInFlight.current = false;
+            if (opening.current === owner) setClosing(false);
+        }
+    };
+    useEffect(() => registerExitGuard?.(() => { void closeForm(); }));
+    const onClose = embedded ? () => { void closeForm(); } : undefined;
 
     const runAutosave = async () => {
-        if (autosaveInFlight.current) return;
+        if (!readable.current || autosaveInFlight.current || closeInFlight.current || savedStanding.current) return;
         autosaveInFlight.current = true;
         setAutosave({ kind: 'saving' });
 
@@ -580,7 +754,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
             // A STATUS MEANS THE SERVER ANSWERED, so this was a refusal rather than an unreachable
             // practice, and the line must not claim otherwise.
             const answered = typeof (autosaveError as { status?: unknown })?.status === 'number';
-            setAutosave({ kind: answered ? 'refused' : 'failed' });
+            setAutosave({ kind: savedStanding.current ?? (answered ? 'refused' : 'failed') });
         } finally {
             autosaveInFlight.current = false;
         }
@@ -601,7 +775,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
 
         function fireAutosave() {
             autosaveTimer.current = undefined;
-            const ready = Boolean(questionnaire && patientState && task && !loading && !questionnaireLoading);
+            const ready = Boolean(readState === 'ready' && questionnaire && patientState && task && !loading && !questionnaireLoading);
             const decision = shouldAutosave({
                 ready,
                 // NOT `methods.formState.isDirty` - reading the proxy only from in here is what
@@ -609,7 +783,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
                 dirty: isDirtyRef.current,
                 completed: task?.status === 'completed',
                 // Read through a ref: a flush from the cleanup must see a Submit that has just started.
-                busy: submittingRef.current || autosaveInFlight.current,
+                busy: submittingRef.current || autosaveInFlight.current || Boolean(savedStanding.current),
                 // A helper who may not file this form must not write to it either. Walked
                 // 2026-09-15: one toggle fired an autosave POST that came back 403, so the screen
                 // kept trying to save work the server had already refused.
@@ -629,10 +803,11 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
             }
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [methods, questionnaire, patientState, task, loading, questionnaireLoading, submitting]);
+    }, [methods, questionnaire, patientState, task, loading, questionnaireLoading, submitting, readState]);
 
     const handleSubmitClick = (e: React.FormEvent) => {
         e.preventDefault();
+        if (!readable.current || savedStanding.current || closeInFlight.current) return;
 
         // Asked before the empty check and before the dialog: a patient whose answers are already on
         // record should not be walked through a confirmation for something that will be refused.
@@ -723,7 +898,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
     ]);
 
     // In a dialog the close sits on the status row, which is drawn before the task has loaded too.
-    const closeRow = embedded ? <TaskStatusRow onClose={onExit} /> : null;
+    const closeRow = embedded ? <TaskStatusRow onClose={onClose} /> : null;
 
     if (loading && !task) {
         return <>{closeRow}<AppSpinner/></>;
@@ -732,7 +907,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
     if (!task && error) {
         return (
             <div>
-                {embedded ? closeRow : <AppHeader/>}
+                {embedded ? closeRow : <AppHeader onBack={() => { void closeForm(); }}/>}
                 <ProfileLayoutContainer>
                     <DismissibleAlert status="error">
                         {error}
@@ -749,7 +924,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
     if (task && isCustomTask(task)) {
         return (
             <div>
-                {!embedded && <AppHeader/>}
+                {!embedded && <AppHeader onBack={() => { void closeForm(); }}/>}
 
                 {/* In a dialog the dialog scrolls; a second fixed-height scroller cut the outcomes off. */}
                 <Scrollable
@@ -763,7 +938,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
                             task={task}
                             allowPatientActions={true}
                             onTaskUpdated={setTask}
-                            onClose={onExit}
+                            onClose={onClose}
                             organizations={organizations}
                         />
                     ) : (
@@ -772,7 +947,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
                                 task={task}
                                 allowPatientActions={true}
                                 onTaskUpdated={setTask}
-                                onClose={onExit}
+                                onClose={onClose}
                             />
                         </ProfileLayoutContainer>
                     )}
@@ -840,6 +1015,12 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
 
     // A long form is not answered inside the dialog: it opens on its own page, and says why.
     if (embedded && !taskIsClosed && isLongForm(questionnaire)) {
+        const appointment = resolveTaskAppointment(task, appointmentRead.appointmentsList);
+        const noneBookedIsKnown = visitListProvesNoneBooked({
+            ...appointmentRead,
+            // Another reader's failed refresh can leave the previous empty bundle in the shared cache.
+            error: appointmentRead.error || appointmentsFailedFor === patientState?.id || shouldReload,
+        }, readsForAnother(auth));
         const openFullPage = () => {
             navigate(`/dashboard/home/task/${task.id}`);
             onExit?.();
@@ -847,12 +1028,12 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
 
         return (
             <div className="space-y-4" data-testid="long-form-handoff">
-                <TaskStatusRow label={status.label} tone={status.tone} onClose={onExit} />
+                <TaskStatusRow label={status.label} tone={status.tone} onClose={onClose} />
                 <h2 className="ahr-task-title ak-overlay__title">{title}</h2>
                 <TaskFacts
                     facts={[
                         { label: 'Assigned by', value: task.requester?.display || task.owner?.display || 'Your practice' },
-                        { label: 'Due by', value: dueFactValue(getCustomTaskDueDisplay(task)) },
+                        { label: 'Due by', value: dueFactValue(getCustomTaskDueDisplay(task, appointment, Date.now(), noneBookedIsKnown)) },
                     ]}
                 />
                 <DismissibleAlert status="info">
@@ -877,10 +1058,11 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
             className={`ak-status-line${autosave.kind === 'failed' ? ' ak-status-line--error' : autosave.kind === 'saved' ? ' ak-status-line--success' : ''}`}
         >
             {describeAutosave(autosave)}
+            {savedStanding.current && <button type="button" className="btn btn-blue-ghost" onClick={() => window.location.reload()}>Reload saved answers</button>}
         </span>
     );
 
-    const maySubmit = (!taskIsClosed || amending) && !proxyCannotComplete;
+    const maySubmit = readState === 'ready' && !!questionnaire && !savedStanding.current && (!taskIsClosed || amending) && !proxyCannotComplete;
     const submitButton = maySubmit ? (
         <button
             className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
@@ -903,16 +1085,20 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
             <FormProvider {...methods}>
 
                 <form onSubmit={handleSubmitClick}>
+                    {readState === 'failed' && <div role="status" className="mb-4">
+                        <p>The form or saved answers could not be checked. Retry before continuing.</p>
+                        <button type="button" className="btn btn-blue-ghost" onClick={() => { void loadQuestionnaire(task); }}>Retry</button>
+                    </div>}
                     {embedded ? (
                         <div className="ahr-task-heading space-y-2 mb-4">
-                            <TaskStatusRow label={status.tone === 'open' ? 'Ready' : status.label} tone={status.tone} onClose={onExit} />
+                            <TaskStatusRow label={status.tone === 'open' ? 'Ready' : status.label} tone={status.tone} onClose={onClose} />
                             <h2 className="ahr-task-title ak-overlay__title">{title}</h2>
                             {progress}
                             {autosaveLine}
                         </div>
                     ) : (
                         <>
-                            <AppHeader>
+                            <AppHeader onBack={() => { void closeForm(); }}>
                                 {autosaveLine}
                                 {submitButton}
                             </AppHeader>
@@ -1061,14 +1247,14 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
                                         <QuestionnairePreview elevated={true} hideTitle={embedded}/>
                                     </Disabled>
                                 ) : (
-                                    <QuestionnairePreview elevated={true} answerable hideTitle={embedded}/>
+                                    <fieldset disabled={closing} className="border-0 p-0 m-0 min-w-0"><QuestionnairePreview elevated={true} answerable hideTitle={embedded}/></fieldset>
                                 )
                             ) : existingQuestionnaireResponse ? (
                                 // The form is gone but the answers are the patient's record: read them back as sent.
                                 <QuestionnaireAnswers response={existingQuestionnaireResponse} previous={previousResponse} changedOn={amendedOn} />
                             ) : (
                                 <DismissibleAlert status="info">
-                                    No questionnaire found for this task.
+                                    The form is unavailable.
                                 </DismissibleAlert>
                             )}
                         </FormColumn>
@@ -1106,7 +1292,11 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations }: TaskPage
 // showing the last task's answers under the new id.
 const TaskPage = (props: TaskPageProps = {}) => {
     const { id: routeId } = useParams();
-    return <TaskPageForTask key={props.taskId ?? routeId} {...props} />;
+    const { patientState } = usePatientServiceContext();
+    const { actingAs } = useAuthServiceContext();
+    const [viewer, setViewer] = useState(viewerEpoch);
+    useEffect(() => onViewerChange(() => setViewer(viewerEpoch())), []);
+    return <TaskPageForTask key={`${props.taskId ?? routeId}|${patientState?.id ?? ''}|${JSON.stringify(actingAs)}|${viewer}`} {...props} />;
 };
 
 export default TaskPage;

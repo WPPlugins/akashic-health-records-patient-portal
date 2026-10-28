@@ -17,6 +17,7 @@ import {
   useReferralWorkbenchService,
   type ReferralClaimCode,
   type ReferralContact,
+  type ReferralContactAttempt,
   type ReferralFaxResult,
 } from "../../../services/ReferralWorkbenchService.tsx";
 import { useAuthServiceContext } from "../../../services";
@@ -26,6 +27,10 @@ import { HttpError } from "../../../services/HttpService";
 import type { ReferralQueueRow } from "../../../hooks/useReferralQueue.ts";
 import { patientBookedLine, referralClosureReasonLabel } from "../../../utils/referralQueue.ts";
 import "./referralDialog.css";
+import { ReferralContactHistory } from "./ReferralContactHistory";
+import { useReferralContactRecovery } from "../../../hooks/useReferralContactRecovery";
+import { ReferralContactRecovery } from "./ReferralContactRecovery";
+import { outcomeUnknown } from "../../../utils/saveOperation";
 
 // - THE SEND WORKBENCH. Three ways to send a referral, and a phone call is one of them.
 //
@@ -90,7 +95,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
   useEffect(() => {
     liveAttempts.current.forEach((entry) => { if (!may[entry.action]) entry.attempt.retire(); });
   }, [may.contact, may.state, may.claimCode, may.fax, may.contactBook]);
-  const { recordContact, mintClaimCode, faxReferral, previewReferralPacket, readReferralContact, saveReferralContact, markReferralAccepted, markReferralScheduled } =
+  const { readContactHistory, recordContact, mintClaimCode, faxReferral, previewReferralPacket, readReferralContact, saveReferralContact, markReferralAccepted, markReferralScheduled } =
     useReferralWorkbenchService();
   /**
  * WHETHER THIS PRACTICE CAN ACTUALLY SEND, read off the Organization we already hold.
@@ -109,6 +114,10 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const recovery = useReferralContactRecovery(row, scope, may.contact);
+  const contactUnconfirmed = recovery.held;
+  const [recordedContacts, setRecordedContacts] = useState<{ taskId: string; contacts?: ReferralContactAttempt[] }>();
+  const contacts = recovery.contacts ?? (recordedContacts && recordedContacts.taskId === row?.taskId ? recordedContacts.contacts : row?.contacts);
   const [claim, setClaim] = useState<ReferralClaimCode | null>(null);
   const [faxNumber, setFaxNumber] = useState("");
   const [faxResult, setFaxResult] = useState<ReferralFaxResult | null>(null);
@@ -180,6 +189,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
     setOutcome("");
     setError(null);
     setSaved(false);
+    setRecordedContacts(undefined);
     setClaim(null);
     setFaxNumber("");
     setFaxResult(null);
@@ -193,7 +203,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
   };
 
   const logPhoneCall = async () => {
-    if (!row?.taskId) return;
+    if (!row?.taskId || busy || contactUnconfirmed) return;
     setBusy(true);
     setError(null);
     const call = attempt("contact");
@@ -203,7 +213,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
       ? attempt("contactBook")
       : undefined;
     try {
-      await recordContact(row.taskId, {
+      const contacts = await recovery.record({
         method: "phone",
         recipient: recipient.trim() || undefined,
         spokeWith: spokeWith.trim() || undefined,
@@ -212,8 +222,9 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
         // resource INVARIANT does not, so HealthLake 400s it - `toISOString` is always UTC-qualified
         //.
         occurredAt: new Date().toISOString(),
-      }, call);
+      }, call, recordContact);
       if (!stillOpen(call)) return;
+      setRecordedContacts({ taskId: row.taskId, contacts });
       setSaved(true);
       onRecorded();
 
@@ -239,7 +250,9 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
       }
     } catch (err) {
       if (!stillOpen(call)) return;
-      setError(relayServerFailure(err, "That call could not be recorded. Please try again."));
+      setError(outcomeUnknown(err)
+        ? null
+        : relayServerFailure(err, "That call could not be recorded. Please try again."));
     } finally {
       // Done with this press either way: an unused correction is not left waiting.
       correction?.retire();
@@ -448,6 +461,11 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
       <DialogContent
         className="ak-dialog referral-rfdlg max-w-none gap-0 p-0"
         onOpenAutoFocus={(event) => {
+          if (contacts?.length) {
+            event.preventDefault();
+            bodyRef.current?.querySelector<HTMLElement>('[data-contact-history-heading]')?.focus();
+            return;
+          }
           // Open on the first field. Focus landing on the Phone tab drew its focus ring over the underline.
           const field = bodyRef.current?.querySelector<HTMLElement>("input, textarea");
           if (field) { event.preventDefault(); field.focus(); }
@@ -507,6 +525,13 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
         </DialogHeader>
 
         <div ref={bodyRef} className="ak-overlay__body grid gap-4">
+        <ReferralContactHistory contacts={contacts} />
+          <ReferralContactRecovery recovery={recovery} read={readContactHistory} onReconciled={(contacts) => {
+            if (!row?.taskId) return;
+            setRecordedContacts({ taskId: row.taskId, contacts });
+            setRecipient(""); setSpokeWith(""); setOutcome(""); setError(null); setSaved(false);
+            onRecorded();
+          }} />
         {!finished && (
         <div className="ak-tabs ak-tabs--line">
           {TABS.map(({ key, label, icon: Icon }) => (
@@ -625,7 +650,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
               {/* Plain <button> for the blue: on the shared <Button>, rule 3A strips the primitive's
                   fill, border and shadow, so a house class on it is a silent no-op and the action
                   renders as prose. Same remedy as UnbookableSaveDialog. */}
-              <button type="button" className="btn btn-blue" disabled={busy} onClick={() => void logPhoneCall()}>
+              <button type="button" className="btn btn-blue" disabled={busy || contactUnconfirmed} onClick={() => void logPhoneCall()}>
                 Record this call
               </button>
             </div>

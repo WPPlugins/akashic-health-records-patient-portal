@@ -14,9 +14,13 @@ const connectedTo = (connections: LabConnection[], npi: string) =>
 
 // The server sends a test only with a reviewed pairing to the laboratory's order code; anything else goes on
 // paper. Offering electronic without one let the desk choose a send that silently became paper.
-const pairedAt = (connection: LabConnection, test?: TestCoding) =>
-    Boolean(test?.code) && (connection.testMappings ?? []).some((mapping) =>
-        Boolean(mapping.reviewedAt) && mapping.system === test?.system && mapping.code === test?.code);
+export const reviewedPairing = (connection: LabConnection | undefined, test?: TestCoding) =>
+    test?.code
+        ? (connection?.testMappings ?? []).find((mapping) =>
+            Boolean(mapping.reviewedAt) && mapping.system === test.system && mapping.code === test.code)
+        : undefined;
+
+const pairedAt = (connection: LabConnection, test?: TestCoding) => Boolean(reviewedPairing(connection, test));
 
 // Electronic is offered only where the server says it would send. The picker is not sent the address or the
 // credential state to work that out, so it reads the server's answer; paper is always offered, and is the only

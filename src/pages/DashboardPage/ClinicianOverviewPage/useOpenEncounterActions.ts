@@ -1,11 +1,29 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isRecordChanged } from '../../../utils/recordChanged';
 import { moveEncounter, OPEN_ENCOUNTER_STATUSES, VISIT_CHANGED_MESSAGE } from '../../../utils/encounterChange';
 import type { Encounter } from 'fhir/r4';
-import { useEncounterServiceContext } from '../../../services/EncounterService';
-import { useEncounterNotesContext } from './EncounterNotesContext';
+import { SETTLEMENT_PENDING_MESSAGE, useEncounterServiceContext } from '../../../services/EncounterService';
+import { toast } from 'sonner';
+import { useEncounterNotesContext, type NoteNeedsReviewError } from './EncounterNotesContext';
 import { useActiveEncounterContext } from './ActiveEncounterContext';
 import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
+import { noteOutcomeUnknown } from '../../../utils/clinicalNoteOutcome';
+import {
+  admitFinish, finishBlockedMessage, isFinishRefusal, recordingTarget, useViewerEpoch, type FinishAdmission,
+} from '../../../services/scribe/recordingDisposition';
+
+// Why Finish stopped at the note: refused because it changed, unconfirmed, or a plain failure to retry. Known by name,
+// as the other save errors are.
+const noteNotFinishedMessage = (error: unknown): string => {
+  const review = (error as { name?: unknown } | null)?.name === 'NoteNeedsReviewError' ? (error as NoteNeedsReviewError).reason : undefined;
+  if (review === 'conflict' || isRecordChanged(error)) {
+    return 'The clinical note changed elsewhere, so it was not saved and the encounter was not finished. Review the saved note, then finish again.';
+  }
+  if (review === 'unconfirmed' || noteOutcomeUnknown(error)) {
+    return 'Whether the clinical note was saved could not be confirmed, so the encounter was not finished. Review the saved note before finishing.';
+  }
+  return 'Could not save the clinical note — the encounter was not finished. Please retry.';
+};
 
 /**
  * The write paths belonging to the encounter that is OPEN in the workspace - Finish, Set on-leave and
@@ -65,19 +83,29 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
   // Each action belongs to the visit open when it was pressed (and the person signed in): once another visit is
   // open, nothing more is sent for it, and its answer neither alerts, exits nor replaces the visit now open.
   const scope = useSaveScope(open?.encounter.id, () => setBusy(false));
+  // The visit open now, read by a finish that may have been handed on from an earlier render.
+  const openRef = useRef(open);
+  openRef.current = open;
+  // Moves on every opening and on leaving, so an ended opening never matches again when the same visit returns.
+  const viewerEpoch = useViewerEpoch();
+  const openingRef = useRef(0);
+  useLayoutEffect(() => {
+    openingRef.current += 1;
+    return () => { openingRef.current += 1; };
+  }, [open?.item.patientId, open?.encounter.id, viewerEpoch]);
 
-  const finish = useCallback(async () => {
+  const finishHeld = useCallback(async () => {
     if (!open) return;
     const operation = scope.start();
     setBusy(true);
     // Commit the clinical-note draft FIRST - one FHIR write. If it fails, do NOT finish: the draft stays
     // in memory (nothing lost) so the provider can retry rather than finishing a visit without its note.
     try {
-      await notes.commit(open.item.patientId, open.encounter.id as string);
+      await operation.step(() => notes.commit(open.item.patientId, open.encounter.id as string, operation.transport), true);
     } catch (err) {
-      if (!operation.belongs()) return;
+      if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to save clinical note on finish', err);
-      window.alert('Could not save the clinical note — the encounter was not finished. Please retry.');
+      window.alert(noteNotFinishedMessage(err));
       setBusy(false);
       return;
     }
@@ -88,19 +116,47 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
     // copy and erased the link. A failed read writes nothing; the held copy would be the defect again.
     // Written over the version read, so a change landing after the read is not erased either.
     let written: Encounter | undefined;
+    let settlementPending = false;
     try {
       written = await operation.step(() => changeEncounter(open.encounter.id as string, moveEncounter(
         OPEN_ENCOUNTER_STATUSES, 'finished',
         (stored) => ({ period: { ...stored.period, end: new Date().toISOString() } }),
-      ), { transport: operation.transport }), true);
+      ), { transport: operation.transport, onSettlementPending: () => { settlementPending = true; } }), true);
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to finish encounter', err);
       window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'Could not finish the encounter. Please try again.');
     }
     // Leaves the visit only once it is finished; refused or failed, the workspace stays for another try.
+    if (written && settlementPending && operation.belongs()) toast.info(SETTLEMENT_PENDING_MESSAGE);
     setBusy(false); onChanged(written); if (written) onExit(open.item.key);
   }, [open, changeEncounter, notes, onChanged, onExit, scope]);
+
+  const finish = useCallback(async (admission?: FinishAdmission) => {
+    if (!open) return;
+    // The workspace's admission when it holds this very visit; otherwise this finish takes its own.
+    const target = recordingTarget(open.item.patientId, open.encounter.id);
+    const opening = openingRef.current;
+    const current = () => openingRef.current === opening
+      && openRef.current?.encounter.id === open.encounter.id && openRef.current?.item.patientId === open.item.patientId;
+    // Handed on, it is this press's or nothing: a stale or mismatched admission is never traded for a fresh one.
+    if (admission) {
+      if (admission.target !== target || !admission.holds() || !current()) return;
+      await finishHeld();
+      return;
+    }
+    const own = admitFinish(target, current);
+    if (isFinishRefusal(own)) {
+      const said = finishBlockedMessage(own.blocked);
+      if (said) window.alert(said);
+      return;
+    }
+    try {
+      await finishHeld();
+    } finally {
+      own.release();
+    }
+  }, [open, finishHeld]);
 
   const setOnLeave = useCallback(async () => {
     if (!open) return;

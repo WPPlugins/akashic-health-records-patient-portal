@@ -148,6 +148,7 @@ async function selectFirstInput(
     list: () => Promise<Array<{ deviceId?: string }> | undefined>,
     select: (deviceId: string) => Promise<unknown>,
     kind: MediaKind,
+    isCurrent: () => boolean = () => true,
 ): Promise<{ available: boolean; failure?: MediaFailureReason; deviceId?: string }> {
     // - IT NOW REPORTS *WHY*, NOT JUST *WHETHER*. This function's own doc already listed
     // four causes it swallows - denied, busy, absent, no hardware - and every one of them rendered the
@@ -159,6 +160,8 @@ async function selectFirstInput(
     const secureContext = typeof window === 'undefined' ? true : window.isSecureContext !== false;
     try {
         const devices = await list();
+        // A join retired while the list was read selects nothing: selecting would acquire the device.
+        if (!isCurrent()) return { available: false };
         const deviceId = devices?.[0]?.deviceId;
         if (!deviceId) {
             const failure = classifyMediaFailure({ secureContext, deviceCount: 0 });
@@ -245,9 +248,7 @@ function awaitPermission(request: Promise<MediaStream>, label: string): Promise<
                     // orphaned stream nobody is consuming leaves the CAMERA LIGHT ON with the meeting
                     // not using it - which a patient reads as "the app is still watching me". This file
                     // already treats that as a trust defect in a healthcare product (see releaseMedia).
-                    for (const track of stream.getTracks?.() ?? []) {
-                        try { track.stop(); } catch { /* a track we cannot stop is not worth failing over */ }
-                    }
+                    stopTracks(stream);
                     return;
                 }
                 resolve(stream);
@@ -261,24 +262,40 @@ function awaitPermission(request: Promise<MediaStream>, label: string): Promise<
     });
 }
 
-function installDeviceLabelTrigger(av: any): void {
+function stopTracks(stream: MediaStream): void {
+    (stream.getTracks?.() ?? []).forEach((track) => {
+        try { track.stop(); } catch { /* a track we cannot stop is not worth failing over */ }
+    });
+}
+
+function installDeviceLabelTrigger(av: any, isCurrent: () => boolean = () => true): void {
+    // A prompt cannot be withdrawn once shown; a grant that answers a retired join is released, not kept.
+    const kept = (stream: MediaStream): MediaStream => {
+        if (isCurrent()) return stream;
+        stopTracks(stream);
+        throw new Error('the join was retired while its permission prompt was open');
+    };
     try {
         av.setDeviceLabelTrigger(async (): Promise<MediaStream> => {
+            let both: MediaStream;
             try {
-                return await awaitPermission(
+                both = await awaitPermission(
                     navigator.mediaDevices.getUserMedia({ audio: true, video: true }),
                     'camera and microphone',
                 );
             } catch (e) {
+                // A retired join asks for nothing more: the fallback would be a second prompt.
+                if (!isCurrent()) throw e;
                 console.warn('[video] audio+video permission failed — falling back to audio-only', e);
                 // BOUNDED TOO, and for the same reason rather than by symmetry: if the combined
                 // prompt timed out because it was ignored, this one is about to be ignored as well.
                 // An unbounded fallback would simply move the hang one line down.
-                return await awaitPermission(
+                return kept(await awaitPermission(
                     navigator.mediaDevices.getUserMedia({ audio: true }),
                     'microphone',
-                );
+                ));
             }
+            return kept(both);
         });
     } catch (e) {
         // Never fatal to the join: without a trigger we are exactly where we were before this
@@ -297,7 +314,6 @@ function installDeviceLabelTrigger(av: any): void {
 async function releaseMedia(av: any): Promise<void> {
     try { await av.stopAudioInput(); } catch (e) { console.warn('[video] failed to release the microphone', e); }
     try { await av.stopVideoInput(); } catch (e) { console.warn('[video] failed to release the camera', e); }
-    try { av.unbindAudioElement(); } catch (e) { console.warn('[video] failed to unbind the audio output element', e); }
 }
 
 /** The SDK's `RealtimeSubscribeToAttendeeIdPresenceCallback`, transcribed from the installed
@@ -327,6 +343,17 @@ type PresenceCallback = (
 type ActiveSpeakerCallback = (activeSpeakers: string[]) => void;
 
 type SdkLoader = typeof loadChimeSdk;
+
+/** Whether the caller still owns the opening a pending join was started for. */
+export type AdmissionOwner = () => boolean;
+
+/** A join whose owner retired before it was admitted: nothing was adopted, started or published. */
+export class JoinRetired extends Error {
+    constructor() {
+        super('the join was retired before it was admitted');
+        this.name = 'JoinRetired';
+    }
+}
 
 type VolumeCallback = (attendeeId: string, volume: number | null, muted: boolean | null) => void;
 
@@ -373,6 +400,38 @@ export class ChimeCallSession {
     private volumeHandlers = new Map<string, VolumeCallback>();
     private volumeReadings = new Map<string, VolumeReading>();
     private audioEl: HTMLAudioElement | null = null;
+    // The facade whose stream audioEl plays now. No facade's SDK is ever given audioEl itself: each binds
+    // a private element of its own, because the SDK keeps writing that element after its own awaits (on
+    // Chromium, setSinkId's completion restores the stream it captured) and nothing can recall such a write.
+    private outputOwner: any = null;
+    /** Releases a facade's devices, then its private output; the shared element clears only for its owner. */
+    private async releaseFacade(av: any): Promise<void> {
+        await releaseMedia(av);
+        // An element already unbound or torn down has nothing left to release.
+        try { av.unbindAudioElement(); } catch { /* nothing to release */ }
+        if (this.outputOwner === av) this.outputOwner = null;
+    }
+    /** Binds `av` to a private, muted element. The SDK writes only that one; a write reaches the shared
+     * element, synchronously and unchanged, only while `av` still owns the output and the element is the same. */
+    private async bindOutput(av: any, shared: HTMLAudioElement): Promise<void> {
+        const own = shared.ownerDocument.createElement('audio');
+        own.muted = true;
+        let stream: MediaProvider | null = null;
+        Object.defineProperty(own, 'srcObject', {
+            configurable: true,
+            get: () => stream,
+            set: (value: MediaProvider | null) => {
+                stream = value;
+                if (this.outputOwner === av && this.audioEl === shared) shared.srcObject = value;
+            },
+        });
+        this.outputOwner = av;
+        shared.srcObject = null;
+        // The SDK's bind sets autoplay only on the element it is given; the audible one needs it as well, or a
+        // freshly mounted provider holds the call's stream without ever playing it.
+        shared.autoplay = true;
+        await av.bindAudioElement(own);
+    }
     private state: CallSessionState = idleState();
     private subscribers = new Set<(s: CallSessionState) => void>();
     // Which element is CURRENTLY bound for each tile. This exists because the SDK's unbind is keyed
@@ -444,7 +503,16 @@ export class ChimeCallSession {
         });
     }
 
-    async join(info: ChimeJoinInfo): Promise<void> {
+    /**
+     * With an owner, a pending join is admitted only while its own token and that owner both still hold:
+     * it resolves with a handle for a qualified leave, and rejects with JoinRetired when it was not.
+     */
+    join(info: ChimeJoinInfo): Promise<void>;
+    join(info: ChimeJoinInfo, owner: AdmissionOwner): Promise<object>;
+    async join(info: ChimeJoinInfo, owner?: AdmissionOwner): Promise<object | void> {
+        const retired = (): void => { if (owner) throw new JoinRetired(); };
+        // Before touching the old facade or the token: a retired attempt must not stop a successor.
+        if (owner && !owner()) return retired();
         // A second join() before an intervening leave() must not orphan the first meeting: its
         // observer would still be registered and start() already called, with no reference left
         // to end it (a real cost leak - Chime bills per attendee-minute). Auto-leave rather than
@@ -452,6 +520,7 @@ export class ChimeCallSession {
         // would break a normal flow, and a silent no-op would leave the caller believing it had
         // joined when it had not.
         if (this.av) await this.leave();
+        if (owner && !owner()) return retired();
 
         // Whoever set this token last owns the object. Everything below awaits - the SDK chunk, and
         // then DEVICE PERMISSION, which can sit on a browser prompt for as long as the user ignores
@@ -461,14 +530,26 @@ export class ChimeCallSession {
         // facade with its own. `leave()` clears the token for the same reason.
         const token = {};
         this.joinToken = token;
+        const current = () => this.joinToken === token && (!owner || owner());
+        // Clears only its own token, so a retired attempt never cancels a newer join.
+        const release = (): void => {
+            if (this.joinToken === token) this.joinToken = null;
+            return retired();
+        };
 
-        const sdk = await this.load();
+        let sdk: Awaited<ReturnType<SdkLoader>>;
+        try {
+            sdk = await this.load();
+        } catch (e) {
+            if (!current()) return release();
+            throw e;
+        }
         // Cancelled while the lazy SDK chunk was still in flight. The cheapest bail there is:
         // nothing has been constructed, no meeting object exists, and - the point - NO PERMISSION
         // PROMPT HAS BEEN SHOWN, so there is nothing to release and nobody to bother. Without this
         // check, a user who backs out during the chunk load is still asked for their camera a
         // moment later.
-        if (this.joinToken !== token) return;
+        if (!current()) return release();
 
         const logger = new sdk.ConsoleLogger('akashic-video', sdk.LogLevel.WARN);
         const deviceController = new sdk.DefaultDeviceController(logger);
@@ -481,14 +562,14 @@ export class ChimeCallSession {
         // meeting, added the tile observer, called start(), and stopped. The meeting connected, the
         // tiles rendered, the UI looked entirely healthy, and the call was SILENT in both
         // directions with a permanently blank local tile.
-        const media = await this.acquireMedia(av, () => this.joinToken === token);
+        const media = await this.acquireMedia(av, current);
 
-        if (media === null || this.joinToken !== token) {
+        if (media === null || !current()) {
             // Superseded while we waited - either mid-acquisition (`null`) or during the bind.
             // Release on the LOCAL facade only - `this.av` may already belong to the join that
             // replaced us, and stomping it is the bug this guard prevents.
-            await releaseMedia(av);
-            return;
+            await this.releaseFacade(av);
+            return release();
         }
 
         this.av = av;
@@ -587,6 +668,7 @@ export class ChimeCallSession {
         // BOTH orderings and stays correct if the SDK changes when it creates the tile.
         this.seedExistingTiles(av);
         this.emit();
+        return owner ? token : undefined;
     }
 
     /** Adopt any tile the SDK already has that our observer never saw. Idempotent - anything already
@@ -725,8 +807,8 @@ export class ChimeCallSession {
         try {
             av.realtimeSubscribeToVolumeIndicator(attendeeId, handler);
             this.volumeHandlers.set(attendeeId, handler);
-        } catch (e) {
-            console.warn('[video] could not subscribe to a participant volume - they will not be marked speaking', e);
+        } catch {
+            // Without it this participant is not marked speaking; the roster still shows them.
         }
     }
 
@@ -738,8 +820,8 @@ export class ChimeCallSession {
         if (!handler) return;
         try {
             av.realtimeUnsubscribeFromVolumeIndicator(attendeeId, handler);
-        } catch (e) {
-            console.warn('[video] failed to unsubscribe from a participant volume', e);
+        } catch {
+            // A subscription the meeting already dropped needs no unsubscribe.
         }
     }
 
@@ -777,12 +859,13 @@ export class ChimeCallSession {
  * after they left - only to release it again. */
     private async acquireMedia(av: any, isCurrent: () => boolean): Promise<AcquiredMedia | null> {
         // Before the FIRST enumeration, and that ordering is the whole point - see the function.
-        installDeviceLabelTrigger(av);
+        installDeviceLabelTrigger(av, isCurrent);
 
         const mic = await selectFirstInput(
             () => av.listAudioInputDevices(),
             (deviceId) => av.startAudioInput(deviceId),
             'microphone',
+            isCurrent,
         );
         if (!isCurrent()) return null;
 
@@ -790,6 +873,7 @@ export class ChimeCallSession {
             () => av.listVideoInputDevices(),
             (deviceId) => av.startVideoInput(deviceId),
             'camera',
+            isCurrent,
         );
         if (!isCurrent()) return null;
 
@@ -802,7 +886,7 @@ export class ChimeCallSession {
         let audioOutputBound = false;
         try {
             if (!this.audioEl) throw new Error('no audio element was handed to the session');
-            await av.bindAudioElement(this.audioEl);
+            await this.bindOutput(av, this.audioEl);
             audioOutputBound = true;
         } catch (e) {
             console.error('[video] could not bind the audio output element — you will hear nobody', e);
@@ -819,7 +903,9 @@ export class ChimeCallSession {
         };
     }
 
-    async leave(): Promise<void> {
+    /** With the handle of an admitted join, leaves only while that join still owns the session. */
+    async leave(handle?: object): Promise<void> {
+        if (handle && this.joinToken !== handle) return;
         // Before the early return, not after: a join() still waiting on a device prompt must be
         // invalidated even when it has not reached the point of publishing `this.av` yet -
         // otherwise a user who backs out mid-prompt ends up in a live meeting seconds later.
@@ -876,7 +962,7 @@ export class ChimeCallSession {
             // `emit` now catches per subscriber, but the release must not DEPEND on that staying
             // true. Two independent reasons the camera cannot stay lit is the right number.
             // releaseMedia never throws, so it cannot mask the error still in flight above.
-            await releaseMedia(av);
+            await this.releaseFacade(av);
             this.emit();
         }
     }

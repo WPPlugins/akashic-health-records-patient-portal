@@ -1,4 +1,5 @@
 import { formatMoney } from './money';
+import type { SeatStanding } from './seatStanding';
 
 /**
  * What to tell an admin BEFORE enabling a clinician takes their money.
@@ -313,3 +314,21 @@ export const isSeatPriceChanged = (error: unknown): boolean => {
     const candidate = error as { status?: number; body?: { reason?: string } } | null;
     return candidate?.status === 409 && candidate.body?.reason === 'seat-price-changed';
 };
+
+/**
+ * What removing a seat does to the bill, from the billing this page has confirmed. Only a live paid subscription is
+ * reconciled within the hour. Free Basic, ended or never paid, has no seat charge to stop, and a lapsed subscription
+ * is sent no seat changes until it is paid again. Undefined when either answer is not known: nothing is said about
+ * money that was not read.
+ */
+export function describeSeatRemovalBilling(billingStatus: string | null | undefined, seat: SeatStanding | null): string | undefined {
+    if (!billingStatus) return undefined;
+    if (billingStatus === 'free_basic') {
+        return 'Your practice is on Free Basic with no paid subscription, so removing the seat changes nothing on your bill.';
+    }
+    if (seat?.standing === 'lapsed') {
+        return 'Your subscription has lapsed, so removing the seat changes nothing on your bill now. It will not be billed when you pay again.';
+    }
+    if (seat?.standing === 'paid') return 'Your subscription stops being charged for the seat within the hour.';
+    return undefined;
+}

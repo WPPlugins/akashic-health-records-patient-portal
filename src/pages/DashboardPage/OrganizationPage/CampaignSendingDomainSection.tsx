@@ -1,18 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Clock, Loader2 } from 'lucide-react';
 import { useAuthServiceContext } from '../../../services/AuthService.tsx';
 import { useOrganizationServiceContext } from '../../../services/OrganizationService.tsx';
 import {
     resolveCampaignSendingIdentity,
+    type CampaignSendingAnswer,
+    type CampaignSendingSetup,
+    type CampaignSendingState,
     type DnsRecord,
 } from '../../../config/campaignMailingAddress.ts';
 import { Button } from '../../../components/ui/button.tsx';
 import { Input } from '../../../components/ui/input.tsx';
 import { Label } from '../../../components/ui/label.tsx';
 import { Alert, AlertDescription } from '../../../components/ui/alert.tsx';
-import { relayServerFailure } from '../../../utils/fetchFailureMessage';
+import { relayServerFailure, ownFailureSentence } from '../../../utils/fetchFailureMessage';
 import SandboxDisabled from '../../../components/SandboxMode/SandboxDisabled';
 import { environment } from '../../../environments/environment';
+import { isSaveRetired, isSaveTimedOut, outcomeUnknown, useSaveScope, type SaveTransport } from '../../../utils/saveOperation';
 
 // phase 2 - the practice verifies its OWN sending domain.
 //
@@ -106,46 +110,134 @@ const DnsTable = ({ records }: { records: DnsRecord[] }) => (
     </div>
 );
 
+// Why a setup cannot continue on its own, in the practice's terms. Each one is something a person
+// can act on or wait for; none of them reads as "nothing happened".
+const HELD: Record<string, string> = {
+    'provider-mismatch': 'Our email provider shows this domain set up differently from what we asked for, so we stopped rather than guess. Contact support.',
+    'provider-unconfirmed': 'We could not confirm one step with our email provider yet. Continue the setup later; nothing will be sent twice.',
+    'uncertain-call': 'An earlier setup for this domain left a step we could not confirm, so we will not repeat it. Contact support.',
+    configuration: 'We could not finish preparing your sending settings. Continue the setup to try again.',
+    superseded: 'Your sending domain changed after this setup started, so it was not applied. Cancel it and start again.',
+};
+
+const SetupPanel = ({ setup }: { setup: CampaignSendingSetup }) => (
+    <Alert>
+        <Clock />
+        <AlertDescription>
+            Setting up <strong>{setup.domain}</strong>.{' '}
+            {setup.held
+                ? HELD[setup.held] ?? 'This setup is on hold. Contact support.'
+                : setup.phase === 'provider-ready'
+                    ? 'Ready to apply. Continue the setup to finish.'
+                    : 'Continue the setup to finish the remaining steps.'}
+        </AlertDescription>
+    </Alert>
+);
+
 const CampaignSendingDomainSection = () => {
     const { currentOrganization, setWpOrganization } = useAuthServiceContext();
-    const { updateCampaignSendingIdentity, checkCampaignSendingIdentity } =
+    const { getCampaignSendingIdentity, updateCampaignSendingIdentity, checkCampaignSendingIdentity } =
         useOrganizationServiceContext();
 
-    const stored = resolveCampaignSendingIdentity(currentOrganization);
+    const [sending, setSending] = useState<CampaignSendingState | null>(null);
     const [domain, setDomain] = useState('');
-    const [records, setRecords] = useState<DnsRecord[]>([]);
     const [busy, setBusy] = useState(false);
+    const [reading, setReading] = useState(false);
     const [error, setError] = useState<string>();
+    const [unconfirmed, setUnconfirmed] = useState(false);
+    const [providerUnavailable, setProviderUnavailable] = useState(false);
+    const working = useRef(false);
+    // One sequence for every read and action: only the latest-started answer may publish.
+    const sequence = useRef(0);
+    const scope = useSaveScope(currentOrganization?.id, () => {
+        working.current = false;
+        setBusy(false);
+        setReading(false);
+    });
+
+    // Until the server answers, the copy on the organization is all there is; it carries no records or setup.
+    const selected = sending ? sending.selected?.identity ?? null : resolveCampaignSendingIdentity(currentOrganization);
+    const setup = sending?.setup ?? null;
+
+    const run = async (
+        kind: 'read' | 'write',
+        action: (transport: SaveTransport) => Promise<CampaignSendingAnswer>,
+    ) => {
+        if (environment.inSandboxMode || (kind === 'write' && working.current)) return;
+        const mine = ++sequence.current;
+        const operation = scope.start();
+        const latest = () => operation.belongs() && sequence.current === mine;
+        if (kind === 'write') {
+            working.current = true;
+            setBusy(true);
+        } else {
+            setReading(true);
+        }
+        setError(undefined);
+        const publish = (answer: CampaignSendingAnswer) => {
+            // Rendered as the server gave them - never re-derived here, and never into the typed domain.
+            setSending(answer.sending);
+            setProviderUnavailable(answer.provider === 'unavailable');
+            setUnconfirmed(false);
+            if (answer.organization) setWpOrganization(answer.organization as never);
+        };
+        try {
+            const answer = await operation.step(() => action(operation.transport), kind === 'write');
+            operation.admit();
+            if (!latest()) return;
+            publish(answer);
+        } catch (err) {
+            if (!operation.belongs() || isSaveRetired(err) || !latest()) return;
+            console.error('Campaign sending-domain request failed:', err);
+            // A refusal carries the stored state as it now is; show that rather than what this screen assumed.
+            const refused = (err as { body?: Partial<CampaignSendingAnswer> } | null)?.body;
+            if (refused?.sending) publish(refused as CampaignSendingAnswer);
+            if (kind === 'write' && outcomeUnknown(err)) {
+                setUnconfirmed(true);
+                setError('We couldn\'t confirm that change. Read the current status before trying again.');
+            } else {
+                // Surfaced verbatim: the server's 400 explains what to type ("not a full web address").
+                setError(isSaveTimedOut(err) ? ownFailureSentence(err) : relayServerFailure(err, kind === 'read'
+                    ? 'Could not read the sending domain. Try again.'
+                    : 'Could not save the sending domain. Try again.'));
+                if (kind === 'read') setUnconfirmed(true);
+            }
+        } finally {
+            if (operation.belongs()) {
+                if (kind === 'write') working.current = false;
+                if (sequence.current === mine) {
+                    setBusy(false);
+                    setReading(false);
+                }
+            }
+            operation.retire();
+        }
+    };
 
     // Keyed on the org ID, not the object - every sibling section carries this guard: saving calls
     // setWpOrganization with a NEW reference, so object-keying re-seeds and wipes in-flight edits.
     useEffect(() => {
         setDomain(resolveCampaignSendingIdentity(currentOrganization)?.domain ?? '');
-        setRecords([]);
+        setSending(null);
         setError(undefined);
+        setUnconfirmed(false);
+        setProviderUnavailable(false);
+        if (currentOrganization?.id && !environment.inSandboxMode) void run('read', getCampaignSendingIdentity);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentOrganization?.id]);
 
-    const run = async (action: () => Promise<{ organization: unknown; settings: { dnsRecords: DnsRecord[] } }>) => {
-        if (environment.inSandboxMode) return;
-        setBusy(true);
-        setError(undefined);
-        try {
-            const { organization, settings } = await action();
-            setWpOrganization(organization as never);
-            // Rendered as the server gave them - never re-derived here.
-            setRecords(settings.dnsRecords ?? []);
-        } catch (err) {
-            console.error('Campaign sending-domain request failed:', err);
-            // Surfaced verbatim: the server's 400 explains what to type ("not a full web address"),
-            // and a generic "try again" strips the only actionable sentence.
-            setError(relayServerFailure(err, 'Could not save the sending domain. Try again.'));
-        } finally {
-            setBusy(false);
-        }
+    const typed = domain.trim().toLowerCase();
+    const replacing = setup && typed !== setup.domain ? setup : null;
+    const start = () => {
+        if (!sending) return;
+        void run('write', (transport) => updateCampaignSendingIdentity({
+            domain: domain.trim(), basisRevision: sending.revision,
+            ...(replacing ? { replaceAttemptId: replacing.attemptId } : {}),
+        }, transport));
     };
-
-    const shown = records.length > 0 ? records : [];
+    const locked = busy || environment.inSandboxMode;
+    const chosen = sending?.selected ?? null;
+    const selectedRecords = chosen && chosen.identity.status !== 'verified' ? chosen.dnsRecords : [];
 
     return (
         <SandboxDisabled>
@@ -164,28 +256,23 @@ const CampaignSendingDomainSection = () => {
                     <AlertDescription>{error}</AlertDescription>
                 </Alert>
             )}
+            {unconfirmed && (
+                <Button className="btn btn-blue" onClick={() => void run('read', getCampaignSendingIdentity)}>
+                    {reading && <Loader2 className="animate-spin" />}
+                    Read status
+                </Button>
+            )}
+            {providerUnavailable && (
+                <p className="text-sm" role="status">
+                    We could not reach our email provider just now. The status below is the last one we confirmed.
+                </p>
+            )}
 
-            {/* THE UNSET CASE SAYS SO, and until now it was the only case that did not.
-
-                Every state a practice can reach by ACTING - pending, verified, failed - got a line
-                of its own. The state a practice is in before it acts got nothing: a heading, a
-                sentence, an empty field and a disabled button, which is indistinguishable from an
-                optional preference they have chosen not to set.
-
-                Measured at Great River on 2026-09-13: the domain is unset, campaigns cannot send,
-                and the practice's own setup checklist reads 13 of 13. So every surface that could
-                have told them was either silent or saying the opposite.
-
-                The sibling section one card above does this correctly and is the control - it names
-                the requirement AND shows the resolved state, 'Marketing emails currently show your
-                primary address: ...'. A reader can tell at a glance where that one stands. This one
-                they could not.
-
-                It is not an error and must not wear the destructive variant. Nothing has gone wrong;
-                a step has not been taken yet, and the difference matters to somebody deciding
-                whether they have broken something. */}
-            {stored
-                ? <StatusLine status={stored.status} mailFromStatus={stored.mailFromStatus} />
+            {/* THE UNSET CASE SAYS SO. Before a practice acts it would otherwise see a heading, a
+                field and a disabled button, which reads as an optional preference rather than the
+                step that stops campaigns sending. It is not an error and must not look like one. */}
+            {selected
+                ? <StatusLine status={selected.status} mailFromStatus={selected.mailFromStatus} />
                 : (
                     <Alert>
                         <AlertCircle />
@@ -203,40 +290,76 @@ const CampaignSendingDomainSection = () => {
                     <Input
                         id="campaign-sending-domain"
                         value={domain}
-                        disabled={busy || environment.inSandboxMode}
+                        disabled={locked}
                         placeholder="greatriverfamily.com"
                         onChange={(event) => setDomain(event.target.value)}
                     />
                 </div>
                 <Button
                     className="btn btn-blue"
-                    disabled={busy || environment.inSandboxMode || domain.trim().length === 0}
-                    onClick={() => run(() => updateCampaignSendingIdentity({ domain: domain.trim() }))}
+                    disabled={locked || !sending || typed.length === 0}
+                    onClick={start}
                 >
                     {busy && <Loader2 className="animate-spin" />}
-                    {stored ? 'Change domain' : 'Start verification'}
+                    {replacing ? `Replace the setup for ${replacing.domain}` : selected ? 'Change domain' : 'Start verification'}
                 </Button>
             </div>
+            {!sending && reading && <p className="text-sm" role="status">Reading the current status.</p>}
 
-            {stored && (
-                <Button className="btn btn-blue" disabled={busy || environment.inSandboxMode} onClick={() => run(checkCampaignSendingIdentity)}>
+            {chosen && (
+                <Button
+                    className="btn btn-blue"
+                    disabled={locked}
+                    onClick={() => void run('write', (transport) => checkCampaignSendingIdentity({ selectionId: chosen.selectionId }, transport))}
+                >
                     {busy && <Loader2 className="animate-spin" />}
                     Check verification status
                 </Button>
             )}
 
-            {shown.length > 0 && (
+            {chosen && selectedRecords.length > 0 && (
                 <div className="space-y-2">
                     <p className="text-sm">
-                        Add these records at your domain provider. All of them are required —
+                        Add these records for <strong>{chosen.identity.domain}</strong> at your domain
+                        provider. All of them are required —
                         {' '}
                         {/* The MX and TXT are not optional extras: without them SPF aligns to Amazon
                             rather than the practice, and a practice publishing a DMARC policy fails
-                            its own mail. A practice that adds only the CNAMEs can reach "verified"
-                            and still land in spam, so the screen must not imply they are secondary. */}
+                            its own mail. */}
                         the MX and TXT records are what stop your mail being marked as spam.
                     </p>
-                    <DnsTable records={shown} />
+                    <DnsTable records={selectedRecords} />
+                </div>
+            )}
+
+            {setup && sending && (
+                <div className="space-y-2">
+                    <SetupPanel setup={setup} />
+                    {setup.dnsRecords.length > 0 && (
+                        <>
+                            <p className="text-sm">
+                                Records for <strong>{setup.domain}</strong>. All of them are required once the setup finishes.
+                            </p>
+                            <DnsTable records={setup.dnsRecords} />
+                        </>
+                    )}
+                    <div className="flex gap-2">
+                        <Button
+                            className="btn btn-blue"
+                            disabled={locked}
+                            onClick={() => void run('write', (transport) => checkCampaignSendingIdentity({ attemptId: setup.attemptId }, transport))}
+                        >
+                            Continue setup
+                        </Button>
+                        <Button
+                            className="btn btn-blue-ghost"
+                            disabled={locked}
+                            onClick={() => void run('write', (transport) => updateCampaignSendingIdentity(
+                                { clear: 'setup', attemptId: setup.attemptId, basisRevision: sending.revision }, transport))}
+                        >
+                            Cancel this setup
+                        </Button>
+                    </div>
                 </div>
             )}
         </div>

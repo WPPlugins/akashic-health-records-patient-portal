@@ -15,6 +15,7 @@ import { Label } from '../../../components/ui/label';
 import { useDependentService } from '../../../services/DependentService.tsx';
 import { usePatientServiceContext } from '../../../services/PatientService.tsx';
 import { setContactEmail } from '../../../config/communicationPreferences';
+import { ownFailureSentence } from '../../../utils/fetchFailureMessage';
 
 //, decision 9 (Spencer, 2026-08-02):
 // "We should be urging the parent(s) to add an email and mobile phone contact for the minor from age 16
@@ -106,7 +107,7 @@ export const TakeoverContactPrompt = ({
             toast.success(`We texted a code to ${childName}'s mobile.`);
         } catch (sendError) {
             if (isSaveRetired(sendError)) return;
-            setError(isSaveTimedOut(sendError) ? sendError.message : errorText(sendError, 'We could not send the code. Please try again.'));
+            setError(isSaveTimedOut(sendError) ? ownFailureSentence(sendError) : errorText(sendError, 'We could not send the code. Please try again.'));
         } finally {
             if (operation.belongs()) setBusy(false);
         }
@@ -127,7 +128,7 @@ export const TakeoverContactPrompt = ({
             // A verification already sent may have been accepted by the server; a prompt that is gone reports
             // neither that nor a failure - the child's record says which, next time it is read.
             if (isSaveRetired(verifyError)) return;
-            setError(isSaveTimedOut(verifyError) ? verifyError.message : errorText(verifyError, 'That code was not accepted. Please check it and try again.'));
+            setError(isSaveTimedOut(verifyError) ? ownFailureSentence(verifyError) : errorText(verifyError, 'That code was not accepted. Please check it and try again.'));
         } finally {
             if (operation.belongs()) setBusy(false);
         }
@@ -183,7 +184,7 @@ export const TakeoverContactPrompt = ({
         } catch (sendError) {
             if (isSaveRetired(sendError)) return;
             if (isSaveTimedOut(sendError)) {
-                setEmailError(sendError.message);
+                setEmailError(ownFailureSentence(sendError));
                 return;
             }
             if (isRecordChanged(sendError) && !sendError.outOfDate) {
@@ -218,7 +219,7 @@ export const TakeoverContactPrompt = ({
             onCompleted();
         } catch (verifyError) {
             if (isSaveRetired(verifyError)) return;
-            setEmailError(isSaveTimedOut(verifyError) ? verifyError.message : errorText(verifyError, 'That code was not accepted. Please check it and try again.'));
+            setEmailError(isSaveTimedOut(verifyError) ? ownFailureSentence(verifyError) : errorText(verifyError, 'That code was not accepted. Please check it and try again.'));
         } finally {
             if (operation.belongs()) setEmailBusy(false);
         }

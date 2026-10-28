@@ -16,6 +16,9 @@ interface UseFhirAppointmentsReturn {
     incomplete: boolean;
     loading: boolean;
     error: string | undefined;
+    /** A different reader may have failed while the previous bundle remains cached. */
+    refreshFailed: boolean;
+    stale: boolean;
     /** This patient's read has answered, one way or the other. Until then an empty list is unknown. */
     answered: boolean;
     /** The cached list belongs to the current patient; otherwise it is another chart's and must not be shown. */
@@ -39,6 +42,7 @@ export const useFhirAppointments = (options: UseFhirAppointmentsOptions = {}): U
         fetchAppointmentsWithPolling,
         appointmentsBundle,
         appointmentsList,
+        appointmentsFailedFor,
         shouldReload
     } = useAppointmentServiceContext();
 
@@ -110,6 +114,8 @@ export const useFhirAppointments = (options: UseFhirAppointmentsOptions = {}): U
     return {
         loading: guard.loading(loading, Boolean(error)),
         error,
+        refreshFailed: Boolean(patientState?.id && appointmentsFailedFor === patientState.id),
+        stale: Boolean(shouldReload),
         answered: Boolean(error) || (Boolean(appointmentsBundle) && cachedForPatientId === patientState?.id),
         listIsThisPatients: Boolean(appointmentsBundle) && cachedForPatientId === patientState?.id,
         loadAppointments,

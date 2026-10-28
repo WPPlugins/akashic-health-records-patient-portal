@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -81,7 +82,7 @@ export const useNutritionOrderService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchNutritionOrders = useCallback(async (patient: Patient): Promise<Bundle<NutritionOrder>> => {
+    const fetchNutritionOrders = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<NutritionOrder>> => {
         return overlayHeldBundle('NutritionOrder', await fetchAllPagesAsBundle<NutritionOrder>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -89,7 +90,7 @@ export const useNutritionOrderService = () => {
             params.append('patient', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<NutritionOrder>>(`${API_URL}/NutritionOrder?${params.toString()}`);
+            return get<Bundle<NutritionOrder>>(`${API_URL}/NutritionOrder?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<NutritionOrder>;
     }, [get]);
 
@@ -146,8 +147,8 @@ export const useNutritionOrderService = () => {
         return get<NutritionOrder>(`${API_URL}/NutritionOrder/${id}`);
     }, [get, nutritionOrdersList]);
 
-    const fetchNutritionOrderHistory = useCallback(async (id: string): Promise<Bundle<NutritionOrder>> => {
-        return get<Bundle<NutritionOrder>>(`${API_URL}/NutritionOrder/${id}/_history`);
+    const fetchNutritionOrderHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<NutritionOrder>> => {
+        return get<Bundle<NutritionOrder>>(`${API_URL}/NutritionOrder/${id}/_history`, options);
     }, [get]);
 
     const createNutritionOrder = useCallback(async (nutritionOrder: NutritionOrder, transport?: SaveTransport): Promise<NutritionOrder> => {
@@ -190,6 +191,8 @@ export const useNutritionOrderService = () => {
 
         const patientReference: Reference = createReferenceObject('Patient', patient.id as string, formatFhirHumanName(patient.name));
 
+        // An oral-only order has no formula and a formula-only order no oral diet: an absent one is empty, and the
+        // resource leaves an empty one out.
         const {
             baseFormulaType,
             baseFormulaProductName,
@@ -200,7 +203,7 @@ export const useNutritionOrderService = () => {
             administration,
             maxVolumeToDeliver,
             administrationInstruction
-        } = enteralFormula;
+        } = enteralFormula ?? {};
 
         const transformedCaloricDensity = transformToFhirQuantity(caloricDensity);
         const transformedMaxVolumeToDeliver = transformToFhirQuantity(maxVolumeToDeliver);
@@ -211,10 +214,10 @@ export const useNutritionOrderService = () => {
             nutrient,
             texture,
             fluidConsistencyType
-        } = oralDiet;
+        } = oralDiet ?? {};
 
         const transformedOralDiet: NutritionOrderOralDiet = {
-            ...(type && type.length !== 0 && { type: transformToCodeableConcept(oralDiet.type) }),
+            ...(type && type.length !== 0 && { type: transformToCodeableConcept(type) }),
             ...(schedule && schedule.length !== 0 && {
                 schedule: schedule.map(transformToFhirTiming)
             }),
@@ -231,7 +234,7 @@ export const useNutritionOrderService = () => {
                 }))
             }),
             ...(fluidConsistencyType && fluidConsistencyType.length !== 0 && { fluidConsistencyType: transformToCodeableConcept(fluidConsistencyType) }),
-            ...(oralDiet.instruction && { instruction: oralDiet.instruction })
+            ...(oralDiet?.instruction && { instruction: oralDiet.instruction })
         };
 
         const transformedEnteralFormula: NutritionOrderEnteralFormula = {

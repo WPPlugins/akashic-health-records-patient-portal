@@ -1,3 +1,4 @@
+import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -154,7 +155,7 @@ export const useCareTeamService = () => {
 
     // No organization is the neutral host: the read is bound to the subject alone, and the gateway admits
     // it only for the caller's own record or a validated acting-as child. A practice is never inferred.
-    const fetchCareTeams = useCallback(async (patient: Patient, organization?: Organization | null, admission?: CareTeamAdmission): Promise<Bundle<CareTeam>> => {
+    const fetchCareTeams = useCallback(async (patient: Patient, organization?: Organization | null, admission?: CareTeamAdmission, options?: ReadOptions): Promise<Bundle<CareTeam>> => {
         return overlayHeldBundle('CareTeam', await fetchAllPagesAsBundle<CareTeam>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -163,7 +164,7 @@ export const useCareTeamService = () => {
             if (organization) params.append('organization', organization.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<CareTeam>>(`${API_URL}/CareTeam?${params.toString()}`, transportFor(organization, admission));
+            return get<Bundle<CareTeam>>(`${API_URL}/CareTeam?${params.toString()}`, withRead(transportFor(organization, admission), options));
         }), (resource) => refersToPatient(resource, patient.id)
             && (!organization || (resource.managingOrganization ?? []).some((ref) => ref.reference === `Organization/${organization.id}`))) as Bundle<CareTeam>;
     }, [get]);
@@ -282,8 +283,8 @@ export const useCareTeamService = () => {
         return get<CareTeam>(`${API_URL}/CareTeam/${id}`);
     }, [get, careTeamsList]);
 
-    const fetchCareTeamHistory = useCallback(async (id: string): Promise<Bundle<CareTeam>> => {
-        return get<Bundle<CareTeam>>(`${API_URL}/CareTeam/${id}/_history`);
+    const fetchCareTeamHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<CareTeam>> => {
+        return get<Bundle<CareTeam>>(`${API_URL}/CareTeam/${id}/_history`, options);
     }, [get]);
 
     const createCareTeam = useCallback(async (careTeam: CareTeam, transport?: CareTeamTransport): Promise<CareTeam> => {

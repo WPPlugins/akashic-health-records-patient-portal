@@ -1,10 +1,17 @@
-import { useState, useCallback, createContext, useContext, ReactNode } from 'react';
+import { useState, useCallback, useRef, createContext, useContext, ReactNode } from 'react';
 import { Bundle, ImagingStudy, Patient } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
+import { SaveRetiredError } from '../utils/saveOperation';
+
+/** The operation a poll is made for: its reads are its requests, and it publishes only while the operation belongs. */
+export interface PollOwner {
+    belongs: () => boolean;
+    request: { admit?: () => void; signal?: AbortSignal; organizationId?: string };
+}
 
 // environment.fhirClinicalApi already ends in /R4 - do not append another /R4.
 // NOT environment.healthLakeEndpoint: that key does not exist on environment (see
@@ -28,12 +35,14 @@ export const useImagingStudyService = () => {
     const [shouldReload, setShouldReload] = useState<boolean>(false);
     const [lastFetchTime, setLastFetchTime] = useState<number>(0);
     const cacheOwner = useCacheOwner();
+    // The practice that published the cached list; the patient id alone cannot vouch for a successor practice.
+    const cacheScope = useRef<string | undefined>(undefined);
 
     // subject, never patient. ImagingStudy's CapabilityStatement advertises subject/identifier/_id
     // as search parameters and does NOT advertise patient - a ?patient= query would pass the API
     // authorizer (which accepts patient/subject/for) and then fail at HealthLake, a split failure
     // across two layers that is painful to diagnose.
-    const fetchImagingStudyList = useCallback(async (patient: Patient): Promise<Bundle<ImagingStudy>> => {
+    const fetchImagingStudyList = useCallback(async (patient: Patient, owner?: PollOwner): Promise<Bundle<ImagingStudy>> => {
         return fetchAllPagesAsBundle<ImagingStudy>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -43,7 +52,8 @@ export const useImagingStudyService = () => {
             params.append('_count', searchPageSize('100'));
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<ImagingStudy>>(`${API_URL}/ImagingStudy?${params.toString()}`);
+            const url = `${API_URL}/ImagingStudy?${params.toString()}`;
+            return owner ? get<Bundle<ImagingStudy>>(url, owner.request) : get<Bundle<ImagingStudy>>(url);
         });
     }, [get]);
 
@@ -73,14 +83,24 @@ export const useImagingStudyService = () => {
     const fetchImagingStudyListWithPolling = useCallback(async (
         patient: Patient,
         forceReload = false,
-        minCount = 1
+        minCount = 1,
+        owner?: PollOwner
     ): Promise<Bundle<ImagingStudy>> => {
         const now = Date.now();
         const cacheAge = now - lastFetchTime;
         const cacheFresh = cacheAge < CACHE_FRESH_MS;
+        const scope = `${patient.id}|${owner?.request.organizationId ?? ''}`;
 
-        // A fresh bundle is a hit only when it is this patient's: the cache outlives a change of patient.
-        if (!forceReload && !shouldReload && imagingStudyBundle && cacheFresh && cacheOwner.isFor(patient.id)) {
+        // An owned poll stops the moment its operation retires: no further read, and nothing it read is published.
+        const admit = () => {
+            if (owner && !owner.belongs()) throw new SaveRetiredError();
+            owner?.request.admit?.();
+        };
+
+        // A fresh bundle is a hit only when it is this patient's and, for an owned read, the admitted practice's.
+        if (!forceReload && !shouldReload && imagingStudyBundle && cacheFresh && cacheOwner.isFor(patient.id)
+            && (owner === undefined || cacheScope.current === scope)) {
+            admit();
             return imagingStudyBundle;
         }
 
@@ -89,7 +109,8 @@ export const useImagingStudyService = () => {
         let bundle: Bundle<ImagingStudy> | null = null;
 
         do {
-            bundle = await fetchImagingStudyList(patient);
+            admit();
+            bundle = await fetchImagingStudyList(patient, owner);
             found = (bundle.entry ?? []).length >= minCount;
 
             if (!found && retries > 1) {
@@ -98,9 +119,11 @@ export const useImagingStudyService = () => {
             retries--;
         } while (!found && retries > 0);
 
+        admit();
         setImagingStudyBundle(bundle);
         setImagingStudyList((bundle.entry ?? []).map(entry => entry.resource) as ImagingStudy[]);
         cacheOwner.claim(patient.id);
+        cacheScope.current = scope;
         setLastFetchTime(now);
         setShouldReload(false);
 

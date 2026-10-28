@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { describeBlockedAction } from "../../utils/fetchFailureMessage";
 import {
   CONVERSATION_CLAIM_VOCABULARY,
   claimNotice,
@@ -60,7 +61,20 @@ export const FrontDeskClaimStrip = ({
   awaitingReply = false,
 }: FrontDeskClaimStripProps) => {
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const identity = JSON.stringify([claim?.threadId, viewerAccountId]);
+  const opening = useRef({ identity, live: true });
+  if (opening.current.identity !== identity) {
+    opening.current.live = false;
+    opening.current = { identity, live: true };
+  }
+  useEffect(() => {
+    const here = opening.current;
+    here.live = true;
+    setFailure(undefined);
+    setBusy(false);
+    return () => { here.live = false; };
+  }, [identity]);
 
   // A claim past its expiry has lapsed on the server, whatever `claimed` said when it was read. Read it
   // that way, and re-render at the moment it lapses rather than at the next event that re-reads it.
@@ -80,17 +94,19 @@ export const FrontDeskClaimStrip = ({
   const heldByMe = Boolean(live?.claimed && live.claimedByAccountId === viewerAccountId);
 
   const run = async (action: () => Promise<ThreadClaimState>) => {
+    const here = opening.current;
     setBusy(true);
-    setFailed(false);
+    setFailure(undefined);
     try {
       // The RESULT is what updates the screen - including a 409, which is not a failure but the answer
       // "someone else has it" carrying the holder. Assuming success and setting the state locally is how
       // two receptionists both end up believing they hold the same conversation.
-      onChanged(await action());
-    } catch {
-      setFailed(true);
+      const result = await action();
+      if (here.live) onChanged(result);
+    } catch (error) {
+      if (here.live) setFailure(describeBlockedAction(error, "That didn't work"));
     } finally {
-      setBusy(false);
+      if (here.live) setBusy(false);
     }
   };
 
@@ -161,11 +177,11 @@ export const FrontDeskClaimStrip = ({
         </>
       )}
 
-      {failed && (
+      {failure && (
         // Said out loud. A receptionist who believes they hold a conversation and does not is exactly
         // the duplicate-reply this feature exists to prevent.
         <span role="alert" className="text-destructive">
-          That didn't work. Please try again.
+          {failure}
         </span>
       )}
     </div>

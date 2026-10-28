@@ -1,7 +1,9 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { usePatientServiceContext, useTaskServiceContext } from '../services';
 
 import { describeFetchFailure } from '../utils/fetchFailureMessage';
+import { mayMissRecentWrite } from '../utils/recentWritesUnresolved';
+import { onViewerChange } from '../utils/writeThroughHold';
 
 interface UseFhirTasksOptions {
     autoLoad?: boolean;
@@ -18,6 +20,10 @@ interface UseFhirTasksReturn {
     answered: boolean;
     /** The read could be asked at all: there is a patient to ask about. */
     attempted: boolean;
+    /** This patient's list answered but may be missing a recent change: its rows are shown, never as complete or empty. */
+    mayBeIncomplete: boolean;
+    /** Reads this patient's list again, never from the cache. */
+    recheck: () => Promise<void>;
     tasksBundle: ReturnType<typeof useTaskServiceContext>['tasksBundle'];
     tasksList: ReturnType<typeof useTaskServiceContext>['tasksList'];
 }
@@ -40,23 +46,40 @@ export const useFhirTasks = (options: UseFhirTasksOptions = {}): UseFhirTasksRet
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
 
-    const loadTasks = useCallback(async () => {
+    // The read this hook's loading and error belong to. A newer read, another patient or another viewer retires the
+    // older one, whose end then changes nothing here.
+    const current = useRef(0);
+    const retire = useCallback(() => {
+        current.current += 1;
+        setLoading(false);
+        setError(undefined);
+    }, []);
+    useEffect(retire, [patientState?.id, retire]);
+    useEffect(() => onViewerChange(retire), [retire]);
+
+    const read = useCallback(async (fresh: boolean) => {
         if (!patientState) {
             return;
         }
 
+        const request = ++current.current;
+        const owns = () => current.current === request;
         setLoading(true);
         setError(undefined);
 
         try {
-            await fetchTasksWithPolling(patientState);
+            await fetchTasksWithPolling(patientState, fresh);
         } catch (err) {
-            console.error('Failed to load tasks:', err);
-            setError(describeFetchFailure(err, errorMessage));
+            if (owns()) {
+                console.error('Failed to load tasks:', err);
+                setError(describeFetchFailure(err, errorMessage));
+            }
         } finally {
-            setLoading(false);
+            if (owns()) setLoading(false);
         }
     }, [patientState, fetchTasksWithPolling, errorMessage]);
+    const loadTasks = useCallback(() => read(false), [read]);
+    const recheck = useCallback(() => read(true), [read]);
 
     const clearError = useCallback(() => {
         setError(undefined);
@@ -75,12 +98,15 @@ export const useFhirTasks = (options: UseFhirTasksOptions = {}): UseFhirTasksRet
         }
     }, [autoLoad, patientState, tasksBundle, cachedForPatientId, forceReload, loadTasks]);
 
+    const listIsThisPatients = Boolean(tasksBundle) && cachedForPatientId === patientState?.id;
     return {
         loading,
         error,
         loadTasks,
+        recheck,
         clearError,
-        answered: Boolean(error) || (Boolean(tasksBundle) && cachedForPatientId === patientState?.id),
+        answered: Boolean(error) || listIsThisPatients,
+        mayBeIncomplete: !error && listIsThisPatients && mayMissRecentWrite(tasksBundle),
         attempted: Boolean(patientState),
         tasksBundle,
         tasksList

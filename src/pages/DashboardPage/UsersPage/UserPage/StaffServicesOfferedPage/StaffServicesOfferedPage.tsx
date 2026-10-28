@@ -12,7 +12,8 @@ import {
     usePractitionerServiceContext,
     useStaffPermissionServiceContext,
 } from '../../../../../services';
-import { useFhirHealthcareServices, useFhirLocations } from '../../../../../hooks';
+import { useFhirLocations } from '../../../../../hooks';
+import { useServiceCatalogueBasis } from '../../../../../hooks/useServiceCatalogueBasis';
 import { useFhirSchedules } from '../../../../../hooks/useFhirSchedules';
 import { useStaffBookabilityContext } from '../../../../../hooks/useStaffBookabilityContext';
 import { useNavigate } from 'react-router-dom';
@@ -71,7 +72,9 @@ const StaffServicesOfferedPage = () => {
     const { activeWorkspace, canManage: canManageSection } = useStaffPermissionServiceContext();
     const canManageSchedules = canManageSection('schedules') && activeWorkspace === STAFF_WORKSPACES.ADMIN;
     const navigate = useNavigate();
-    const { healthcareServicesList } = useFhirHealthcareServices();
+    // Only services a whole current catalogue verifies are offered to add; otherwise the page says so.
+    const serviceBasis = useServiceCatalogueBasis();
+    const healthcareServicesList = serviceBasis.services;
     const [saving, setSaving] = useState(false);
     const [success, setSuccess] = useState<string>();
     const [error, setError] = useState<string>();
@@ -116,7 +119,7 @@ const StaffServicesOfferedPage = () => {
     const { locationsList } = useFhirLocations();
     const bookabilityCtx = useStaffBookabilityContext({
         practitioners: practitionerState ? [practitionerState] : [],
-        healthcareServicesList,
+        serviceBasis,
         locationCount: locationsList?.length ?? 0,
     });
     const bookabilityScopeInput = useMemo(
@@ -354,6 +357,13 @@ const StaffServicesOfferedPage = () => {
                     </DismissibleAlert>
                     <Spacer margin="4" />
                 </>
+            )}
+
+            {serviceBasis.state !== 'complete' && (
+                <div className="ak-notice flex-wrap" role="status" data-testid="services-unverified">
+                    {serviceBasis.state === 'checking' ? 'Checking available services' : 'Available services could not be verified.'}
+                    {serviceBasis.state === 'unavailable' && <button type="button" className="btn btn-blue ml-2" onClick={() => void serviceBasis.retry()}>Retry</button>}
+                </div>
             )}
 
             {/* A SUMMARY only — the full report lives on the Patient Booking tab. This page is an editor and

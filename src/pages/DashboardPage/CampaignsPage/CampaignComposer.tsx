@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Megaphone, AlertTriangle, Lock } from 'lucide-react';
-import { useCampaignServiceContext, type Campaign, type CampaignCtaStyle, type ConditionCatalogueRow } from '../../../services/CampaignService';
+import { useCampaignServiceContext, type Campaign, type CampaignCtaStyle, type ConditionCatalogueRow, type CampaignCapabilities, type CampaignChannel, type CampaignCommand } from '../../../services/CampaignService';
 import { selectedConditionRows, toggleConditionRow } from './campaignConditions';
 import {
     EMPTY_DRAFT, buildSegment, draftFromSegment, validateDraft, describeSegment,
@@ -9,14 +9,14 @@ import {
     type SegmentDraft,
 } from './campaignSegment';
 import { CTA_PLACEHOLDER, MAX_CTA_LABEL } from './campaignCta';
-import { isEditable, describeCampaign, NOT_CONFIGURED_COPY, CAMPAIGN_TONE_PILL as TONE_CLASS } from './campaignStatus';
+import { isEditable, describeCampaign, NOT_CONFIGURED_COPY, campaignSetupDestination, CAMPAIGN_TONE_PILL as TONE_CLASS } from './campaignStatus';
 import { useAudienceCount, canSend, canSendNow } from './audienceCount';
 import { reasonRows } from './audienceReasons';
-import CampaignConfirmDialog, { sendNowConfirmation, scheduleConfirmation, scheduledWhenLabel } from './CampaignConfirmDialog';
+import CampaignConfirmDialog, { sendNowConfirmation, scheduleConfirmation, scheduledWhenLabel, resumeConfirmation } from './CampaignConfirmDialog';
 import { readRefusal, type CampaignRefusal } from './campaignRefusal';
 import { smsChannelAvailability } from './smsChannelAvailability';
 import { useBillingContext } from '../../../services/BillingContext';
-import { describeTracking, reportRows } from './campaignReport';
+import { describeTracking, campaignReportRows } from './campaignReport';
 import { type PractitionerWithRoles } from '../../../services/PractitionerService';
 import { useFhirPractitioners } from '../../../hooks/useFhirPractitioners';
 import { useFhirLocations } from '../../../hooks/useFhirLocations';
@@ -28,11 +28,15 @@ import { Label } from '../../../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../components/ui/select';
 import { Checkbox } from '../../../components/ui/checkbox';
 import {
-    smsSegmentsFor, smsCostPerRecipientUsd, charactersUntilNextSegment, smsWireTextFor,
+    smsSegmentsFor, smsCostPerRecipientUsd, charactersUntilNextSegment, smsWireTextFor, smsEncodingPlan,
 } from './smsSegments';
 import { Card, CardContent } from '../../../components/ui/card';
 import { Skeleton } from '../../../components/ui/skeleton';
 import { Alert, AlertDescription } from '../../../components/ui/alert';
+import { useStaffPermissionServiceContext } from '../../../services';
+import { useSaveScope, isSaveRetired, outcomeUnknown } from '../../../utils/saveOperation';
+import { onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
+import { settingsWriteHolder, useUnresolvedSettingsWrite, unresolvedSettingsWrite, holdSettingsWrite, newSettingsOperationId } from '../../../utils/unresolvedSettingsWrite';
 import { environment } from '../../../environments/environment';
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import { Badge } from '../../../components/ui/badge';
@@ -100,7 +104,7 @@ const savedSendFields = (campaign: Campaign) => {
     const sms = campaign.channels.includes('sms');
     return {
         name: campaign.name,
-        channels: sms ? ['email', 'sms'] : ['email'],
+        channels: campaign.channels.filter((channel) => channel === 'email' || channel === 'sms'),
         subject: campaign.subject,
         body: campaign.body,
         smsBody: sms ? (campaign.smsBody ?? '') : null,
@@ -113,8 +117,22 @@ export default function CampaignComposer() {
     const { id } = useParams<{ id?: string }>();
     const navigate = useNavigate();
     const {
-        getCampaign, createCampaign, updateCampaign, previewAudience, sendCampaign, scheduleCampaign, listCampaigns,
+        getCampaign, createCampaign, updateCampaign, previewAudience, sendCampaign, scheduleCampaign, resumeCampaign, listCampaigns,
     } = useCampaignServiceContext();
+
+    const { permissionsSettled, canManage } = useStaffPermissionServiceContext();
+    const mayManage = permissionsSettled && canManage('campaigns');
+    const authority = useRef(mayManage);
+    authority.current = mayManage;
+    const epoch = useSyncExternalStore(onViewerChange, viewerEpoch);
+    const ownerKey = `${epoch}|${id ?? 'new'}`;
+    const saves = useSaveScope(mayManage ? ownerKey : undefined);
+    const actionHolder = settingsWriteHolder(`campaign:${id ?? 'new'}`);
+    const heldAction = useUnresolvedSettingsWrite(actionHolder);
+    const [capabilities, setCapabilities] = useState<CampaignCapabilities>();
+    const previewId = useRef<string>();
+    const countedChannels = useRef<string>();
+    const previewRead = useRef(0);
 
     // Practitioner and location options
     // Read-only from the two app-wide providers (mounted unconditionally in App.tsx) - never a
@@ -160,8 +178,9 @@ export default function CampaignComposer() {
         : locationsError ? 'failed' : (locationsLoading || !locationsBundle) ? 'loading' : 'none';
 
     const mountedRef = useRef(true);
-    useEffect(() => () => { mountedRef.current = false; }, []);
+    useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
 
+    const [loadedOwner, setLoadedOwner] = useState(ownerKey);
     const [phase, setPhase] = useState<Phase>(id === undefined ? 'loaded' : 'loading');
     const [campaign, setCampaign] = useState<Campaign | null>(null);
 
@@ -177,8 +196,11 @@ export default function CampaignComposer() {
     // Label + style ONLY. There is no destination field anywhere in this state: the target is
     // always the practice's own portal login, computed server-side from the organization.
     const [ctaEnabled, setCtaEnabled] = useState(false);
-    // - whether this campaign also goes out as SMS. Email is always on (see the checkbox).
+    const [emailSelected, setEmailSelected] = useState(true);
     const [smsSelected, setSmsSelected] = useState(false);
+    const selectedChannels: CampaignChannel[] = [...(emailSelected ? ['email' as const] : []), ...(smsSelected ? ['sms' as const] : [])];
+    const previewChannels: CampaignChannel[] = campaign?.execution?.legacyResumeRequired ? ['sms'] : selectedChannels;
+    const channelKey = previewChannels.join('|');
 
     // WHETHER A TEXT CAN BE SENT AT ALL, asked before the control is offered rather than after the
     // message is written. The old comment here called offering the checkbox "the honest intermediate
@@ -191,8 +213,8 @@ export default function CampaignComposer() {
         smsPromotionsEnabled: billing.entitlements?.smsPromotionsEnabled,
         smsPromotionsHeld: billing.addOns?.smsPromotions ?? billing.addOns?.smsReminders,
         smsRegistrationApproved: billing.smsRegistrationApproved,
+        capabilities,
     });
-    const smsUnavailable = smsChannel.available === false;
     // ITS OWN TEXT, never derived from `body`. A text message differs from an email in length,
     // formatting, delivery-speed expectation and cost, so the server refuses an 'sms' channel that
     // arrives without one rather than reusing the email body.
@@ -200,6 +222,7 @@ export default function CampaignComposer() {
     const [ctaLabel, setCtaLabel] = useState('');
     const [ctaStyle, setCtaStyle] = useState<CampaignCtaStyle>('button');
     const bodyTextareaRef = useRef<HTMLTextAreaElement>(null);
+    const smsTextareaRef = useRef<HTMLTextAreaElement>(null);
 
     const [saving, setSaving] = useState(false);
     // A field's error shows once somebody has left it, never on first paint.
@@ -211,56 +234,81 @@ export default function CampaignComposer() {
     // `useAudienceCount` is a HOOK - called here, unconditionally, alongside every other hook in
     // this component, before any early return below. Calling it later (e.g. inside the `!readOnly`
     // JSX branch) would violate rules-of-hooks the instant a campaign goes read-only.
-    const { state, count, reset } = useAudienceCount(previewAudience);
-    const [actionBusy, setActionBusy] = useState<'send' | 'schedule' | null>(null);
-    const [lastAction, setLastAction] = useState<'send' | 'schedule' | null>(null);
+    const ownedPreview = useCallback(async (segment: Parameters<typeof previewAudience>[0], cursor?: string | null) => {
+        const read = saves.start();
+        const generation = previewRead.current;
+        try {
+            const result = await read.step(() => previewAudience(segment, cursor, channelKey.split('|').filter(Boolean) as CampaignChannel[], read.transport));
+            read.admit();
+            if (generation !== previewRead.current) throw new Error('The audience changed. Count it again.');
+            previewId.current = result.previewId;
+            countedChannels.current = channelKey;
+            return result;
+        } finally { read.retire(); }
+    }, [previewAudience, saves, channelKey, ownerKey]);
+    const { state, count, reset } = useAudienceCount(ownedPreview);
+    useEffect(() => { previewRead.current += 1; previewId.current = undefined; countedChannels.current = undefined; reset(); }, [channelKey, ownerKey, reset]);
+    const [actionBusy, setActionBusy] = useState<'send' | 'schedule' | 'resume' | null>(null);
+    const [lastAction, setLastAction] = useState<'send' | 'schedule' | 'resume' | null>(null);
     const [actionRefusal, setActionRefusal] = useState<CampaignRefusal | null>(null);
+    const commandInFlight = useRef<symbol | null>(null);
     const [scheduledForInput, setScheduledForInput] = useState('');
-    const [confirming, setConfirming] = useState<'send' | 'schedule' | null>(null);
+    const [confirming, setConfirming] = useState<'send' | 'schedule' | 'resume' | null>(null);
 
     useEffect(() => {
-        if (!id) { setPhase('loaded'); return; }
+        setSaving(false); setActionBusy(null); setActionRefusal(null); setConfirming(null); commandInFlight.current = null;
+        if (!id) { setCampaign(null); setName(''); setSubject(''); setBody(''); setSmsBody(''); setEmailSelected(true); setSmsSelected(false); setCtaEnabled(false); setCtaLabel(''); setCtaStyle('button'); setDraft(EMPTY_DRAFT); setLoadedOwner(ownerKey); setPhase('loaded'); return; }
+        const read = saves.start();
         setPhase('loading');
         void (async () => {
             try {
-                const loaded = await getCampaign(id);
-                if (!mountedRef.current) return;
+                const loaded = await read.step(() => getCampaign(id, read.transport));
+                read.admit();
                 setCampaign(loaded);
                 setName(loaded.name);
                 setSubject(loaded.subject);
                 setBody(loaded.body);
                 // - reopening a saved campaign must show the channels it actually has, or
                 // the next save would silently strip SMS back off it.
+                setEmailSelected(loaded.channels.includes('email'));
                 setSmsSelected(loaded.channels.includes('sms'));
+                setCapabilities(loaded.capabilities);
                 setSmsBody(loaded.smsBody ?? '');
                 setCtaEnabled(loaded.cta !== null);
                 setCtaLabel(loaded.cta?.label ?? '');
                 setCtaStyle(loaded.cta?.style ?? 'button');
                 setDraft(draftFromSegment(loaded.segment));
+                setLoadedOwner(ownerKey);
                 setPhase('loaded');
             } catch {
-                if (!mountedRef.current) return;
+                if (!read.belongs()) return;
                 // A load failure is NOT "no campaign" - an empty form here would be a claim about
                 // their data. reference-authz-denial-never-renders-as-empty-data
+                setLoadedOwner(ownerKey);
                 setPhase('loadFailed');
-            }
+            } finally { read.retire(); }
         })();
-    }, [id, getCampaign]);
+        return () => read.retire();
+    }, [id, getCampaign, ownerKey, saves, mayManage]);
 
     // Only the newest read of the list may answer, and none after unmount. The list is the server's fixed
     // catalogue, the same at every practice. A failed read can be asked again; a server that sends none is not.
     const catalogueRead = useRef(0);
     const readCatalogue = useCallback(async () => {
         const mine = ++catalogueRead.current;
+        const read = saves.start();
         setCatalogue({ kind: 'loading' });
         try {
-            const rows = (await listCampaigns())?.conditionCatalogue?.rows;
+            const result = await read.step(() => listCampaigns(read.transport));
+            read.admit();
+            const rows = result?.conditionCatalogue?.rows;
             if (!mountedRef.current || mine !== catalogueRead.current) return;
+            setCapabilities(result.capabilities);
             setCatalogue(Array.isArray(rows) && rows.length > 0 ? { kind: 'ready', rows } : { kind: 'missing' });
         } catch {
-            if (mountedRef.current && mine === catalogueRead.current) setCatalogue({ kind: 'failed' });
-        }
-    }, [listCampaigns]);
+            if (read.belongs() && mountedRef.current && mine === catalogueRead.current) setCatalogue({ kind: 'failed' });
+        } finally { read.retire(); }
+    }, [listCampaigns, saves, ownerKey, mayManage]);
     useEffect(() => { void readCatalogue(); }, [readCatalogue]);
 
     const sendableNow = canSendNow(state, buildSegment(draft), Date.now());
@@ -271,7 +319,7 @@ export default function CampaignComposer() {
     // Send and Schedule act on the saved campaign, so an unsaved edit would go out as the old text.
     const unsaved = campaign !== null && JSON.stringify(savedSendFields(campaign)) !== JSON.stringify({
         name: name.trim(),
-        channels: smsSelected ? ['email', 'sms'] : ['email'],
+        channels: selectedChannels,
         subject: subject.trim(),
         body: body.trim(),
         smsBody: smsSelected ? smsBody.trim() : null,
@@ -282,7 +330,7 @@ export default function CampaignComposer() {
         if (unsaved) setConfirming(null);
     }, [unsaved]);
 
-    if (phase === 'loading') {
+    if (phase === 'loading' || loadedOwner !== ownerKey) {
         return (
             <div className="p-6 space-y-6">
                 <Skeleton className="h-8 w-64" />
@@ -314,7 +362,7 @@ export default function CampaignComposer() {
         && selectedConditionRows(campaign?.segment.conditionCodes ?? [], catalogueRows) === null;
     const lockedCampaign = id !== undefined && campaign !== null && (!isEditable(campaign) || conditionsLocked);
     const sandbox = environment.inSandboxMode;
-    const readOnly = sandbox || lockedCampaign;
+    const readOnly = sandbox || lockedCampaign || !mayManage;
     const savedDraftWithConditions = campaign !== null && campaign.status === 'draft' && segmentHasConditions;
     const showConditionsBanner = savedDraftWithConditions && conditionsLocked && catalogue.kind === 'ready';
     const conditionListPending = savedDraftWithConditions && catalogue.kind !== 'ready';
@@ -327,7 +375,7 @@ export default function CampaignComposer() {
     const nameError = trimmedName.length === 0
         ? 'Campaign name is required.'
         : trimmedName.length > 200 ? 'Campaign name must be 200 characters or fewer.' : null;
-    const subjectError = trimmedSubject.length === 0
+    const subjectError = !emailSelected ? null : trimmedSubject.length === 0
         ? 'Subject is required.'
         : trimmedSubject.length > 300 ? 'Subject must be 300 characters or fewer.' : null;
     // The segment/cost readout under the SMS box. Derived, never stored.
@@ -342,15 +390,13 @@ export default function CampaignComposer() {
     const charsUntilNextSegment = charactersUntilNextSegment(smsWireText);
 
     const trimmedSmsBody = smsBody.trim();
-    // Mirrors the server's rule (handlers/Campaign/shared.ts): required when the channel is named,
-    // capped at 1,600 characters = 10 segments ≈ $0.29 a recipient.
     const smsBodyError = !smsSelected
         ? null
         : trimmedSmsBody.length === 0
             ? 'A text message is required when SMS is selected.'
             : trimmedSmsBody.length > 1600 ? 'The text message must be 1,600 characters or fewer.' : null;
 
-    const bodyError = trimmedBody.length === 0
+    const bodyError = !emailSelected ? null : trimmedBody.length === 0
         ? 'Message body is required.'
         : trimmedBody.length > 20000 ? 'Message body must be 20,000 characters or fewer.' : null;
 
@@ -363,7 +409,8 @@ export default function CampaignComposer() {
     // A checked CTA whose placeholder never made it into the body would save a `cta` the server
     // renders nowhere - the practice would believe they added a login link and no such link exists
     // in the sent email. Blocking save here is the only place this can be caught.
-    const ctaPlaceholderMissing = ctaEnabled && !body.includes(CTA_PLACEHOLDER);
+    const ctaPlaceholderMissing = ctaEnabled && ((emailSelected && !body.includes(CTA_PLACEHOLDER)) || (smsSelected && !smsBody.includes(CTA_PLACEHOLDER)));
+    const smsEncodingError = smsSelected ? smsEncodingPlan(smsWireText).reason : undefined;
 
     const segmentErrors = validateDraft(draft);
     const hasSegmentErrors = Object.keys(segmentErrors).length > 0;
@@ -371,19 +418,19 @@ export default function CampaignComposer() {
     // Without it the practice fills the form, clicks Create, and meets a validation error that the
     // composer could have shown them while they were still typing.
     const canSave = !readOnly && !saving && !nameError && !subjectError && !bodyError && !smsBodyError
-        && !hasSegmentErrors && !ctaLabelError && !ctaPlaceholderMissing;
+        && !hasSegmentErrors && !ctaLabelError && !ctaPlaceholderMissing && !smsEncodingError && selectedChannels.length > 0;
 
     const handleSave = async () => {
         if (!canSave || sandbox) return;
+        const save = saves.start();
+        const admit = () => { save.admit(); if (!authority.current) throw new Error('Your current role cannot change campaigns.'); };
+        const transport = { ...save.transport, admit };
         setSaving(true);
         setSaveError(null);
         try {
             const payload = {
                 name: trimmedName,
-                // - email is always included; SMS is opt-in per campaign. The server
-                // intersects this with what each PATIENT consented to and what the ORG is entitled
-                // to, so naming 'sms' here is a request, never a guarantee.
-                channels: smsSelected ? ['email', 'sms'] : ['email'],
+                channels: selectedChannels,
                 subject: trimmedSubject,
                 body: trimmedBody,
                 // NULL when SMS is off, deliberately - a retained text would silently return to
@@ -394,44 +441,42 @@ export default function CampaignComposer() {
                 cta: ctaEnabled ? { label: trimmedCtaLabel, style: ctaStyle } : null,
             };
             if (id) {
-                const updated = await updateCampaign(id, payload);
-                if (!mountedRef.current) return;
+                const updated = await save.step(() => updateCampaign(id, payload, transport, campaign?.recordVersion), true);
+                admit();
                 setCampaign(updated);
             } else {
-                const created = await createCampaign(payload);
-                if (!mountedRef.current) return;
+                const created = await save.step(() => createCampaign(payload, transport), true);
+                admit();
                 navigate(`/dashboard/campaigns/${created.campaignId}`, { replace: true });
             }
-        } catch {
-            if (!mountedRef.current) return;
+        } catch (error) {
+            if (!save.belongs() || isSaveRetired(error)) return;
             setConfirming(null);
-            setSaveError('We could not save this campaign. Please try again.');
+            setSaveError(outcomeUnknown(error) ? 'The save could not be confirmed. Reopen this campaign to check its current saved draft before making another change.' : 'We could not save this campaign. Your draft is retained.');
         } finally {
-            if (mountedRef.current) setSaving(false);
+            if (save.belongs()) setSaving(false);
+            save.retire();
         }
     };
 
     const insertCtaPlaceholder = () => {
-        const textarea = bodyTextareaRef.current;
-        const start = textarea?.selectionStart ?? body.length;
-        const end = textarea?.selectionEnd ?? body.length;
-        const next = `${body.slice(0, start)}${CTA_PLACEHOLDER}${body.slice(end)}`;
-        setBody(next);
-        // React state updates are async - restore focus/cursor on the next tick, once the textarea
-        // has re-rendered with the new value.
-        requestAnimationFrame(() => {
-            const el = bodyTextareaRef.current;
-            if (!el) return;
-            const cursor = start + CTA_PLACEHOLDER.length;
-            el.focus();
-            el.setSelectionRange(cursor, cursor);
-        });
+        const insert = (text: string, textarea: HTMLTextAreaElement | null) => {
+            const start = textarea?.selectionStart ?? text.length;
+            const end = textarea?.selectionEnd ?? text.length;
+            return `${text.slice(0, start)}${CTA_PLACEHOLDER}${text.slice(end)}`;
+        };
+        if (emailSelected) setBody(insert(body, bodyTextareaRef.current));
+        if (smsSelected) setSmsBody(insert(smsBody, smsTextareaRef.current));
+        requestAnimationFrame(() => (emailSelected ? bodyTextareaRef.current : smsTextareaRef.current)?.focus());
     };
 
     const setAxis = <K extends keyof SegmentDraft>(key: K, value: SegmentDraft[K]) => {
         setDraft((prev) => ({ ...prev, [key]: value }));
         // DISCARD, NOT "STALE". A retained count could be read again by a later click; a
         // discarded one cannot - `canSend` would need `state.kind === 'counted'` from scratch.
+        previewRead.current += 1;
+        previewId.current = undefined;
+        countedChannels.current = undefined;
         reset();
         setActionRefusal(null);
     };
@@ -447,52 +492,102 @@ export default function CampaignComposer() {
         void count(buildSegment(draft));
     };
 
-    const handleSend = async () => {
-        if (sandbox || !campaign || unsaved || !sendableNow || state.kind !== 'counted') return;
-        setLastAction('send');
+    const readinessKnown = capabilities?.protocolVersion === 2 && previewChannels.length > 0
+        && previewChannels.every((channel) => {
+            const readiness = capabilities.readiness[channel];
+            return capabilities.implementedChannels.includes(channel)
+                && (readiness?.state === 'ready' || (readiness?.state === 'blocked' && readiness.reason === 'quiet-hours'));
+        });
+    const commandReady = readinessKnown && countedChannels.current === channelKey && Boolean(previewId.current) && Boolean(campaign?.recordVersion);
+    const readHeld = () => {
+        if (!heldAction?.detail || !['send', 'schedule', 'resume'].includes(heldAction.kind)) return undefined;
+        try {
+            const value = JSON.parse(heldAction.detail) as { command: CampaignCommand; eligible: number; scheduledFor?: string };
+            return value.command?.requestId === heldAction.sent?.id && typeof value.command.recordVersion === 'string'
+                && typeof value.command.previewId === 'string' && Array.isArray(value.command.channels) && Number.isFinite(value.eligible) ? value : undefined;
+        } catch { return undefined; }
+    };
+    const runCommand = async (kind: 'send' | 'schedule' | 'resume', retry = false) => {
+        if (sandbox || !authority.current || !campaign || commandInFlight.current || actionBusy !== null) return;
+        const original = retry ? readHeld() : undefined;
+        if (!retry && (heldAction || unsaved || !commandReady || state.kind !== 'counted' || (kind === 'send' && !sendableNow) || !sendable)) return;
+        if (retry && !original) return;
+        const command: CampaignCommand = original?.command ?? {
+            requestId: newSettingsOperationId(), recordVersion: campaign.recordVersion!, previewId: previewId.current!,
+            channels: kind === 'resume' ? ['sms'] : selectedChannels,
+        };
+        const eligible = original?.eligible ?? (state.kind === 'counted' ? state.eligible : 0);
+        const scheduledDate = kind === 'schedule' && !original ? new Date(scheduledForInput) : undefined;
+        if (scheduledDate && !Number.isFinite(scheduledDate.getTime())) return;
+        const scheduledFor = original?.scheduledFor ?? scheduledDate?.toISOString();
+        const owner = saves.start();
+        let sent = false;
+        const settle = () => {
+            const current = unresolvedSettingsWrite(actionHolder)?.sent?.id;
+            if (current === command.requestId) holdSettingsWrite(actionHolder, undefined);
+        };
+        const transport = {
+            ...owner.transport,
+            admit: () => {
+                owner.admit();
+                if (!authority.current) throw new Error('Your current role cannot send campaigns.');
+                const held = unresolvedSettingsWrite(actionHolder);
+                if (held && held.sent?.id !== command.requestId) throw new Error('Another campaign request is still unconfirmed.');
+            },
+            onSend: () => {
+                owner.admit();
+                sent = true;
+                holdSettingsWrite(actionHolder, { kind, state: 'unconfirmed', sent: { id: command.requestId, attempt: 0 }, detail: JSON.stringify({ command, eligible, scheduledFor }) });
+            },
+        };
+        const flight = Symbol();
+        commandInFlight.current = flight;
+        setLastAction(kind); setActionBusy(kind); setActionRefusal(null); setConfirming(null);
+        try {
+            const request = kind === 'schedule' ? scheduleCampaign(campaign.campaignId, scheduledFor!, eligible, command, transport)
+                : kind === 'resume' ? resumeCampaign(campaign.campaignId, eligible, command, transport)
+                : sendCampaign(campaign.campaignId, eligible, command, transport);
+            const updated = await owner.step(() => request.catch(error => {
+                const status = (error as { status?: number })?.status;
+                if (!retry && typeof status === 'number' && status >= 400 && status < 500) settle();
+                throw error;
+            }), true);
+            transport.admit();
+            if (updated.campaignId !== campaign.campaignId || updated.execution?.requestId !== command.requestId) throw new Error('Unconfirmed campaign request');
+            settle(); setCampaign(updated);
+        } catch (error) {
+            if (!owner.belongs() || isSaveRetired(error)) return;
+            // A first attempt the server answered with a refusal is settled above; its own remedy stands.
+            const status = (error as { status?: number })?.status;
+            if (!retry && typeof status === 'number' && status >= 400 && status < 500) setActionRefusal(readRefusal(error));
+            else if (!sent) setActionRefusal({ ...readRefusal(error), message: 'This request was not sent. Your campaign is retained.', retryable: false });
+            else setActionRefusal({ ...readRefusal(error), message: 'The campaign request could not be confirmed. Check its current status before another request.', retryable: false });
+        } finally {
+            if (owner.belongs()) setActionBusy(null);
+            if (commandInFlight.current === flight) commandInFlight.current = null;
+            owner.retire();
+        }
+    };
+    const checkCurrentCampaign = async () => {
+        if (!campaign || actionBusy !== null) return;
+        const read = saves.start();
         setActionBusy('send');
-        setActionRefusal(null);
         try {
-            // `state.eligible` is guaranteed present here - `sendable` requires `state.kind ===
-            // 'counted'`, and the check above re-confirms it for TypeScript's narrowing.
-            const updated = await sendCampaign(campaign.campaignId, state.eligible);
-            if (!mountedRef.current) return;
-            // A 200 IS NOT NECESSARILY A SUCCESS. `updated.notConfigured` renders via the banner
-            // below (driven by `campaign.notConfigured`) - the campaign is `sending` but the sweep
-            // will refuse it every 15 minutes until that is fixed.
-            setCampaign(updated);
+            const current = await read.step(() => getCampaign(campaign.campaignId, read.transport));
+            read.admit();
+            if (current.campaignId !== campaign.campaignId) throw new Error('Wrong campaign');
+            setCampaign(current); setCapabilities(current.capabilities);
+            if (current.execution?.requestId === heldAction?.sent?.id) {
+                holdSettingsWrite(actionHolder, undefined); setActionRefusal(null);
+            }
         } catch (error) {
-            if (!mountedRef.current) return;
-            setActionRefusal(readRefusal(error));
-        } finally {
-            if (mountedRef.current) setActionBusy(null);
-        }
+            if (read.belongs()) setActionRefusal({ ...readRefusal(error), message: 'Current campaign status could not be confirmed. The original request remains held.', retryable: false });
+        } finally { if (read.belongs()) setActionBusy(null); read.retire(); }
     };
-
-    const handleSchedule = async () => {
-        if (sandbox || !campaign || unsaved || !sendable || state.kind !== 'counted' || scheduledForInput === '') return;
-        setLastAction('schedule');
-        setActionBusy('schedule');
-        setActionRefusal(null);
-        try {
-            // The server bounds this to the future and to 30 days ahead, and says so in its refusal
-            // message - that bound is deliberately NOT duplicated here.
-            const scheduledFor = new Date(scheduledForInput).toISOString();
-            const updated = await scheduleCampaign(campaign.campaignId, scheduledFor, state.eligible);
-            if (!mountedRef.current) return;
-            setCampaign(updated);
-        } catch (error) {
-            if (!mountedRef.current) return;
-            setActionRefusal(readRefusal(error));
-        } finally {
-            if (mountedRef.current) setActionBusy(null);
-        }
-    };
-
-    const retryLastAction = () => {
-        if (lastAction === 'schedule') void handleSchedule();
-        else void handleSend();
-    };
+    const handleSend = () => runCommand('send');
+    const handleSchedule = () => runCommand('schedule');
+    // A settled refusal is retried as a new request, under every current gate; a held one only via its original.
+    const retryLastAction = () => { if (lastAction) void runCommand(lastAction); };
 
     return (
         <div className="ak-page-body p-6 max-w-3xl">
@@ -517,10 +612,28 @@ export default function CampaignComposer() {
                     <div >
                         <strong className="block">{NOT_CONFIGURED_COPY[campaign.notConfigured].title}</strong>
                         <span className="block">{NOT_CONFIGURED_COPY[campaign.notConfigured].fix}</span>
+                        {campaignSetupDestination(campaign.notConfigured) && <Link className="btn btn-blue-ghost" to={campaignSetupDestination(campaign.notConfigured)!}>Open Marketing setup</Link>}
                     </div>
                 </div>
             )}
 
+            {heldAction && <Alert><AlertDescription>
+                An earlier campaign request is unconfirmed. Reopening or editing does not start another send.
+                {actionRefusal && <p>{actionRefusal.message}</p>}
+                <button type="button" className="btn btn-blue-ghost" disabled={actionBusy !== null} onClick={() => void checkCurrentCampaign()}>Check campaign status</button>
+                {mayManage && readHeld() && <button type="button" className="btn btn-blue-ghost" disabled={actionBusy !== null} onClick={() => void runCommand(heldAction.kind as 'send' | 'schedule' | 'resume', true)}>Retry original request</button>}
+            </AlertDescription></Alert>}
+            {campaign?.execution?.legacyResumeRequired && <Alert><AlertDescription>
+                This saved campaign requires a newly approved SMS continuation. Existing email dispatch and unknown historical sends will not be repeated.
+                {mayManage && !sandbox && <>
+                    <button type="button" className="btn btn-blue-ghost" disabled={state.kind === 'counting'} onClick={handleCount}>Count SMS continuation audience</button>
+                    {state.kind === 'counted' && <p>{state.eligible} eligible people in this SMS continuation.</p>}
+                    {state.kind === 'failed' && <p>{state.message}</p>}
+                    <button type="button" className="btn btn-blue-ghost" disabled={!commandReady || !sendable || heldAction !== undefined || actionBusy !== null} onClick={() => setConfirming('resume')}>Approve SMS continuation</button>
+                    <CampaignConfirmDialog confirmation={confirming === 'resume' && state.kind === 'counted' && commandReady ? resumeConfirmation(state.eligible) : null}
+                        onKeep={() => setConfirming(null)} onConfirm={() => void runCommand('resume')} />
+                </>}
+            </AlertDescription></Alert>}
             {showConditionsBanner && (
                 <Alert variant="destructive">
                     <Lock className="h-4 w-4" />
@@ -579,7 +692,7 @@ export default function CampaignComposer() {
                             id="campaign-subject"
                             value={subject}
                             maxLength={300}
-                            disabled={readOnly}
+                            disabled={readOnly || !emailSelected}
                             aria-invalid={!readOnly && touched.subject && !!subjectError}
                             onChange={(e) => setSubject(e.target.value)}
                             onBlur={leave('subject')}
@@ -601,32 +714,21 @@ export default function CampaignComposer() {
                                 </button>
                             )}
                         </div>
-                        {/* CHANNELS. This was hardcoded to ['email'] at save time once, so a practice
-                            had no way to ask for SMS at all; then it was offered unconditionally, which
-                            let a practice with no SMS write a text and be quoted a price for it.
-                            ⚠️ EMAIL CANNOT BE TURNED OFF, deliberately: an SMS-only campaign at a
-                            practice whose texts are dark would reach nobody, and email is the leg that
-                            always works. The text option is now offered only when it can be taken, and
-                            says which thing is missing when it cannot. */}
                         <div className="flex items-center gap-4">
                             <div className="flex items-center gap-2">
-                                <Checkbox id="campaign-channel-email" checked disabled />
-                                <label htmlFor="campaign-channel-email" className="ak-label">
-                                    Email
-                                </label>
+                                <Checkbox id="campaign-channel-email" checked={emailSelected} disabled={readOnly}
+                                    onCheckedChange={(checked) => setEmailSelected(checked === true)} />
+                                <label htmlFor="campaign-channel-email" className="ak-label">Email</label>
                             </div>
                             <div className="flex items-center gap-2">
-                                <Checkbox
-                                    id="campaign-channel-sms"
-                                    checked={smsSelected && !smsUnavailable}
-                                    disabled={readOnly || smsUnavailable}
-                                    onCheckedChange={(checked) => setSmsSelected(checked === true)}
-                                />
-                                <label htmlFor="campaign-channel-sms" className="ak-label">
-                                    Also send as a text message
-                                </label>
+                                <Checkbox id="campaign-channel-sms" checked={smsSelected}
+                                    disabled={readOnly || (!smsSelected && capabilities?.implementedChannels.includes('sms') !== true)}
+                                    onCheckedChange={(checked) => setSmsSelected(checked === true)} />
+                                <label htmlFor="campaign-channel-sms" className="ak-label">Text message</label>
                             </div>
                         </div>
+                        {selectedChannels.length === 0 && <p className="ak-field-help">Choose email, text message, or both.</p>}
+                        {smsSelected && smsChannel.available === 'unknown' && <p className="ak-field-help">Text execution readiness could not be confirmed. Your saved text is retained.</p>}
 
                         {/* THE SENTENCE, NOT JUST THE GREYED BOX. Disabling a control without saying why
                             sends an administrator looking for a setting they may already have switched
@@ -646,7 +748,7 @@ export default function CampaignComposer() {
                             rows={8}
                             value={body}
                             maxLength={20000}
-                            disabled={readOnly}
+                            disabled={readOnly || !emailSelected}
                             aria-invalid={!readOnly && touched.body && !!bodyError}
                             onChange={(e) => setBody(e.target.value)}
                             onBlur={leave('body')}
@@ -665,12 +767,11 @@ export default function CampaignComposer() {
                                     Text message
                                 </label>
                                 <p className="ak-field-help">
-                                    Write this as a text, not as a copy of the email — it is billed per
-                                    160-character segment, carries no formatting, and is usually read
-                                    within minutes.
+                                    Write a separate text message. Encoding and the final login link determine its estimated segments; provider acceptance does not confirm delivery.
                                 </p>
                                 <Textarea
                                     id="campaign-sms-body"
+                                    ref={smsTextareaRef}
                                     rows={3}
                                     value={smsBody}
                                     maxLength={1600}
@@ -678,14 +779,14 @@ export default function CampaignComposer() {
                                     aria-invalid={!readOnly && !!smsBodyError}
                                     onChange={(e) => setSmsBody(e.target.value)}
                                 />
-                                {!readOnly && smsBodyError && (
-                                    <p className="ak-field-error">{smsBodyError}</p>
+                                {!readOnly && (smsBodyError || smsEncodingError) && (
+                                    <p className="ak-field-error">{smsBodyError ?? smsEncodingError}</p>
                                 )}
 
                                 {/* WHAT IT COSTS, on the text that will actually be SENT — the CTA
                                     expanded and the opt-out footer appended, neither of which is
                                     visible in the box above and both of which are charged. */}
-                                <p className="ak-field-help" data-testid="sms-cost-estimate">
+                                {smsChannel.available === true && <p className="ak-field-help" data-testid="sms-cost-estimate">
                                     This is{' '}
                                     <strong>{smsSegments} segment{smsSegments === 1 ? '' : 's'}</strong>
                                     {' '}— about{' '}
@@ -698,8 +799,8 @@ export default function CampaignComposer() {
                                         length is per-recipient, and the server meters what actually
                                         went on the wire. */}
                                     Estimated — includes the &ldquo;Reply STOP&rdquo; line we add, and the
-                                    final count is measured when each message is sent.
-                                </p>
+                                    final count is measured from the rendered message accepted for dispatch.
+                                </p>}
                             </div>
                         )}
                     </div>
@@ -747,7 +848,7 @@ export default function CampaignComposer() {
                                 {ctaPlaceholderMissing && (
                                     <p className="ak-field-error">
                                         Click &quot;Insert login link&quot; above to place the link in your
-                                        message — it will not appear in the email otherwise.
+                                        selected message — the link must be included in each requested channel.
                                     </p>
                                 )}
                             </>
@@ -1055,7 +1156,7 @@ export default function CampaignComposer() {
                         <h2 className="ak-section-title">Delivery</h2>
 
                         <dl className="ak-facts">
-                            {reportRows(campaign.counts, campaign.delivery).map((row) => (
+                            {campaignReportRows(campaign).map((row) => (
                                 <div key={row.label} className="ak-facts__item">
                                     <dt>{row.label}</dt>
                                     <dd>{row.value}</dd>
@@ -1067,6 +1168,7 @@ export default function CampaignComposer() {
                             rows at all and says why — never a row of zeroes, which would assert that its mail
                             did not land. */}
                         {(() => {
+                            if (campaign.protocolVersion === 2) return <p className="ak-card__meta">Dispatch and delivery are separate. Shared campaign link clicks and bookings are campaign-level totals; no SMS opens are inferred.</p>;
                             const tracking = describeTracking(campaign.counts);
                             if (tracking.kind === 'full') return null;
                             if (tracking.kind === 'untracked') {
@@ -1115,8 +1217,8 @@ export default function CampaignComposer() {
 
                             {state.kind === 'counted' && (
                                 <span className="ak-body">
-                                    <strong>{state.eligible}</strong> will receive this
-                                    message ({state.matched} matched before opt-in and suppression).
+                                    <strong>{state.eligible}</strong> eligible people in this approved audience
+                                     ({state.matched} matched before opt-in and suppression).
                                 </span>
                             )}
                         </div>
@@ -1143,6 +1245,8 @@ export default function CampaignComposer() {
 
                         {campaign && (
                             <>
+                                {readinessKnown && previewChannels.some(channel => capabilities?.readiness[channel]?.reason === 'quiet-hours') && <p className="ak-field-help">This campaign can be queued now. Dispatch waits until your practice&apos;s sending hours open.</p>}
+                                {!readinessKnown && <p className="ak-field-help">Every selected channel must be ready before a new dispatch can be approved. {selectedChannels.map(channel => capabilities?.readiness[channel]?.reason).filter(Boolean).join(' ')}</p>}
                                 {actionRefusal && (
                                     <div className="ak-notice ak-notice--error">
                                         <p>{actionRefusal.message}</p>
@@ -1162,7 +1266,7 @@ export default function CampaignComposer() {
                                 <div className="flex flex-wrap items-end gap-3 pt-2 border-t">
                                     <button type="button"
                                         className="btn btn-blue"
-                                        disabled={unsaved || !sendableNow || actionBusy !== null}
+                                        disabled={unsaved || !sendableNow || !commandReady || heldAction !== undefined || actionBusy !== null}
                                         aria-describedby={unsaved ? 'campaign-send-unsaved' : noRecipients ? 'campaign-send-now-reason' : undefined}
                                         onClick={() => setConfirming('send')}
                                     >
@@ -1181,7 +1285,7 @@ export default function CampaignComposer() {
                                     </div>
                                     <button type="button"
                                         className="btn btn-blue"
-                                        disabled={unsaved || !sendable || actionBusy !== null || scheduledForInput === ''}
+                                        disabled={unsaved || !sendable || !commandReady || heldAction !== undefined || actionBusy !== null || scheduledForInput === ''}
                                         aria-describedby={unsaved ? 'campaign-send-unsaved' : undefined}
                                         onClick={() => setConfirming('schedule')}
                                     >
@@ -1198,7 +1302,7 @@ export default function CampaignComposer() {
                                 )}
 
                                 <CampaignConfirmDialog
-                                    confirmation={unsaved || state.kind !== 'counted' || confirming === null ? null
+                                    confirmation={unsaved || !commandReady || heldAction !== undefined || state.kind !== 'counted' || confirming === null ? null
                                         : confirming === 'send' ? (sendableNow ? sendNowConfirmation(state.eligible) : null)
                                         : scheduleConfirmation(state.eligible, scheduledWhenLabel(scheduledForInput))}
                                     onConfirm={() => void (confirming === 'send' ? handleSend() : handleSchedule())}

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useRef } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
 import type { ClinicalImpression, Patient, Practitioner, Reference, RelatedPerson } from 'fhir/r4';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 import { useClinicalImpressionServiceContext } from '../../../services/ClinicalImpressionService';
@@ -8,6 +8,21 @@ import {
   type NoteDraftSaveOutcome,
 } from '../../../services/EncounterNoteDraftService';
 import { isArchived } from '../../../utils/archivedResource';
+import { isRecordChanged } from '../../../utils/recordChanged';
+import { isSaveRetired, type SaveTransport } from '../../../utils/saveOperation';
+import { onViewerChange } from '../../../utils/writeThroughHold';
+import { noteOutcomeUnknown } from '../../../utils/clinicalNoteOutcome';
+
+/** Why a note's last save ended its basis: refused because it changed (`conflict`), or sent with no answer. */
+export type NoteRefusal = 'conflict' | 'unconfirmed';
+
+/** Nothing more is sent from a note whose last save was refused or unconfirmed until the saved note is reviewed. */
+export class NoteNeedsReviewError extends Error {
+  constructor(public readonly reason: NoteRefusal) {
+    super('The saved note has to be reviewed before this note is saved again.');
+    this.name = 'NoteNeedsReviewError';
+  }
+}
 
 /**
  * Draft store for the encounter clinical note, one entry per encounter.
@@ -86,13 +101,37 @@ interface NoteEntry {
  * would be meaningless attached to a note that had been discarded).
  */
   mergedDraftJobId?: string;
+  /** The last save was refused or went unanswered: `note` is no longer a basis to save over until reviewed. */
+  refused?: NoteRefusal;
+  /** The record's note as last reviewed on purpose, for the editor to show beside the text. */
+  savedText?: string;
+  /** The basis was taken from a review, not a confirmed save: the text is written over it before the note counts as saved. */
+  reviewed?: boolean;
+  /**
+ * Which opening (viewer, practice, patient, visit) established the merged marker, the loaded note and the last
+ * confirmed write's recording. The entry is shared across openings; proof of acceptance is not.
+ */
+  markerScope?: string;
+  loadedScope?: string;
+  committedDraft?: { jobId: string; scope: string };
 }
 
 export type CommitResult = 'created' | 'updated' | 'noop';
 
+// Whether the save a write belongs to is still its opening's: retired (closed, another visit, another person) it is
+// not, though one that only ran out of time still is.
+const stillOpen = (transport?: SaveTransport): boolean => {
+  try {
+    transport?.admit();
+    return true;
+  } catch (error) {
+    return !isSaveRetired(error);
+  }
+};
+
 export interface EncounterNotesApi {
   /** Fetch the encounter's committed note once and seed the draft (unless the user has already typed). */
-  ensureLoaded: (patient: Patient, encounterId: string) => Promise<void>;
+  ensureLoaded: (patient: Patient, encounterId: string, scope?: string) => Promise<void>;
   getEntry: (encounterId: string) => NoteEntry | undefined;
   setDraft: (encounterId: string, text: string) => void;
   /**
@@ -101,9 +140,17 @@ export interface EncounterNotesApi {
  * Says nothing about the note reaching the chart - that is still `commit`, and still the only thing
  * that does. This exists solely so the same draft is not appended a second time on a remount.
  */
-  markDraftMerged: (encounterId: string, jobId: string) => void;
-  /** Write the draft to FHIR as one ClinicalImpression. No-ops on unchanged or empty drafts. */
-  commit: (patientId: string, encounterId: string) => Promise<CommitResult>;
+  markDraftMerged: (encounterId: string, jobId: string, scope?: string) => void;
+  /**
+ * Write the draft to FHIR as one ClinicalImpression, over the version of the note loaded. No-ops on unchanged or
+ * empty drafts. `transport`: the save this belongs to, admitted and cancelled with it.
+ */
+  commit: (patientId: string, encounterId: string, transport?: SaveTransport) => Promise<CommitResult>;
+  /**
+ * Read the record's note again on purpose and take it as the basis of the next save. The text is not touched.
+ * Absent, nothing can be reviewed (a store with no record service behind it).
+ */
+  reviewSaved?: (encounterId: string, transport?: SaveTransport) => Promise<void>;
   /**
  * E3 - push the current draft to the server. Called on a debounce by the editor.
  *
@@ -124,7 +171,7 @@ export const noteAuthorOf = (user?: Patient | Practitioner | RelatedPerson): Ref
     : undefined;
 
 export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
-  const { fetchClinicalImpressions, createClinicalImpression, updateClinicalImpression } =
+  const { fetchClinicalImpressions, fetchClinicalImpression, createClinicalImpression, updateClinicalImpression } =
     useClinicalImpressionServiceContext();
   const { unpackBundle } = useFhirServiceContext();
 
@@ -133,6 +180,13 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
   const authorRef = useRef(author);
   authorRef.current = author;
   const loadingRef = useRef<Record<string, Promise<void>>>({});
+  // The entries belong to the person signed in, as who they act for, at the practice they are in. Another of those
+  // starts from nothing: no earlier text, loaded note or load under way becomes theirs, and a late load or answer
+  // lands only on the entries it was made for.
+  useEffect(() => onViewerChange(() => {
+    entriesRef.current = {};
+    loadingRef.current = {};
+  }), []);
 
   // Read through a ref so the store's api identity does not churn when the provider re-renders - the same
   // reason the scribe panels do it. Optional: no provider the note behaves exactly as it did before E3.
@@ -160,15 +214,19 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
     entry.touched = true;
   }, []);
 
-  const markDraftMerged = useCallback((encounterId: string, jobId: string) => {
-    ensure(encounterId).mergedDraftJobId = jobId;
+  const markDraftMerged = useCallback((encounterId: string, jobId: string, scope?: string) => {
+    const entry = ensure(encounterId);
+    entry.mergedDraftJobId = jobId;
+    entry.markerScope = scope;
   }, []);
 
-  const ensureLoaded = useCallback(async (patient: Patient, encounterId: string) => {
+  const ensureLoaded = useCallback(async (patient: Patient, encounterId: string, scope?: string) => {
     const existing = entriesRef.current[encounterId];
     if (existing?.loaded) return;
     if (loadingRef.current[encounterId]) return loadingRef.current[encounterId]; // dedupe concurrent loads
     const entry = ensure(encounterId);
+    // The loads of the viewer this one starts for; a later viewer's record is a different object, left alone.
+    const loads = loadingRef.current;
     const load = (async () => {
       let noteFailed = false;
       try {
@@ -202,6 +260,7 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
         if (server) {
           entry.serverVersion = server.version;
           entry.mergedDraftJobId = server.mergedDraftJobId;
+          entry.markerScope = scope;
 
           if (!entry.touched) {
             entry.draft = server.text;
@@ -222,9 +281,10 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
       // Not cached as loaded, so reopening the encounter reads it again.
       entry.loaded = !noteFailed;
       entry.loadFailed = noteFailed;
-      delete loadingRef.current[encounterId];
+      entry.loadedScope = scope;
+      delete loads[encounterId];
     })();
-    loadingRef.current[encounterId] = load;
+    loads[encounterId] = load;
     return load;
   }, [fetchClinicalImpressions, unpackBundle]);
 
@@ -262,12 +322,18 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
     return outcome;
   }, []);
 
-  const commit = useCallback(async (patientId: string, encounterId: string): Promise<CommitResult> => {
+  const commit = useCallback(async (patientId: string, encounterId: string, transport?: SaveTransport): Promise<CommitResult> => {
     const entry = entriesRef.current[encounterId];
     if (!entry) return 'noop';
     if (entry.loadFailed) throw new Error('The saved note could not be loaded, so nothing was written over it.');
+    if (entry.refused) throw new NoteNeedsReviewError(entry.refused);
     const value = entry.draft;
-    if (value === entry.committedSummary) return 'noop'; // nothing changed since the last write
+    // The write belongs to this entry (another person or practice gets new entries) and to the save that sent it (its
+    // opening). Its answer is a server fact, but it is put on the entry, and the draft cleared, only while both hold.
+    const owns = () => entriesRef.current[encounterId] === entry && stillOpen(transport);
+    const drafts = draftServiceRef.current;
+    // A review is not a save: after one, the text is written over what was reviewed even if it reads the same.
+    if (value === entry.committedSummary && !entry.reviewed) return 'noop'; // nothing changed since the last write
     if (!value.trim()) return 'noop';                    // never PUT an empty FHIR string (invalid 400); clearing != delete
     /**
  * E3 - the draft is finished with once its content is in the record.
@@ -280,20 +346,45 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
  * about; a stale draft costs a "reload shows older text" surprise, and throwing here would report a
  * successful save as a failure and invite them to press Save again.
  */
+    const carried = entry.mergedDraftJobId && entry.markerScope
+      ? { jobId: entry.mergedDraftJobId, scope: entry.markerScope }
+      : undefined;
     const dropServerDraft = async () => {
+      // Typed since this save was sent: that newer text is what the server draft now holds, so it stays.
+      if (entry.draft !== value) return;
       try {
-        await draftServiceRef.current?.deleteNoteDraft(patientId, encounterId);
+        // Sent for the save it follows, through the draft service it began with: never for whoever is signed in now.
+        await drafts?.deleteNoteDraft(patientId, encounterId, transport);
         entry.serverVersion = 0;
         entry.mergedDraftJobId = undefined;
+        entry.markerScope = undefined;
       } catch (error) {
+        if (isSaveRetired(error)) return;
         console.error('Committed the note but could not clear its server draft', error);
       }
     };
 
     if (entry.note?.id) {
-      const saved = await updateClinicalImpression({ ...entry.note, summary: value, date: new Date().toISOString() });
-      entry.note = saved;
+      const sent: ClinicalImpression = { ...entry.note, summary: value, date: new Date().toISOString() };
+      let saved: ClinicalImpression;
+      try {
+        saved = await updateClinicalImpression(sent, entry.note.meta?.versionId, transport);
+      } catch (error) {
+        // Refused, or sent with no answer (or cancelled after it may have left): the text, its server draft and the
+        // basis all stay, and nothing more is sent from here until the saved note is reviewed.
+        if (owns()) {
+          if (isRecordChanged(error)) entry.refused = 'conflict';
+          else if (noteOutcomeUnknown(error) || transport?.signal.aborted) entry.refused = 'unconfirmed';
+        }
+        throw error;
+      }
+      if (!owns()) return 'updated';
+      // Only a version the server returned is the next basis; without one the note is reviewed before it is saved again.
+      entry.note = saved?.resourceType === 'ClinicalImpression' ? saved : { ...sent, meta: undefined };
       entry.committedSummary = value;
+      entry.savedText = undefined;
+      entry.reviewed = undefined;
+      if (carried) entry.committedDraft = carried;
       await dropServerDraft();
       return 'updated';
     }
@@ -306,16 +397,36 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
       ...(authorRef.current && { assessor: authorRef.current }),
       summary: value,
       date: new Date().toISOString(),
-    });
+    }, transport);
+    if (!owns()) return 'created';
     entry.note = created;
     entry.committedSummary = value;
+    if (carried) entry.committedDraft = carried;
     await dropServerDraft();
     return 'created';
   }, [createClinicalImpression, updateClinicalImpression]);
 
+  /**
+ * The record's note, read fresh, becomes the basis of the next save: a deliberate act after a refused or unconfirmed
+ * save. The text is left alone, so the clinician compares and decides. Reading is not saving: a matching note says
+ * how the record stands now, not which save wrote it, so the note stays unsaved until a save over it is confirmed,
+ * and nothing is resolved or cleared here.
+ */
+  const reviewSaved = useCallback(async (encounterId: string, transport?: SaveTransport) => {
+    const entry = entriesRef.current[encounterId];
+    const id = entry?.note?.id;
+    if (!entry || !id) return;
+    const latest = await fetchClinicalImpression(id, true, transport);
+    if (entriesRef.current[encounterId] !== entry || !stillOpen(transport)) return;
+    entry.note = latest;
+    entry.savedText = latest.summary ?? '';
+    entry.reviewed = true;
+    entry.refused = undefined;
+  }, [fetchClinicalImpression]);
+
   return useMemo(
-    () => ({ ensureLoaded, getEntry, setDraft, markDraftMerged, commit, persistDraft }),
-    [ensureLoaded, getEntry, setDraft, markDraftMerged, commit, persistDraft],
+    () => ({ ensureLoaded, getEntry, setDraft, markDraftMerged, commit, persistDraft, reviewSaved }),
+    [ensureLoaded, getEntry, setDraft, markDraftMerged, commit, persistDraft, reviewSaved],
   );
 }
 

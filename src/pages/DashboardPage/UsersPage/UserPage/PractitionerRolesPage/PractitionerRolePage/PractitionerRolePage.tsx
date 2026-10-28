@@ -6,7 +6,7 @@ import { Text } from '../../../../../../components/ui/text';
 import { Spacer } from '../../../../../../components/ui/spacer';
 import { Modal } from '../../../../../../components/ui/wp-modal-shim';
 import { useForm, FormProvider } from 'react-hook-form';
-import { Coding, Practitioner, PractitionerRole } from 'fhir/r4';
+import { Coding, Practitioner, PractitionerRole, Reference } from 'fhir/r4';
 import { Check, FileText, Trash2 } from 'lucide-react';
 import {
     IValueSet,
@@ -41,6 +41,9 @@ import {
     setPractitionerRoleWorkspaceAssignments,
 } from '../../../../../../utils/staffRoleCatalog.ts';
 import { describeWriteFailure } from '../../../../../../utils/fetchFailureMessage';
+import { useClinicianSeatCreate } from '../../../../../../hooks/useClinicianSeatCreate';
+import { SavedClinicianSeatActions } from '../../../../../../components/ClinicianSeat/SavedClinicianSeatActions';
+import { isSaveRetired } from '../../../../../../utils/saveOperation';
 import { activeStaffRoles } from '../../../../../../utils/activeStaffRoles';
 import { SandboxRoleNote } from '../../../../../../components/SandboxMode/SandboxRoleNote';
 
@@ -201,7 +204,6 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
     const {
         transformToFhirPractitionerRole,
         transformFromFhirPractitionerRole,
-        createPractitionerRole,
         updatePractitionerRole,
         deletePractitionerRole,
     } = usePractitionerRoleServiceContext();
@@ -214,6 +216,13 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
     const [practitionerRole, setPractitionerRole] = useState<PractitionerRole | undefined>();
     const [showDeleteModal, setShowDeleteModal] = useState(false);
 
+    const [progress, setProgress] = useState<string>();
+    const seatCreation = useClinicianSeatCreate({ active: true, practitionerId: practitionerState?.practitioner.id,
+        roleId: practitionerRoleId, editor: 'role-page' });
+    useEffect(() => {
+        setProgress(undefined); setSuccess(undefined); setError(undefined); setSubmitting(false);
+        setPractitionerRole(undefined);
+    }, [practitionerRoleId, practitionerState?.practitioner.id, wpOrganization.current?.id]);
     const isNew = practitionerRoleId === 'new';
     const spacerMargin = '24px';
     const organizationSetupMissingItems = getOrganizationSetupMissingItems(wpOrganization.current);
@@ -335,7 +344,8 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
         };
     };
 
-    const onSubmit = async (data: any) => {
+    const onSubmit = async (data: { code?: Coding[]; workspaces?: string[]; location?: Reference[]; [key: string]: unknown },
+        mode: 'check' | 'resume' = 'resume') => {
         if (!organizationSetupComplete) {
             setError(`Complete primary organization information before assigning staff roles. Missing: ${organizationSetupMissingItems.join(', ')}.`);
             return;
@@ -346,13 +356,17 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
             return;
         }
 
+        const organization = wpOrganization.current;
         setSubmitting(true);
         setSuccess(undefined);
         setError(undefined);
 
         const operationToastId = operationStatusToast.saving();
-
+        const owner = seatCreation.beginSave();
+        let clearScheduled = false;
         try {
+            owner.admit();
+            setProgress(undefined);
             const roleFormData = { ...data };
             delete roleFormData.role;
             // A new role inherits workspaces from active roles only, never from a deactivated one.
@@ -397,7 +411,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                     inheritedWorkspaceFormValues,
                 );
 
-                result = await createPractitionerRole({
+                const outcome = await owner.step(() => seatCreation.create({
                     practitioner: practitionerState?.practitioner as Practitioner,
                     practitionerRole: transformToFhirPractitionerRole({
                         ...roleFormData,
@@ -413,29 +427,30 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                         // whatever it already had, because `init()` loads the real location into the form
                         // and this branch only runs on create.
                         ...defaultRoleLocationPatch(roleFormData.location, orgSites),
-                    }, wpOrganization.current, practitionerState?.practitioner),
+                    }, organization, practitionerState?.practitioner),
                     userGroup: getAuthenticationGroupForWorkspace(
                         inheritedDefaultWorkspaceFormValue,
                     )
-                });
-
-                setPractitionerState((prev) =>
-                    prev ? {
-                        practitioner: prev.practitioner,
-                        roles: [...prev.roles, result]
-                    } : prev
-                );
-
-                setPractitionersList(prev =>
-                    prev.map(item =>
-                        item.practitioner.id === practitionerState?.practitioner.id
-                            ? { ...item, roles: [...item.roles, result] }
-                            : item
-                    )
-                );
-
-                upsertCurrentUserPractitionerRole(result);
-                navigate('..', { relative: 'path' });
+                }, owner, mode), mode !== 'check');
+                owner.admit();
+                const saved = outcome.role;
+                if (saved) {
+                    const merge = (roles: PractitionerRole[]) => [...roles.filter(role => role.id !== saved.id), saved];
+                    setPractitionerState(previous => owner.isCurrentScope() && previous?.practitioner.id === owner.clientScope.practitionerId
+                        ? { ...previous, roles: merge(previous.roles) } : previous);
+                    setPractitionersList(previous => owner.isCurrentScope() ? previous.map(item =>
+                        item.practitioner.id === owner.clientScope.practitionerId ? { ...item, roles: merge(item.roles) } : item) : previous);
+                    owner.admit(); upsertCurrentUserPractitionerRole(saved);
+                }
+                if (outcome.keyed && outcome.standing !== 'enabled' && outcome.standing !== 'created') {
+                    setProgress(outcome.standing === 'checkout-required'
+                        ? 'The staff role is saved without a clinician seat. Checkout and enabling the saved role are separate steps.'
+                        : 'This role creation is not confirmed. Check or resume the original creation.');
+                    return;
+                }
+                if (!saved) return;
+                result = saved;
+                owner.admit(); navigate('..', { relative: 'path' });
             } else {
                 // Reconcile role <-> workspace coupling on save: a coupled org-role coding removed on
                 // this tab must take its workspace with it (not just leave the workspace extension
@@ -473,7 +488,12 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                     return;
                 }
 
-                result = await updatePractitionerRole({
+                if (!practitionerRole?.meta?.versionId
+                    || practitionerRole.practitioner?.reference !== `Practitioner/${owner.clientScope.practitionerId}`
+                    || practitionerRole.organization?.reference !== `Organization/${owner.clientScope.organizationId}`) {
+                    throw new Error('Reload this staff role before saving its current version.');
+                }
+                result = await owner.step(() => updatePractitionerRole({
                     id: practitionerRole?.id,
                     ...transformToFhirPractitionerRole(
                         {
@@ -481,28 +501,32 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                             code: reconciledCode,
                             workspaces: reconciledWorkspaceFormKeys,
                         },
-                        wpOrganization.current,
+                        organization,
                         practitionerState?.practitioner,
                     )
-                });
+                }, { transport: owner.transport, organizationId: owner.clientScope.organizationId,
+                    expectedVersion: practitionerRole?.meta?.versionId }), true);
+                owner.admit();
 
                 // Cascade the removal across the staff member's OTHER roles. The permission floor
                 // resolves from ANY role's coding and the Workspaces tab reads the union of every role's
                 // workspaces, so a strip confined to this role would leave both standing.
-                const cascadedRoles = removedCoupledOrgRoleCodes.length > 0
-                    ? await Promise.all(
-                        existingRoles
-                            .filter((existingRole) => existingRole.id && existingRole.id !== result.id)
-                            .map((existingRole) => stripCoupledAssignmentsFromRole(
-                                existingRole,
-                                removedCoupledOrgRoleCodes,
-                                removedWorkspaces,
-                                getCognitoGroup(existingRole),
-                            ))
-                            .filter((stripped): stripped is PractitionerRole => Boolean(stripped))
-                            .map((stripped) => updatePractitionerRole(stripped)),
-                    )
-                    : [];
+                const cascadedRoles: PractitionerRole[] = [];
+                if (removedCoupledOrgRoleCodes.length > 0) {
+                    for (const existingRole of existingRoles) {
+                        owner.admit();
+                        if (!existingRole.id || existingRole.id === result.id) continue;
+                        const stripped = stripCoupledAssignmentsFromRole(existingRole, removedCoupledOrgRoleCodes,
+                            removedWorkspaces, getCognitoGroup(existingRole));
+                        if (!stripped) continue;
+                        if (!existingRole.meta?.versionId) throw new Error('Reload the related staff roles before continuing this change.');
+                        const saved = await owner.step(() => updatePractitionerRole(stripped, {
+                            transport: owner.transport, organizationId: owner.clientScope.organizationId,
+                            expectedVersion: existingRole.meta?.versionId,
+                        }), true);
+                        owner.admit(); cascadedRoles.push(saved);
+                    }
+                }
 
                 const savedRoles = [result, ...cascadedRoles];
                 const savedRoleById = new Map(
@@ -512,31 +536,37 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                 );
 
                 setPractitionerState((prev) =>
-                    prev ? {
+                    owner.isCurrentScope() && prev?.practitioner.id === owner.clientScope.practitionerId ? {
                         practitioner: prev.practitioner,
                         roles: prev.roles.map(p => (p.id ? savedRoleById.get(p.id) : undefined) ?? p)
                     } : prev
                 );
 
                 setPractitionersList(prev =>
-                    prev.map(item =>
-                        item.practitioner.id === practitionerState?.practitioner.id
+                    owner.isCurrentScope() ? prev.map(item =>
+                        item.practitioner.id === owner.clientScope.practitionerId
                             ? { ...item, roles: item.roles.map(p => (p.id ? savedRoleById.get(p.id) : undefined) ?? p) }
                             : item
-                    )
+                    ) : prev
                 );
 
-                savedRoles.forEach(upsertCurrentUserPractitionerRole);
+                savedRoles.forEach(role => { owner.admit(); upsertCurrentUserPractitionerRole(role); });
             }
 
-            setSuccess(`Staff role ${isNew ? 'created' : 'updated'} successfully.`);
-            setTimeout(() => setSuccess(undefined), 3_000);
-        } catch (err: any) {
-            console.error(`Error ${isNew ? 'creating' : 'updating'} staff role:`, err);
+            owner.admit(); setSuccess(`Staff role ${isNew ? 'created' : 'updated'} successfully.`);
+            clearScheduled = true;
+            setTimeout(() => {
+                try { owner.admit(); setSuccess(undefined); }
+                catch { /* A retired save cannot change another editor. */ }
+                finally { owner.retire(); }
+            }, 3_000);
+        } catch (err: unknown) {
+            if (!owner.belongs() || isSaveRetired(err)) return;
             setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} staff role`));
         } finally {
             operationStatusToast.dismiss(operationToastId);
-            setSubmitting(false);
+            if (owner.belongs()) setSubmitting(false);
+            if (!clearScheduled) owner.retire();
         }
     };
 
@@ -575,7 +605,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
         <HistoryNavigator<PractitionerRole> resourceType="PractitionerRole" resourceId={practitionerRoleId || ''}>
             {(showHistory) => (
                 <FormProvider {...methods}>
-                    <form onSubmit={handleSubmit(onSubmit)}>
+                    <form onSubmit={handleSubmit(data => onSubmit(data))}>
                         {/* When embedded in the Roles & Specialties tab (roleId prop set), UserPage's header already
                             provides the back button — only show our own on the standalone /roles/:id route. */}
                         <AppHeader showBackButton={!roleId}>
@@ -594,12 +624,14 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
 
                             <button
                                 className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
-                                disabled={submitting || !organizationSetupComplete}
+                                disabled={submitting || seatCreation.discovering || !organizationSetupComplete}
                                 type="submit"
                             >
                                 <Check />
-                                Save
+                                {isNew && seatCreation.retained ? 'Resume original creation' : 'Save'}
                             </button>
+                            {isNew && seatCreation.retained && <button type="button" className="btn" disabled={submitting}
+                                onClick={handleSubmit(data => onSubmit(data, 'check'))}>Check original creation</button>}
 
                             {!isNew && practitionerRoleId && (
                                 <button
@@ -624,6 +656,19 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                             </>
                         )}
 
+                        {(practitionerRole?.id || seatCreation.retained?.created && seatCreation.retained.roleId) &&
+                            <SavedClinicianSeatActions ownerKey={seatCreation.ownerKey} roleId={(practitionerRole?.id ?? seatCreation.retained?.roleId)!}
+                                disabled={submitting} beginSave={seatCreation.beginSave} onRole={async (saved, owner) => {
+                                    owner.admit(); await seatCreation.observeEnabledRole(saved, owner); owner.admit();
+                                    const merge = (roles: PractitionerRole[]) => [...roles.filter(role => role.id !== saved.id), saved];
+                                    setPractitionerState(previous => owner.isCurrentScope() && previous?.practitioner.id === owner.clientScope.practitionerId
+                                        ? { ...previous, roles: merge(previous.roles) } : previous);
+                                    setPractitionersList(previous => owner.isCurrentScope() ? previous.map(item =>
+                                        item.practitioner.id === owner.clientScope.practitionerId ? { ...item, roles: merge(item.roles) } : item) : previous);
+                                    owner.admit(); upsertCurrentUserPractitionerRole(saved);
+                                }} />}
+                        {progress && <DismissibleAlert status="info" onDismiss={() => setProgress(undefined)}>{progress}</DismissibleAlert>}
+                        {seatCreation.needsReentry && <p>Re-enter the original role details to check or resume this creation.</p>}
                         {success && (
                             <>
                                 <DismissibleAlert status="success" onDismiss={() => setSuccess(undefined)}>

@@ -1,5 +1,6 @@
 import type { Observation } from 'fhir/r4';
 import { computeBmi } from '../../ClinicianOverviewPage/vitalsCatalog';
+import type { SelfReport, SelfReportSource } from '../../../../utils/selfReport';
 
 const LOINC = 'http://loinc.org';
 const UCUM = 'http://unitsofmeasure.org';
@@ -124,4 +125,29 @@ export const buildPatientObservations = (
   }
 
   return out;
+};
+
+/** The patient's reading with their note, for the same route: not asked where it came from, so recorded as unknown. */
+export const buildNotedSelfReportReading = (input: PatientReadingInput): SelfReport | undefined => {
+  const note = input.note?.trim();
+  const fields = note ? readingFields(input) : undefined;
+  return note && fields ? { ...fields, note } : undefined;
+};
+
+/** The reading as a patient's own report: typed fields only. A note cannot ride on it, so a noted reading is not one. */
+export const buildSelfReportReading = (input: PatientReadingInput, source: SelfReportSource): SelfReport | undefined => {
+  const fields = input.note?.trim() ? undefined : readingFields(input);
+  return fields ? { ...fields, source } : undefined;
+};
+
+// The typed fields of a reading the route takes, from the catalogue.
+const readingFields = (input: PatientReadingInput) => {
+  const measurement = findMeasurement(input.measurementKey);
+  if (!measurement) return undefined;
+  if (measurement.inputType === 'bp') {
+    if (input.systolic == null || input.diastolic == null) return undefined;
+    return { type: 'reading' as const, measurement: measurement.key, unitCode: measurement.units[0].code, systolic: input.systolic, diastolic: input.diastolic, effectiveDateTime: input.effectiveDateTime };
+  }
+  if (input.value == null || !input.unitCode) return undefined;
+  return { type: 'reading' as const, measurement: measurement.key, unitCode: input.unitCode, value: input.value, effectiveDateTime: input.effectiveDateTime };
 };

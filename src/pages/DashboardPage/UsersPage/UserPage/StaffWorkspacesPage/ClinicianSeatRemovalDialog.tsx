@@ -19,7 +19,8 @@ import {
     staffAppointmentImpact,
     type StaffAppointmentImpact,
 } from '../../../../../utils/staffAppointmentImpact';
-import { clinicianSeatRemovalIsReady } from '../../../../../utils/clinicianSeatCharge';
+import { clinicianSeatRemovalIsReady, describeSeatRemovalBilling } from '../../../../../utils/clinicianSeatCharge';
+import { useSeatStanding } from '../../../../../utils/seatStanding';
 import { useReassignPlan } from '../../../../../hooks/useReassignPlan';
 import { executeReassign } from '../../../../../utils/booking/executeReassign';
 import { REASSIGN_BLOCKER_TEXT } from '../../../../../utils/booking/reassignFeasibility';
@@ -83,6 +84,8 @@ interface ClinicianSeatRemovalDialogProps {
     onOpenChange: (open: boolean) => void;
     /** Perform the actual save. Runs only after the appointments have been dealt with. */
     onConfirmed: () => Promise<void>;
+    /** The practice's billing status as read; absent or null says nothing about money. */
+    billingStatus?: string | null;
 }
 
 export const ClinicianSeatRemovalDialog = ({
@@ -92,11 +95,13 @@ export const ClinicianSeatRemovalDialog = ({
     staffName,
     onOpenChange,
     onConfirmed,
+    billingStatus,
 }: ClinicianSeatRemovalDialogProps) => {
     const { fetchAppointmentsForActors, fetchAppointment, updateAppointment } = useAppointmentServiceContext();
     const { createSlot, releaseBookingHold } = useScheduleServiceContext();
     // The removal belongs to this clinician and the person signed in; another of either, or closing, retires it.
     const saveScope = useSaveScope(practitioner.id);
+    const billingConsequence = describeSeatRemovalBilling(billingStatus, useSeatStanding());
     const { practitionersList } = usePractitionerServiceContext();
     const { canView, schedulesScope } = useStaffPermissionServiceContext();
 
@@ -276,8 +281,8 @@ export const ClinicianSeatRemovalDialog = ({
                     <p>
                         {`${staffName} stops being bookable and loses the seeing-patients side of the `
                         + 'practitioner workspace at their next sign-in. They keep the workspace itself and '
-                        + 'can still room patients. Your subscription stops being charged for the seat '
-                        + 'within the hour.'}
+                        + 'can still room patients.'}
+                        {billingConsequence ? ` ${billingConsequence}` : ''}
                     </p>
 
                     {/* A DEAD CONTROL WITH NO WAY OUT IS NOT THE SAFE ONE. This was one red sentence

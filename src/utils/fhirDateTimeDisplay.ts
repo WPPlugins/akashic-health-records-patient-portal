@@ -1,5 +1,8 @@
 const DATE_ONLY = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/;
 
+/** A FHIR date or dateTime holding only a year, a month or a day: a calendar date, never an instant. */
+export const isFhirDateOnly = (value: unknown): value is string => typeof value === 'string' && DATE_ONLY.test(value.trim());
+
 /**
  * A FHIR date-time for storage. A typed day stays a day: converting it to an instant would store UTC
  * midnight, which every reader west of Greenwich shows as the evening before.

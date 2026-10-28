@@ -1,3 +1,4 @@
+import { useActivationContinuation } from '../../../hooks/useActivationContinuation';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { TriangleAlert, UserPlus, KeyRound, Users } from 'lucide-react';
@@ -27,6 +28,12 @@ import { useDependentService, type CoGuardianRelationship } from '../../../servi
 import { calculateAge } from '../../../utils/dateUtils';
 import { HttpError } from '../../../services/HttpService.tsx';
 import { onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
+import { invitationMailNotice, invitationMailOf } from '../../../services/invitationMail';
+import { outcomeUnknown, type SaveTransport } from '../../../utils/saveOperation';
+import {
+    forgetGuardianRequest, guardianProducerAnswerOf, guardianProducerRefusalOf, keepGuardianRequest, keptGuardianRequest, newGuardianRequestId,
+    type GuardianProducerAnswer, type GuardianProducerFlow,
+} from '../../../services/guardianProducerRequest';
 
 // - the minimal parent-facing client.
 //
@@ -90,8 +97,8 @@ const ownedGuardianSend = async <T,>(
     scope: GuardianOnlyScope,
     childName: string,
     owner: OpeningOwner,
-    send: (transport: { admit: () => void; signal: AbortSignal }) => Promise<T>,
-): Promise<{ kind: 'sent'; value: T } | { kind: 'settled' | 'expired' | 'unknown'; text: string } | { kind: 'failed'; error: unknown } | { kind: 'retired' }> => {
+    send: (transport: { admit: () => void; onSend: () => void; signal: AbortSignal }) => Promise<T>,
+): Promise<{ kind: 'sent'; value: T } | { kind: 'settled' | 'expired' | 'unknown'; text: string; error?: unknown } | { kind: 'failed'; error: unknown } | { kind: 'retired' }> => {
     const controller = new AbortController();
     const sentFor = viewerEpoch();
     const sameViewer = () => viewerEpoch() === sentFor;
@@ -100,9 +107,10 @@ const ownedGuardianSend = async <T,>(
     owner.signal.addEventListener('abort', leave);
     const stop = onViewerChange(leave);
     let expired = false;
-    let admitted = 0;
+    // Set by the transport immediately before the request is handed to the network; until then the send can be given up.
+    let sent = false;
     const deadlineAt = Date.now() + GUARDIAN_SEND_DEADLINE_MS;
-    const timer = setTimeout(() => { if (admitted < 2) { expired = true; controller.abort(); } }, GUARDIAN_SEND_DEADLINE_MS);
+    const timer = setTimeout(() => { if (!sent) { expired = true; controller.abort(); } }, GUARDIAN_SEND_DEADLINE_MS);
     const ended = () => (expired && owner.isCurrent() && sameViewer() ? { kind: 'expired' as const, text: TOO_LONG } : { kind: 'retired' as const });
     try {
         // A confirmation still out when the send is retired or overdue is not waited for.
@@ -120,17 +128,17 @@ const ownedGuardianSend = async <T,>(
             admit: () => {
                 if (!ours()) throw new DOMException('This was put aside before it was sent.', 'AbortError');
                 // Checked here too, so a late continuation cannot slip in before the deadline's timer runs.
-                if (admitted < 2 && Date.now() >= deadlineAt) {
+                if (!sent && Date.now() >= deadlineAt) {
                     expired = true;
                     controller.abort();
                     throw new DOMException('This took too long to prepare.', 'AbortError');
                 }
-                admitted += 1;
             },
+            onSend: () => { sent = true; },
         });
         // Until it is admitted to the network the send is given up with its form or deadline; after that it is awaited.
         const givenUp = new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => {
-            if (admitted < 2) reject(new DOMException('This was put aside before it was sent.', 'AbortError'));
+            if (!sent) reject(new DOMException('This was put aside before it was sent.', 'AbortError'));
         }, { once: true }));
         sending.catch(() => undefined);
         givenUp.catch(() => undefined);
@@ -140,7 +148,7 @@ const ownedGuardianSend = async <T,>(
         if (error instanceof HttpError && error.status >= 400 && error.status < 500) {
             const text = errorText(error, NO_LONGER(childName));
             if (sameViewer()) scope.onSettled?.(text);
-            return ours() ? { kind: 'settled', text } : { kind: 'retired' };
+            return ours() ? { kind: 'settled', text, error } : { kind: 'retired' };
         }
         if (!ours()) return ended();
         return { kind: 'failed', error };
@@ -151,24 +159,147 @@ const ownedGuardianSend = async <T,>(
     }
 };
 
+// What a guardian is told about one add-a-child or invite-a-co-guardian request. The server finishes one request once
+// however often it is sent, so every unfinished or unconfirmed answer says to press again rather than to start over.
+const NOT_FINISHED = (action: string) => `This is not finished yet, and nothing more was made. Press ${action} again with the same details to finish it; it will not be done twice.`;
+const NOT_CONFIRMED = (action: string) => `We could not confirm whether this finished. Press ${action} again: it finishes this same request and never does it twice.`;
+const EARLIER_OPEN = (action: string) => `Your earlier request is not finished. Enter the same details and press ${action} to finish it; it will not be done twice.`;
+const EARLIER_UNREAD = (action: string) => `We could not check your earlier request just now. Pressing ${action} finishes that same request rather than starting another.`;
+const NOT_THE_SAME = (action: string) => `These are not the details of your earlier request, which is not finished. Enter the same details and press ${action} to finish it.`;
+const OVERTAKEN_TEXT = 'A later decision about this person was made first, so this request was not applied over it.';
+const EARLIER_UNBEGUN = (action: string) => `Your earlier request has not started yet. Press ${action} to send it; it is the same request, so it will not be done twice.`;
+
+type EarlierRequest = { text: string; tone: 'pending' | 'done' };
+
+/**
+ * The one request a guardian-only form is finishing. Only its opaque id is kept across reopening, and a reopened form
+ * reads how far it got first. A fresh id is made only once the server said it finished or was overtaken: a request it
+ * has not seen yet may still arrive, so the same id is sent again rather than a second request started beside it.
+ */
+const useGuardianRequest = (
+    flow: GuardianProducerFlow,
+    childId: string,
+    action: string,
+    readEarlier: (requestId: string, transport: SaveTransport) => Promise<GuardianProducerAnswer>,
+    onEarlierComplete: (answer: GuardianProducerAnswer) => void,
+) => {
+    const [requestId, setRequestId] = useState<string | undefined>(undefined);
+    const [earlier, setEarlier] = useState<EarlierRequest | null>(null);
+
+    const forget = (id: string) => {
+        forgetGuardianRequest(flow, childId, id);
+        setRequestId(undefined);
+    };
+
+    // Reads the kept request for this opening; nothing it learns is shown once the opening or viewer has moved on.
+    const check = (owner: OpeningOwner) => {
+        const kept = keptGuardianRequest(flow, childId);
+        setRequestId(kept);
+        setEarlier(null);
+        if (!kept) return;
+        const askedAs = viewerEpoch();
+        const current = () => owner.isCurrent() && viewerEpoch() === askedAs;
+        const transport: SaveTransport = {
+            signal: owner.signal,
+            admit: () => { if (!current()) throw new DOMException('This was put aside before it was sent.', 'AbortError'); },
+            onSend: () => undefined,
+        };
+        readEarlier(kept, transport).then((read) => {
+            if (!current()) return;
+            const answer = guardianProducerAnswerOf(read);
+            if (answer?.status === 'complete') {
+                forget(kept);
+                setEarlier({ text: 'Your earlier request finished.', tone: 'done' });
+                onEarlierComplete(answer);
+            } else if (answer?.status === 'overtaken') {
+                forget(kept);
+                setEarlier({ text: OVERTAKEN_TEXT, tone: 'done' });
+            } else if (answer) {
+                setEarlier({ text: answer.phase === 'start' ? EARLIER_UNBEGUN(action) : EARLIER_OPEN(action), tone: 'pending' });
+            } else {
+                setEarlier({ text: EARLIER_UNREAD(action), tone: 'pending' });
+            }
+        }, (error) => {
+            if (!current()) return;
+            // Not seen yet is not no effect: the original send may still arrive, so the id is kept and sent again.
+            if (error instanceof HttpError && error.status === 404) return;
+            setEarlier({ text: EARLIER_UNREAD(action), tone: 'pending' });
+        });
+    };
+
+    // The id this send carries, kept before it leaves so a lost answer, a closed form or a reload still finds it.
+    const begin = (): string => {
+        const id = requestId ?? newGuardianRequestId();
+        keepGuardianRequest(flow, childId, id);
+        setRequestId(id);
+        return id;
+    };
+
+    return { requestId, earlier, setEarlier, check, begin, forget };
+};
+
+/** What a guardian-only send's answer says, as one of: finished, not finished, overtaken, or a sentence to show. */
+const readProducerOutcome = (
+    outcome: Awaited<ReturnType<typeof ownedGuardianSend<GuardianProducerAnswer>>>,
+    action: string,
+): { kind: 'complete'; answer: GuardianProducerAnswer } | { kind: 'overtaken' | 'not-the-same' | 'open'; text: string } | { kind: 'retired' } => {
+    if (outcome.kind === 'retired') return { kind: 'retired' };
+    if (outcome.kind === 'sent') {
+        const answer = guardianProducerAnswerOf(outcome.value);
+        if (answer?.status === 'complete') return { kind: 'complete', answer };
+        if (answer?.status === 'overtaken') return { kind: 'overtaken', text: OVERTAKEN_TEXT };
+        return { kind: 'open', text: NOT_FINISHED(action) };
+    }
+    if (outcome.kind === 'failed') {
+        const refusal = guardianProducerRefusalOf(outcome.error);
+        if (refusal?.code === 'GUARDIAN_UNFINISHED') return { kind: 'open', text: NOT_FINISHED(action) };
+        if (outcomeUnknown(outcome.error)) return { kind: 'open', text: NOT_CONFIRMED(action) };
+        return { kind: 'open', text: errorText(outcome.error, NOT_CONFIRMED(action)) };
+    }
+    const code = guardianProducerRefusalOf(outcome.error)?.code;
+    if (code === 'OVERTAKEN') return { kind: 'overtaken', text: OVERTAKEN_TEXT };
+    if (code === 'REQUEST_REUSED') return { kind: 'not-the-same', text: NOT_THE_SAME(action) };
+    return { kind: 'open', text: outcome.text };
+};
+
+const EarlierRequestNotice = ({ earlier }: { earlier: EarlierRequest | null }) => {
+    if (!earlier) return null;
+    return <p role="status" className="text-sm">{earlier.text}</p>;
+};
+
 /**
  * 2a - create a login-less minor plus an immediately-active parent proxy.
  *
- * The server does this atomically (child Patient thin link full-proxy authority Consent
- * guardianship attestation), so there is nothing to orchestrate here.
+ * The server makes the child, a pending link, the grant and the guardianship attestation, then publishes both on the
+ * link. It is one request a retry finishes, so this form keeps the request's id until the server says it finished.
  */
 // A caller can draw its own trigger; `open` shows the dialog.
 export const AddDependentDialog = ({ onCreated, renderTrigger }: {
     onCreated: (added: { childPatientId: string; relatedPersonId: string; subjectName: string }) => void;
     renderTrigger?: (open: () => void) => ReactNode;
 }) => {
-    const { createDependent } = useDependentService();
+    const { createDependent, readDependentRequest } = useDependentService();
+    const opening = useOwnedOpening('');
     const [open, setOpen] = useState(false);
     const [firstname, setFirstname] = useState('');
     const [lastname, setLastname] = useState('');
     const [birthDate, setBirthDate] = useState('');
     const [error, setError] = useState<string | null>(null);
-    const [saving, setSaving] = useState(false);
+    // Busy only for the opening that sent: a retired send leaves no busy state and cannot clear a newer one.
+    const [sendingFor, setSendingFor] = useState<OpeningOwner | null>(null);
+    const saving = !!sendingFor?.isCurrent();
+    // An earlier request that finished is the same child: the list waits for it like any other added child.
+    const request = useGuardianRequest('dependent', '', 'Add child', readDependentRequest, (answer) => {
+        if (answer.childPatientId && answer.relatedPersonId) {
+            onCreated({ childPatientId: answer.childPatientId, relatedPersonId: answer.relatedPersonId, subjectName: 'your child' });
+        }
+    });
+
+    const openForm = () => {
+        setError(null);
+        setOpen(true);
+        request.check(opening.owner());
+    };
 
     const submit = async () => {
         setError(null);
@@ -203,12 +334,18 @@ export const AddDependentDialog = ({ onCreated, renderTrigger }: {
             return;
         }
 
-        setSaving(true);
-        // An answer arriving after a switch says nothing under another account.
-        const askedAs = viewerEpoch();
-        try {
-            const created = await createDependent({ firstname, lastname, birthDate });
-            if (viewerEpoch() !== askedAs) return;
+        // The send belongs to this opening, viewer and practice; an answer arriving after any of them moved on says nothing.
+        const requestId = request.begin();
+        const owner = opening.owner();
+        setSendingFor(owner);
+        const outcome = await ownedGuardianSend<GuardianProducerAnswer>({}, 'this child', owner,
+            (transport) => createDependent({ firstname, lastname, birthDate, requestId }, transport));
+        setSendingFor((current) => (current === owner ? null : current));
+        if (!owner.isCurrent()) return;
+        const read = readProducerOutcome(outcome, 'Add child');
+        if (read.kind === 'retired') return;
+        if (read.kind === 'complete' && read.answer.childPatientId && read.answer.relatedPersonId) {
+            request.forget(requestId);
             const subjectName = firstname.trim() + ' ' + lastname.trim();
             toast.success(`${firstname.trim()} was added.`);
             setOpen(false);
@@ -219,28 +356,25 @@ export const AddDependentDialog = ({ onCreated, renderTrigger }: {
             // and hoping. HealthLake is read-after-write eventual, so the refetch behind a 201 can come
             // back without the child - and a guardian told "they were added" who then does not see them
             // adds them again. Duplicate child records are worse than a slow list.
-            onCreated({ ...created, subjectName });
-        } catch (e) {
-            if (viewerEpoch() !== askedAs) return;
-            // A failure must NOT look like a success. The server flow is not transactional - a
-            // failure partway can leave an orphaned child record - so the parent has to know it did
-            // not complete rather than find a half-made dependent later.
-            setError(errorText(e, 'Could not add the child. Please try again.'));
-        } finally {
-            setSaving(false);
+            onCreated({ childPatientId: read.answer.childPatientId, relatedPersonId: read.answer.relatedPersonId, subjectName });
+            return;
         }
+        if (read.kind === 'overtaken') request.forget(requestId);
+        // A request that is not finished is never shown as added: the guardian finishes it by pressing again.
+        if (read.kind === 'not-the-same') request.check(owner);
+        setError(read.kind === 'complete' ? NOT_FINISHED('Add child') : read.text);
     };
 
     return (
         <>
-            {renderTrigger ? renderTrigger(() => setOpen(true)) : (
-            <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
+            {renderTrigger ? renderTrigger(openForm) : (
+            <Button type="button" variant="outline" size="sm" onClick={openForm}>
                 <UserPlus className="mr-1 h-4 w-4" aria-hidden="true" />
                 Add a child
             </Button>
             )}
 
-            <Dialog open={open} onOpenChange={setOpen}>
+            <Dialog open={open} onOpenChange={(next) => { if (!next) { opening.retire(); setSendingFor(null); } setOpen(next); }}>
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>Add a child</DialogTitle>
@@ -271,6 +405,8 @@ export const AddDependentDialog = ({ onCreated, renderTrigger }: {
                             </p>
                         </div>
 
+                        <EarlierRequestNotice earlier={request.earlier} />
+
                         {error && (
                             <p role="alert" className="text-sm text-destructive">{error}</p>
                         )}
@@ -297,6 +433,7 @@ export const AddDependentDialog = ({ onCreated, renderTrigger }: {
 export const ActivateChildDialog = ({
     childPatientId,
     childName,
+    hasLogin = false,
     onActivated,
     renderTrigger,
     confirmEligible,
@@ -304,43 +441,15 @@ export const ActivateChildDialog = ({
 }: {
     childPatientId: string;
     childName: string;
-    onActivated: () => void;
-    renderTrigger?: (open: () => void) => ReactNode;
+    hasLogin?: boolean;
+    onActivated: (isCurrent: () => boolean) => void;
+    renderTrigger?: (open: () => void, checking: boolean) => ReactNode;
 } & GuardianOnlyScope) => {
-    const { activateChildLogin } = useDependentService();
-    const opening = useOwnedOpening(childPatientId);
     const [open, setOpen] = useState(false);
-    const [email, setEmail] = useState('');
-    const [error, setError] = useState<string | null>(null);
-    // Busy only for the opening that sent: a retired send leaves no busy state and cannot clear a newer one.
-    const [sendingFor, setSendingFor] = useState<OpeningOwner | null>(null);
-    const saving = !!sendingFor?.isCurrent();
-
-    const submit = async () => {
-        setError(null);
-        if (!email.trim()) {
-            setError('An email address is required so they can set a password.');
-            return;
-        }
-
-        const sentTo = email.trim();
-        const owner = opening.owner();
-        setSendingFor(owner);
-        const outcome = await ownedGuardianSend({ confirmEligible, onSettled }, childName, owner, (transport) => activateChildLogin(childPatientId, email, transport));
-        // Only the opening that sent this settles it: a newer opening's busy state and messages are its own.
-        setSendingFor((current) => (current === owner ? null : current));
-        if (outcome.kind === 'retired' || !owner.isCurrent()) return;
-        if (outcome.kind === 'sent') {
-            toast.success(`An invitation was sent to ${sentTo}.`);
-            onActivated();
-            setOpen(false);
-            setEmail('');
-        } else if (outcome.kind === 'settled' || outcome.kind === 'expired' || outcome.kind === 'unknown') {
-            setError(outcome.text);
-        } else if (outcome.kind === 'failed') {
-            setError(errorText(outcome.error, 'Could not send the invitation. Please try again.'));
-        }
-    };
+    const flow = useActivationContinuation({ open, childPatientId, onActivated, confirmEligible, onSettled });
+    const { email, setEmail, error, submitting: saving } = flow;
+    const submit = () => { void flow.submit(); };
+    if (hasLogin && !flow.checking) return null;
 
     return (
         <>
@@ -358,7 +467,7 @@ export const ActivateChildDialog = ({
 
                 📌 Its two siblings on this row ("Add a child", "Invite a co-guardian") take no override:
                 their labels are fixed and short, so they cannot reproduce this. */}
-            {renderTrigger ? renderTrigger(() => setOpen(true)) : (
+            {renderTrigger ? renderTrigger(() => setOpen(true), flow.checking) : (
             <Button
                 type="button"
                 variant="outline"
@@ -367,17 +476,16 @@ export const ActivateChildDialog = ({
                 onClick={() => setOpen(true)}
             >
                 <KeyRound className="mr-1 h-4 w-4 shrink-0" aria-hidden="true" />
-                Give {childName} their own login
+                {flow.checking ? 'Check login setup' : <>Give {childName} their own login</>}
             </Button>
             )}
 
-            <Dialog open={open} onOpenChange={(next) => { if (!next) { opening.retire(); setSendingFor(null); } setOpen(next); }}>
+            <Dialog open={open} onOpenChange={(next) => { if (!next && !flow.retire()) return; setOpen(next); }}>
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>Give {childName} their own login</DialogTitle>
                         <DialogDescription>
-                            We will email them an invitation to sign in. Their existing record and history
-                            carry over; nothing is lost or duplicated.
+                            This gives them a login for their existing record and history. Setup and sign-in notices may need a status check.
                         </DialogDescription>
                     </DialogHeader>
 
@@ -404,16 +512,19 @@ export const ActivateChildDialog = ({
                         <div className="space-y-1">
                             <Label htmlFor="activate-email">Their email address</Label>
                             <Input id="activate-email" type="email" value={email}
-                                onChange={(e) => setEmail(e.target.value)} />
+                                onChange={(e) => setEmail(e.target.value)} disabled={saving} />
                         </div>
 
+                        {flow.notice && <p role="status" className="text-sm">{flow.notice}</p>}
+                        {flow.answer?.caseReference && <p className="text-xs">Reference: {flow.answer.caseReference}</p>}
                         {error && (
                             <p role="alert" className="text-sm text-destructive">{error}</p>
                         )}
 
+                        {flow.canStartNew && <Button type="button" onClick={flow.startNew} disabled={saving}>Start a new activation</Button>}
                         <div className="flex justify-end">
                             <Button type="button" className="btn btn-green" onClick={submit} disabled={saving}>
-                                {saving ? 'Sending…' : 'Send invitation'}
+                                {saving ? (flow.checking ? 'Checking…' : 'Creating login…') : flow.checking ? 'Check status' : 'Create login'}
                             </Button>
                         </div>
                     </div>
@@ -450,7 +561,7 @@ export const InviteCoGuardianDialog = ({
     onInvited: () => void;
     renderTrigger?: (open: () => void) => ReactNode;
 } & GuardianOnlyScope) => {
-    const { inviteCoGuardian } = useDependentService();
+    const { inviteCoGuardian, readCoGuardianRequest } = useDependentService();
     const opening = useOwnedOpening(childPatientId);
     const [open, setOpen] = useState(false);
     const [firstname, setFirstname] = useState('');
@@ -461,6 +572,14 @@ export const InviteCoGuardianDialog = ({
     // Busy only for the opening that sent: a retired send leaves no busy state and cannot clear a newer one.
     const [sendingFor, setSendingFor] = useState<OpeningOwner | null>(null);
     const saving = !!sendingFor?.isCurrent();
+    const request = useGuardianRequest('co-guardian', childPatientId, 'Send invitation',
+        (requestId, transport) => readCoGuardianRequest(childPatientId, requestId, transport), () => onInvited());
+
+    const openForm = (show: () => void) => {
+        setError(null);
+        show();
+        request.check(opening.owner());
+    };
 
     const submit = async () => {
         setError(null);
@@ -474,32 +593,38 @@ export const InviteCoGuardianDialog = ({
         }
 
         const sentTo = email.trim();
+        const requestId = request.begin();
         const owner = opening.owner();
         setSendingFor(owner);
-        const outcome = await ownedGuardianSend({ confirmEligible, onSettled }, childName, owner,
-            (transport) => inviteCoGuardian(childPatientId, { email, firstname, lastname, relationship }, transport));
+        const outcome = await ownedGuardianSend<GuardianProducerAnswer>({ confirmEligible, onSettled }, childName, owner,
+            (transport) => inviteCoGuardian(childPatientId, { email, firstname, lastname, relationship, requestId }, transport));
         // Only the opening that sent this settles it: a newer opening's busy state and messages are its own.
         setSendingFor((current) => (current === owner ? null : current));
-        if (outcome.kind === 'retired' || !owner.isCurrent()) return;
-        if (outcome.kind === 'sent') {
-            // Deliberately "invited", never "added" - nothing is granted until they accept.
-            toast.success('Invitation sent to ' + sentTo + '.');
+        if (!owner.isCurrent()) return;
+        const read = readProducerOutcome(outcome, 'Send invitation');
+        if (read.kind === 'retired') return;
+        if (read.kind === 'complete') {
+            request.forget(requestId);
+            // Deliberately "invited", never "added" - nothing is granted until they accept. A finished request has
+            // queued its email; an earlier invitation sent again says what its email did.
+            const notice = invitationMailNotice(invitationMailOf(read.answer.invitation ?? 'queued'), sentTo);
+            toast[notice.tone](notice.text);
             onInvited();
             setOpen(false);
             setFirstname('');
             setLastname('');
             setEmail('');
-        } else if (outcome.kind === 'settled' || outcome.kind === 'expired' || outcome.kind === 'unknown') {
-            setError(outcome.text);
-        } else if (outcome.kind === 'failed') {
-            setError(errorText(outcome.error, 'Could not send the invitation. Please try again.'));
+            return;
         }
+        if (read.kind === 'overtaken') request.forget(requestId);
+        if (read.kind === 'not-the-same') request.check(owner);
+        setError(read.text);
     };
 
     return (
         <>
-            {renderTrigger ? renderTrigger(() => setOpen(true)) : (
-            <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
+            {renderTrigger ? renderTrigger(() => openForm(() => setOpen(true))) : (
+            <Button type="button" variant="outline" size="sm" onClick={() => openForm(() => setOpen(true))}>
                 <Users className="mr-1 h-4 w-4" aria-hidden="true" />
                 Invite a co-guardian
             </Button>
@@ -576,6 +701,8 @@ export const InviteCoGuardianDialog = ({
                                 </SelectContent>
                             </Select>
                         </div>
+
+                        <EarlierRequestNotice earlier={request.earlier} />
 
                         {error && (
                             <p role="alert" className="text-sm text-destructive">{error}</p>

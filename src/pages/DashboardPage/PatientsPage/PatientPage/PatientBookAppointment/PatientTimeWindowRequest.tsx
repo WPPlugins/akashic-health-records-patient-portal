@@ -20,6 +20,13 @@ import {
   PREFERRED_DAY_OPTIONS,
   PREFERRED_TIME_OF_DAY_OPTIONS,
 } from "../../../../../utils/appointmentAvailabilityPreference";
+import {
+  CheckingYourBooking,
+  isBookingRetired,
+  isBookingUnconfirmed,
+  useBookingOperation,
+} from "../../../../../components/booking/CheckingYourBooking";
+import { BOOKING_STORAGE_UNAVAILABLE, BookingStorageUnavailableError, type BookingOperationEntry } from "../../../../../utils/booking/bookingOperation";
 
 interface PatientTimeWindowRequestProps {
   onSuccess?: (message: string, appointment?: Appointment) => void;
@@ -47,6 +54,14 @@ const PatientTimeWindowRequest = ({
   const [selectedTimes, setSelectedTimes] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
+  const booking = useBookingOperation({
+    opening: "time-window-request",
+    practice: practice?.id,
+    patient: patientState?.id,
+  });
+  const requestedMessage =
+    "Your request has been submitted. The practice will reach out with appointment options.";
+  booking.onBooked((appointment) => onSuccess?.(requestedMessage, appointment));
 
   const toggle = (
     list: string[],
@@ -74,7 +89,11 @@ const PatientTimeWindowRequest = ({
     }
 
     setSubmitting(true);
+    let operation: BookingOperationEntry | undefined;
     try {
+      // Kept before anything is sent; a device that cannot keep it does not send.
+      operation = await booking.begin();
+      const sending = operation;
       const participants: AppointmentParticipant[] = [
         {
           actor: createReferenceObject(
@@ -106,27 +125,46 @@ const PatientTimeWindowRequest = ({
       // path does. getCampaignCtaAttribution() never throws; clearCampaignCtaAttribution() fires only
       // after this POST has actually succeeded (consume-once - a failed/retried request must still
       // attribute).
-      const created = await createAppointment(payload, getCampaignCtaAttribution(), undefined, bookingOrganization?.id);
+      const cta = getCampaignCtaAttribution();
+      const result = await booking.send(sending, (operationId) =>
+        createAppointment(payload, cta, undefined, bookingOrganization?.id, operationId));
+      // Settled for a view no longer shown: it is not announced, attributed or confirmed here.
+      if (result.kind === "retired") return;
+      const created = result.appointment;
       clearCampaignCtaAttribution();
 
-      const message =
-        "Your request has been submitted. The practice will reach out with appointment options.";
+      const message = requestedMessage;
       onSuccess?.(message, created);
       toast.success(message, { position: "top-right" });
       // Stays open on what was sent, as the slot-based path does; closing is the patient's Done.
       setSent(describePreferredAvailability(selectedDays, selectedTimes));
     } catch (error) {
+      // Its outcome is unknown: the check below stands in for the form until it is known.
+      if (isBookingUnconfirmed(error) || isBookingRetired(error)) return;
       console.error("Failed to submit appointment request:", error);
+      if (error instanceof BookingStorageUnavailableError) {
+        toast.error(BOOKING_STORAGE_UNAVAILABLE, { position: "top-right" });
+        return;
+      }
       toast.error(
         "Could not submit your appointment request. Try again.",
         { position: "top-right" },
       );
     } finally {
+      await booking.abandonIfUnsent(operation);
       setSubmitting(false);
     }
   };
 
   const organizationName = practice?.name || "the practice";
+
+  if (booking.recovery) {
+    return (
+      <div className="py-2" data-booking-state="checking">
+        <CheckingYourBooking control={booking} onDone={onClose} bookedMessage={requestedMessage} />
+      </div>
+    );
+  }
 
   if (sent !== null) {
     return (

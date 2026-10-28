@@ -14,7 +14,7 @@ import { FhirCodeableConceptDisplay } from "../../utils/fhirCodeableConcept";
 import { formatDate, calculateAge, patientAgeLabel } from "../../utils/dateUtils";
 import { formatPhoneNumber } from "../../utils/phoneNumber";
 import { usePatientServiceContext } from "../../services";
-import { getCognitoUsername, patientHasLogin } from "../../utils/cognitoIdentity";
+import { getCognitoUsername, getLoginEmail, patientHasLogin } from "../../utils/cognitoIdentity";
 import { EditableField, type EditableFieldOption } from "../FieldHistory/EditableField";
 import { Field } from "../FieldHistory/Field";
 import { getImportSourceId, getMedicalRecordNumber } from "../../utils/patientRecordIdentifiers";
@@ -43,6 +43,7 @@ import { StaffSmsVerificationDialog } from "./StaffSmsVerificationDialog";
 import RecoverLoginEmailDialog from "../../pages/DashboardPage/PatientsPage/PatientPage/RecoverLoginEmailDialog.tsx";
 import StaffUnlockDialog from "../../pages/DashboardPage/PatientsPage/PatientPage/StaffUnlockDialog.tsx";
 import GivePatientALoginDialog from "../../pages/DashboardPage/PatientsPage/PatientPage/GivePatientALoginDialog.tsx";
+import { useHasActivationReference } from '../../hooks/useActivationContinuation';
 import {
   ABSENCE_LABEL,
   absenceLabelFor,
@@ -548,7 +549,9 @@ const PatientProfileCard = ({
   // contact point staff can edit. Read-only; changing the login is a separate patient-only flow. For an
   // affiliation-only caller the server strips meta.tag, so this is undefined and the field is omitted
   // entirely - it appears only where the full resource reaches this card, i.e. a patient this org has a care relationship with.
-  const loginEmail = getCognitoUsername(patient);
+  const loginUsername = getCognitoUsername(patient);
+  // A username that is the account UUID is a login with no address to show: "Has a login", recovery kept.
+  const loginEmail = getLoginEmail(patient);
   /**
  * - "HAS A LOGIN" IS NOT "WE KNOW THE ADDRESS", and this card treated them as one.
  *
@@ -558,6 +561,7 @@ const PatientProfileCard = ({
  * message about a child.
  */
   const hasLogin = patientHasLogin(patient);
+  const hasActivationReference = useHasActivationReference(patient.id ?? '');
   const maritalCode = patient.maritalStatus?.coding?.[0]?.code ?? "";
 
   const dateOfBirth = patient.birthDate
@@ -774,7 +778,10 @@ const PatientProfileCard = ({
                   )}
                 </div>
               )}
-              {hasLogin && !loginEmail && (
+              {hasLogin && editable && patient.id && hasActivationReference && (
+                <button type="button" className="btn btn-blue-ghost" onClick={() => setGiveLoginOpen(true)}>Check login setup</button>
+              )}
+              {hasLogin && !loginUsername && (
                 /**
  * - THE PATIENT HAS A LOGIN AND WE DO NOT KNOW THE ADDRESS.
  *
@@ -796,12 +803,12 @@ const PatientProfileCard = ({
                   />
                 </div>
               )}
-              {loginEmail && (
+              {loginUsername && (
                 <div className="ahr-patient-profile-card__field--full">
                   <Field
                     label="Login Email"
                     variant="stacked"
-                    value={loginEmail}
+                    value={loginEmail ?? <span className="text-muted-foreground">Has a login</span>}
                   />
                   {/* Card 145 — deliberately HERE, beside the field it changes, rather than as a
                       top-level action. The receptionist workspace already stacks card 187's
@@ -1207,15 +1214,14 @@ const PatientProfileCard = ({
  PUTs - so the only honest refresh is a re-read." Both dialogs change the same tag by the
  same mechanism; they now refresh the same way.
 
- The button disappearing is a CONSEQUENCE of the record being right, never a thing to
- hide directly - `loginEmail` gates it, so a correct refresh removes it on its own. */
-            onActivated={() => {
+ The retained activation's Check remains reachable after account tags appear. */
+            onActivated={(isCurrent) => {
               if (!patient.id) return;
               fetchPatient(patient.id, false, undefined, true)
-                .then((latest) => onPatientUpdated?.(latest))
-                .catch((err) =>
-                  console.error("Failed to refresh patient after giving them a login:", err),
-                );
+                .then((latest) => { if (isCurrent()) onPatientUpdated?.(latest); })
+                .catch((err) => {
+                  if (isCurrent()) console.error("Failed to refresh patient after giving them a login:", err);
+                });
             }}
           />
         )}

@@ -11,7 +11,7 @@
 import { useMemo } from 'react';
 import { environment } from '../../environments/environment';
 import { useHttpService } from '../HttpService';
-import type { VideoTransport } from './VideoTransport';
+import type { LeaveOptions, VideoTransport } from './VideoTransport';
 import type {
     AvailableSession,
     CreateSessionResult,
@@ -26,7 +26,7 @@ import type {
 
 interface Deps {
     get: <T>(url: string) => Promise<T>;
-    post: <T>(url: string, data: any) => Promise<T>;
+    post: <T>(url: string, data: any, options?: LeaveOptions) => Promise<T>;
     /** `environment.fhirBaseApi` in the app - it ALREADY ends in `/R4`. */
     baseUrl: string;
 }
@@ -64,7 +64,9 @@ export function buildVideoTransport({ get, post, baseUrl }: Deps): VideoTranspor
  * and tore the meeting down for their own doctor, unrecoverably. `/leave` marks this caller
  * gone; the SERVER ends the meeting only when the last participant is out, and says which
  * happened in `status` (`'active'` = others are still in the room). */
-        leaveSession: (sessionId: string) => post<SessionStatusResult>(`${root}/${sessionId}/leave`, {}),
+        leaveSession: (sessionId: string, options?: LeaveOptions) => options
+            ? post<SessionStatusResult>(`${root}/${sessionId}/leave`, {}, options)
+            : post<SessionStatusResult>(`${root}/${sessionId}/leave`, {}),
 
         /** `POST /R4/video-session/{id}/end` `{sessionId, status:'ended'}`. HOST ONLY - the route
  * is `PRACTITIONERS` and the handler additionally checks the caller IS the host, so a non-host
@@ -90,6 +92,10 @@ export function buildVideoTransport({ get, post, baseUrl }: Deps): VideoTranspor
  * tiebreaker across a patient's teams. */
         inviteTeam: (sessionId: string, teamId: string) =>
             post<InviteTeamResult>(`${root}/${sessionId}/invite`, { teamId }),
+
+        /** The same route's one other action, exactly `{repair:'discovery'}`: no team is named or chosen. */
+        repairDiscovery: (sessionId: string) =>
+            post<InviteTeamResult>(`${root}/${sessionId}/invite`, { repair: 'discovery' }),
 
         /** `GET /R4/video-session` (the COLLECTION route) `{sessions:[...]}`.
  *

@@ -6,7 +6,7 @@ import { buildInvoiceResource, type InvoiceDraft } from '../utils/invoiceTransfo
 import { fetchAllBundlePages } from '../utils/fetchAllBundlePages';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { IncompleteLedgerError } from '../utils/paymentModel';
-import { overlayHeld, refersToPatient, sameViewerSince, startSearch } from '../utils/writeThroughHold';
+import { markSearchStarted, overlayHeld, overlayHeldPage, refersToPatient, sameViewerSince, startSearch } from '../utils/writeThroughHold';
 import { useCacheOwner } from '../utils/cacheOwner';
 import { isBillOf, owningPracticeOf } from '../utils/billOwner';
 
@@ -45,6 +45,7 @@ export const useInvoiceService = () => {
     // (via _tag), so the client must not send an org/issuer param.
     const fetchInvoices = useCallback(
         async (pageSize: number, pageParam?: string, query?: string, status?: string, dateSearch?: string[]): Promise<Bundle<Invoice>> => {
+            const started = startSearch();
             const params = new URLSearchParams();
             params.set('_count', String(pageSize));
             // Newest first by invoice date. The server dates every invoice at creation and again at issue,
@@ -62,7 +63,7 @@ export const useInvoiceService = () => {
             // and renders one page at a time. Wrapping it in a paginator would make "next page" fetch
             // every page, which is the opposite of what the screen asks for. The bound is not "the
             // result cannot exceed one page"; it is "one page is the caller's unit of work".
-            return get<Bundle<Invoice>>(`${API_URL}/Invoice?${params.toString()}`);
+            return overlayHeldPage('Invoice', markSearchStarted(await get<Bundle<Invoice>>(`${API_URL}/Invoice?${params.toString()}`), started)) as Bundle<Invoice>;
         },
         [get],
     );

@@ -10,6 +10,7 @@
 // Pure presentation, like everything else in this folder: no SDK, no transport, no fetch. It does not
 // care whether the meeting arrived by WebSocket push or by the late-joiner `listAvailable()` lookup -
 // both write the same `AvailableSession` shape into the same state, deliberately.
+import { useEffect, useState } from 'react';
 import { Video } from 'lucide-react';
 import { useVideoServiceContext } from '../../services/VideoService';
 import { useAuthServiceContext } from '../../services/AuthService';
@@ -19,12 +20,49 @@ import { useOptionalEncounterServiceContext } from '../../services/EncounterServ
 import { useOptionalActiveEncounterContext } from '../../pages/DashboardPage/ClinicianOverviewPage/ActiveEncounterContext';
 import { deriveStatus } from '../../pages/DashboardPage/ClinicianOverviewPage/encounterLifecycle';
 import { extractEncounterIdFromRoomThreadId, isEncounterRoomThreadId } from '../../utils/encounterRoomThread';
+import { VISIT_NOT_STARTED_NOTICE } from '../../services/video/callMachine';
+
+/** Looked at again while a colleague waits for the visit to start. */
+const READINESS_RECHECK_MS = 15_000;
 
 export const AvailableMeetingBanner = () => {
     const { call, joinAvailable } = useVideoServiceContext();
     const { currentUser } = useAuthServiceContext();
     const encounters = useOptionalEncounterServiceContext();
     const slot = useOptionalActiveEncounterContext();
+
+    // A COLLEAGUE MAY JOIN ONLY ONCE THE VISIT IS IN PROGRESS, as the server's join gate holds: before then only the
+    // patient and the visit's own clinician may be in the room. Read from the visit itself, again while waiting; one
+    // that cannot be read offers Join and the server decides. The patient, the host and a returning participant skip it.
+    const offered = call.available;
+    const viewerRef = currentUser?.fhir?.id ? `${currentUser.fhir.resourceType}/${currentUser.fhir.id}` : undefined;
+    const visitId = offered && isEncounterRoomThreadId(offered.context) ? extractEncounterIdFromRoomThreadId(offered.context) : null;
+    const awaitsStart = !!offered && !!visitId && !offered.returning && currentUser?.fhir?.resourceType === 'Practitioner'
+        && offered.initiator !== viewerRef && !!encounters;
+    const readVisit = encounters?.fetchEncounter;
+    // Kept with the offer and viewer it was read for, so a new offer reads as checking from its first render.
+    const readinessKey = awaitsStart && visitId ? `${offered!.sessionId}|${viewerRef}` : '';
+    const [read, setRead] = useState<{ key: string; status: 'waiting' | 'ready' }>();
+    const readiness = read && read.key === readinessKey ? read.status : 'checking';
+    useEffect(() => {
+        if (!awaitsStart || !visitId || !readVisit) return;
+        let live = true;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const look = async () => {
+            try {
+                const visit = await readVisit(visitId, true);
+                if (!live) return;
+                const ownClinician = (visit.participant ?? []).some((p) => p.individual?.reference === viewerRef);
+                if (visit.status === 'in-progress' || ownClinician) { setRead({ key: readinessKey, status: 'ready' }); return; }
+                setRead({ key: readinessKey, status: 'waiting' });
+                timer = setTimeout(() => void look(), READINESS_RECHECK_MS);
+            } catch {
+                if (live) setRead({ key: readinessKey, status: 'ready' });
+            }
+        };
+        void look();
+        return () => { live = false; clearTimeout(timer); };
+    }, [awaitsStart, visitId, readinessKey, readVisit, viewerRef]);
 
     // THE SHIP GATE. This is an ENTRY POINT - for a patient it is the ONLY one, since they never
     // start a meeting themselves - so it belongs behind the same flag as "Start video" and not with
@@ -59,6 +97,8 @@ export const AvailableMeetingBanner = () => {
     // call nor silently lost while the user is busy. Prominence while busy is a styling question, and
     // it is deliberately not solved by hiding.
     const busy = call.phase !== 'idle';
+    // Not joinable yet, or not yet known to be: no Join, and the truth about why.
+    const notYet = awaitsStart && readiness !== 'ready';
 
     // The meeting window treats as host only whoever holds this visit's encounter, so a host coming back
     // through here takes it up first, as Resume documentation does. A failed read still joins.
@@ -104,8 +144,12 @@ export const AvailableMeetingBanner = () => {
                 ⛔ `returning` is server-derived and optional: absent means first invitation, which is the
                 wording that was already here and is never wrong for a newcomer. */}
             <p className={`text-xs font-semibold sm:text-sm ${busy ? 'text-ink-strong' : 'text-sky-900 dark:text-sky-200'}`}>
-                {available.returning
-                    ? 'You left this visit — it is still going.'
+                {notYet
+                    ? VISIT_NOT_STARTED_NOTICE
+                    : available.returning
+                    ? isVisit
+                        ? 'You left this visit — it is still going.'
+                        : 'You left this case conference — it is still going.'
                     : !isVisit
                         ? 'A case conference is waiting for you to join.'
                         : isClinician
@@ -114,13 +158,15 @@ export const AvailableMeetingBanner = () => {
             </p>
             {/* No Decline. Not joining IS the refusal — nothing is sent, and the meeting simply stays
                 available until it ends. There is no state on the server for "this person said no". */}
-            <button
-                type="button"
-                className="btn btn-green shrink-0"
-                onClick={() => void join()}
-            >
-                <Video className="w-4 h-4" />{available.returning ? 'Rejoin' : 'Join'}
-            </button>
+            {!notYet && (
+                <button
+                    type="button"
+                    className="btn btn-green shrink-0"
+                    onClick={() => void join()}
+                >
+                    <Video className="w-4 h-4" />{available.returning ? 'Rejoin' : 'Join'}
+                </button>
+            )}
         </div>
     );
 };

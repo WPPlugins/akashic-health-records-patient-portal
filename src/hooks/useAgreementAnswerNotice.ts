@@ -7,7 +7,8 @@ import { useRereadOnReturn } from './useRereadOnReturn';
 /**
  * Tells one agreement row that its answer may have changed: an answer returned in this client, or the server's notice
  * of one accepted elsewhere for this patient, this document and the session's practice. The notice never carries the
- * answer, so it only invalidates; the row confirms by reading its own status. Coming back to the window reads quietly.
+ * answer, so it only invalidates; the row confirms by reading its own status. Coming back to the window reads quietly,
+ * unless the row's surface already rereads it when the page is seen again (no `onReturn`).
  */
 export const useAgreementAnswerNotice = (
     { patientId, instrument, practiceId, enabled = true }: {
@@ -17,7 +18,7 @@ export const useAgreementAnswerNotice = (
         enabled?: boolean;
     },
     onNotice: () => void,
-    onReturn: () => void,
+    onReturn?: () => void,
 ): void => {
     const socket = useOptionalWebSocketServiceContext();
     const subscribe = socket?.subscribe;
@@ -37,5 +38,5 @@ export const useAgreementAnswerNotice = (
         return () => unsubscribe(AUTHORIZATION_ANSWER_EVENT, heard);
     }, [listening, patientId, instrument, subscribe, unsubscribe]);
 
-    useRereadOnReturn(onReturn, listening);
+    useRereadOnReturn(() => onReturn?.(), listening && Boolean(onReturn));
 };

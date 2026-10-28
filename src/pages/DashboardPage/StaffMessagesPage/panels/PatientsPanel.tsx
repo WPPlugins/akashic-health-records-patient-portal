@@ -1,3 +1,4 @@
+import { useChatSendRecovery } from '../../../../hooks/useChatSendRecovery';
 import { scannedPhotoSrc } from '../../../../utils/fhirPhoto';
 import React, { useState, useEffect, useContext } from 'react';
 import {
@@ -32,6 +33,7 @@ import {
 import { isStaffSide } from '../../ReceptionistHomePage/frontDeskRail';
 import { CommunicationRequestModal } from '../../../../modals';
 import { Card, CardContent, CardTitle } from '../../../../components/ui/card';
+import { Button } from '../../../../components/ui/button';
 import { Skeleton } from '../../../../components/ui/skeleton';
 import { Spinner } from '../../../../components/ui/spinner';
 import {
@@ -48,7 +50,7 @@ import ReferralArrivalItem from '../../../../components/messages/ReferralArrival
 import { useReferralQueue } from '../../../../hooks/useReferralQueue';
 import { referralMatchStateFor } from '../../../../utils/messaging/referralMatchState';
 import MatchReferralToPatientDialog from '../../ReferralsPage/MatchReferralToPatientDialog';
-import { useSaveScope, type SaveOperation } from '../../../../utils/saveOperation';
+import { isSaveRetired, useSaveScope, type SaveOperation } from '../../../../utils/saveOperation';
 import type { ReferralRequestScope } from '../../../../utils/referralRequestScope';
 import { MessagesLoadFailure } from './MessagesLoadFailure';
 import { awaitsDeskReply, claimAfterReply, type ThreadClaimState } from '../../../../utils/messaging/threadClaim';
@@ -77,14 +79,17 @@ import { formatRelativeTime } from "../../../../utils/formatRelativeTime";
 import { describeBlockedAction, isRefusedRead } from "../../../../utils/fetchFailureMessage";
 import { InboxAvatar } from "../../MessagesPage/InboxRow";
 import { SearchControl } from "../../../../components/ui/search-control";
-import { getFhirPhotoUrl } from "../../../../utils/fhirPhoto.ts";
 import { DeskDirectoryRow, DeskInboxRow } from "./DeskInboxRow";
 import { useColleagueInboxRows } from "./useColleagueInboxRows";
 import { patientDirectoryLine } from "./patientDirectoryLine";
 import { BackToConversationsButton, NewConversationButton } from "./ConversationListSwitch";
-import { counterpartyRowName, rowNameText, type NameRead, type RowName } from "../../../../utils/messaging/counterpartyRowName";
+import { counterpartyRowName, rowNameText, unnamedAuthorOf, type NameRead, type RowName } from "../../../../utils/messaging/counterpartyRowName";
 import { CounterpartyAvatar, CounterpartyName } from "./CounterpartyName";
 import { ColleaguesPanel } from "./ColleaguesPanel";
+import { namedSend, type SendOperation } from "../../../../utils/messaging/sendOperation";
+import { rankThreadListing, rowsNoticeFor } from "../../../../utils/messaging/threadListingNotice";
+import { ThreadListingNotice } from "../../../../components/messages/ThreadListingNotice";
+import type { SaveTransport } from '../../../../utils/saveOperation';
 
 interface PatientsPanelProps {
   initialOpenRequestId?: string;
@@ -112,12 +117,15 @@ const requirePatient = (patient: Patient | undefined): Patient => {
 };
 
 export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequestId, initialOpenWith, showChrome = false, view, initialOpenColleagueRequestId }) => {
+  // Chat holds each named send for a full reload and settles what a reload left.
+  const sendRecovery = useChatSendRecovery();
   const desk = view !== undefined;
   const { currentUser, USER_ROLES, userRole, currentOrganization } = useAuthServiceContext();
   const { fetchPatients, fetchPatient, patientState, setTempPatientState } =
     usePatientServiceContext();
   const {
     saveCommunicationBundle,
+    readCommunications,
     createCommunication,
     // The write's own result goes on screen - see the note at the send.
     addCommunicationToState,
@@ -129,7 +137,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     claimFrontDeskThread,
     releaseFrontDeskThread,
     createCommunicationForThread,
-    threadListingFailed,
+    threadListingState,
   } = useCommunicationServiceContext();
   const { extractReferenceId, createReferenceObject } = useFhirServiceContext();
   // - the roster the claim strip resolves a colleague's NAME from.
@@ -162,6 +170,11 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     loadCommunicationData,
   } = useCommunicationManager({ rereadOnOpen: true });
   const { subscribe, unsubscribe } = useWebSocketServiceContext();
+
+  // Staff have no helper grant to refuse - see `rankThreadListing` - so only the scope's own
+  // listing state decides this. Retried the same way everywhere: a fresh read for this scope.
+  const listingRank = rankThreadListing({ state: threadListingState });
+  const retryListing = () => void loadCommunicationData(true);
 
   const currentPractitionerRef = currentUser?.fhir?.id
     ? `Practitioner/${currentUser.fhir.id}`
@@ -595,6 +608,8 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       setShowConversationMobile(true);
     } catch (err: unknown) {
       if (ticket !== openTicket.current) return;
+      // Retired with the practice or viewer it was opened for: nothing to say, show or select here.
+      if (isSaveRetired(err)) return;
       console.error("Error opening thread:", err);
       // A REFUSAL IS NOT A FAILURE. The patient portal met this first - a caregiver refused by the
       // authority tier was told to try again - and the same string was here, on the same component,
@@ -626,6 +641,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     message: string,
     attachment?: Attachment,
     references?: Reference[],
+    send?: SendOperation,
   ) => {
     if (
       (!message.trim() &&
@@ -654,7 +670,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       // See the note in `MessagesPage`: the write's own result goes on screen, because the
       // search that would fetch it back is eventually consistent and loses the race. This is
       // the panel the defect was measured on.
-      addCommunicationToState(await createCommunication(transformedCommunication));
+      addCommunicationToState(await createCommunication(namedSend(transformedCommunication, send), send));
 
       // Whoever answers an unclaimed desk conversation is handling it; the server says whether they are.
       const handled = inDemoVisit ? undefined : await claimAfterReply(poolClaimUnavailable ? undefined : poolClaim, claimFrontDeskThread);
@@ -666,11 +682,12 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     }
   };
 
-  const handleUpdateMessages = async (updatedMessages: Communication[]) => {
+  const handleUpdateMessages = async (updatedMessages: Communication[], transport?: SaveTransport): Promise<Communication[]> => {
     try {
-      await saveCommunicationBundle(updatedMessages);
+      return await saveCommunicationBundle(updatedMessages, transport);
     } catch (updateError: unknown) {
       console.error("Failed to update message receipt status:", updateError);
+      return [];
     }
   };
 
@@ -750,6 +767,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
         try {
           claim = (await openFrontDeskThread(patient.id as string, organizationId, getThreadPoolKey(communicationRequest))).claim;
         } catch (claimError: unknown) {
+          if (isSaveRetired(claimError)) return;
           // The conversation still opens; nobody is offered the claim on a state nobody could read.
           console.error("Error reading reply ownership:", claimError);
           claimUnavailable = true;
@@ -769,6 +787,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       setShowConversationMobile(true);
     } catch (chatError: unknown) {
       if (ticket !== openTicket.current) return;
+      if (isSaveRetired(chatError)) return;
       console.error("Error opening chat:", chatError);
       setError(describeBlockedAction(chatError, "Failed to open chat"));
     } finally {
@@ -789,7 +808,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       setPoolClaim(poolThread.claim);
       setPoolClaimUnavailable(false);
     } catch (claimError: unknown) {
-      console.error("Error reading reply ownership:", claimError);
+      if (!isSaveRetired(claimError)) console.error("Error reading reply ownership:", claimError);
     } finally {
       setPoolClaimRetrying(false);
     }
@@ -854,16 +873,54 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     // The thread listing is non-fatal on purpose, so a failure lands here as zero rows and used to be
     // reported as "No conversations yet" - a positive claim about somebody's inbox, made at the one
     // moment the screen has no idea what is in it. This says what is actually known instead, and offers
-    // the only thing that can help. Only reached when there is genuinely nothing to show: a partial
-    // answer still renders its rows rather than hiding them behind a warning.
-    if (filteredInboxRequests.length === 0 && threadListingFailed && !searchTerm) {
+    // the only thing that can help. Only a KNOWN-COMPLETE empty list may use the search or "no
+    // conversations" wording below - every other rank says what is actually known instead.
+    if (filteredInboxRequests.length === 0 && listingRank === 'failed') {
       return (
         <div className="my-auto pt-[100px]">
           <EmptyState
             icon={MessageSquareText}
             title="We couldn't load your conversations"
-            description="This is not the same as having none. Refresh to try again."
+            description="This is not the same as having none."
+            action={<Button className="btn btn-blue-ghost-sm" onClick={retryListing}>Try again</Button>}
             data-testid="patients-inbox-unavailable"
+          />
+        </div>
+      );
+    }
+
+    if (filteredInboxRequests.length === 0 && listingRank === 'partial') {
+      return (
+        <div className="my-auto pt-[100px]">
+          <EmptyState
+            icon={MessageSquareText}
+            title="Some conversations could not be loaded."
+            action={<Button className="btn btn-blue-ghost-sm" onClick={retryListing}>Try again</Button>}
+            data-testid="patients-inbox-partial"
+          />
+        </div>
+      );
+    }
+
+    if (filteredInboxRequests.length === 0 && listingRank === 'pending') {
+      return (
+        <div className="my-auto pt-[100px]">
+          <EmptyState
+            icon={MessageSquareText}
+            title="Checking your access to these messages"
+            data-testid="patients-inbox-checking"
+          />
+        </div>
+      );
+    }
+
+    if (filteredInboxRequests.length === 0 && listingRank === 'unknown') {
+      return (
+        <div className="my-auto pt-[100px]">
+          <EmptyState
+            icon={MessageSquareText}
+            title="Checking for new conversations"
+            data-testid="patients-inbox-loading"
           />
         </div>
       );
@@ -893,8 +950,17 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       );
     }
 
+    const rowsNotice = rowsNoticeFor(listingRank);
+
     return (
       <div className="space-y-1">
+        {rowsNotice && (
+          <ThreadListingNotice
+            text={rowsNotice.text}
+            onRetry={rowsNotice.retry ? retryListing : undefined}
+            data-testid="patients-inbox-notice"
+          />
+        )}
         {filteredInboxRequests.map((communicationRequest: CommunicationRequest) => {
           const unreadCount = getUnreadCountForRequest(communicationRequest.id as string);
           const rowName = getCounterpartyName(communicationRequest);
@@ -915,9 +981,12 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
  * 0 rather than the epoch.
  */
           const rowReferral = getReferralSubject(communicationRequest);
+          // The preview never names whom the row withholds: the same reference, not a matching name.
           const preview = rowReferral
             ? rowReferral.summary
-            : threadPreview(getMessagesForRequest(communicationRequest));
+            : threadPreview(getMessagesForRequest(communicationRequest), undefined, {
+                unnamedAuthor: unnamedAuthorOf(rowName, counterpartyRef),
+              });
           const lastActivity = rowReferral
             ? new Date(communicationRequest.authoredOn ?? 0).getTime()
             : threadLastActivity(getMessagesForRequest(communicationRequest));
@@ -1082,9 +1151,10 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
         const referral = getReferralSubject(request);
         const messages = getMessagesForRequest(request);
         const photo = getCounterpartyPhoto(request);
+        const label = getCounterpartyName(request);
         return {
           key: `patient-${request.id}`,
-          label: getCounterpartyName(request),
+          label,
           imageUrl: scannedPhotoSrc(photo),
           chip: referral
             ? "Referral to triage"
@@ -1093,7 +1163,9 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
             : isEncounterRoomThreadRequest(request)
             ? ROOM_THREAD_LABEL
             : "Patient",
-          preview: referral ? referral.summary : threadPreview(messages),
+          preview: referral
+            ? referral.summary
+            : threadPreview(messages, undefined, { unnamedAuthor: unnamedAuthorOf(label, getCounterpartyReference(request)) }),
           activity: referral ? new Date(request.authoredOn ?? 0).getTime() : threadLastActivity(messages),
           unread: getUnreadCountForRequest(request.id as string),
           selected: !colleagueThreadId && selectedChat?.id === request.id,
@@ -1115,13 +1187,45 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
         })),
     ].sort((a, b) => (Number(b.unread > 0) - Number(a.unread > 0)) || b.activity - a.activity);
 
-    if (entries.length === 0 && threadListingFailed && !searchTerm) {
+    if (entries.length === 0 && listingRank === 'failed') {
       return (
         <EmptyState
           title="We couldn't load your conversations"
-          description="This is not the same as having none. Refresh to try again."
+          description="This is not the same as having none."
+          action={<Button className="btn btn-blue-ghost-sm" onClick={retryListing}>Try again</Button>}
           className="ahr-desk-empty"
           data-testid="patients-inbox-unavailable"
+        />
+      );
+    }
+
+    if (entries.length === 0 && listingRank === 'partial') {
+      return (
+        <EmptyState
+          title="Some conversations could not be loaded."
+          action={<Button className="btn btn-blue-ghost-sm" onClick={retryListing}>Try again</Button>}
+          className="ahr-desk-empty"
+          data-testid="patients-inbox-partial"
+        />
+      );
+    }
+
+    if (entries.length === 0 && listingRank === 'pending') {
+      return (
+        <EmptyState
+          title="Checking your access to these messages"
+          className="ahr-desk-empty"
+          data-testid="patients-inbox-checking"
+        />
+      );
+    }
+
+    if (entries.length === 0 && listingRank === 'unknown') {
+      return (
+        <EmptyState
+          title="Checking for new conversations"
+          className="ahr-desk-empty"
+          data-testid="patients-inbox-loading"
         />
       );
     }
@@ -1139,8 +1243,17 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       );
     }
 
+    const rowsNotice = rowsNoticeFor(listingRank);
+
     return (
       <div className="ahr-desk-list">
+        {rowsNotice && (
+          <ThreadListingNotice
+            text={rowsNotice.text}
+            onRetry={rowsNotice.retry ? retryListing : undefined}
+            data-testid="patients-inbox-notice"
+          />
+        )}
         {entries.map((entry) => (
           <DeskInboxRow
             key={entry.key}
@@ -1500,9 +1613,11 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
               patient={selectedPatient as Patient}
               // Every shared-inbox conversation has the same pool key, so the draft is keyed by the thread.
               requestId={selectedChat.id}
-              onSendMessage={handleSendMessage}
+              onSendMessage={(message, attachment, send) => handleSendMessage(message, attachment, undefined, send)}
+              sendRecovery={sendRecovery}
               onComposerActivity={keepClaimAlive}
               onUpdateMessages={handleUpdateMessages}
+              onReadMessages={readCommunications}
               onClose={handleCloseChat}
               // Back on a phone returns to the list with this conversation still chosen.
               onBack={() => setShowConversationMobile(false)}

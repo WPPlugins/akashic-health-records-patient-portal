@@ -126,6 +126,20 @@ interface ReceptionistAppointmentDetailsDialogProps {
   };
   /** What a checkout saved from these details left unfinished, once the visit no longer waits for checkout. */
   checkoutSavedNote?: string[];
+  /**
+ * Present for a cancelled visit: saves it again exactly as it is, which closes its visit records the cancellation left
+ * open. Its outcome is said here; a failure also says what it did to the visit's record.
+ */
+  cancelledResave?: {
+    onResave: () => void;
+    saving: boolean;
+    note?: string[];
+    error?: string;
+    visitRecordLine?: string;
+    /** Unconfirmed or changed since: nothing more is saved from these details until the visit is loaded as it is now. */
+    standing?: "unconfirmed" | "changed";
+    onReload?: () => void;
+  };
 }
 
 type TaskDisplayStatus = "complete" | "incomplete" | "unable" | "cancelled";
@@ -448,6 +462,7 @@ export default function ReceptionistAppointmentDetailsDialog({
   onDismissStatusError,
   checkout,
   checkoutSavedNote,
+  cancelledResave,
 }: ReceptionistAppointmentDetailsDialogProps) {
   // For deciding whether these times need a timezone label - see zoneLabelFor below.
   const { wpOrganization } = useAuthServiceContext();
@@ -731,6 +746,17 @@ export default function ReceptionistAppointmentDetailsDialog({
       )
     : null;
 
+  const resaveAction = appointment.status === "cancelled" && cancelledResave ? (
+    <button
+      type="button"
+      className="btn btn-blue-ghost-sm"
+      onClick={cancelledResave.onResave}
+      disabled={cancelledResave.saving || Boolean(cancelledResave.standing)}
+    >
+      {cancelledResave.saving ? "Saving…" : "Close open visit records"}
+    </button>
+  ) : null;
+
   const renderAppointmentList = (
     appointmentList: Appointment[],
     visibleCount: number,
@@ -972,6 +998,28 @@ export default function ReceptionistAppointmentDetailsDialog({
                   </div>
                 </section>
               )}
+              {appointment.status === "cancelled" && cancelledResave
+                && (cancelledResave.error || cancelledResave.note?.length || cancelledResave.visitRecordLine) && (
+                <section className="ahr-rx__section" aria-labelledby="appointment-resave-heading">
+                  <h4 id="appointment-resave-heading" className="ahr-rx__heading">Visit records</h4>
+                  {cancelledResave.error
+                    ? alert(
+                      "Could not save the visit again",
+                      cancelledResave.error,
+                      cancelledResave.standing && cancelledResave.onReload && !cancelledResave.saving
+                        ? { label: "Load it as it is now", onClick: cancelledResave.onReload }
+                        : undefined,
+                    )
+                    : cancelledResave.note && cancelledResave.note.length > 0 && (
+                      <div role="status" className="ahr-rx__note" data-testid="cancelled-resave-note">
+                        {cancelledResave.note.map((line) => <p key={line}>{line}</p>)}
+                      </div>
+                    )}
+                  {cancelledResave.visitRecordLine && (
+                    <p role="alert" className="ahr-rx__note" data-testid="cancelled-resave-visit-record">{cancelledResave.visitRecordLine}</p>
+                  )}
+                </section>
+              )}
               {!checkout && checkoutSavedNote && checkoutSavedNote.length > 0 && (
                 <section className="ahr-rx__section" aria-labelledby="appointment-checkout-heading">
                   <h4 id="appointment-checkout-heading" className="ahr-rx__heading">Checkout</h4>
@@ -1178,6 +1226,7 @@ export default function ReceptionistAppointmentDetailsDialog({
               )}
               <span className="ahr-rx__spacer" />
               {confirmAction}
+              {resaveAction}
               <button type="button" className="btn btn-blue-ghost-sm" onClick={onEdit}>
                 <Pencil size={14} aria-hidden="true" />
                 Edit appointment

@@ -29,6 +29,8 @@ import {
     X,
 } from 'lucide-react';
 import { getScheduleSlotIncrement, slotStartTimes, windowEndOnDay } from '../../../config/scheduleSlotIncrement';
+import { slotReadWindow } from '../../../utils/booking/slotReadWindow';
+import { deskBusyRanges, readBusyTimes } from '../../../utils/booking/busyTimes';
 import { toast } from 'sonner';
 import {
     CustomTaskAssignmentModal,
@@ -87,6 +89,7 @@ import {
 import { useAuthServiceContext } from '../../../services/AuthService';
 import { useStaffPermissionServiceContext } from '../../../services/StaffPermissionService';
 import { canBeBookedAsClinician } from '../../../utils/booking/clinicianSeatGate';
+import { useSeatStanding } from '../../../utils/seatStanding';
 import {
     frontDeskRelaxations,
     serviceIsOfferedByNobody,
@@ -190,11 +193,12 @@ import { useKeyedRead } from '../../../hooks/useKeyedRead';
 import ReceptionistRegisterPatientDialog from './ReceptionistRegisterPatientDialog.tsx';
 import { patientSearchResultLine } from './patientSearchResult';
 import './ReceptionistBookAppointment.css';
-import { bookedServiceLabel, serviceFieldsToSave, visitServiceIdFor } from '../../../utils/appointmentVisitService';
+import { bookedServiceLabel, deskSelectableServices, inactiveSelectionRefusal, serviceFieldsToSave, visitServiceIdFor } from '../../../utils/appointmentVisitService';
+import { withSelectedServiceRef } from '../../../utils/booking/selectedServiceRef';
 import { customTaskTitle } from '../../../utils/appointmentTasks';
 import { taskName } from '../../../utils/taskName';
 import { applyCustomTaskEdit } from '../../../utils/customTaskEdit';
-import { appointmentFollowUpLines } from '../../../utils/appointmentVersion';
+import { appointmentFollowUpLines, visitEncounterLineOf } from '../../../utils/appointmentVersion';
 import type { SaveOperation } from '../../../utils/saveOperation';
 import { isRecordChanged } from '../../../utils/recordChanged';
 import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
@@ -204,6 +208,14 @@ import { newerAppointment, useAppointmentEditBasis } from '../../../hooks/useApp
 import type { StaleReason } from '../../../hooks/useEditBaseline';
 import { StaleRecordNotice } from '../../../components/StaleRecordNotice/StaleRecordNotice';
 import { rescheduleAppointment, RescheduleUnconfirmed } from '../../../utils/booking/rescheduleAppointment';
+import {
+    BookingRetiredError,
+    CheckingYourBooking,
+    isBookingRetired,
+    isBookingUnconfirmed,
+    useBookingOperation,
+} from '../../../components/booking/CheckingYourBooking';
+import { BookingStorageUnavailableError, type BookingOperationEntry } from '../../../utils/booking/bookingOperation';
 
 interface ReceptionistBookAppointmentProps {
     appointment?: Appointment;
@@ -701,6 +713,7 @@ const ReceptionistBookAppointment = ({
     const {
         schedulesList,
         fetchSlots,
+        fetchHeldTimes,
         createSlot,
         releaseBookingHold,
         transformToFhirSlot,
@@ -867,6 +880,18 @@ const ReceptionistBookAppointment = ({
     const [selectedMonth, setSelectedMonth] = useState(getMonthKey(new Date()));
     const [selectedDate, setSelectedDate] = useState('');
     const { wpOrganization, currentOrganization, currentUser, userRole, USER_ROLES } = useAuthServiceContext();
+    // A new booking's operation, per patient: a registered patient whose booking is unknown keeps this record,
+    // and reopening the desk for them checks it before another time can be booked.
+    const deskBooking = useBookingOperation({
+        opening: 'desk-booking',
+        practice: currentOrganization?.id,
+        patient: selectedPatient?.id,
+    });
+    deskBooking.onBooked((recovered) => {
+        setBookedAppointment(recovered);
+        onAppointmentCreated?.(recovered);
+        onSuccess?.('Appointment created successfully.');
+    });
     // Which hat the person is wearing right now, not which groups they belong to. The own-schedule seed
     // below is for a clinician booking onto their own calendar, and that is a question about the active
     // workspace - somebody who is both a clinician and an admin is not one while they are in Admin.
@@ -937,25 +962,6 @@ const ReceptionistBookAppointment = ({
     const [selectedDurationMinutes, setSelectedDurationMinutes] = useState(60);
     const [availabilityEvents, setAvailabilityEvents] = useState<AvailabilityEvent[]>([]);
     const [slotReadAttempt, setSlotReadAttempt] = useState(0);
-    const slotKey = selectedSchedule?.id && selectedDate ? `${selectedSchedule.id}|${selectedDate}` : undefined;
-    const readSlots = useCallback(async (key: string) => {
-        const date = key.slice(key.lastIndexOf('|') + 1);
-        const startDate = new Date(date);
-        const endDate = new Date(date);
-        endDate.setDate(endDate.getDate() + 1);
-        try {
-            const bundle = await fetchSlots(selectedSchedule as Schedule, startDate.toISOString(), endDate.toISOString());
-            return filterAndUnpackBundle(bundle, 'Slot') as Slot[];
-        } catch (error) {
-            console.error('Failed to load slots:', error);
-            throw error;
-        }
-    }, [fetchSlots, filterAndUnpackBundle, selectedSchedule]);
-    // Keyed on the schedule and date, so one clinician's busy times never gate another's; failed is not free.
-    const slotRead = useKeyedRead(slotKey, readSlots, slotReadAttempt);
-    const slots = useMemo(() => (slotRead.status === 'ready' ? slotRead.value : []), [slotRead]);
-    const slotsFailed = slotRead.status === 'failed';
-    const loadingSlots = slotRead.status === 'pending';
     const [submitting, setSubmitting] = useState(false);
     const [submissionLabel, setSubmissionLabel] = useState(isEditMode ? 'Updating...' : 'Booking...');
     /**
@@ -1019,6 +1025,8 @@ const ReceptionistBookAppointment = ({
     const [savedWithFollowUps, setSavedWithFollowUps] = useState<string[]>([]);
     // Why nothing more is saved from this opening until it is reloaded: a refused or unconfirmed save.
     const [staleOpening, setStaleOpening] = useState<StaleReason | null>(null);
+    // What a save that did not go through did to the visit's own record, said beside the failure until the next save.
+    const [failedVisitRecordLine, setFailedVisitRecordLine] = useState<string | undefined>();
     const [reloading, setReloading] = useState(false);
     const [reloadError, setReloadError] = useState<string | undefined>();
     const [selectedRoleFilter, setSelectedRoleFilter] = useState('');
@@ -1103,16 +1111,23 @@ const ReceptionistBookAppointment = ({
     // Service-first: Visit Service is a PRIMARY filter (chosen before the practitioner). Options = the org's
     // services, narrowed to the selected location when one is chosen; picking a service narrows the practitioner
     // list below (see filteredSchedules).
+    // The edited visit's own current service, which it may keep after the practice switches it off.
+    const currentVisitServiceId = useMemo(
+        () => (isEditMode ? visitServiceIdFor(appointment, healthcareServicesList) || undefined : undefined),
+        [appointment, healthcareServicesList, isEditMode],
+    );
     const visitServiceOptions = useMemo(() => {
-        if (!selectedLocationFilter) return healthcareServicesList;
-        return healthcareServicesList.filter((service) => {
+        const choosable = deskSelectableServices(healthcareServicesList, currentVisitServiceId);
+        if (!selectedLocationFilter) return choosable;
+        return choosable.filter((service) => {
             const locs = service.location ?? [];
             return (
                 locs.length === 0 ||
                 locs.some((loc) => loc.reference?.split('/').pop() === selectedLocationFilter)
             );
         });
-    }, [healthcareServicesList, selectedLocationFilter]);
+    }, [healthcareServicesList, selectedLocationFilter, currentVisitServiceId]);
+    const visitServiceOptionIds = useMemo(() => new Set(visitServiceOptions.map((service) => service.id as string)), [visitServiceOptions]);
     /**
      * TWO SERVICES THAT READ THE SAME ARE A CHOICE NOBODY CAN MAKE - the same rule the practitioner
      * rows already follow, one field earlier in the same dialog.
@@ -1330,6 +1345,7 @@ const ReceptionistBookAppointment = ({
         return undefined;
     }, [extractReferenceType, practitionersList]);
 
+    const seatStanding = useSeatStanding();
     const bookableSchedules = useMemo(
         () => selectableSchedules.filter((s) => {
             if (!getScheduleBookingFlags(s).allowBooking) return false;
@@ -1340,9 +1356,9 @@ const ReceptionistBookAppointment = ({
             // AND EXCLUDE ANYBODY WITHOUT A CLINICIAN SEAT. Until this line the only eligibility test was
             // "does this schedule list this service?", so attaching a clinical service to a receptionist's
             // schedule made them bookable - offered, selected, written, and never refused.
-            return canBeBookedAsClinician(s, role);
+            return canBeBookedAsClinician(s, role, seatStanding);
         }),
-        [selectableSchedules, getScheduleRole],
+        [selectableSchedules, getScheduleRole, seatStanding],
     );
 
     const roleFilterOptions = useMemo(() => {
@@ -2225,6 +2241,7 @@ const ReceptionistBookAppointment = ({
             initializedEditAppointmentIdRef.current = undefined;
             setStaleOpening(null);
             setSavedWithFollowUps([]);
+            setFailedVisitRecordLine(undefined);
             setReopened(fresh);
             onAppointmentUpdated?.(fresh);
         } catch (error) {
@@ -2269,6 +2286,29 @@ const ReceptionistBookAppointment = ({
     // practice clock the write is refused; the viewer's clock only gives that refusal something to sit beside.
     const gridZone = practiceZone ?? viewerTimeZone();
 
+    // The selected day's busy times, read on the clock the grid draws that day on. Keyed on the schedule, the
+    // date and that clock, so one clinician's busy times never gate another's and a changed clock reads again.
+    const slotKey = selectedSchedule?.id && selectedDate ? `${selectedSchedule.id}|${selectedDate}|${gridZone}` : undefined;
+    const readSlots = useCallback(async (key: string) => {
+        const [, date, zone] = key.split('|');
+        const { start, end } = slotReadWindow(date, [zone]);
+        try {
+            // The practitioner's held time anywhere rides with this Schedule's Slots: either failing is not free.
+            return await readBusyTimes([selectedSchedule as Schedule], start, end, {
+                fetchSlots, fetchHeldTimes, unpack: (bundle) => filterAndUnpackBundle(bundle, 'Slot') as Slot[],
+            });
+        } catch (error) {
+            console.error('Failed to load slots:', error);
+            throw error;
+        }
+    }, [fetchSlots, fetchHeldTimes, filterAndUnpackBundle, selectedSchedule]);
+    // Failed is not free.
+    const slotRead = useKeyedRead(slotKey, readSlots, slotReadAttempt);
+    const slots = useMemo(() => (slotRead.status === 'ready' ? slotRead.value.slots : []), [slotRead]);
+    const heldTimes = useMemo(() => (slotRead.status === 'ready' ? slotRead.value.held : []), [slotRead]);
+    const slotsFailed = slotRead.status === 'failed';
+    const loadingSlots = slotRead.status === 'pending';
+
     const bookableDates = useMemo(
         () => monthAvailability(
             dateOptions.map((option) => option.value),
@@ -2305,40 +2345,17 @@ const ReceptionistBookAppointment = ({
     const canShowPatientSearchDropdown = isPatientSearchOpen && patientSearch.trim().length > 0 && !selectedPatient;
     const hasPatientSearchResults = patientSearchResults.length > 0;
 
-    const busyRanges = useMemo(() => {
-        if (!selectedDate || slots.length === 0) {
-            return [] as { startMin: number; endMin: number }[];
-        }
-
-        const originalSlotId = getAppointmentSlotId(appointment);
-        // Minutes from the selected day's start on the grid clock, so an overnight slot keeps its length.
-        const dayStart = zonedWallClockToInstant(selectedDate, '00:00', gridZone).getTime();
-        const toMin = (iso: string) => Math.round((new Date(iso).getTime() - dayStart) / 60_000);
-
-        return slots
-            .filter((slot) => {
-                if (originalSlotId && slot.id === originalSlotId) {
-                    return false;
-                }
-
-                if (!slot.start || !slot.status.includes('busy')) {
-                    return false;
-                }
-
-                const startMin = toMin(slot.start);
-                const endMin = slot.end ? toMin(slot.end) : startMin;
-
-                return startMin < 24 * 60 && Math.max(endMin, startMin + 1) > 0;
-            })
-            .map((slot) => {
-                // Busy [startMin, endMin) in minutes-of-day; interval-based so a longer appointment blocks
-                // every grid start it overlaps, not just its exact start.
-                const startMin = toMin(slot.start as string);
-                const endMin = slot.end ? toMin(slot.end as string) : startMin;
-
-                return { startMin, endMin: Math.max(endMin, startMin + 1) };
-            });
-    }, [appointment, gridZone, selectedDate, slots]);
+    // This Schedule's busy Slots and the practitioner's held time anywhere; a visit being moved keeps its own time
+    // while its own host is the practitioner being booked, on whichever of their Schedules it moves to.
+    const busyRanges = useMemo(() => deskBusyRanges({
+        slots,
+        held: heldTimes,
+        appointment,
+        originalSlotId: getAppointmentSlotId(appointment),
+        practitionerId: practitioner?.id,
+        selectedDate,
+        dayStartMs: selectedDate ? zonedWallClockToInstant(selectedDate, '00:00', gridZone).getTime() : undefined,
+    }), [appointment, gridZone, heldTimes, practitioner?.id, selectedDate, slots]);
 
     /**
      * THE DESK'S CANDIDATE STARTS COME FROM THE BLOCK, THE SAME WAY THE PATIENT'S DO.
@@ -3321,9 +3338,13 @@ const ReceptionistBookAppointment = ({
             participant: participants,
             minutesDuration: durationMinutes,
         };
+        // A new booking or a changed service names the catalogue service chosen; an unchanged edit keeps what the visit has.
+        const servicePayload = selectedService?.id && (!isEditMode || serviceTouched)
+            ? withSelectedServiceRef(baseAppointmentPayload, selectedService.id)
+            : baseAppointmentPayload;
         const appointmentPayload: Appointment = isEditMode
-            ? applyReceptionistAppointmentStatus(baseAppointmentPayload, selectedStatus)
-            : { ...baseAppointmentPayload, status: 'booked' };
+            ? applyReceptionistAppointmentStatus(servicePayload, selectedStatus)
+            : { ...servicePayload, status: 'booked' };
         const trimmedDescription = description.trim();
 
         if (trimmedDescription) {
@@ -3428,6 +3449,13 @@ const ReceptionistBookAppointment = ({
             return;
         }
 
+        // A service the practice switched off is booked only as an edited visit's own; the server refuses it too.
+        const inactiveRefusal = inactiveSelectionRefusal({ selectedService, currentServiceId: currentVisitServiceId, isEditMode });
+        if (inactiveRefusal) {
+            toast.error(inactiveRefusal, { position: 'top-right' });
+            return;
+        }
+
         // - THE GATE. Its POSITION is the answer to "what is released": nothing is taken.
         //
         // It refuses above the slot creation below, so a refused booking never holds a slot at all.
@@ -3483,25 +3511,33 @@ const ReceptionistBookAppointment = ({
         // would be checking something nobody is doing.
         const intentPreview = describeSelectionForIntent(createAppointmentPayload(), locationsList);
 
-        if (intentPreview) {
-            const key = JSON.stringify(intentPreview);
+        // The check is the first wait. Held before it and checked after it, so a booking read off this form never
+        // starts under whichever patient or viewer replaced it; the booking keeps its own deadline below.
+        const asked = editScope.start();
+        try {
+            if (intentPreview) {
+                const key = JSON.stringify(intentPreview);
 
-            if (key !== acknowledgedSelection) {
-                setSubmitting(true);
-                setSubmissionLabel('Checking...');
-                const conflict = await checkIntent(reasonForVisit, intentPreview);
-                setSubmitting(false);
+                if (key !== acknowledgedSelection) {
+                    setSubmitting(true);
+                    setSubmissionLabel('Checking...');
+                    const conflict = await checkIntent(reasonForVisit, intentPreview);
+                    if (!asked.belongs()) return;
+                    setSubmitting(false);
 
-                // `undefined` is silence and is the commonest correct answer - it is also what every
-                // failure returns, on both sides, so an outage books exactly as it does today.
-                if (conflict) {
-                    setIntentConflict(conflict);
+                    // `undefined` is silence and is the commonest correct answer - it is also what every
+                    // failure returns, on both sides, so an outage books exactly as it does today.
+                    if (conflict) {
+                        setIntentConflict(conflict);
+                        setAcknowledgedSelection(key);
+                        return;
+                    }
+
                     setAcknowledgedSelection(key);
-                    return;
                 }
-
-                setAcknowledgedSelection(key);
             }
+        } finally {
+            asked.retire();
         }
 
         setIntentConflict(undefined);
@@ -3513,8 +3549,12 @@ const ReceptionistBookAppointment = ({
         setTaskAssignmentError(undefined);
         // Started before the first wait, so a booking whose asker was replaced meanwhile finishes under nobody.
         const operation = editScope.start();
+        let begun: BookingOperationEntry | undefined;
 
         try {
+            // Kept before the Slot or the booking is sent; an earlier booking for this patient still unknown is checked instead.
+            const bookingOperation = await deskBooking.begin();
+            begun = bookingOperation;
             const slotData = {
                 status: 'busy' as const,
                 start: zonedWallClockToInstant(selectedDate, selectedTime, practiceZone).toISOString(),
@@ -3536,10 +3576,11 @@ const ReceptionistBookAppointment = ({
 
                         // No slot rollback here: Appointment/post.ts frees the orphaned slot itself
                         // (releaseOrphanedBookingSlots).
-                        return await createAppointment({
-                            ...appointmentPayload,
-                            slot: [{ reference: `Slot/${newSlot.id}` }],
-                        });
+                        const sent = { ...appointmentPayload, slot: [{ reference: `Slot/${newSlot.id}` }] };
+                        const result = await deskBooking.send(bookingOperation, (operationId) =>
+                            createAppointment(sent, undefined, undefined, undefined, operationId));
+                        if (result.kind === 'retired') throw new BookingRetiredError();
+                        return result.appointment;
                     } catch (appointmentError: unknown) {
                         console.error('Appointment creation error:', appointmentError);
                         throw appointmentError;
@@ -3587,6 +3628,12 @@ const ReceptionistBookAppointment = ({
             onBooked?.();
         } catch (error: unknown) {
             if (isSaveRetired(error) || !operation.belongs()) return;
+            // Not known to be made or refused: the check below stands in for the form until it is.
+            if (isBookingUnconfirmed(error) || isBookingRetired(error)) return;
+            if (error instanceof BookingStorageUnavailableError) {
+                setBookingRefusal(error.message);
+                return;
+            }
             console.error('Failed to create appointment:', error);
             // ON THE SCREEN FIRST. See `bookingRefusal`: the toast below has never arrived on this
             // surface, and this is the half the reader actually sees.
@@ -3595,6 +3642,7 @@ const ReceptionistBookAppointment = ({
                 position: 'top-right',
             });
         } finally {
+            await deskBooking.abandonIfUnsent(begun);
             if (operation.belongs()) {
                 setSubmitting(false);
                 setSubmissionLabel('Booking...');
@@ -3639,6 +3687,7 @@ const ReceptionistBookAppointment = ({
 
         setSubmitting(true);
         setSubmissionLabel('Updating...');
+        setFailedVisitRecordLine(undefined);
         setTaskAssignmentError(undefined);
         setBookingRefusal(null);
 
@@ -3728,6 +3777,7 @@ const ReceptionistBookAppointment = ({
             // Nothing is shown for an edit no longer on screen.
             if (isSaveRetired(error) || !operation.belongs()) return;
             console.error('Failed to update appointment:', error);
+            setFailedVisitRecordLine(visitEncounterLineOf(error));
             // Refused or unconfirmed: said once, and nothing is sent again from this opening until it is reloaded.
             if (isRecordChanged(error)) {
                 setStaleOpening(error.outOfDate ? 'outOfDate' : 'changed');
@@ -3807,6 +3857,19 @@ const ReceptionistBookAppointment = ({
         }
     };
 
+
+    if (!isEditMode && deskBooking.recovery) {
+        return (
+            <div className="ahr-receptionist-book-appointment" data-booking-state="checking">
+                <div className="ahr-receptionist-book-appointment__header">
+                    <p className="ahr-receptionist-book-appointment__title ahr-overlay-title">Book Appointment</p>
+                </div>
+                <div className="ahr-receptionist-book-appointment__body">
+                    <CheckingYourBooking control={deskBooking} onDone={() => onBooked?.()} />
+                </div>
+            </div>
+        );
+    }
 
     return (
         <div className="ahr-receptionist-book-appointment">
@@ -4071,7 +4134,7 @@ const ReceptionistBookAppointment = ({
                                     </div>
                                 )}
 
-                                {!selectedVisitService && serviceSuggestions.map((suggestion) => (
+                                {!selectedVisitService && serviceSuggestions.filter((suggestion) => visitServiceOptionIds.has(suggestion.id)).map((suggestion) => (
                                     <button
                                         key={suggestion.id}
                                         type="button"
@@ -4144,6 +4207,7 @@ const ReceptionistBookAppointment = ({
                                                 {visitServiceOptions.map((service) => (
                                                     <SelectItem key={service.id} value={service.id as string}>
                                                         {visitServiceLabels.get(service.id as string) ?? service.name}
+                                                        {service.active === false ? ' (inactive)' : ''}
                                                     </SelectItem>
                                                 ))}
                                             </SelectGroup>
@@ -5019,6 +5083,9 @@ const ReceptionistBookAppointment = ({
                             )}
                             {isEditMode && staleReason && reloadError && (
                                 <p className="ahr-bk-notice" role="alert">{reloadError}</p>
+                            )}
+                            {isEditMode && failedVisitRecordLine && (
+                                <p className="ahr-bk-notice" role="alert" data-testid="appointment-visit-record-outcome">{failedVisitRecordLine}</p>
                             )}
                             {savedWithFollowUps.length > 0 && (
                                 <div className="ahr-bk-notice" role="status" data-testid="appointment-saved-with-follow-up">

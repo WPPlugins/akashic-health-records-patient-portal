@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useHttpService } from "../services/HttpService.tsx";
+import { useHttpService, type RequestAdmission } from "../services/HttpService.tsx";
 import { useOptionalWebSocketServiceContext } from "../services/WebSocketService";
 import { environment } from "../environments/environment.ts";
 import { relayServerFailure } from "../utils/fetchFailureMessage";
@@ -77,6 +77,9 @@ const EMPTY: Bench = { toCollect: [], onTheBench: [], awaitingRelease: [], rejec
 const SECTIONS = ["toCollect", "onTheBench", "awaitingRelease", "rejectedToday"] as const;
 
 export const BENCH_UNREADABLE = "Unable to load the bench. We cannot confirm what is waiting.";
+
+/** Names one receipt attempt on the tube it writes; the server keeps the tube under it. */
+export const ACCESSION_ATTEMPT_SYSTEM = "https://akashichealthrecords.com/fhir/accession-attempt";
 
 export const BENCH_READ_DEADLINE_MS = 20_000;
 export const BENCH_FOLLOW_WINDOW_MS = 120_000;
@@ -251,7 +254,11 @@ export const useBench = () => {
     }
     return opening;
   }, []);
-  const admitFor = useCallback((of: ListOwner) => () => { if (!live(of)) throw new QueueRetiredError(); }, [live]);
+  // A write may bring its own admission as well, which is asked at the same points.
+  const admitFor = useCallback((of: ListOwner, also?: RequestAdmission): RequestAdmission => (phase) => {
+    if (!live(of)) throw new QueueRetiredError();
+    also?.(phase);
+  }, [live]);
 
   const [view, setView] = useState<View>({ owner, bench: EMPTY, loading: true });
   // A replaced opening's bench, error and loading are concealed in the same render that replaces it.
@@ -274,7 +281,9 @@ export const useBench = () => {
     const opening = openingOf(of);
     if (join && opening.reading) return opening.reading;
     const read = ++opening.started;
-    const reading = (async () => {
+    // Known only once the read has started; a read that fails before its first wait has nothing to clear.
+    let reading: Promise<Bench | undefined> | undefined;
+    const started = (async () => {
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       // The deadline ends the wait even for a transport that does not honour the signal.
@@ -307,8 +316,9 @@ export const useBench = () => {
         if (opening.reading === reading) opening.reading = undefined;
       }
     })();
-    opening.reading = reading;
-    return reading;
+    reading = started;
+    opening.reading = started;
+    return started;
   }, [get, live, openingOf, settle, admitFor]);
 
   // Loading ends only when no later read is still under way, so an overtaken read never clears it early.
@@ -347,9 +357,9 @@ export const useBench = () => {
   // Collection moves the order only. No accession is minted or claimed here: that happens at receipt. The row moves
   // from the server's answer rather than a re-read, which this projection lags. It belongs to the bench it was offered
   // on: once that bench is closed or changed the move is not sent, and an answer after is not shown.
-  const markCollected = useCallback(async (orderId: string) => {
+  const markCollected = useCallback(async (orderId: string, also?: () => void) => {
     const of = owner;
-    const admit = admitFor(of);
+    const admit = admitFor(of, also);
     admit();
     await put(`${environment.fhirBaseApi}/diagnostic-order/${orderId}/state`, { state: "collected" }, { admit });
     hold(of, orderId, (bench) => {
@@ -360,10 +370,11 @@ export const useBench = () => {
   }, [owner, put, admitFor, hold]);
 
   // Receipt mints the accession: the server reads the order's specimen requirements and answers with
-  // the number the row then shows. The order is all that is sent.
-  const receive = useCallback(async (orderId: string) => {
+  // the number the row then shows. The order and the attempt are all that is sent: a retry names the same attempt, so
+  // a receipt whose answer was lost is answered with the tube it wrote rather than a second one.
+  const receive = useCallback(async (orderId: string, also?: () => void, attemptId?: string) => {
     const of = owner;
-    const admit = admitFor(of);
+    const admit = admitFor(of, also);
     admit();
     const specimen = await post<{
       id?: string;
@@ -372,9 +383,17 @@ export const useBench = () => {
     }>(
       `${environment.fhirClinicalApi}/Specimen`,
       // resourceType is required: without it the write is refused before the handler sees it.
-      { resourceType: "Specimen", request: [{ reference: `ServiceRequest/${orderId}` }] },
+      {
+        resourceType: "Specimen",
+        request: [{ reference: `ServiceRequest/${orderId}` }],
+        ...(attemptId ? { identifier: [{ system: ACCESSION_ATTEMPT_SYSTEM, value: attemptId }] } : {}),
+      },
       { admit },
     );
+    if (typeof specimen?.id !== "string" || !specimen.id
+      || typeof specimen.accessionIdentifier?.value !== "string" || !specimen.accessionIdentifier.value) {
+      throw new Error("Receiving the specimen could not be confirmed. Retry this receipt before receiving another tube.");
+    }
     hold(of, orderId, (bench) => {
       const row = bench.onTheBench.find((each) => each.orderId === orderId && each.awaitingReceipt);
       const was = sectionOf(bench, orderId);
@@ -393,9 +412,9 @@ export const useBench = () => {
   }, [owner, post, admitFor, hold]);
 
   // A tube refused at receipt gets no accession. The order stays open for the replacement.
-  const rejectAtReceipt = useCallback(async (row: BenchRow, input: RejectionInput) => {
+  const rejectAtReceipt = useCallback(async (row: BenchRow, input: RejectionInput, also?: () => void) => {
     const of = owner;
-    const admit = admitFor(of);
+    const admit = admitFor(of, also);
     admit();
     const outcome = await post<RejectionOutcome>(
       `${environment.fhirBaseApi}/diagnostic-order/${row.orderId}/rejection`,
@@ -408,7 +427,7 @@ export const useBench = () => {
       },
       { admit },
     );
-    admit();
+    admit('answer');
     const reason = row.rejectionReasons?.find((each) => each.code === input.reasonCode)?.display ?? input.reasonCode;
     const opening = openingOf(of);
     const refused = { ...row, awaitingReceipt: false, recollectionFor: undefined, rejectedFor: reason };

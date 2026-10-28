@@ -52,6 +52,12 @@ export interface SignedAuthorization {
   teamId: string;
 }
 
+/** The patient's retained signed copies, and the server's word on what sharing serves now, whatever was signed. */
+export interface SignedAuthorizations {
+  authorizations: SignedAuthorization[];
+  availability?: string;
+}
+
 // Every decision names the offer it is about; approve and decline also name the claim shown.
 export type ShareDecision =
   | { decision: "approve"; offerRef: string; claimRef: string; version: number; documentHash: string }
@@ -70,8 +76,7 @@ export const useShareAccessService = () => {
   );
 
   const readAuthorizations = useCallback(
-    async (): Promise<SignedAuthorization[]> =>
-      (await get<{ authorizations: SignedAuthorization[] }>(`${API_URL}/share-access?view=authorizations`)).authorizations,
+    (): Promise<SignedAuthorizations> => get<SignedAuthorizations>(`${API_URL}/share-access?view=authorizations`),
     [get],
   );
 

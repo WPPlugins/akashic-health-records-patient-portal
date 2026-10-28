@@ -50,7 +50,7 @@ export const PATIENT_RECORD_DESTINATIONS: PatientRecordDestination[] = [
   { id: "detected-issues", label: "Things to check", to: "/dashboard/patient/clinical/detected-issues" },
 
   { id: "clinical-results", label: "Test results", to: "/dashboard/patient/diagnostics/diagnostics-reports" },
-  { id: "personal-readings", label: "Readings you took", to: "/dashboard/patient/diagnostics/observations" },
+  { id: "personal-readings", label: "Readings & measurements", to: "/dashboard/patient/diagnostics/observations" },
   { id: "imaging-studies", label: "Scans & X-rays", to: "/dashboard/patient/diagnostics/imaging-studies" },
   { id: "media", label: "Photos & recordings", to: "/dashboard/patient/diagnostics/media" },
   { id: "body-structures", label: "Body sites", to: "/dashboard/patient/diagnostics/body-structures" },

@@ -19,6 +19,7 @@ import PracticeDoorCard from './PracticeDoorCard';
 import { takeSignInHandoff } from '../../utils/verifiedEmailHandoff';
 import { environment } from '../../environments/environment';
 import './LoginPage.css';
+import { AKASHIC_SUPPORT_ADDRESS } from '../../config/support';
 
 type AuthMode = 'signin' | 'signin-otp' | 'patient-selection';
 const RESEND_COOLDOWN_MS = 30_000;
@@ -36,7 +37,9 @@ const isTransientSendFailure = (error: unknown): boolean => {
 const LoginPage = () => {
     const navigate = useNavigate();
     const afterSignIn = signInReturnPath(useLocation().state);
-    const { login, initiateAuth, signInWithPassword, respondToAuthChallenge, resendConfirmationCode, confirmSignUp, setLoggedInAs, wpOrganization } = useAuthServiceContext();
+    const { login, admitSignIn, initiateAuth, signInWithPassword, respondToAuthChallenge, resendConfirmationCode, confirmSignUp, setLoggedInAs, wpOrganization } = useAuthServiceContext();
+    // Every provider call that can answer with tokens is admitted first; only that admission may commit its answer.
+    const admitThisSignIn = () => admitSignIn(isPatientExperience() ? 'Patient' : undefined);
 
 
     /**
@@ -202,12 +205,14 @@ const LoginPage = () => {
              * below and is the only door for an account that has no password to check.
              */
             if (password && !environment.production) {
+                const passwordTicket = await admitThisSignIn();
                 const tokens = await signInWithPassword(email, password);
-                await login(tokens);
+                await login(tokens, passwordTicket);
                 navigate(afterSignIn);
                 return;
             }
 
+            const ticket = await admitThisSignIn();
             const response = await initiateAuth(email, undefined, password);
 
             /*
@@ -222,7 +227,7 @@ const LoginPage = () => {
              * "no challenge and no throw" arm below, which reports a disabled account.
              */
             if (response.AuthenticationResult) {
-                await login(response.AuthenticationResult);
+                await login(response.AuthenticationResult, ticket);
                 navigate(afterSignIn);
                 return;
             }
@@ -244,7 +249,7 @@ const LoginPage = () => {
                 );
 
                 if (answered.AuthenticationResult) {
-                    await login(answered.AuthenticationResult);
+                    await login(answered.AuthenticationResult, ticket);
                     navigate(afterSignIn);
                     return;
                 }
@@ -348,10 +353,11 @@ const LoginPage = () => {
         }
 
         try {
+            const ticket = await admitThisSignIn();
             const response = await respondToAuthChallenge(signinEmail, otpCode, challengeName, session);
 
             if (response.AuthenticationResult) {
-                await login(response.AuthenticationResult);
+                await login(response.AuthenticationResult, ticket);
                 navigate(afterSignIn);
             } else if (response.ChallengeName === 'CUSTOM_CHALLENGE' && response.ChallengeParameters?.challengeType === 'PATIENT_SELECTION') {
                 const patientsData = JSON.parse(response.ChallengeParameters.patients);
@@ -397,6 +403,7 @@ const LoginPage = () => {
         setError('');
 
         try {
+            const ticket = await admitThisSignIn();
             const response = await respondToAuthChallenge(
                 signinEmail,
                 selectedPatient.id as string,
@@ -405,7 +412,7 @@ const LoginPage = () => {
             );
 
             if (response.AuthenticationResult) {
-                await login(response.AuthenticationResult);
+                await login(response.AuthenticationResult, ticket);
                 navigate(afterSignIn);
             }
         } catch (error: any) {
@@ -863,6 +870,15 @@ const LoginPage = () => {
 
             {/* Staff get only the way back from a code sent to a mistyped address; sign-up and phone recovery are patient routes. */}
             {!isPatientExperience() && authMode === 'signin-otp' && renderSwitchModeButton()}
+
+            {/* Somebody refused here may have nobody at their practice left to ask, so Akashic support is reachable from
+                the sign-in page itself, signed out. The same words for everyone: they say nothing about any account. */}
+            {!isPatientExperience() && (
+                <p className="ahr-login__alt text-center text-sm">
+                    Can&rsquo;t get into your practice? Email Akashic support at{' '}
+                    <a href={`mailto:${AKASHIC_SUPPORT_ADDRESS}`}>{AKASHIC_SUPPORT_ADDRESS}</a>.
+                </p>
+            )}
 
             {isPatientExperience() && (
                 <>

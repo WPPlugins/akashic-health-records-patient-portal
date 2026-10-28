@@ -63,22 +63,51 @@ export const NOMINAL_CTA_URL_CHARS = 40;
 export const smsWireTextFor = (smsBody: string): string =>
     smsBody.split(CTA_PLACEHOLDER).join('x'.repeat(NOMINAL_CTA_URL_CHARS)) + SMS_OPT_OUT_FOOTER;
 
-/** Segments this body will bill as. Never fewer than one - an empty message is still a send. */
-export const smsSegmentsFor = (body: string): number =>
-    Math.max(1, Math.ceil(body.length / SMS_SEGMENT_CHARS));
+const GSM_BASIC = new Set(Array.from("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"));
+const GSM_EXTENSION = new Set(Array.from('^{}\\[~]|€\f'));
 
-/** Estimated per-recipient cost, in dollars. */
-export const smsCostPerRecipientUsd = (body: string): number =>
-    smsSegmentsFor(body) * SMS_PRICE_PER_SEGMENT_USD;
+export interface SmsEncodingPlan {
+    encoding: 'gsm7' | 'unicode';
+    units: number;
+    segments: number;
+    remaining: number;
+    valid: boolean;
+    reason?: string;
+}
 
-/**
- * Characters until this body costs another segment.
- *
- * THE MOST USEFUL NUMBER ON THE SCREEN, because it is the one that changes behaviour: "12
- * characters until this costs 2 segments" lets a practice trim a sentence and halve their bill.
- * A segment count alone tells them what it costs; this tells them what to do about it.
- */
-export const charactersUntilNextSegment = (body: string): number => {
-    const used = body.length % SMS_SEGMENT_CHARS;
-    return used === 0 && body.length > 0 ? SMS_SEGMENT_CHARS : SMS_SEGMENT_CHARS - used;
+/** Estimates the rendered text; the server's final URL and accepted wire text determine usage. */
+export const smsEncodingPlan = (body: string): SmsEncodingPlan => {
+    let gsm = true;
+    let units = 0;
+    let invalid = false;
+    for (let at = 0; at < body.length; at += 1) {
+        const unit = body.charCodeAt(at);
+        if (unit >= 0xd800 && unit <= 0xdbff) {
+            const next = body.charCodeAt(at + 1);
+            if (!(next >= 0xdc00 && next <= 0xdfff)) invalid = true;
+            else at += 1;
+            gsm = false;
+        } else if (unit >= 0xdc00 && unit <= 0xdfff) { invalid = true; gsm = false; }
+        else if (unit < 32 && ![10, 13, 12].includes(unit)) invalid = true;
+    }
+    for (const character of body) {
+        if (GSM_EXTENSION.has(character)) units += 2;
+        else if (GSM_BASIC.has(character)) units += 1;
+        else gsm = false;
+    }
+    if (!gsm) units = body.length;
+    const single = gsm ? 160 : 70;
+    const joined = gsm ? 153 : 67;
+    const segments = Math.max(1, units <= single ? 1 : Math.ceil(units / joined));
+    const valid = !invalid && body.length <= (gsm ? 1530 : 630) && (!gsm || units <= 1530);
+    return {
+        encoding: gsm ? 'gsm7' : 'unicode', units, segments,
+        remaining: units <= single ? single - units : segments * joined - units,
+        valid,
+        ...(!valid ? { reason: invalid ? 'Remove unsupported control characters or incomplete characters.' : `The final rendered text exceeds the ${gsm ? '1,530' : '630'} character limit.` } : {}),
+    };
 };
+
+export const smsSegmentsFor = (body: string): number => smsEncodingPlan(body).segments;
+export const smsCostPerRecipientUsd = (body: string): number => smsSegmentsFor(body) * SMS_PRICE_PER_SEGMENT_USD;
+export const charactersUntilNextSegment = (body: string): number => smsEncodingPlan(body).remaining;

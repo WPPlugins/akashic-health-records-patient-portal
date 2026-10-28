@@ -21,12 +21,15 @@ import {
     SelectValue,
 } from "../../../components/ui/select.tsx";
 import type { BenchRow, RejectionInput, RejectionOutcome } from "../../../hooks/useBench.ts";
+import { ActWithdrawn } from "../DiagnosticOrdersPage/ActWithdrawn.tsx";
 
 interface Props {
     row?: BenchRow;
     onClose: () => void;
     /** Rejects with the words to show when the refusal could not be confirmed. */
     onReject: (row: BenchRow, input: RejectionInput) => Promise<RejectionOutcome>;
+    /** The caller may no longer make this write: the dialog stays readable and closable, and cannot send. */
+    withdrawn?: boolean;
 }
 
 // Each line is what the server confirmed, so a task or a message that failed says so.
@@ -42,7 +45,7 @@ const outcomeLines = (outcome: RejectionOutcome, reason: string): string[] => [
                 : ["The patient’s redraw task could not be raised. Ask them to return another way."]),
 ];
 
-export const RejectSpecimenDialog = ({ row, onClose, onReject }: Props) => {
+export const RejectSpecimenDialog = ({ row, onClose, onReject, withdrawn }: Props) => {
     // One refusal, one attempt: a retry after a lost answer finishes it instead of starting another.
     const [attemptId] = useState(() => crypto.randomUUID());
     const [reasonCode, setReasonCode] = useState("");
@@ -132,9 +135,11 @@ export const RejectSpecimenDialog = ({ row, onClose, onReject }: Props) => {
                     </Alert>
                 ) : null}
 
+                {withdrawn && !outcome ? <ActWithdrawn /> : null}
+
                 {outcome ? null : (
                     <DialogFooter>
-                        <Button className="btn btn-red" disabled={busy || !reasonCode} onClick={() => void submit()}>
+                        <Button className="btn btn-red" disabled={busy || !reasonCode || withdrawn} onClick={() => void submit()}>
                             {busy ? "Rejecting…" : "Reject specimen"}
                         </Button>
                     </DialogFooter>

@@ -10,7 +10,7 @@ import {
 import { Button } from '../ui/button';
 import { emitBillingPaymentComplete, useBillingContext } from '../../services/BillingContext.tsx';
 import { useAuthServiceContext, useHttpService } from '../../services';
-import { startAddOnCheckout } from '../../lib/billingCheckout.ts';
+import { foundingSentence, startAddOnCheckout } from '../../lib/billingCheckout.ts';
 import { StripeCheckoutModal } from '../../pages/SubscriptionPage/StripeCheckoutModal';
 import { chargeDateLabel } from '../../pages/SubscriptionPage/chargeDate';
 import { relayServerFailure } from '../../utils/fetchFailureMessage';
@@ -104,6 +104,7 @@ const BillingLimitModal: React.FC = () => {
     const refreshRef = useRef(refreshBilling);
     refreshRef.current = refreshBilling;
     const [checkoutError, setCheckoutError] = useState<string | null>(null);
+    const [foundingNote, setFoundingNote] = useState<string | null>(null);
     const requestGeneration = useRef(0);
     //: the limit named something this build cannot sell. Held separately from the error state
     // so dismissing the modal clears it, and so it can never be confused with a failed request.
@@ -116,13 +117,14 @@ const BillingLimitModal: React.FC = () => {
     useEffect(() => {
         setCheckoutSecret(null);
         setCheckoutError(null);
+        setFoundingNote(null);
         setPaymentComplete(false);
         setSettlement('pending');
         setUnavailable(false);
         setIsUpgrading(false);
         setOpeningCheckout(false);
         return () => { requestGeneration.current += 1; };
-    }, [billingLimitError]);
+    }, [billingLimitError, currentOrganization?.id]);
 
     const seatGoesStraightToCheckout = billingLimitError?.upgradeTarget === 'clinicianSeats'
         && userRole === USER_ROLES.ADMIN;
@@ -175,15 +177,28 @@ const BillingLimitModal: React.FC = () => {
 
     const handleUpgrade = async () => {
         const generation = requestGeneration.current;
+        // The purchase is for the practice the admin was in when they asked; a switch retires it before it is sent.
+        const organizationId = currentOrganization?.id;
+        if (!organizationId) {
+            setCheckoutError('Choose your practice before upgrading. Nothing was charged.');
+            return;
+        }
+        const pinnedPost = <T,>(url: string, data: unknown) => post<T>(url, data, {
+            organizationId,
+            admit: () => {
+                if (generation !== requestGeneration.current) throw new Error('This upgrade was for another practice view. Nothing was charged.');
+            },
+        });
         setIsUpgrading(true);
         setUnavailable(false);
         setCheckoutError(null);
+        setFoundingNote(null);
         try {
             // - the prices are passed so the no-Price refusal is LIVE here rather than
             // theoretical. This modal is the door that bypasses the subscription page, which is the only
             // other place that knows a capability has no Stripe Price.
             const result = await startAddOnCheckout(
-                post,
+                pinnedPost,
                 billingLimitError.upgradeTarget,
                 addOnPricing?.unitPriceCents,
             );
@@ -199,6 +214,11 @@ const BillingLimitModal: React.FC = () => {
             // not a bug report, which is why silence is the one outcome not allowed here.
             if (result.unknownTarget) {
                 setUnavailable(true);
+                return;
+            }
+            if (result.founding) {
+                setFoundingNote(foundingSentence(result.founding));
+                if (result.founding === 'provider-complete') await refreshBilling();
                 return;
             }
             if (!result.redirected && result.updated) {
@@ -266,6 +286,7 @@ const BillingLimitModal: React.FC = () => {
                 </DialogHeader>
 
                 {checkoutError && <p role="alert" className="text-sm text-destructive">{checkoutError}</p>}
+                {foundingNote && <p role="status" className="text-sm text-muted-foreground">{foundingNote}</p>}
                 {paymentComplete ? (
                     <PurchaseConfirmation
                         item={purchasedItem}

@@ -8,7 +8,7 @@ import { LabReports } from "../../../../components/LabReports/LabReports";
 import { ReportAddenda } from "../../../../components/LabReports/ReportAddenda";
 import { SignedReportText } from "../../../../components/LabReports/SignedReportText";
 import type { OrderResultDetail } from "../../../../hooks/useOrderLabReports.ts";
-import { qualityControlNotice } from "../../../../utils/qualityControlNotice";
+import { qualityControlAtRelease, qualityControlNotice } from "../../../../utils/qualityControlNotice";
 import { formatDateTime } from "../../../../utils/dateUtils";
 import { openOrderRefusal, specimenRefusal } from "../../../../utils/orderRefusal";
 import { ARCHIVE_REASON_LABELS, isArchived, readArchiveDetail } from "../../../../utils/archivedResource";
@@ -96,8 +96,9 @@ export const DiagnosticOrderRow = ({
   const tubeRefused = withdrawn || state === "resulted" || state === "reviewed" ? undefined : specimenRefusal(order);
   const signature = readDiagnosticOrderReview(order);
   const mine = mayMarkReviewed(order, callerPractitionerId);
-  // Said only when the released report carries a stamped position that is not a pass.
-  const qualityNotice = result?.qualityControl ? qualityControlNotice(result.qualityControl, order.code?.text) : undefined;
+  // Said only when the released report carries a stamped position that is not a current pass, and said as at release.
+  const qualityNotice = result?.qualityControl && qualityControlNotice(result.qualityControl, order.code?.text)
+    ? qualityControlAtRelease(result.qualityControl, order.code?.text) : undefined;
   const placedHere = Boolean(callerPractitionerId)
     && orderingPractitionerReference(order) === `Practitioner/${callerPractitionerId}`;
 

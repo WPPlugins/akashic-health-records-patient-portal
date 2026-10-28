@@ -1,3 +1,4 @@
+import type { SaveTransport } from '../utils/saveOperation';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
     Bundle,
@@ -32,6 +33,7 @@ import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { PUBLIC_FORM_TAG } from '../utils/publicFormKind';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { questionnaireIdFromReference } from '../utils/questionnaireReference';
+import { isPinnedEdition, PACKET_RESOURCE_ID, packetPinOf, PIN_UNREADABLE, RESPONSE_EDITION_EXTENSION, type PacketPin } from '../utils/packetAnswerContinuation';
 import { isCompatibilityVersioned, questionnaireCompatibilityStamp, readBooleanInitial } from '../utils/questionnaireCompatibility';
 
 export interface ExtendedQuestionnaireItem extends QuestionnaireItem {
@@ -289,6 +291,18 @@ export const useQuestionnaireService = () => {
         }
 
         return get<Questionnaire>(`${API_URL}/Questionnaire/${id}`, organizationId ? { organizationId } : {});
+    }, [get]);
+
+    /**
+     * One named edition, as a packet form pins it, read for that form's own practice and opening. What comes back
+     * must be that form at that edition; anything else is refused rather than shown or answered.
+     */
+    const fetchQuestionnaireEdition = useCallback(async (pin: PacketPin, scope: { organizationId: string; admit: () => void; signal?: AbortSignal }): Promise<Questionnaire> => {
+        if (!PACKET_RESOURCE_ID.test(pin.questionnaireId) || !PACKET_RESOURCE_ID.test(pin.version) || !scope.organizationId) throw new Error(PIN_UNREADABLE);
+        const read = await get<Questionnaire>(`${API_URL}/Questionnaire/${encodeURIComponent(pin.questionnaireId)}/_history/${encodeURIComponent(pin.version)}`,
+            { organizationId: scope.organizationId, admit: scope.admit, signal: scope.signal });
+        if (!isPinnedEdition(read, pin)) throw new Error(PIN_UNREADABLE);
+        return read;
     }, [get]);
 
     const fetchQuestionnaireHistory = useCallback(async (id: string, count: number = 20): Promise<Bundle<Questionnaire>> => {
@@ -1245,15 +1259,16 @@ export const useQuestionnaireService = () => {
         answerArray.push(initialValue);
     }, [transformToFhirQuestionnaireItem, transformFromFhirQuestionnaireItem]);
 
-    const fetchQuestionnaireResponse = useCallback(async (id: string): Promise<QuestionnaireResponse> => {
-        return get<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse/${id}`);
+    const fetchQuestionnaireResponse = useCallback(async (id: string, scope?: { subjectPatientId: string; admit: () => void; signal?: AbortSignal }): Promise<QuestionnaireResponse> => {
+        const query = scope ? `?${new URLSearchParams({ subject: scope.subjectPatientId })}` : "";
+        return get<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse/${id}${query}`, scope ? { admit: scope.admit, signal: scope.signal } : undefined);
     }, [get]);
 
     const fetchQuestionnaireResponseHistory = useCallback(async (id: string, count: number = 20): Promise<Bundle<QuestionnaireResponse>> => {
         return get<Bundle<QuestionnaireResponse>>(`${API_URL}/QuestionnaireResponse/${id}/_history?_count=${count}`);
     }, [get]);
 
-    const createQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse, taskId?: string): Promise<QuestionnaireResponse> => {
+    const createQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse, taskId?: string, transport?: Partial<SaveTransport>): Promise<QuestionnaireResponse> => {
         let params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(resource.subject) as string);
@@ -1266,11 +1281,11 @@ export const useQuestionnaireService = () => {
             valueInstant: new Date().toISOString()
         });
 
-        return post<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse?${params.toString()}`, resource);
+        return post<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse?${params.toString()}`, resource, transport);
     }, [post, extractReferenceId]);
 
-    const updateQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse): Promise<QuestionnaireResponse> => {
-        return put<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse/${resource.id}`, resource);
+    const updateQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse, transport?: Partial<SaveTransport>): Promise<QuestionnaireResponse> => {
+        return put<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse/${resource.id}`, resource, transport);
     }, [put]);
 
     const deleteQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse): Promise<void> => {
@@ -1279,6 +1294,9 @@ export const useQuestionnaireService = () => {
 
     const transformToFhirQuestionnaireResponse = useCallback((formData: any, questionnaire: Questionnaire, patient: Patient, task: Task): QuestionnaireResponse => {
         const usCoreQuestionnaireresponseProfile: string = 'http://hl7.org/fhir/us/core/StructureDefinition/us-core-questionnaireresponse';
+        // A packet form is answered only on the edition it pins, and its answer says which; the server checks it.
+        const pin = packetPinOf(task);
+        if (pin && !isPinnedEdition(questionnaire, pin)) throw new Error('These answers are not on this form\'s assigned edition. Reload it to continue.');
 
         const patientReference: Reference = createReferenceObject('Patient', patient.id as string, formatFhirHumanName(patient.name));
 
@@ -1296,6 +1314,7 @@ export const useQuestionnaireService = () => {
             subject: patientReference,
             authored: new Date().toISOString(),
             ...(task.encounter && { encounter: task.encounter }),
+            ...(pin && { extension: [{ url: RESPONSE_EDITION_EXTENSION, valueId: pin.version }] }),
             item: []
         };
 
@@ -1653,6 +1672,7 @@ export const useQuestionnaireService = () => {
         fetchQuestionnairesWithPolling,
         fetchValueSets,
         fetchQuestionnaire,
+        fetchQuestionnaireEdition,
         fetchQuestionnaireHistory,
         createQuestionnaire,
         updateQuestionnaire,

@@ -12,6 +12,7 @@ import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { priorityWord } from "../../../components/ui/row-meta.tsx";
 import type { BenchRow } from "../../../hooks/useBench.ts";
+import { ActWithdrawn } from "../DiagnosticOrdersPage/ActWithdrawn.tsx";
 import { dayAndTime } from "./benchTime.ts";
 
 // Collection and receipt are separate acts: collecting moves the order, receiving mints the accession.
@@ -40,9 +41,11 @@ interface Props {
     onConfirm: (row: BenchRow) => Promise<void>;
     /** At receipt only: the tube can be turned away instead of accepted. */
     onReject?: (row: BenchRow) => void;
+    /** The caller may no longer make this write: the dialog stays readable and closable, and cannot send. */
+    withdrawn?: boolean;
 }
 
-export const CollectDialog = ({ mode, row, onClose, onConfirm, onReject }: Props) => {
+export const CollectDialog = ({ mode, row, onClose, onConfirm, onReject, withdrawn }: Props) => {
     const copy = COPY[mode];
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string>();
@@ -89,6 +92,7 @@ export const CollectDialog = ({ mode, row, onClose, onConfirm, onReject }: Props
                         <AlertDescription>{error}</AlertDescription>
                     </Alert>
                 ) : null}
+                {withdrawn ? <ActWithdrawn /> : null}
 
                 <DialogFooter>
                     {mode === "receive" && onReject ? (
@@ -96,7 +100,7 @@ export const CollectDialog = ({ mode, row, onClose, onConfirm, onReject }: Props
                             Reject specimen
                         </Button>
                     ) : null}
-                    <Button className="btn btn-green" disabled={busy} onClick={() => void submit()}>
+                    <Button className="btn btn-green" disabled={busy || withdrawn} onClick={() => void submit()}>
                         {busy ? copy.busy : copy.action}
                     </Button>
                 </DialogFooter>

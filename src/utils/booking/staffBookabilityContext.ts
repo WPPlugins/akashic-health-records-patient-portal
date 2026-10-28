@@ -5,7 +5,8 @@ import { detectWideners } from './bookabilityWideners';
 import { isClinicianEnabled } from '../clinicianEnabled';
 import type { AvailabilityEventLike } from './scheduleYieldsTimes';
 import type { ExamGate } from './matchSchedules';
-import type { BookabilityContext } from './resolveBookability';
+import type { BookabilityContext, ServiceBasisFacts } from './resolveBookability';
+import { schedulePractitionerId } from './schedulePractitioner';
 
 // The ONE place a staff surface assembles a BookabilityContext from already-loaded FHIR lists.
 // S3 and S4 reuse this - they must not build their own, or the answers drift apart again.
@@ -26,6 +27,10 @@ export const ANY_LOCATION = '__all__';
 
 export interface StaffBookabilityInput {
   healthcareServicesList: HealthcareService[];
+  /** The list is this practice's whole catalogue, so a block naming a service outside it offers nothing. */
+  catalogueComplete?: boolean;
+  /** The catalogue's basis, when the caller has one: readiness says which basis it stands on. */
+  serviceBasis?: ServiceBasisFacts;
   /** Number of Locations the org has - used only to decide whether an all-locations widening is worth saying. */
   locationCount: number;
   roleForSchedule: (s: Schedule) => PractitionerRole | undefined;
@@ -60,6 +65,8 @@ export function buildStaffBookabilityContext(input: StaffBookabilityInput): Book
     (input.healthcareServicesList ?? []).map((s) => [s.id, s]),
   );
 
+  const catalogue = { catalogueComplete: input.catalogueComplete === true };
+
   const refIds = (schedule: Schedule, prefix: string): string[] =>
     (schedule.actor ?? [])
       .filter((a) => a.reference?.startsWith(`${prefix}/`))
@@ -67,6 +74,7 @@ export function buildStaffBookabilityContext(input: StaffBookabilityInput): Book
 
   return {
     audience: 'patient-self-booking',
+    ...(input.serviceBasis ? { serviceBasis: input.serviceBasis } : {}),
     now: input.now,
     anyLocation: ANY_LOCATION,
     examGate: input.examGate,
@@ -83,11 +91,11 @@ export function buildStaffBookabilityContext(input: StaffBookabilityInput): Book
     },
     accessors: {
       selfBookableServices: (s) =>
-        resolveScheduleSelfBookableServices(s, input.roleForSchedule(s), serviceById),
-      withheldServices: (s) => resolveScheduleWithheldServices(s, input.roleForSchedule(s), serviceById),
+        resolveScheduleSelfBookableServices(s, input.roleForSchedule(s), serviceById, catalogue),
+      withheldServices: (s) => resolveScheduleWithheldServices(s, input.roleForSchedule(s), serviceById, catalogue),
       roleId: (s) => input.roleForSchedule(s)?.id,
       locationIds: (s) => refIds(s, 'Location'),
-      practitionerId: (s) => refIds(s, 'Practitioner')[0],
+      practitionerId: (s) => schedulePractitionerId(s, input.roleForSchedule(s)),
       allowsNewPatientGeneralExam: (s) => input.bookingFlags(s).allowNewPatientGeneralExam,
       bookingFlags: (s) => {
         const flags = input.bookingFlags(s);

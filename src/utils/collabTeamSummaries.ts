@@ -16,6 +16,8 @@ export interface CollabTeamSummary {
 export interface CollabSummaryDeps {
   fetchByThread: (threadId: string) => Promise<Bundle<Communication>>;
   selfRef: string | null;
+  /** Whom this viewer's receipts name: their link when acting for someone. Null while unknown, so nothing reads as read. */
+  receiptRef: string | null;
   hasReadReceipt: (message: Communication, ref: string) => boolean;
 }
 
@@ -24,9 +26,11 @@ const messagesOf = (bundle: Bundle<Communication>): Communication[] =>
 
 export const fetchCollabTeamSummaries = async (
   teams: CollabTeamInput[],
-  { fetchByThread, selfRef, hasReadReceipt }: CollabSummaryDeps,
-): Promise<CollabTeamSummary[]> =>
-  Promise.all(teams.map(async (team) => {
+  { fetchByThread, selfRef, receiptRef, hasReadReceipt }: CollabSummaryDeps,
+): Promise<CollabTeamSummary[]> => {
+  // Sender and preview stay the viewer's own account; only whether they read it is asked of the receipt reader.
+  const readBy = (message: Communication) => receiptRef !== null && hasReadReceipt(message, receiptRef);
+  return Promise.all(teams.map(async (team) => {
     let unreadable = false;
     const load = (threadId: string) => fetchByThread(threadId).then(messagesOf).catch(() => {
       unreadable = true;
@@ -38,11 +42,12 @@ export const fetchCollabTeamSummaries = async (
     ]);
     return {
       teamId: team.teamId, patientId: team.patientId, teamName: team.name, closed: team.closed,
-      public: summarizeThread(pub, selfRef, hasReadReceipt),
-      aside: summarizeThread(aside, selfRef, hasReadReceipt),
+      public: summarizeThread(pub, selfRef, readBy),
+      aside: summarizeThread(aside, selfRef, readBy),
       unreadable,
     };
   }));
+};
 
 // `unreadable`: a thread read failed, so no preview and no unread count is not "nobody wrote".
 export interface TeamMessageSummary { unread: number; preview: string; timestamp: number; unreadable?: boolean; }

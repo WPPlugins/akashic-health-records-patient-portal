@@ -6,6 +6,7 @@ import { useEncounterServiceContext, type ReadInitiator } from '../../../service
 import { useFhirServiceContext } from '../../../services/FhirService';
 import { getLocalDayRange } from '../../../utils/localDayRange';
 import { recentCheckInIds } from '../../../utils/recentCheckIns';
+import { rememberVisitRecords } from '../../../utils/knownVisitRecords';
 import { describeFetchFailure, isRetryableFailure } from '../../../utils/fetchFailureMessage';
 import { applyById, encounterBelongsToDay, DAY_FALLBACK_READ_MS, type DayEvent } from '../../../utils/liveDayEvents';
 import { useLiveDayEvents } from '../../../hooks/useLiveDayEvents';
@@ -202,11 +203,27 @@ export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
   }, [practitionerId, roleIds, locationIds, scope, tick, fetchTodaysAppointmentsForOrg, fetchEncounters, unpackBundle, keepAppointment]);
 
   // (B47) - what this client wrote or was told by a broadcast, over what the search has caught up to.
-  const queue = useMemo<QueueItem[]>(() => {
+  const dayEncounters = useMemo<Encounter[]>(() => {
     const overlaid = new Map(encounters.map((e) => [e.id, e]));
     for (const { encounter } of liveOverlay(localEncounters, encounters, Date.now())) overlaid.set(encounter.id, encounter);
-    return buildQueue({ appointments, encounters: [...overlaid.values()] });
-  }, [appointments, encounters, localEncounters]);
+    return [...overlaid.values()];
+  }, [encounters, localEncounters]);
+  const queue = useMemo<QueueItem[]>(() => buildQueue({ appointments, encounters: dayEncounters }), [appointments, dayEncounters]);
+
+  // Every record this board has read or written for one of its visits is known to its viewer, so a save of that visit
+  // (Undo check-in, Check in) names it even when the server's search later misses it. Only the visit's own patient.
+  useEffect(() => {
+    const visits = new Map(appointments.map((appointment) => [appointment.id, appointment]));
+    for (const encounter of dayEncounters) {
+      const patientId = encounter.subject?.reference?.match(/^Patient\/(.+)$/)?.[1];
+      for (const link of encounter.appointment ?? []) {
+        const appointmentId = link.reference?.match(/^Appointment\/(.+)$/)?.[1];
+        const visit = appointmentId ? visits.get(appointmentId) : undefined;
+        const visitPatient = visit?.participant?.find((p) => p.actor?.reference?.startsWith('Patient/'))?.actor?.reference;
+        if (visit && patientId && visitPatient === `Patient/${patientId}`) rememberVisitRecords({ patientId, appointmentId }, [encounter.id]);
+      }
+    }
+  }, [appointments, dayEncounters]);
 
   const shown = useRef({ appointments, encounters });
   shown.current = { appointments, encounters };

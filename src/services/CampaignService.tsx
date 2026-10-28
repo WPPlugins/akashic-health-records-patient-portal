@@ -1,6 +1,8 @@
 import { useCallback, createContext, useContext, ReactNode } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
+import { useOptionalAuthServiceContext } from './AuthService.tsx';
+import type { SaveTransport } from '../utils/saveOperation';
 
 //
 // Card 077 S4d Phase 2 — THE CLIENT HALF. The server platform (entity, audience resolution, batched
@@ -84,8 +86,55 @@ export interface CampaignDelivery {
     booked?: number;
 }
 
+export type CampaignChannel = 'email' | 'sms';
+export type CampaignLegState = 'pending' | 'running' | 'blocked' | 'unknown' | 'dispatch-complete';
+export interface CampaignCapabilities {
+    protocolVersion: 2;
+    implementedChannels: CampaignChannel[];
+    readiness: Partial<Record<CampaignChannel, { state: 'ready' | 'blocked' | 'unknown'; reason?: string }>>;
+}
+export interface CampaignChannelCounts {
+    accepted?: number;
+    failedBeforeAcceptance?: number;
+    suppressed?: number;
+    unknown?: number;
+    owed?: number;
+    trackedSends?: number;
+}
+export interface CampaignChannelDelivery {
+    accepted?: number;
+    delivered?: number;
+    failed?: number;
+    pending?: number;
+    unknown?: number;
+    bounced?: number;
+    complained?: number;
+    unsubscribed?: number;
+}
+export interface CampaignCommand {
+    requestId: string;
+    recordVersion: string;
+    previewId: string;
+    channels: CampaignChannel[];
+}
+export type CampaignTransport = Partial<SaveTransport>;
+
 export interface Campaign {
     campaignId: string;
+    protocolVersion?: 2;
+    recordVersion?: string;
+    capabilities?: CampaignCapabilities;
+    execution?: {
+        runId?: string;
+        requestId?: string;
+        legacyResumeRequired?: boolean;
+        matchedPeople?: number;
+        continuation?: boolean;
+        legacyCounts?: CampaignCounts;
+        legs?: Partial<Record<CampaignChannel, { state: CampaignLegState; reason?: string }>>;
+    };
+    channelCounts?: Partial<Record<CampaignChannel, CampaignChannelCounts>>;
+    channelDelivery?: Partial<Record<CampaignChannel, CampaignChannelDelivery>>;
     name: string;
     createdBy: string;
     createdAt: string;
@@ -116,6 +165,8 @@ export interface Campaign {
  * one: aggregate counts are not PHI, a per-recipient list IS (Spencer, 2026-08-02).
  */
 export interface CampaignAudiencePreview {
+    previewId?: string;
+    channelSetHash?: string;
     matched: number;
     eligible: number;
     matchedSuppressed: boolean;
@@ -151,14 +202,20 @@ export interface SuppressionCounts {
 
 export const useCampaignService = () => {
     const { get, post, put } = useHttpService();
+    const auth = useOptionalAuthServiceContext();
+    const options = (transport?: CampaignTransport, version?: string) => ({
+        ...transport,
+        organizationId: auth?.wpOrganization?.current?.id,
+        headers: { 'X-Campaign-Protocol': '2', ...(version ? { 'If-Match': version } : {}) },
+    });
 
     const listCampaigns = useCallback(
-        async () => get<{ campaigns: Campaign[]; conditionCatalogue?: ConditionCatalogue }>(`${API_URL}/campaign`),
+        async (transport?: CampaignTransport) => get<{ campaigns: Campaign[]; conditionCatalogue?: ConditionCatalogue; capabilities?: CampaignCapabilities }>(`${API_URL}/campaign`, options(transport)),
         [get],
     );
 
     const getCampaign = useCallback(
-        async (campaignId: string) => get<Campaign>(`${API_URL}/campaign/${campaignId}`),
+        async (campaignId: string, transport?: CampaignTransport) => get<Campaign>(`${API_URL}/campaign/${campaignId}`, options(transport)),
         [get],
     );
 
@@ -167,7 +224,7 @@ export const useCampaignService = () => {
             name: string; channels: string[]; subject: string; body: string; smsBody: string | null;
             segment: CampaignSegment;
             cta: { label: string; style: CampaignCtaStyle } | null;
-        }) => post<Campaign>(`${API_URL}/campaign`, draft),
+        }, transport?: CampaignTransport) => post<Campaign>(`${API_URL}/campaign`, draft, options(transport)),
         [post],
     );
 
@@ -176,7 +233,7 @@ export const useCampaignService = () => {
             name: string; channels: string[]; subject: string; body: string; smsBody: string | null;
             segment: CampaignSegment;
             cta: { label: string; style: CampaignCtaStyle } | null;
-        }) => put<Campaign>(`${API_URL}/campaign/${campaignId}`, draft),
+        }, transport?: CampaignTransport, recordVersion?: string) => put<Campaign>(`${API_URL}/campaign/${campaignId}`, draft, options(transport, recordVersion)),
         [put],
     );
 
@@ -192,7 +249,7 @@ export const useCampaignService = () => {
      * Carded to make the two endpoints agree; until then this comment is the reason.
      */
     const previewAudience = useCallback(
-        async (segment: CampaignSegment, cursor?: string | null) =>
+        async (segment: CampaignSegment, cursor?: string | null, channels?: CampaignChannel[], transport?: CampaignTransport) =>
             post<CampaignAudiencePreview>(`${API_URL}/campaign-audience-preview`, {
                 ...segment,
                 // TOP-LEVEL, ALONGSIDE the axes - `validateSegment` lists `cursor` in
@@ -201,7 +258,8 @@ export const useCampaignService = () => {
                 // every chunk gets a different segmentHash, so each call starts a fresh walk and the
                 // count never converges - with no error at all.
                 ...(cursor ? { cursor } : {}),
-            }),
+                ...(channels ? { channels } : {}),
+            }, options(transport)),
         [post],
     );
 
@@ -219,24 +277,31 @@ export const useCampaignService = () => {
      * the `eligible` figure from a COMPLETED audience count for this campaign's exact segment.
      */
     const sendCampaign = useCallback(
-        async (campaignId: string, acknowledgedCount: number) =>
-            post<Campaign>(`${API_URL}/campaign/${campaignId}/send`, { acknowledgedCount }),
+        async (campaignId: string, acknowledgedCount: number, command?: CampaignCommand, transport?: CampaignTransport) =>
+            post<Campaign>(`${API_URL}/campaign/${campaignId}/send`, { acknowledgedCount, ...command }, options(transport, command?.recordVersion)),
         [post],
     );
 
     /** Same guardrail as `sendCampaign` - see its note. */
     const scheduleCampaign = useCallback(
-        async (campaignId: string, scheduledFor: string, acknowledgedCount: number) =>
-            post<Campaign>(`${API_URL}/campaign/${campaignId}/schedule`, { scheduledFor, acknowledgedCount }),
+        async (campaignId: string, scheduledFor: string, acknowledgedCount: number, command?: CampaignCommand, transport?: CampaignTransport) =>
+            post<Campaign>(`${API_URL}/campaign/${campaignId}/schedule`, { scheduledFor, acknowledgedCount, ...command }, options(transport, command?.recordVersion)),
         [post],
     );
 
     const cancelCampaign = useCallback(
-        async (campaignId: string) => post<Campaign>(`${API_URL}/campaign/${campaignId}/cancel`, {}),
+        async (campaignId: string, transport?: CampaignTransport, recordVersion?: string) => post<Campaign>(`${API_URL}/campaign/${campaignId}/cancel`, {}, options(transport, recordVersion)),
+        [post],
+    );
+
+    const resumeCampaign = useCallback(
+        async (campaignId: string, acknowledgedCount: number, command: CampaignCommand, transport?: CampaignTransport) =>
+            post<Campaign>(`${API_URL}/campaign/${campaignId}/resume`, { acknowledgedCount, ...command, channels: ['sms'], continuation: true }, options(transport, command.recordVersion)),
         [post],
     );
 
     return {
+        resumeCampaign,
         listCampaigns,
         getCampaign,
         createCampaign,

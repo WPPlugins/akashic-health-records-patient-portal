@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
 import { Spacer } from '../../../../../components/ui/spacer';
@@ -15,16 +15,24 @@ import FhirClinicalImpression from '../../../../../components/FhirClinicalImpres
 import { FhirClinicalImpressionDisplay } from '../../../../../components';
 import { PrintableRegion, PrintRecord } from '../../../../../components/ui/print-record';
 import { useFhirClinicalImpressionTargetedBroadcast, useActiveEncounterReference } from '../../../../../hooks';
-import { useArchive } from '../../../../../hooks/useArchive';
+import { ARCHIVE_ABANDONED, useArchive } from '../../../../../hooks/useArchive';
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
-import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
+import { describeWriteFailure, ownFailureSentence } from '../../../../../utils/fetchFailureMessage';
+import { useEditBaseline } from '../../../../../hooks/useEditBaseline';
+import { isSaveRetired, isSaveTimedOut, useSaveScope, type SaveOperation } from '../../../../../utils/saveOperation';
+import { noteOutcomeUnknown } from '../../../../../utils/clinicalNoteOutcome';
+import { isRecordChanged } from '../../../../../utils/recordChanged';
+import { reloadBaseline, saveOverBaseline } from '../../../../../utils/saveOverBaseline';
+import { StaleRecordNotice } from '../../../../../components/StaleRecordNotice/StaleRecordNotice';
 import { mayEditRecord } from '../../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../../utils/seatStanding';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
 
 const EditClinicalImpressionPage: React.FC = () => {
     const { clinicalImpressionId } = useParams<{ clinicalImpressionId: string }>();
     const navigate = useNavigate();
     const { currentUser, userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { patientState, encounterState } = usePatientServiceContext();
     const {
         cachedForPatientId: clinicalImpressionsOwner,
@@ -45,6 +53,10 @@ const EditClinicalImpressionPage: React.FC = () => {
     const [success, setSuccess] = useState<string | undefined>();
     const [error, setError] = useState<string | undefined>();
     const [clinicalImpression, setClinicalImpression] = useState<ClinicalImpression | undefined>();
+    const [reloading, setReloading] = useState(false);
+    const [loadGeneration, setLoadGeneration] = useState(0);
+    // A new note whose save could not be confirmed may exist already: not offered again, so it is never made twice.
+    const [createUnconfirmed, setCreateUnconfirmed] = useState(false);
 
     const isNew = clinicalImpressionId === 'new';
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
@@ -60,7 +72,7 @@ const EditClinicalImpressionPage: React.FC = () => {
      * THE LIST IS NOT ENOUGH ON ITS OWN. A control removed only from the list is a client gate with a
      * door beside it - this page is reachable by URL - so the same question is asked again here.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'ClinicalImpression',
         viewerIsStaff: !isPatient,
         practitionerRoles,
@@ -103,48 +115,117 @@ const EditClinicalImpressionPage: React.FC = () => {
         }
     });
 
-    const { handleSubmit, reset } = methods;
-
-    const init = useCallback((clinicalImpression: ClinicalImpression) => {
-        reset(transformFromFhirClinicalImpression(clinicalImpression));
-        setClinicalImpression(clinicalImpression);
-    }, [transformFromFhirClinicalImpression]);
+    const { handleSubmit, reset, getValues } = methods;
+    const formOf = useCallback((record: ClinicalImpression) => transformFromFhirClinicalImpression(record) as Record<string, unknown>, [transformFromFhirClinicalImpression]);
+    // The form's values, as plain data the baseline can compare.
+    const read = useCallback(() => getValues() as Record<string, unknown>, [getValues]);
+    // What a save under way sent. The form stays editable meanwhile, so when that save confirms its record becomes the
+    // basis, but anything typed since stays in the form, unsaved, rather than being reset to what was sent.
+    const sending = useRef<Record<string, unknown>>();
+    const write = useCallback((values: Record<string, unknown>) => {
+        const sent = sending.current;
+        if (sent && JSON.stringify(getValues()) !== JSON.stringify(sent)) return;
+        reset(values as never);
+    }, [reset, getValues]);
+    // The version the note was opened on, held apart from the form (whose transform drops it), and the only one this
+    // page saves against. A newer one arriving while the form holds changes is never filled over them. See
+    // useEditBaseline.
+    const baseline = useEditBaseline<ClinicalImpression, Record<string, unknown>>({ formOf, read, write, onFill: setClinicalImpression });
+    // WHICH NOTE THIS PAGE IS FOR. On a change of note, or of the person signed in or their practice, everything of the
+    // last one is retired and nothing is saved until the new note is loaded: a late answer lands nowhere (A -> B -> A).
+    const saveScope = useSaveScope(clinicalImpressionId, () => {
+        sending.current = undefined;
+        baseline.close();
+        setClinicalImpression(undefined);
+        setError(undefined);
+        setSuccess(undefined);
+        setLoading(false);
+        setSubmitting(false);
+        setReloading(false);
+        setCreateUnconfirmed(false);
+        setLoadGeneration((generation) => generation + 1);
+    });
+    const owned = isNew || (clinicalImpression?.id === clinicalImpressionId && baseline.opening?.id === clinicalImpressionId);
+    // The archive that finished, so the page leaves only while that archive still belongs here.
+    const archived = useRef<SaveOperation>();
+    const loadInFlight = useRef<SaveOperation>();
 
     useFhirClinicalImpressionTargetedBroadcast({
         clinicalImpression,
         clinicalImpressionId,
-        onUpdate: init,
+        onUpdate: baseline.arrive,
         onDelete: () => navigate('..', { relative: 'path' })
     });
 
-    const archive = useArchive((reason, note) => archiveClinicalImpression(clinicalImpression!, reason, note));
+    // Archiving writes the note as this page holds it, at the version it was opened on. Refused, out of date or
+    // unanswered, the opening is done: the dialog closes, the page says so, and only Reload record moves on.
+    const closeArchive = useRef<() => void>();
+    const archive = useArchive(async (reason, note) => {
+        const held = baseline.opening;
+        if (!held || baseline.stale) return ARCHIVE_ABANDONED;
+        const operation = saveScope.start();
+        try {
+            await operation.step(() => archiveClinicalImpression(held, reason, note, operation.transport), true);
+        } catch (archiveError) {
+            if (isSaveRetired(archiveError)) return ARCHIVE_ABANDONED;
+            const ends = isRecordChanged(archiveError)
+                ? (archiveError.outOfDate ? 'outOfDate' as const : 'changed' as const)
+                : noteOutcomeUnknown(archiveError) ? 'unconfirmed' as const : undefined;
+            if (!ends) throw archiveError;
+            baseline.refuse(ends);
+            closeArchive.current?.();
+            return ARCHIVE_ABANDONED;
+        }
+        archived.current = operation;
+    });
+    closeArchive.current = archive.close;
 
     useEffect(() => {
-        const loadClinicalImpression = async () => {
-            if (isNew || clinicalImpression) return;
+        if (isNew || clinicalImpression) return;
 
-            const foundClinicalImpression = clinicalImpressionsList?.find(ci => ci.id === clinicalImpressionId);
+        const foundClinicalImpression = clinicalImpressionsList?.find(ci => ci.id === clinicalImpressionId);
 
-            if (foundClinicalImpression) {
-                init(foundClinicalImpression);
-                return;
-            }
+        // Arrives rather than opens: if something newer is already open, an older copy changes nothing.
+        if (foundClinicalImpression) {
+            baseline.arrive(foundClinicalImpression);
+            return;
+        }
 
-            setLoading(true);
-
-            try {
-                const fetchedClinicalImpression = await fetchClinicalImpression(clinicalImpressionId as string);
-                init(fetchedClinicalImpression);
-            } catch (err) {
+        // One read at a time for this note and person; its answer, error and spinner belong to them.
+        if (loadInFlight.current?.belongs()) return;
+        const operation = saveScope.start();
+        loadInFlight.current = operation;
+        setLoading(true);
+        operation.step(() => fetchClinicalImpression(clinicalImpressionId as string, false, operation.transport))
+            .then((fetchedClinicalImpression) => baseline.arrive(fetchedClinicalImpression))
+            .catch((err: unknown) => {
+                if (!operation.belongs()) return;
                 console.error('Error loading clinical impression:', err);
                 setError('Could not load clinical impression. Try again.');
-            } finally {
-                setLoading(false);
-            }
-        };
+            })
+            .finally(() => {
+                if (loadInFlight.current === operation) loadInFlight.current = undefined;
+                if (operation.belongs()) setLoading(false);
+            });
+    }, [clinicalImpression, clinicalImpressionsList, clinicalImpressionId, fetchClinicalImpression, baseline.arrive, saveScope, loadGeneration]);
 
-        loadClinicalImpression();
-    }, [clinicalImpression, clinicalImpressionsList, clinicalImpressionId, fetchClinicalImpression, init]);
+    // Reload record: what is saved now, read fresh, becomes the opening; the draft is discarded (the notice says so).
+    const reload = async () => {
+        const id = baseline.opening?.id;
+        if (!id) return;
+        const operation = saveScope.start();
+        setReloading(true);
+        setError(undefined);
+        setSuccess(undefined);
+        try {
+            await reloadBaseline({ baseline, operation, readNow: (transport) => fetchClinicalImpression(id, true, transport) });
+        } catch (reloadError) {
+            if (isSaveRetired(reloadError)) return;
+            setError('The record could not be read. Try Reload record again.');
+        } finally {
+            if (operation.belongs()) setReloading(false);
+        }
+    };
 
     const onSubmit = async (data: any) => {
         if (isPatient) return;
@@ -154,29 +235,65 @@ const EditClinicalImpressionPage: React.FC = () => {
             return;
         }
 
+        // Nothing is saved until the note this page is for is the one open, nor from an opening that is done.
+        if (!owned || baseline.stale || createUnconfirmed) return;
+
+        const operation = saveScope.start();
         setSubmitting(true);
         setSuccess(undefined);
         setError(undefined);
 
         try {
             if (isNew) {
-                await createClinicalImpression(transformToFhirClinicalImpression(data, patientState, encounterState, currentUser?.fhir as Practitioner));
+                await operation.step(() => createClinicalImpression(
+                    transformToFhirClinicalImpression(data, patientState, encounterState, currentUser?.fhir as Practitioner),
+                    operation.transport,
+                ), true);
 
                 navigate('..', { relative: 'path' });
-            } else {
-                await updateClinicalImpression({
+                return;
+            }
+            sending.current = data;
+            const outcome = await saveOverBaseline<ClinicalImpression>({
+                baseline,
+                operation,
+                write: (basedOn, transport) => updateClinicalImpression({
                     id: clinicalImpression?.id,
                     ...transformToFhirClinicalImpression(data, patientState, encounterState, currentUser?.fhir as Practitioner)
-                });
+                }, basedOn, transport),
+            });
+            if ('retired' in outcome) return;
+            if ('refused' in outcome) {
+                // A finished opening says so in its own notice; only a save that sent nothing says it here.
+                if (!outcome.stale) setError(outcome.refused);
+                return;
             }
 
-            setSuccess(`Clinical impression ${isNew ? 'created' : 'updated'} successfully.`);
-            setTimeout(() => setSuccess(undefined), 3_000);
+            setSuccess('Clinical impression updated successfully.');
+            setTimeout(() => { if (operation.belongs()) setSuccess(undefined); }, 3_000);
         } catch (err: any) {
+            if (isSaveRetired(err)) return;
+            // Failed after it may have been written (a 5xx the note handler answered after its write): the opening is
+            // done, as for an answer that never came, and only Reload record moves on.
+            if (!isNew && noteOutcomeUnknown(err)) {
+                baseline.refuse('unconfirmed');
+                return;
+            }
+            // A new note whose answer never came may exist: not offered again until the list is looked at.
+            if (isNew && noteOutcomeUnknown(err)) {
+                setCreateUnconfirmed(true);
+                setError('Whether the clinical impression was created could not be confirmed. Go back to the list and check before trying again.');
+                return;
+            }
+            if (isSaveTimedOut(err)) {
+                setError(ownFailureSentence(err));
+                return;
+            }
             console.error(`Error ${isNew ? 'creating' : 'updating'} clinical impression:`, err);
             setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} clinical impression`));
         } finally {
-            setSubmitting(false);
+            if (sending.current === data) sending.current = undefined;
+            if (operation.belongs()) setSubmitting(false);
         }
     };
 
@@ -216,7 +333,7 @@ const EditClinicalImpressionPage: React.FC = () => {
                             {mayWrite && (
                                 <button
                                     className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
-                                    disabled={submitting}
+                                    disabled={submitting || !owned || Boolean(baseline.stale) || createUnconfirmed}
                                     type="submit"
                                 >
                                     <Check />
@@ -225,7 +342,7 @@ const EditClinicalImpressionPage: React.FC = () => {
                             )}
 
                             {!isNew && mayWrite && (
-                                <button type="button" className="btn btn-green" onClick={archive.open}>
+                                <button type="button" className="btn btn-green" onClick={archive.open} disabled={Boolean(baseline.stale)}>
                                     Archive
                                 </button>
                             )}
@@ -255,6 +372,8 @@ const EditClinicalImpressionPage: React.FC = () => {
                                 <Spacer margin={spacerMargin}/>
                             </>
                         )}
+
+                        {mayWrite && <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />}
 
                         <ScrollableTab>
                             <ProfileLayoutContainer>
@@ -286,7 +405,8 @@ const EditClinicalImpressionPage: React.FC = () => {
                                 submitting={archive.submitting}
                                 error={archive.error}
                                 onConfirm={async (reason, note) => {
-                                    if (await archive.submit(reason, note)) {
+                                    // The page leaves only while that archive still belongs to the note and person on screen.
+                                    if (await archive.submit(reason, note) && archived.current?.belongs()) {
                                         navigate('..', { relative: 'path' });
                                     }
                                 }}

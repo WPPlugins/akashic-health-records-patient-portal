@@ -50,7 +50,21 @@ export type MemberActionType = 'approve' | 'deny' | 'accept' | 'decline' | 'leav
 
 export interface TeamActionRequest {
     action: TeamAction;
+    basis: number;
+    decisionId: string;
     name?: string;
+}
+
+export interface TeamActionResponse {
+    team: CollaborationTeam;
+    decision: 'committed' | 'adopted';
+    cleanup: 'complete' | 'owed';
+}
+
+export interface ResendInvitationResponse {
+    status: string;
+    delivery?: 'queued' | 'not-sent' | 'unknown';
+    invitationGeneration?: string;
 }
 
 export interface ListTeamsResponse {
@@ -82,8 +96,8 @@ export const useCollaborationTeamService = () => {
     }, [get]);
 
     const teamAction = useCallback(
-        (teamId: string, request: TeamActionRequest): Promise<CollaborationTeam> =>
-            put<CollaborationTeam>(`${API_URL}/collaboration-team/${teamId}`, request),
+        (teamId: string, request: TeamActionRequest): Promise<TeamActionResponse> =>
+            put<TeamActionResponse>(`${API_URL}/collaboration-team/${teamId}`, request),
         [put],
     );
 
@@ -134,6 +148,25 @@ export const useCollaborationTeamService = () => {
         [put],
     );
 
+    // The patient gives an active member the access their invitation never recorded. Bound to the row
+    // revision the patient was shown, so a changed or removed member is refused rather than revived.
+    const authorizeMember = useCallback(
+        (
+            teamId: string,
+            member: Pick<TeamMembership, 'memberRef' | 'rowRevision'>,
+            authorization: ReferralAuthorizationRequest,
+            transport?: SaveTransport,
+        ): Promise<TeamMembership> =>
+            put<TeamMembership>(`${API_URL}/collaboration-team-member`, {
+                teamId,
+                memberRef: member.memberRef,
+                action: 'authorize',
+                rowRevision: member.rowRevision,
+                authorization,
+            }, ...sentBy(transport)),
+        [put],
+    );
+
     // S1a - resolve a practitioner the inviter knows only by email or NPI.
     //
     // ANTI-ORACLE: every deny path returns the SAME `{ found: false }` and status, so there is
@@ -157,9 +190,16 @@ export const useCollaborationTeamService = () => {
     // Re-mint and re-send a lost or expired invite. Deliberately separate from the invite itself:
     // re-inviting an outstanding invite 409s (conditional write), so this is the ONLY route back.
     const resendExternalInvite = useCallback(
-        (teamId: string, email: string): Promise<{ status: string }> =>
-            post<{ status: string }>(`${API_URL}/collaboration-team-external-invite-resend`, { teamId, email }),
+        (teamId: string, email: string, invitationGeneration: string): Promise<ResendInvitationResponse> =>
+            post<ResendInvitationResponse>(`${API_URL}/collaboration-team-external-invite-resend`, { teamId, email, invitationGeneration }),
         [post],
+    );
+
+    // Takes back an emailed invitation not yet accepted; the server drops its token, so the link stops working.
+    const withdrawExternalInvite = useCallback(
+        (teamId: string, memberRef: string, invitationGeneration: string): Promise<unknown> =>
+            put<unknown>(`${API_URL}/collaboration-team-member`, { teamId, memberRef, action: 'withdraw', invitationGeneration }),
+        [put],
     );
 
     // S1c-c-2 - the IN-OFFICE path: a practitioner records that the patient authorized
@@ -188,9 +228,11 @@ export const useCollaborationTeamService = () => {
         teamAction,
         inviteMember,
         memberAction,
+        authorizeMember,
         resolveInvitee,
         inviteExternalPractitioner,
         resendExternalInvite,
+        withdrawExternalInvite,
         attestMemberAuthorization,
     };
 };

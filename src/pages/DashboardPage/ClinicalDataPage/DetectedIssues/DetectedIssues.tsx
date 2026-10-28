@@ -18,15 +18,21 @@ import {
 } from '../../../../hooks';
 import { useAuthServiceContext, useDetectedIssueServiceContext } from '../../../../services';
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const DetectedIssues = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { getDetectedIssueDisplay } = useDetectedIssueServiceContext();
     const { loading, error, clearError, detectedIssuesList, attempted } = useFhirDetectedIssues();
     const [selectedDetectedIssue, setSelectedDetectedIssue] = useState<DetectedIssue | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own detected issues under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(detectedIssuesList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedDetectedIssue(null); });
 
     useFhirDetectedIssueBroadcast();
     useFhirDetectedIssueTargetedBroadcast({
@@ -67,7 +73,7 @@ const DetectedIssues = () => {
      * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
      * came back refused. A refusal that arrives after the typing has already spent the work.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'DetectedIssue',
         viewerIsStaff: Boolean(userRole)
             && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -137,9 +143,10 @@ const DetectedIssues = () => {
                     <AppSpinner/>
                 ) : (
                     <ScrollableTab>
-                        {detectedIssuesList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {detectedIssuesList.map((detectedIssue: DetectedIssue) => {
+                                {practiceView.shown.map((detectedIssue: DetectedIssue) => {
                                     const displayTitle = getDetectedIssueDisplay(detectedIssue);
                                     const { text: severityText, color: severityColor } = getSeverityDisplay(detectedIssue);
                                     const mitigationCount = detectedIssue.mitigation?.length || 0;

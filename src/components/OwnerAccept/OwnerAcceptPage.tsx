@@ -6,6 +6,7 @@ import { InputControl } from "../ui/input-control";
 import { DismissibleAlert } from "../ui/dismissible-alert";
 import { useAuthServiceContext } from "../../services/AuthService";
 import { environment } from "../../environments/environment";
+import { AKASHIC_SUPPORT_ADDRESS } from "../../config/support";
 import PracticeDoorCard from "../../pages/LoginPage/PracticeDoorCard";
 import {
   claimOwnerAccept,
@@ -38,6 +39,19 @@ const CLOSED_COPY: Record<string, { title: string; body: string; resend: boolean
   invalid: { title: "This link does not work", body: "It may be incomplete, or the contractor may have named a different owner since it was sent. Ask the contractor that set the practice up to send it again.", resend: false },
 };
 
+// A stranger's link is reissued only by support, who read the claim's eligibility again first.
+const STRANGER_CLOSED_COPY: Record<string, { title: string; body: string }> = {
+  expired: { title: "This link has run out", body: "Accept links work for 48 hours." },
+  spent: { title: "This link has been used", body: "Each Accept link works once." },
+  superseded: { title: "A newer link was sent", body: "Only the newest Accept link works. Use the latest email." },
+};
+
+const AskSupport = () => (
+  <p>
+    For a new link, ask Akashic support at <a href={`mailto:${AKASHIC_SUPPORT_ADDRESS}`}>{AKASHIC_SUPPORT_ADDRESS}</a>.
+  </p>
+);
+
 const ContractorsPortalNote = ({ agency }: { agency?: string }) => (
   <p className="text-sm text-ink-muted">
     {agency ? `${agency} set this practice up` : "This practice was set up by a contractor"} in the{" "}
@@ -55,7 +69,7 @@ export const OwnerAcceptLanding = () => {
 
 const OwnerAcceptPage = ({ token }: { token: string }) => {
   const navigate = useNavigate();
-  const { login, setLoggedInAs, wpOrganization } = useAuthServiceContext();
+  const { login, admitSignIn, setLoggedInAs, wpOrganization } = useAuthServiceContext();
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
@@ -85,14 +99,15 @@ const OwnerAcceptPage = ({ token }: { token: string }) => {
   };
 
   const accept = async () => {
-    if (!preview?.attestation) return;
+    // Finishing an admitted acceptance needs no statement: the one it was admitted with stands.
+    if (!preview || (preview.state === "open" && !preview.attestation)) return;
     setBusy(true);
     setError(undefined);
     setCanResend(false);
     const claim = await claimOwnerAccept(
       token,
-      preview.attestation.version,
-      preview.needsName ? { firstName: firstName.trim(), lastName: lastName.trim() } : undefined,
+      preview.attestation?.version ?? "",
+      preview.state === "open" && preview.needsName ? { firstName: firstName.trim(), lastName: lastName.trim() } : undefined,
     );
     if (claim.kind === "closed") {
       setBusy(false);
@@ -113,9 +128,11 @@ const OwnerAcceptPage = ({ token }: { token: string }) => {
     setPhase({ kind: "signing-in" });
     try {
       setLoggedInAs(undefined);
+      // Admitted before the secret is answered, at the staff client it mints on; only this admission may commit it.
+      const ticket = await admitSignIn(undefined, environment.cognitoPractitionerClient);
       const tokens = await signInWithOwnerSecret(claim.email, claim.secret, claim.organizationId);
       if (!tokens) throw new Error("no tokens");
-      await login(tokens);
+      await login(tokens, ticket);
       navigate("/dashboard/home", { replace: true });
     } catch {
       // The practice is accepted either way; only the automatic sign-in did not finish.
@@ -124,7 +141,9 @@ const OwnerAcceptPage = ({ token }: { token: string }) => {
     }
   };
 
-  const closed = preview && preview.state !== "open" ? CLOSED_COPY[preview.state] : undefined;
+  const stranger = preview?.purpose === "stranger-claim";
+  const strangerClosed = stranger && preview ? STRANGER_CLOSED_COPY[preview.state] : undefined;
+  const closed = preview && !strangerClosed && preview.state !== "open" && preview.state !== "accepting" ? CLOSED_COPY[preview.state] : undefined;
   const nameMissing = Boolean(preview?.needsName) && (!firstName.trim() || !lastName.trim());
 
   return (
@@ -171,14 +190,43 @@ const OwnerAcceptPage = ({ token }: { token: string }) => {
           </>
         )}
 
+        {strangerClosed && (
+          <>
+            <Heading level={2}>{strangerClosed.title}</Heading>
+            <p>{strangerClosed.body}</p>
+            <AskSupport />
+          </>
+        )}
+
+        {preview?.state === "accepting" && (
+          <>
+            <Heading level={2}>Your acceptance is still being finished</Heading>
+            <p>
+              You accepted {preview.organizationName ?? "this practice"}, but Akashic has not finished making you its owner, so it
+              is not open to you yet. Finish with this same link; nothing is accepted twice.
+            </p>
+            <button type="button" className="btn btn-blue w-full" onClick={() => void accept()} disabled={busy}>
+              {busy ? "Finishing..." : "Finish accepting"}
+            </button>
+          </>
+        )}
+
         {preview?.state === "open" && preview.attestation && (
           <>
             <Heading level={2}>Accept {preview.organizationName ?? "this practice"}</Heading>
-            <p>
-              You were named the owner of {preview.organizationName ?? "this practice"}
-              {preview.ownerEmail ? <> as <strong>{preview.ownerEmail}</strong></> : null}. The owner is the one person nobody
-              else can remove from the practice's account.
-            </p>
+            {stranger ? (
+              <p>
+                Akashic support approved your claim to own {preview.organizationName ?? "this practice"}
+                {preview.ownerEmail ? <> as <strong>{preview.ownerEmail}</strong></> : null}, after everyone with authority there
+                was told and nobody objected. The owner is the one person nobody else can remove from the practice's account.
+              </p>
+            ) : (
+              <p>
+                You were named the owner of {preview.organizationName ?? "this practice"}
+                {preview.ownerEmail ? <> as <strong>{preview.ownerEmail}</strong></> : null}. The owner is the one person nobody
+                else can remove from the practice's account.
+              </p>
+            )}
             <div className="rounded-md border border-line p-3">
               <p className="mb-1 text-sm font-semibold">By accepting you confirm:</p>
               <p className="text-sm">{preview.attestation.text}</p>
@@ -198,7 +246,7 @@ const OwnerAcceptPage = ({ token }: { token: string }) => {
                 Send me a new link
               </button>
             )}
-            <ContractorsPortalNote agency={preview.contractorName} />
+            {!stranger && <ContractorsPortalNote agency={preview.contractorName} />}
           </>
         )}
       </div>

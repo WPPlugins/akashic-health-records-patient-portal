@@ -71,6 +71,7 @@ import {
 import { Alert, AlertDescription } from "../../../../components/ui/alert.tsx";
 import { describeWriteFailure } from '../../../../utils/fetchFailureMessage';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const DeviceUseStatements = () => {
   const { userRole, USER_ROLES } = useAuthServiceContext();
@@ -89,6 +90,9 @@ const DeviceUseStatements = () => {
 
   const [selectedDeviceUseStatement, setSelectedDeviceUseStatement] = useState<DeviceUseStatement | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+  // The record's practice context: its own device statements under a named practice; the empty state speaks for the whole record.
+  const practiceView = useRecordPracticeView(deviceUseStatementsList, recordPracticeId);
+  useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedDeviceUseStatement(null); });
   const [openSheet, setOpenSheet] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -1007,7 +1011,8 @@ const onSubmit = async (data: any) => {
       ) : (
         deviceUseStatementsList.length !== 0 && (
           <div className="space-y-2 mt-3">
-            {deviceUseStatementsList.map(
+            <RecordPracticeNote view={practiceView} />
+            {practiceView.shown.map(
               (deviceUseStatement: DeviceUseStatement) => {
                 return (
                   <div

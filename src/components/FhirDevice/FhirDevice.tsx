@@ -11,11 +11,8 @@ import { TabPanel } from '../ui/tab-panel';
 import { useFormContext, Controller, useFieldArray } from 'react-hook-form';
 import { IValueSet, useValueSetServiceContext } from '../../services';
 import {
-    FhirAnnotation,
     FhirCode,
-    FhirCodeableConcept,
-    FhirIdentifier,
-    FhirValueSetSearch
+    FhirIdentifier
 } from '../../components';
 import { useFhirDeviceBroadcast, useFhirDevices } from '../../hooks';
 import { PlusCircle, Trash2, XCircle } from 'lucide-react';
@@ -35,7 +32,6 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
     // value sets
     const [udiEntryType, setUdiEntryType] = useState<IValueSet[]>([]);
     const [deviceStatus, setDeviceStatus] = useState<IValueSet[]>([]);
-    const [deviceStatusReason, setDeviceStatusReason] = useState<IValueSet[]>([]);
     const [deviceNametype, setDeviceNametype] = useState<IValueSet[]>([]);
 
     const spacerMargin = '24px';
@@ -54,18 +50,15 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                 const [
                     udiEntryTypeValueSet,
                     deviceStatusValueSet,
-                    deviceStatusReasonValueSet,
                     deviceNametypeValueSet
                 ] = await Promise.all([
                     fetchValueSet(valueSetUrls.udiEntryType),
                     fetchValueSet(valueSetUrls.deviceStatus),
-                    fetchValueSet(valueSetUrls.deviceStatusReason),
                     fetchValueSet(valueSetUrls.deviceNametype)
                 ]);
 
                 setUdiEntryType(udiEntryTypeValueSet);
-                setDeviceStatus(deviceStatusValueSet);
-                setDeviceStatusReason(deviceStatusReasonValueSet);
+                setDeviceStatus(deviceStatusValueSet.filter((option: IValueSet) => ['active', 'inactive', 'unknown'].includes(option.code)));
                 setDeviceNametype(deviceNametypeValueSet);
             } catch (err) {
                 console.error('Error loading value sets:', err);
@@ -100,17 +93,6 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                 <Heading level={5}>Details</Heading>
             </CardHeader>
             <CardBody>
-                {/* type */}
-                <FhirValueSetSearch label="The kind or type of device"
-                                    context="type"
-                                    valueSetUrl={valueSetUrls.deviceType}
-                                    multiple={false}
-                                    required={true}
-                                    placeholder="Search for devices..."
-                                    disabled={disabled}/>
-
-                <Spacer margin={spacerMargin}/>
-
                 {/* status */}
                 <FhirCode label="Status"
                           context="status"
@@ -118,16 +100,6 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                           multiple={false}
                           loading={loading}
                           disabled={disabled}/>
-                <Spacer margin={spacerMargin}/>
-
-                {/* statusReason */}
-                <FhirCodeableConcept label="Status Reason"
-                                     context="statusReason"
-                                     options={deviceStatusReason}
-                                     multiple={true}
-                                     loading={loading}
-                                     disabled={disabled}/>
-
                 <Spacer margin={spacerMargin}/>
 
                 {/* Device Names */}
@@ -175,7 +147,8 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                             className="btn btn-red-ghost"
                                             title="Remove name"
                                             aria-label="Remove name"
-                                            onClick={() => removeDeviceName(index)}>
+                                            onClick={() => removeDeviceName(index)}
+                                            disabled={disabled}>
                                         <XCircle className="w-4 h-4" />
                                     </button>
                                 </FlexItem>
@@ -201,7 +174,6 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                           tabs={[
                               { name: 'details', title: 'Device Details' },
                               { name: 'udi', title: 'UDI Information' },
-                              { name: 'notes', title: 'Notes' },
                               { name: 'identifiers', title: 'Identifiers' }
                           ]}>
                     {(tab) => {
@@ -394,22 +366,6 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                         <PlusCircle className="w-4 h-4" />
                                         Add UDI Carrier
                                     </button>
-                                    <Spacer margin={spacerMargin}/>
-                                </div>
-                            );
-                        }
-
-                        // notes
-                        if (tab.name === 'notes') {
-                            return (
-                                <div style={{ paddingTop: '16px' }}>
-                                    <Spacer margin={spacerMargin}/>
-
-                                    {/* note */}
-                                    <FhirAnnotation label="Additional Notes"
-                                                    context={`note`}
-                                                    disabled={disabled}/>
-
                                     <Spacer margin={spacerMargin}/>
                                 </div>
                             );

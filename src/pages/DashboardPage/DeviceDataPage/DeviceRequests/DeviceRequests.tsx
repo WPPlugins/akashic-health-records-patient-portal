@@ -15,10 +15,12 @@ import { ChevronRight, Cpu, Edit, Plus, Radio } from "lucide-react";
 import { Skeleton } from "../../../../components/ui/skeleton.tsx";
 import { Sheet, SheetContent } from "../../../../components/ui/sheet.tsx";
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 
 const DeviceRequests = () => {
   const navigate = useNavigate();
   const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const seatStanding = useSeatStanding();
   // The nav row that opens this page says one thing and the page said another. A clinician reading
   // the same page through the chart is a different audience and keeps their own wording.
   const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
@@ -70,7 +72,7 @@ const DeviceRequests = () => {
    * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
    * came back refused. A refusal that arrives after the typing has already spent the work.
    */
-  const seat = mayEditRecord({
+  const seat = mayEditRecord({ seatStanding,
       resourceType: 'DeviceRequest',
       viewerIsStaff: Boolean(userRole)
           && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),

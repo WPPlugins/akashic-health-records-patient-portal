@@ -1,6 +1,6 @@
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronRight, ClipboardList } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type { Appointment, Task } from "fhir/r4";
 import {
   useFhirAppointments, useFhirCarePlans, useFhirCareTeams, useFhirGoals, useFhirObservations, useFhirTasks,
@@ -14,7 +14,11 @@ import { Skeleton } from "../../../../components/ui/skeleton";
 import { relayServerFailure } from "../../../../utils/fetchFailureMessage";
 import { buildPlanCards, buildTeam, initialsOf, plansSummary, type PlanCard, type TeamMember } from "./carePlanRows";
 import CarePlanDialog, { type PlanStepsRead } from "./CarePlanDialog";
+import { RecordPracticeNote, useRecordPracticeView, useRetireOnPracticeChange } from "../../../../contexts/RecordPracticeContext";
 import "./CarePlansOverview.css";
+
+/** The practice a plan was written at, as its card names it. */
+const planCardPractice = (card: PlanCard) => card.organizationId;
 
 /**
  * Every plan the patient is on, what it asks of them, and who is looking after them.
@@ -85,7 +89,12 @@ const CarePlansOverview = () => {
   const failure = plans.error || goals.error;
   // A 403 cannot be retried into a list, so it is named rather than offered again.
   const refused = Boolean((plans.error && plans.refused) || (goals.error && goals.refused));
-  const { active, finished } = buildPlanCards(plans.carePlansList, goals.goalsList, observations.observationsList);
+  const wholeRecord = buildPlanCards(plans.carePlansList, goals.goalsList, observations.observationsList);
+  const allCards = [...wholeRecord.active, ...wholeRecord.finished];
+  // The record's practice context: its own plans under a named practice; the empty state speaks for the whole record.
+  const practiceView = useRecordPracticeView(allCards, planCardPractice);
+  const active = practiceView.shown.filter((card) => !card.finished);
+  const finished = practiceView.shown.filter((card) => card.finished);
   const team = useMemo(() => buildTeam(teams.careTeamsList), [teams.careTeamsList]);
   // Only a member the team did not name is read, and only through the shared resolver.
   const unnamed = useMemo(() => team.filter((member) => !member.name).map((member) => member.ref), [team]);
@@ -103,6 +112,14 @@ const CarePlansOverview = () => {
     next.delete("plan");
     setSearchParams(next, { replace: true });
   };
+  useRetireOnPracticeChange(() => { if (openId) closePlan(); });
+  // A plan opened by its address that is not in the practice in view is not shown under that practice's name.
+  const outOfView = Boolean(openId) && allCards.some((card) => card.id === openId)
+    && !practiceView.shown.some((card) => card.id === openId);
+  useEffect(() => {
+    if (outOfView) closePlan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outOfView]);
 
   const planCard = (card: PlanCard) => {
     return (
@@ -151,6 +168,7 @@ const CarePlansOverview = () => {
           <span className="ak-section-head__count">{plansSummary(active)}</span>
         </div>
 
+        <RecordPracticeNote view={practiceView} />
         {active.length > 0 ? (
           active.map(planCard)
         ) : loading ? (
@@ -158,7 +176,7 @@ const CarePlansOverview = () => {
             <Skeleton className="h-5 w-56" />
             <Skeleton className="mt-2 h-4 w-40" />
           </div>
-        ) : (
+        ) : wholeRecord.active.length === 0 && (
           <div className="ak-card ak-card--panel ak-cp__team">
             {/* THE DECK'S COPY, AND THE FIRST SENTENCE IS THE ONE DOING THE WORK. Every other list in
                 this portal is one a patient can add to, so an empty one here invites them to look for
@@ -221,8 +239,8 @@ const CarePlansOverview = () => {
       </div>
 
       <CarePlanDialog
-        planId={openId}
-        cards={[...active, ...finished]}
+        planId={outOfView ? undefined : openId}
+        cards={practiceView.shown}
         loading={loading}
         steps={stepsRead}
         teams={{ answered: teams.answered, failed: Boolean(teams.error), teams: teams.careTeamsList ?? [] }}

@@ -5,11 +5,12 @@ import { useFhirConditions } from "../../../../../hooks/useFhirConditions";
 import { useFhirImmunizationRecommendations } from "../../../../../hooks/useFhirImmunizationRecommendations";
 import { useFhirImmunizations } from "../../../../../hooks/useFhirImmunizations";
 import { useFhirMedicationRequests } from "../../../../../hooks/useFhirMedicationRequests";
+import { useFhirMedicationStatements } from "../../../../../hooks/useFhirMedicationStatements";
 import { ownedRead } from "../../../../../hooks/usePatientRecordStream";
 import { EmptyState } from "../../../../../components/ui/empty-state";
 import { ResourceListStatus } from "../../../../../components/ui/resource-list-status";
 import { Skeleton } from "../../../../../components/ui/skeleton";
-import { healthSummary } from "../../../../../utils/patientHealthSummary";
+import { healthSummary, medicinesNotCurrent } from "../../../../../utils/patientHealthSummary";
 
 // Each state section's full list in the chart, relative to the Record section.
 const LIST_PATHS: Record<string, { path: string; label: string }> = {
@@ -30,12 +31,15 @@ export const StaffRecordNow = ({ onAbout, onOpen }: StaffRecordNowProps) => {
     const allergies = useFhirAllergyIntolerances();
     const conditions = useFhirConditions();
     const medications = useFhirMedicationRequests({ autoLoad: false });
+    // Reported use is read here: nothing else on the staff record asks for it.
+    const statements = useFhirMedicationStatements();
     const immunizations = useFhirImmunizations();
     const recommendations = useFhirImmunizationRecommendations();
     // Only this patient's lists count; one still holding another patient's is not answered yet.
     const allergyRead = ownedRead(allergies, allergies.allergyIntolerancesList);
     const conditionRead = ownedRead(conditions, conditions.conditionsList);
     const medicationRead = ownedRead(medications, medications.medicationRequestsList);
+    const statementRead = ownedRead(statements, statements.medicationStatementsList);
     const immunizationRead = ownedRead(immunizations, immunizations.immunizationsList);
     const recommendationRead = ownedRead(recommendations, recommendations.immunizationRecommendationsList);
     // Medicines are read by the History stream, so they never hold the whole lens back.
@@ -46,10 +50,20 @@ export const StaffRecordNow = ({ onAbout, onOpen }: StaffRecordNowProps) => {
         [recommendationRead.loading, recommendations.error],
     ] as const).some(([waiting, error]) => waiting && !error);
 
-    const status: Record<string, { error?: string; attempted: boolean; incomplete?: boolean }> = {
+    // Either family still from before a reauthorization leaves the medicines section not current.
+    const medicinesStale = medicinesNotCurrent([medications.freshness, statements.freshness].find((f) => f && f !== "fresh"));
+    const status: Record<string, { error?: string; attempted: boolean; incomplete?: boolean; partial?: boolean; notCurrent?: string }> = {
         allergies: { error: allergies.error, attempted: allergies.attempted, incomplete: allergyRead.incomplete },
         conditions: { error: conditions.error, attempted: conditions.attempted, incomplete: conditionRead.incomplete },
-        medications: { error: medications.error, attempted: medications.attempted && !medicationRead.loading, incomplete: medicationRead.incomplete },
+        medications: {
+            // Either family unread, refused or partial leaves the section partial: neither stands in for the other.
+            error: medicationRead.error || statementRead.error,
+            attempted: medications.attempted && !medicationRead.loading && statements.attempted && !statementRead.loading,
+            incomplete: medicationRead.incomplete || statementRead.incomplete,
+            partial: Boolean(medicationRead.error || statementRead.error || medicationRead.incomplete || statementRead.incomplete
+                || medicationRead.loading || statementRead.loading || medicinesStale),
+            notCurrent: medicinesStale,
+        },
         immunizations: {
             error: immunizations.error || recommendations.error,
             attempted: immunizations.attempted && recommendations.attempted,
@@ -63,10 +77,11 @@ export const StaffRecordNow = ({ onAbout, onOpen }: StaffRecordNowProps) => {
             allergies: allergyRead.list,
             conditions: conditionRead.list,
             medications: medicationRead.list,
+            medicationStatements: statementRead.list,
             immunizations: immunizationRead.list,
             recommendations: recommendationRead.list,
         }),
-        [allergyRead.list, conditionRead.list, medicationRead.list, immunizationRead.list, recommendationRead.list],
+        [allergyRead.list, conditionRead.list, medicationRead.list, statementRead.list, immunizationRead.list, recommendationRead.list],
     );
 
     if (pending) {
@@ -87,7 +102,7 @@ export const StaffRecordNow = ({ onAbout, onOpen }: StaffRecordNowProps) => {
                     <section key={section.key} aria-label={section.label} className="chart-record-state">
                         <div className="chart-record-state-head">
                             <span className="ak-caption chart-record-sh">{section.label}</span>
-                            {section.rows.length > 0 && <span className="chart-record-count">{section.rows.length}</span>}
+                            {section.rows.length > 0 && !read?.partial && <span className="chart-record-count">{section.rows.length}</span>}
                             {section.due && <span className="chart-record-flag">{section.due}</span>}
                             {list && (
                                 <button type="button" className="chart-record-link" onClick={() => onOpen(list.path)}>
@@ -109,9 +124,12 @@ export const StaffRecordNow = ({ onAbout, onOpen }: StaffRecordNowProps) => {
                                     : "This section could not be read in full, so it may be incomplete."}
                             </p>
                         )}
+                        {read?.notCurrent && !read?.error && (
+                            <p className="ak-notice ak-notice--sm" role="status" data-testid={`staff-now-not-current-${section.key}`}>{read.notCurrent}</p>
+                        )}
                         {section.rows.length === 0 ? (
-                            !read?.error && !read?.incomplete && (read?.attempted ?? true) ? (
-                                <EmptyState size="compact" title="None recorded" />
+                            !read?.error && !read?.incomplete && !read?.notCurrent && (read?.attempted ?? true) ? (
+                                <EmptyState size="compact" title={section.emptyTitle ?? "None recorded"} />
                             ) : null
                         ) : (
                             section.rows.map((row) => {

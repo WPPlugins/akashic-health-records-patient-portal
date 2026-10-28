@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Button } from '../../../../../components/ui/button';
 import { Loader2, Eye, PencilLine, LogIn, Building2 } from 'lucide-react';
 import { usePatientAccessLogService } from '../../../../../services/PatientAccessLogService.tsx';
-import type { PatientAccessLogEvent } from '../../../../../services/PatientAccessLogService.tsx';
+import type { PatientAccessLogEvent, PatientAccessLogResponse } from '../../../../../services/PatientAccessLogService.tsx';
 import { collapseHistory } from '../../../../../utils/history/collapseHistory';
 import type { HistoryRow } from '../../../../../utils/history/collapseHistory';
 import { isRefusedRead } from '../../../../../utils/fetchFailureMessage';
@@ -37,13 +38,20 @@ const describeRow = (row: HistoryRow): string => {
     // reopen in particular is the one the reader most needs to be able to tell apart, because a
     // mis-click and a patient who genuinely came back produce otherwise identical rows. Composing
     // "changed the patient's Encounter" here collapsed all three into the least useful of them.
-    if (row.kind === 'visit') {
+    if (row.kind === 'visit' || row.kind === 'conference') {
         return row.entityName ?? 'visit activity';
     }
 
     // A reminder is a notice about the visit, not an edit of it; the server's words say whether it went.
     if (row.kind === 'reminder') {
         return row.entityName ?? 'appointment reminder';
+    }
+
+    // A helper's act-as session end, as the server classified it; never an edit of the record.
+    if (row.kind === 'proxySession') {
+        if (row.accessSession === 'start') return 'started acting for the patient';
+        if (row.accessSession === 'timeout') return 'session acting for the patient timed out';
+        return 'stopped acting for the patient';
     }
 
     return row.kind === 'access'
@@ -57,6 +65,16 @@ const describeRow = (row: HistoryRow): string => {
 const isFromAnotherOrganization = (row: HistoryRow): boolean =>
     Boolean((row.detail[0] as PatientAccessLogEvent | undefined)?.fromAnotherOrganization);
 
+// Where the row was recorded, as the record says: another practice, no practice (a patient's own session), or a
+// practice that was not recorded. Unknown is never called another practice; a row from this practice says nothing.
+const practiceLine = (row: HistoryRow): string | undefined => {
+    if (isFromAnotherOrganization(row)) return 'Recorded at another practice';
+    const association = (row.detail[0] as PatientAccessLogEvent | undefined)?.organizationAssociation;
+    if (association === 'none') return 'Recorded under no practice';
+    if (association === 'unknown') return 'Practice not recorded';
+    return undefined;
+};
+
 const reopenReasonOf = (row: HistoryRow): string | undefined =>
     row.kind === 'visit' ? (row.detail[0] as PatientAccessLogEvent | undefined)?.reopenReason : undefined;
 
@@ -64,15 +82,32 @@ interface PatientAccessLogProps {
     patientId: string;
 }
 
+type Reach = Pick<PatientAccessLogResponse, 'windowDays' | 'readBackTo' | 'older' | 'reachedStart' | 'stalled'> & { capped: boolean };
+const reachOf = (response: PatientAccessLogResponse): Reach => ({
+    capped: Boolean(response.capped), windowDays: response.windowDays, readBackTo: response.readBackTo,
+    older: response.older, reachedStart: response.reachedStart, stalled: response.stalled,
+});
+
+// Every event read so far, once each: grouping is done over all of them, so a session split across pages reads as one.
+const withOlder = (shown: PatientAccessLogEvent[], older: PatientAccessLogEvent[]): PatientAccessLogEvent[] => {
+    const ids = new Set(shown.map((event) => event.id).filter(Boolean));
+    return [...shown, ...older.filter((event) => !event.id || !ids.has(event.id))];
+};
+
 const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
     const { fetchPatientAccessLog } = usePatientAccessLogService();
 
-    const [rows, setRows] = useState<HistoryRow[]>([]);
+    const [events, setEvents] = useState<PatientAccessLogEvent[]>([]);
+    const rows: HistoryRow[] = useMemo(() => collapseHistory(events), [events]);
     // What the page is a page OF. See the note on the truncation line below for why the screen has to
     // say this rather than let the reader infer it from the rows.
-    const [reach, setReach] = useState<{ capped: boolean; windowDays?: number }>({ capped: false });
+    const [reach, setReach] = useState<Reach>({ capped: false });
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState<'refused' | 'failed' | undefined>();
+    // An older page being read, or one that failed: the rows already shown stay either way.
+    const [olderRead, setOlderRead] = useState<'idle' | 'loading' | 'failed'>('idle');
+    // The opening's own ownership check and reads, so an older page belongs to the opening that asked for it.
+    const current = useRef<{ owns: () => boolean; reads: Set<AbortController> } | null>(null);
     // One log per viewer, practice and patient; reopening a patient after another is a new opening.
     const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
     const scope = viewer + '|' + patientId;
@@ -87,8 +122,10 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
         const owns = forThisViewer(() => live && opening.current.n === n);
         const reads = new Set<AbortController>();
         setShownFor(n);
-        setRows([]);
+        setEvents([]);
         setReach({ capped: false });
+        setOlderRead('idle');
+        current.current = { owns, reads };
 
         const load = async () => {
             setLoading(true);
@@ -97,8 +134,8 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
                 const response = await ownedRead((request) => fetchPatientAccessLog(patientId, request),
                     { deadlineMs: ACCESS_LOG_READ_DEADLINE_MS, owns, track: reads });
                 if (!owns()) return;
-                setRows(collapseHistory(response.events ?? []));
-                setReach({ capped: Boolean(response.capped), windowDays: response.windowDays });
+                setEvents(response.events ?? []);
+                setReach(reachOf(response));
             } catch (error) {
                 if (!owns()) return;
                 console.error('Failed to load the patient access log:', error);
@@ -118,6 +155,25 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [scope]);
+
+    const loadOlder = async () => {
+        const reading = current.current;
+        const older = reach.older;
+        if (!reading || !older || olderRead === 'loading') return;
+        setOlderRead('loading');
+        try {
+            const response = await ownedRead((request) => fetchPatientAccessLog(patientId, request, older),
+                { deadlineMs: ACCESS_LOG_READ_DEADLINE_MS, owns: reading.owns, track: reading.reads });
+            if (!reading.owns()) return;
+            setEvents((shown) => withOlder(shown, response.events ?? []));
+            setReach((was) => ({ ...reachOf(response), readBackTo: response.readBackTo ?? was.readBackTo }));
+            setOlderRead('idle');
+        } catch (error) {
+            if (!reading.owns()) return;
+            console.error('Failed to load older access log activity:', error);
+            setOlderRead('failed');
+        }
+    };
 
     if (loading || shownFor !== opening.current.n) {
         return (
@@ -144,7 +200,8 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
         );
     }
 
-    if (rows.length === 0) {
+    // An empty first page that the server says continues is not an empty log.
+    if (rows.length === 0 && !reach.capped) {
         return (
             <p className="text-sm text-muted-foreground">
                 No recorded activity on this record in the last {reach.windowDays ?? 90} days.
@@ -168,12 +225,16 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
                 existed - on the surface a practice would use to answer who touched a record, in the one
                 situation where anybody asks.
 
-                It states the limit rather than fixing it: there is no cursor and no upper time bound on
-                this endpoint, so the remainder genuinely is unreachable from here. An absence that
-                carries a message is the thing this cannot be, and "there is more, and not here" is the
-                only honest version of that.
+                Where the server hands back an older-page cursor the remainder is one button away; where it
+                cannot (an older server, or one moment holding more entries than it reads at once) the screen
+                still says "there is more, and not here" rather than letting the end read as the start.
             */}
-            {reach.capped && (
+            {reach.readBackTo && (
+                <p className="text-sm text-muted-foreground" data-testid="access-log-read-back-to">
+                    Showing activity back to {formatTime(reach.readBackTo)}.
+                </p>
+            )}
+            {reach.capped && !reach.older && (
                 <p className="text-sm text-secondary" data-testid="access-log-truncated">
                     Only the latest activity is shown here. Older entries exist but cannot be opened from this screen.
                 </p>
@@ -214,10 +275,10 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
                                 {/* Label cross-org provenance rather than letting it read as local activity —
                                     a change made at another practice is exactly the row a clinician must not
                                     misattribute to their own staff. */}
-                                {isFromAnotherOrganization(row) && (
+                                {practiceLine(row) && (
                                     <p className="mt-1 text-xs text-muted-foreground flex items-center gap-1">
                                         <Building2 className="size-3" aria-hidden="true" />
-                                        Recorded at another practice
+                                        {practiceLine(row)}
                                     </p>
                                 )}
                             </div>
@@ -225,6 +286,25 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
                     </div>
                 ))}
             </div>
+
+            {reach.reachedStart && (
+                <p className="text-sm text-muted-foreground" data-testid="access-log-reached-start">
+                    That is all recorded activity in the last {reach.windowDays ?? 90} days.
+                </p>
+            )}
+            {olderRead === 'failed' && (
+                <p className="text-sm text-destructive" role="alert" data-testid="access-log-older-failed">
+                    Older activity could not be loaded. The entries above are unchanged.
+                </p>
+            )}
+            {reach.older && (
+                <Button type="button" variant="outline" size="sm" className="w-full sm:w-auto"
+                    disabled={olderRead === 'loading'} onClick={() => void loadOlder()}>
+                    {olderRead === 'loading' && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+                    {olderRead === 'loading' ? 'Loading older activity\u2026'
+                        : olderRead === 'failed' ? 'Try again' : 'Show older activity'}
+                </Button>
+            )}
         </div>
     );
 };

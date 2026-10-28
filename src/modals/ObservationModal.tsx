@@ -1,18 +1,27 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Flex, FlexItem } from '../components/ui/flex';
 import { DismissibleAlert } from '../components/ui/dismissible-alert';
 import { Modal } from '../components/ui/wp-modal-shim';
 import { useForm, FormProvider } from 'react-hook-form';
 import { Observation } from 'fhir/r4';
 import {
+    useAuthServiceContext,
     useObservationServiceContext,
     usePatientServiceContext
 } from '../services';
+import { EarlierSaveNotice } from '../components/EarlierSaveNotice/EarlierSaveNotice';
+import { operationPartiesOf, useObservationOperation, type EarlierOutcome } from '../hooks/useObservationOperation';
+import {
+    OPERATION_NOT_SAVED_MESSAGE, OPERATION_REUSED_MESSAGE, OPERATION_UNAVAILABLE_MESSAGE, isWithheldSave, operationNotYetAdmitted, operationReused, operationUnconfirmed,
+} from '../utils/observationOperation';
+import { RecoveryFull, RecoveryUnavailable } from '../utils/messaging/sendRecovery';
+import { isSaveRetired, useSaveScope } from '../utils/saveOperation';
 import { FhirObservation } from '../components';
 import { useFhirObservationTargetedBroadcast } from '../hooks';
 import { describeWriteFailure } from '../utils/fetchFailureMessage';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
 import { toLocalDateTimeInput } from '../utils/dateUtils';
+import { GENERIC_ENTRY_HELD_NOTE, editDropsSourceNote, releasableOriginOf } from '../utils/releaseOrigin';
 
 interface ObservationModalProps {
     isOpen: boolean;
@@ -35,7 +44,7 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
     const {
         transformToFhirObservation,
         transformFromFhirObservation,
-        createObservation,
+        createObservationOnce,
         updateObservation,
         // US Core Observation Profiles
         usCoreAverageBloodPressureProfile,
@@ -72,6 +81,33 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
     const [observationProfile, setObservationProfile] = useState<string>();
 
     const isNew = !observation;
+    // A new reading is one save under one operation id; one never confirmed is checked when the modal opens.
+    const reading = useObservationOperation('observation-modal', operationPartiesOf(useAuthServiceContext(), patientState?.id), useObservationServiceContext());
+    // Each opening owns its saves: closing it, another patient or another person retires them before they are sent.
+    const saveScope = useSaveScope(patientState?.id);
+    const submittingNow = useRef(false);
+    useEffect(() => {
+        saveScope.renew();
+        // A new opening starts idle: whatever the retired one was doing no longer holds its controls.
+        submittingNow.current = false;
+        setSubmitting(false);
+        setSuccess(undefined);
+        setError(undefined);
+        if (isOpen && isNew) void reading.opening();
+        else reading.retire();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen, isNew, patientState?.id]);
+    const settleEarlier = async (outcome: Promise<EarlierOutcome>) => {
+        const result = await outcome;
+        if (result?.saved) {
+            const shownFor = saveScope.start();
+            setSuccess('Observation created successfully.');
+            if (result.observation) onSuccess?.(result.observation);
+            setTimeout(() => { if (!shownFor.belongs()) return; setSuccess(undefined); onClose(); }, 1500);
+        } else if (result) {
+            setError('The earlier save was refused, so nothing was saved from it.');
+        }
+    };
     const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Observation`;
 
     const baseObservation = {
@@ -253,15 +289,49 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
             return;
         }
 
+        if (submittingNow.current) return;
+        submittingNow.current = true;
+        const operation = saveScope.start();
         setSubmitting(true);
         setSuccess(undefined);
         setError(undefined);
 
         try {
-            let result: Observation;
+            let result: Observation | undefined;
 
             if (isNew) {
-                result = await createObservation(transformToFhirObservation(data, patientState, encounterState));
+                let operationId: string;
+                try {
+                    operationId = await reading.begin();
+                } catch (holdError) {
+                    if (holdError instanceof RecoveryUnavailable || holdError instanceof RecoveryFull) {
+                        setError(OPERATION_UNAVAILABLE_MESSAGE);
+                        onError?.(OPERATION_UNAVAILABLE_MESSAGE);
+                        return;
+                    }
+                    throw holdError;
+                }
+                try {
+                    // A confirmed answer settles its own operation, even one that arrives after the modal closed.
+                    const created = await operation.step(async () => {
+                        const answer = await createObservationOnce(transformToFhirObservation(data, patientState, encounterState), operationId, operation.transport);
+                        reading.settled(operationId);
+                        return answer;
+                    }, true);
+                    // Saved but not shown to this viewer now: saved all the same, with no record to hand on.
+                    result = isWithheldSave(created) ? undefined : created;
+                } catch (createError) {
+                    if (isSaveRetired(createError) || !operation.belongs()) return;
+                    // Not confirmed, fenced unsaved, or its id already used: kept, and checked before another is entered.
+                    if (operationUnconfirmed(createError) || operationReused(createError) || operationNotYetAdmitted(createError)) {
+                        reading.unconfirmed(operationId);
+                        if (operationReused(createError)) setError(OPERATION_REUSED_MESSAGE);
+                        if (operationNotYetAdmitted(createError)) setError(OPERATION_NOT_SAVED_MESSAGE);
+                        return;
+                    }
+                    reading.settled(operationId);
+                    throw createError;
+                }
             } else {
                 result = await updateObservation({
                     id: observation?.id,
@@ -270,21 +340,27 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
                 }, observation?.meta?.versionId);
             }
 
+            if (!operation.belongs()) return;
             const successMsg = `Observation ${isNew ? 'created' : 'updated'} successfully.`;
             setSuccess(successMsg);
-            onSuccess?.(result);
+            if (result) onSuccess?.(result);
 
             setTimeout(() => {
+                if (!operation.belongs()) return;
                 setSuccess(undefined);
                 onClose();
             }, 1500);
         } catch (err: any) {
+            if (isSaveRetired(err) || !operation.belongs()) return;
             console.error(`Error ${isNew ? 'creating' : 'updating'} observation:`, err);
             const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} observation`);
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {
-            setSubmitting(false);
+            if (operation.belongs()) {
+                submittingNow.current = false;
+                setSubmitting(false);
+            }
         }
     };
 
@@ -303,7 +379,7 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
                             type="button"
                             className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
                             onClick={handleSubmit(onSubmit, onInvalid)}
-                            disabled={submitting || (isNew && !observationProfile)}
+                            disabled={submitting || (isNew && (!observationProfile || Boolean(reading.earlier)))}
                         >
                             {isNew ? 'Create' : 'Update'}
                         </button>
@@ -324,6 +400,21 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
                             {error}
                         </DismissibleAlert>
                     )}
+
+                    {isNew && reading.earlier && (
+                        <EarlierSaveNotice
+                            earlier={reading.earlier}
+                            onCheck={() => void settleEarlier(reading.check())}
+                            onFinish={() => void settleEarlier(reading.finish())}
+                            onStartNew={() => { setError(undefined); reading.startNew(); }}
+                        />
+                    )}
+
+                    {(() => {
+                        const origin = isNew ? undefined : releasableOriginOf(observation);
+                        const note = isNew ? GENERIC_ENTRY_HELD_NOTE : origin ? editDropsSourceNote(origin) : undefined;
+                        return note && <p role="note" className="mb-4 text-sm text-ink-muted">{note}</p>;
+                    })()}
 
                     <div style={{ paddingBottom: 16 }}>
                         <FhirObservation isNew={isNew}

@@ -1,5 +1,4 @@
 import { environment } from '../environments/environment';
-import { authStorage } from './authStorage';
 import { dpopHeaderFor } from '../utils/dpopRequestHeader';
 import { akashicFetch } from '../config/clientManifest';
 
@@ -18,10 +17,9 @@ import { akashicFetch } from '../config/clientManifest';
 // - `keepalive`, because the reload a few statements later would otherwise abort it in flight.
 // (`navigator.sendBeacon` is the usual unload-time tool but cannot set an Authorization header,
 // and this route is authorized like every other.)
-//
-// Reads its inputs from localStorage rather than taking them as arguments so it cannot go stale: it is
-// called from a `useCallback` with an empty dependency list, where closed-over React state would be.
-const PREFIX = environment.localStoragePrefix;
+
+// Its token is the one the caller captured from the session it ends, never whatever storage holds by then:
+// a replacement session must never be signed out by an older one.
 
 // `organizationId` IS REQUIRED, and leaving it out is not a cosmetic omission - it is a silent 403.
 //
@@ -35,7 +33,13 @@ const PREFIX = environment.localStoragePrefix;
 // because they asserted the shape I had invented rather than what the API actually requires. It is
 // passed in rather than read from storage because the app keeps the org in a ref, never in
 // localStorage - `logout()` can read that ref safely despite its empty dependency list.
-export function sendSignOutBeacon(organizationId: string | undefined): Promise<void> {
+export interface SignOutSnapshot {
+    loggedInAs: string | null;
+    accessToken: string | null;
+    expiresAt: number;
+}
+
+export function sendSignOutBeacon(organizationId: string | undefined, snapshot: SignOutSnapshot): Promise<void> {
     // Only a patient login has a session row to end. The Cognito post-authentication trigger skips any
     // account carrying practitioner ids (staff `loggedInAs` unset), and keys the row on the account's
     // OWN patient ids, so a pure related-person account never got one either. The server agrees - the
@@ -46,12 +50,11 @@ export function sendSignOutBeacon(organizationId: string | undefined): Promise<v
     // does have a session row but will not end it here - their token's resourceType is RelatedPerson,
     // so the server would refuse anyway. The TTL still closes it and the row reads "Session ended",
     // which remains true.
-    if (authStorage.getItem(`${PREFIX}_loggedInAs`) !== 'Patient') {
+    if (snapshot.loggedInAs !== 'Patient') {
         return Promise.resolve();
     }
 
-    const accessToken = authStorage.getItem(`${PREFIX}_accessToken`);
-    const expiresAt = parseInt(authStorage.getItem(`${PREFIX}_tokenExpiration`) ?? '0', 10);
+    const { accessToken, expiresAt } = snapshot;
 
     // An expired token would just 401. Refreshing it first is NOT an option: the refresh path calls
     // logout() on failure, so a sign-out that refreshed could re-enter logout. Skipping is correct -

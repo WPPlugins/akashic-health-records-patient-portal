@@ -81,7 +81,9 @@ const PractitionerCombobox = ({ label, allLabel, options, selectedKey, onSelect 
             }}
         >
             <label className="ahr-practitioner-combo__label" htmlFor={inputId}>{label}</label>
+            {/* The box only hands a pointer press to the input, which keyboard users reach directly. */}
             <div
+                role="presentation"
                 className={`ak-field-shell ahr-practitioner-combo__box${open ? ' is-open' : ''}`}
                 onMouseDown={(event) => {
                     if (event.target !== inputRef.current) {
@@ -147,9 +149,13 @@ const PractitionerCombobox = ({ label, allLabel, options, selectedKey, onSelect 
                                 role="option"
                                 aria-selected={(option?.key ?? undefined) === selectedKey}
                                 className={`ahr-practitioner-combo__option${index === activeIndex ? ' is-active' : ''}`}
-                                onMouseDown={(event) => event.preventDefault()}
+                                // Chosen on mousedown, as in the shared combobox: the keyboard picks through the input, and
+                                // preventing the default keeps focus there.
+                                onMouseDown={(event) => {
+                                    event.preventDefault();
+                                    choose(option);
+                                }}
                                 onMouseEnter={() => setActiveIndex(index)}
-                                onClick={() => choose(option)}
                             >
                                 <span className="ahr-practitioner-combo__name">
                                     {option ? option.name : allLabel}

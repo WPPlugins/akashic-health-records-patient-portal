@@ -6,7 +6,9 @@ import { withinDeadline } from '../utils/withinDeadline';
 import { onViewerChange } from '../utils/writeThroughHold';
 import type { MyProxy } from './useMyProxies.tsx';
 
-export type AcceptedLinkStatus = 'updating' | 'present' | 'unconfirmed' | 'failed' | 'refused';
+// `ended`/`closed`: the server says the accepted invitation can never show (a guardianship that has ended, or a link
+// no longer open), so the wait stops rather than promising a catch-up that cannot come.
+export type AcceptedLinkStatus = 'updating' | 'present' | 'unconfirmed' | 'failed' | 'refused' | 'ended' | 'closed';
 /** An invitation this account accepted, or a child it just added: both wait for the same exact link. */
 export type AcceptedLinkKind = 'accepted' | 'added';
 
@@ -26,8 +28,12 @@ export interface AcceptedLinkRefresh {
     relatedPersonId: string;
     subjectName: string;
     kind?: AcceptedLinkKind;
-    read: (signal?: AbortSignal) => Promise<MyProxy[]>;
+    read: (signal?: AbortSignal, admit?: () => void) => Promise<MyProxy[]>;
     wait?: (ms: number) => Promise<void>;
+    /** The accepted invitation's own state, asked once when the list never showed it; never sends the Accept again. */
+    confirm?: (signal: AbortSignal) => Promise<'pending' | 'accepted' | 'closed' | 'ended' | 'unavailable'>;
+    /** Whether whoever started this wait still owns it; once not, it reads, confirms and publishes nothing more. */
+    owned?: () => boolean;
 }
 
 /** How long one read of the list may take, token and device proof included; past it the read counts as failed. */
@@ -85,24 +91,33 @@ export const refreshUntilAccepted = async (refresh: AcceptedLinkRefresh): Promis
         kind: refresh.kind ?? 'accepted',
     };
     publish({ ...base, status: 'updating', proxies: current?.accountId === base.accountId ? current.proxies : undefined });
+    // A wait whose owner has moved on ends here and says nothing more; a read already sent is dropped when it answers.
+    const ours = () => mine === run && refresh.owned?.() !== false;
+    const retired = () => {
+        if (mine !== run) return true;
+        if (ours()) return false;
+        cancelAcceptedLink();
+        return true;
+    };
+    const admit = refresh.owned ? () => { if (!ours()) throw new DOMException('This wait was put aside.', 'AbortError'); } : undefined;
 
     let readFailed = false;
     for (const ms of ACCEPTED_LINK_WAITS_MS) {
         if (ms) await wait(ms);
-        if (mine !== run) return;
+        if (retired()) return;
         const seq = nextProxyReadSeq();
         // One read at a time, each bounded and abortable: a read that never answers is given up, its late answer is
         // dropped, and the next wait still comes.
         const controller = new AbortController();
         inFlight = controller;
         try {
-            const proxies = await withinDeadline(refresh.read(controller.signal), ACCEPTED_LINK_READ_DEADLINE_MS, 'accepted-link read')
+            const proxies = await withinDeadline(refresh.read(controller.signal, admit), ACCEPTED_LINK_READ_DEADLINE_MS, 'accepted-link read')
                 .finally(() => {
                     controller.abort();
                     if (inFlight === controller) inFlight = null;
                 });
-            // A read that outlives its loop (cancelled, superseded, another account or viewer) is dropped.
-            if (mine !== run) return;
+            // A read that outlives its loop (cancelled, superseded, another account, viewer or owner) is dropped.
+            if (retired()) return;
             finished(base.accountId, seq);
             readFailed = false;
             // The exact link: another link to the same patient must not settle this one.
@@ -113,7 +128,7 @@ export const refreshUntilAccepted = async (refresh: AcceptedLinkRefresh): Promis
             }
             publish({ ...base, status: 'updating', proxies, seq });
         } catch (err) {
-            if (mine !== run) return;
+            if (retired()) return;
             finished(base.accountId, seq);
             const status = (err as { status?: unknown } | null)?.status;
             // A refusal is an answer, not a delay: stop rather than poll through it.
@@ -124,12 +139,28 @@ export const refreshUntilAccepted = async (refresh: AcceptedLinkRefresh): Promis
             readFailed = true;
         }
     }
-    if (mine === run) publish({ ...base, status: readFailed ? 'failed' : 'unconfirmed', proxies: current?.proxies, seq: current?.seq });
+    if (retired()) return;
+    let settled: 'ended' | 'closed' | undefined;
+    if (refresh.confirm) {
+        const controller = new AbortController();
+        inFlight = controller;
+        try {
+            const state = await withinDeadline(refresh.confirm(controller.signal), ACCEPTED_LINK_READ_DEADLINE_MS, 'accepted-link state');
+            if (state === 'ended' || state === 'closed') settled = state;
+        } catch {
+            // Not read: the wait ends as it would have, unconfirmed or failed.
+        } finally {
+            controller.abort();
+            if (inFlight === controller) inFlight = null;
+        }
+        if (retired()) return;
+    }
+    publish({ ...base, status: settled ?? (readFailed ? 'failed' : 'unconfirmed'), proxies: current?.proxies, seq: current?.seq });
 };
 
 // The signed-in account's own list reader, lent by whichever proxy lists are mounted (the shell
 // always mounts one for a patient), so the notice that answered the invitation needs neither.
-export interface ProxyReader { accountId: string; read: (signal?: AbortSignal) => Promise<MyProxy[]> }
+export interface ProxyReader { accountId: string; read: (signal?: AbortSignal, admit?: () => void) => Promise<MyProxy[]> }
 const readers: ProxyReader[] = [];
 
 export const provideProxyReader = (reader: ProxyReader): (() => void) => {
@@ -175,6 +206,8 @@ const announce = (
     link: { relatedPersonId: string; subjectName: string },
     kind: AcceptedLinkKind,
     owner?: ProxyReader,
+    confirm?: AcceptedLinkRefresh['confirm'],
+    owned?: AcceptedLinkRefresh['owned'],
 ): Promise<void> => {
     // The account that answered is the one waited for: never another account's list that happens to be mounted.
     const mounted = owner
@@ -182,14 +215,16 @@ const announce = (
         : readers[readers.length - 1];
     const reader = mounted ?? owner;
     if (!reader) return Promise.resolve();
-    return refreshUntilAccepted({ ...link, kind, accountId: reader.accountId, read: reader.read });
+    return refreshUntilAccepted({ ...link, kind, accountId: reader.accountId, read: reader.read, ...(confirm ? { confirm } : {}), ...(owned ? { owned } : {}) });
 };
 
 /** A confirmed Accept: wait for that link, by the id the server answered with, for the account that accepted it. */
 export const announceAcceptedLink = (
     accepted: { relatedPersonId: string; subjectName: string },
     owner?: ProxyReader,
-): Promise<void> => announce(accepted, 'accepted', owner);
+    confirm?: AcceptedLinkRefresh['confirm'],
+    owned?: AcceptedLinkRefresh['owned'],
+): Promise<void> => announce(accepted, 'accepted', owner, confirm, owned);
 
 /** A created child: wait for the guardian link the create answered with; the child is never created twice. */
 export const announceAddedChild = (added: { relatedPersonId: string; subjectName: string }): Promise<void> =>

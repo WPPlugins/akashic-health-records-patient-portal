@@ -37,9 +37,9 @@ export const HISTORY_TABS: readonly HistoryTab[] = [
 // hide activity while looking complete, which is the exact failure this feature exists to prevent - a
 // test asserts it rather than leaving it to review.
 const TAB_KINDS: Readonly<Record<Exclude<HistoryTabId, 'all'>, ReadonlySet<HistoryRow['kind']>>> = {
-    access: new Set<HistoryRow['kind']>(['access', 'session']),
+    access: new Set<HistoryRow['kind']>(['access', 'session', 'proxySession']),
     changes: new Set<HistoryRow['kind']>(['change']),
-    visits: new Set<HistoryRow['kind']>(['visit', 'reminder']),
+    visits: new Set<HistoryRow['kind']>(['visit', 'conference', 'reminder', 'joinAttempt']),
 };
 
 export function filterRowsForTab(rows: HistoryRow[], tab: HistoryTabId): HistoryRow[] {

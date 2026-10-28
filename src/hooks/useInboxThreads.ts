@@ -13,9 +13,7 @@ const latestTimestamp = (request: CommunicationRequest): number => {
   return value ? new Date(value).getTime() : 0;
 };
 
-// Shared inbox derivation, extracted verbatim from StaffMessagesPage/PatientMessagesPage (identical logic,
-// only the source array + counterparty extractor differ). dedupedThreads = one per counterparty (latest
-// kept); inboxThreads = those with >=1 message, unread-first.
+// Direct threads deduplicate by counterparty; listed office and visit rooms retain their own identity.
 export const useInboxThreads = (
   requests: CommunicationRequest[],
   getCounterpartyId: (request: CommunicationRequest) => string | undefined,
@@ -24,16 +22,7 @@ export const useInboxThreads = (
   const dedupedThreads = useMemo(() => {
     const map = new Map<string, CommunicationRequest>();
     requests.forEach((request) => {
-      // - a POOL thread keys on ITSELF. Deduping by counterparty is right for one-to-one
-      // conversations, but on the staff side a pool thread's counterparty is the PATIENT, which is the
-      // same key as the receptionist's own direct thread with that patient. "Latest wins" then hides one
-      // of the two, and the one carrying what the patient wrote to the practice is the one that loses
-      // whenever the receptionist replied more recently.
-      // A VISIT'S THREAD KEYS ON ITSELF FOR THE SAME REASON THE POOL DOES, and it is the same
-      // collision: its counterparty on the staff side is the PATIENT, which is the key the clinician's
-      // own direct thread with that patient already holds. "Latest wins" then shows one of the two, and
-      // which one is decided by whoever spoke most recently - so the visit's conversation disappears the
-      // moment anybody replies in the other one.
+      // A room and a direct conversation can share a patient without sharing a thread.
       const id = isPoolThreadRequest(request) || isEncounterRoomThreadRequest(request)
         ? (request.id as string)
         : getCounterpartyId(request) || (request.id as string);
@@ -46,8 +35,6 @@ export const useInboxThreads = (
 
   const inboxThreads = useMemo(() => {
     return dedupedThreads
-      // ⛔ Card 356 — the rule itself lives in `poolThread`, shared with the patient inbox. Two copies of
-      // it is why the front desk was invisible on both sides at once.
       .filter((request) => threadBelongsInInbox(request, getMessagesForRequest(request).length))
       .sort((a, b) => {
         const aUnread = getUnreadCountForRequest(a.id as string) > 0 ? 1 : 0;

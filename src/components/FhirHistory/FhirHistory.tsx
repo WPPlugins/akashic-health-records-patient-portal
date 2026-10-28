@@ -7,6 +7,7 @@ import { DismissibleAlert } from '../ui/dismissible-alert';
 import { ExternalLink, RefreshCw, FileText as page, Calendar as calendar } from 'lucide-react';
 import { Heading } from '../ui/heading';
 import { Flex, FlexItem, FlexBlock } from '../ui/flex';
+import './FhirHistory.css';
 import { Text } from '../ui/text';
 import { Spacer } from '../ui/spacer';
 import { Disabled } from '../ui/disabled';
@@ -111,6 +112,7 @@ import {
 } from '../../utils/messaging/requestCorrection';
 import { formatFhirCodeableConcept } from '../../utils/fhirCodeableConcept.tsx';
 import { ANSWERS_WITHHELD_MESSAGE, answersWithheld } from '../../utils/answersWithheld';
+import { Badge } from '../ui/badge';
 
 interface FhirHistoryProps<T extends Resource> {
     resourceType: string;
@@ -129,7 +131,6 @@ export const FhirHistory = <T extends Resource>({
     const { fetchQuestionnaire, transformFromFhirQuestionnaire } = useQuestionnaireServiceContext();
     const { userRole, USER_ROLES, currentOrganization, currentUser, actingAsSessionRef } = useAuthServiceContext();
     const isPatientRequestingCorrection = Boolean(userRole) && [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
-    const { requestCorrection, error: correctionError } = useRequestRecordCorrection();
     const handleRequestProcedureCorrection = async (note: string) => {
         if (!selectedItem || resourceType !== 'Procedure') return { ok: false };
         const procedure = selectedItem as unknown as Procedure;
@@ -146,6 +147,10 @@ export const FhirHistory = <T extends Resource>({
     const [error, setError] = useState<string | undefined>();
     const [history, setHistory] = useState<{ bundle: Bundle<T> | undefined; owner: string }>();
     const [selectedItem, setSelectedItem] = useState<T | undefined>();
+    const shownCorrectionAuthor = !selectedItem ? undefined
+        : resourceType === 'Procedure' ? resolveProcedureAuthorReference(selectedItem as unknown as Procedure)
+            : resourceType === 'Condition' ? resolveConditionAuthorReference(selectedItem as unknown as Condition) : undefined;
+    const { requestCorrection, error: correctionError, recovery: correctionRecovery } = useRequestRecordCorrection(shownCorrectionAuthor);
     const [showModal, setShowModal] = useState(false);
     const [responseLoading, setResponseLoading] = useState(false);
     // - what View Answers says when it cannot open.
@@ -337,43 +342,56 @@ export const FhirHistory = <T extends Resource>({
                               size={24}
                               style={{ marginRight: 12 }}/>
                     </FlexItem>
+                    {/* The version and the date wrap together beside the page icon: on a narrow row the date moves
+                        below the version rather than squeezing it until its badge runs under the calendar icon. */}
                     <FlexBlock>
-                        <Flex align="center" justify="start" gap={8} wrap>
-                            <FlexItem>
-                                <Text style={{ fontWeight: 500 }}>
-                                    Version {item.meta?.versionId}
-                                </Text>
+                        <Flex wrap>
+                            <FlexItem className="fhir-history-row__version">
+                                <Flex align="center" justify="start" gap={8} wrap>
+                                    <FlexItem>
+                                        <Text style={{ fontWeight: 500 }}>
+                                            Version {item.meta?.versionId}
+                                        </Text>
+                                    </FlexItem>
+                                    {/* That version's own status: a draft later sent keeps its draft row marked, and its sent
+                                        rows are not. Any status other than in-progress, or none, says nothing either way. */}
+                                    {version?.status === 'in-progress' && (
+                                        <FlexItem>
+                                            <Badge variant="outline">Saved draft</Badge>
+                                        </FlexItem>
+                                    )}
+                                    {version && withheld && (
+                                        <FlexItem>
+                                            <span className="text-secondary" data-testid="answers-withheld">{ANSWERS_WITHHELD_MESSAGE}</span>
+                                        </FlexItem>
+                                    )}
+                                    {version && !withheld && (
+                                        <FlexItem>
+                                            <button type="button"
+                                                    className={`btn btn-blue-ghost-sm${responseLoading ? ' btn-busy' : ''}`}
+                                                    onClick={(event: any) => viewResponse(event, version)}
+                                                    disabled={!version.questionnaire}>
+                                                <ExternalLink className="w-4 h-4" />
+                                                View Answers
+                                            </button>
+                                        </FlexItem>
+                                    )}
+                                </Flex>
                             </FlexItem>
-                            {version && withheld && (
-                                <FlexItem>
-                                    <span className="text-secondary" data-testid="answers-withheld">{ANSWERS_WITHHELD_MESSAGE}</span>
-                                </FlexItem>
-                            )}
-                            {version && !withheld && (
-                                <FlexItem>
-                                    <button type="button"
-                                            className={`btn btn-blue-ghost-sm${responseLoading ? ' btn-busy' : ''}`}
-                                            onClick={(event: any) => viewResponse(event, version)}
-                                            disabled={!version.questionnaire}>
-                                        <ExternalLink className="w-4 h-4" />
-                                        View Answers
-                                    </button>
+                            {lastUpdated && (
+                                <FlexItem className="fhir-history-row__date">
+                                    <Flex align="center">
+                                        <Icon icon={calendar}
+                                              size={16}
+                                              style={{ marginRight: 4 }}/>
+                                        <Text variant="muted">
+                                            {lastUpdated}
+                                        </Text>
+                                    </Flex>
                                 </FlexItem>
                             )}
                         </Flex>
                     </FlexBlock>
-                    {lastUpdated && (
-                        <FlexItem>
-                            <Flex align="center">
-                                <Icon icon={calendar}
-                                      size={16}
-                                      style={{ marginRight: 4 }}/>
-                                <Text variant="muted">
-                                    {lastUpdated}
-                                </Text>
-                            </Flex>
-                        </FlexItem>
-                    )}
                 </Flex>
             </Item>
         );
@@ -549,14 +567,16 @@ export const FhirHistory = <T extends Resource>({
                                   isOpen={resourceType === 'Condition' && showModal}
                                   onClose={closeModal}
                                   onRequestCorrection={mayRequestConditionCorrection ? handleRequestConditionCorrection : undefined}
-                                  correctionError={correctionError}/>
+                                  correctionError={correctionError}
+                                  correctionRecovery={correctionRecovery}/>
 
             {/* Procedure */}
             <FhirProcedureDisplay procedure={(selectedItem as Resource) as Procedure}
                                   isOpen={resourceType === 'Procedure' && showModal}
                                   onClose={closeModal}
                                   onRequestCorrection={mayRequestProcedureCorrection ? handleRequestProcedureCorrection : undefined}
-                                  correctionError={correctionError}/>
+                                  correctionError={correctionError}
+                                  correctionRecovery={correctionRecovery}/>
 
             {/* AdverseEvent */}
             <FhirAdverseEventDisplay adverseEvent={(selectedItem as Resource) as AdverseEvent}
@@ -584,7 +604,8 @@ export const FhirHistory = <T extends Resource>({
                     {/* Observation */}
                     <FhirObservationDisplay observation={(selectedItem as Resource) as Observation}
                                             isOpen={resourceType === 'Observation' && showModal}
-                                            onClose={closeModal}/>
+                                            onClose={closeModal}
+                                            showReportedSource={!isPatientRequestingCorrection}/>
                     {/* MedicationStatement */}
                     <FhirMedicationStatementDisplay medicationStatement={(selectedItem as Resource) as MedicationStatement}
                                                     isOpen={resourceType === 'MedicationStatement' && showModal}

@@ -6,7 +6,10 @@ import { Input } from "../../../components/ui/input.tsx";
 import { Label } from "../../../components/ui/label.tsx";
 import { priorityWord } from "../../../components/ui/row-meta.tsx";
 import { useStaffPermissionServiceContext } from "../../../services";
+import { useCapabilityServiceContext } from "../../../services/CapabilityService.tsx";
+import { useAdmission } from "../../../hooks/useAdmission.ts";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
+import { reserveReceiptForSend, confirmReceiptAttempt } from "../../../utils/unconfirmedReceipts";
 import { useBench, type BenchRow, type RejectionInput } from "../../../hooks/useBench.ts";
 import ReleaseResultDialog from "../DiagnosticOrdersPage/ReleaseResultDialog.tsx";
 import RecordRefusalDialog from "../DiagnosticOrdersPage/RecordRefusalDialog.tsx";
@@ -67,9 +70,24 @@ const Group = ({ title, rows, empty, searching, children }: {
 );
 
 const BenchPage = () => {
-    const { canManage } = useStaffPermissionServiceContext();
+    const { canManage, permissionsSettled } = useStaffPermissionServiceContext();
     // Every act here writes through a diagnostics route the server gates at manage.
     const mayWork = canManage("diagnostics");
+    const { mayCall } = useCapabilityServiceContext();
+    // The practice's permissions decide whether the bench is worked here at all; the server's own answer for the route
+    // each act calls can still say no, and then the act is not offered. An unanswered capability read narrows nothing.
+    const mayAct = (method: string, route: string) => mayWork && mayCall(method, route) !== false;
+    const mayCollect = mayAct("PUT", "/diagnostic-order/*/state");
+    const mayReceive = mayAct("POST", "/Specimen");
+    const mayReject = mayAct("POST", "/diagnostic-order/*/rejection");
+    const mayEnterResult = permissionsSettled && mayAct("POST", "/diagnostic-order/*/result");
+    const mayRefuse = mayAct("POST", "/diagnostic-order/*/refusal");
+    const mayRelease = mayAct("POST", "/diagnostic-order/*/release");
+    // An act already open follows its route's answer too: withdrawn, its dialog cannot send, and a write still
+    // waiting on its token when the answer changes is stopped before it leaves.
+    const admitCollect = useAdmission(mayCollect);
+    const admitReceive = useAdmission(mayReceive);
+    const admitReject = useAdmission(mayReject);
     const { bench, loading, error, reload, markCollected, receive, rejectAtReceipt, markReleased } = useBench();
 
     const [query, setQuery] = useState("");
@@ -92,13 +110,13 @@ const BenchPage = () => {
     const nothingMatches = Boolean(searching) && Object.values(sections).every((rows) => rows.length === 0);
 
     const enterResult = (row: BenchRow) => {
-        if (row.orderId) setEntering(row);
+        if (row.orderId && permissionsSettled && canManage("diagnostics") && mayCall("POST", "/diagnostic-order/*/result") !== false) setEntering(row);
     };
 
     // Collection only moves the order; a failure keeps the dialog open with the words.
     const take = async (row: BenchRow) => {
         try {
-            await markCollected(row.orderId as string);
+            await markCollected(row.orderId as string, admitCollect);
         } catch (failure) {
             console.error("Error marking a sample collected:", failure);
             throw new Error(relayServerFailure(failure, "That sample was not marked collected. Nothing changed."));
@@ -106,21 +124,30 @@ const BenchPage = () => {
         setCollecting(undefined);
     };
 
-    // Receipt mints the accession from the test specimen requirements.
+    // Receipt mints the accession from the test specimen requirements. An order keeps one attempt until its receipt is
+    // confirmed or definitely refused, across leaving the bench and reloading, so trying again after an unanswered
+    // receipt is answered with the tube it wrote, not a second one.
     const takeIn = async (row: BenchRow) => {
+        const orderId = row.orderId as string;
+        const attemptId = await reserveReceiptForSend(orderId);
         try {
-            await receive(row.orderId as string);
+            await receive(orderId, admitReceive, attemptId);
         } catch (failure) {
             console.error("Error receiving a specimen:", failure);
-            throw new Error(relayServerFailure(failure, "That specimen was not received. No accession was made."));
+            const status = (failure as { status?: unknown } | null)?.status;
+            if (typeof status === "number" && status >= 400 && status < 500) {
+                try { await confirmReceiptAttempt(orderId, attemptId); } catch { /* Keep the refusal and its recovery identity. */ }
+            }
+            throw new Error(relayServerFailure(failure, "That specimen could not be confirmed as received. Try again; it will not be received twice."));
         }
+        await confirmReceiptAttempt(orderId, attemptId);
         setReceiving(undefined);
     };
 
     // A refusal whose answer was lost is retried as the same attempt, so the words say to try again.
     const turnAway = async (row: BenchRow, input: RejectionInput) => {
         try {
-            return await rejectAtReceipt(row, input);
+            return await rejectAtReceipt(row, input, admitReject);
         } catch (failure) {
             console.error("Error rejecting a specimen:", failure);
             throw new Error(relayServerFailure(failure, "The rejection could not be confirmed. Try again; it will not be recorded twice."));
@@ -175,7 +202,7 @@ const BenchPage = () => {
                                 <Row
                                     key={row.orderId}
                                     row={row}
-                                    action={mayWork && row.orderId ? (
+                                    action={mayCollect && row.orderId ? (
                                         <Button className="btn btn-blue-ghost" onClick={() => setCollecting(row)}>
                                             Mark collected
                                         </Button>
@@ -196,12 +223,14 @@ const BenchPage = () => {
                                     row={row}
                                     action={mayWork && row.orderId ? (
                                         row.awaitingReceipt ? (
-                                            <Button className="btn btn-blue-ghost" onClick={() => setReceiving(row)}>Receive specimen</Button>
+                                            mayReceive
+                                                ? <Button className="btn btn-blue-ghost" onClick={() => setReceiving(row)}>Receive specimen</Button>
+                                                : undefined
                                         ) : row.sentOut ? (
                                             <Button className="btn btn-blue-ghost" onClick={() => setViewing(row)}>View order</Button>
-                                        ) : (
+                                        ) : mayEnterResult ? (
                                             <Button className="btn btn-blue-ghost" onClick={() => enterResult(row)}>Enter result</Button>
-                                        )
+                                        ) : undefined
                                     ) : undefined}
                                 >
                                     <small className="ak-card__meta">{who(row, "Collected", row.collectedAt, row.collectedBy)}</small>
@@ -225,7 +254,7 @@ const BenchPage = () => {
                                 <Row
                                     key={row.orderId}
                                     row={row}
-                                    action={mayWork && row.orderId ? (
+                                    action={mayRelease && row.orderId ? (
                                         <Button className="btn btn-blue-ghost" onClick={() => setReleasing(row)}>Review &amp; release</Button>
                                     ) : undefined}
                                 >
@@ -252,27 +281,29 @@ const BenchPage = () => {
             )}
             </div>
 
-            <CollectDialog key={collecting?.orderId} mode="collect" row={collecting} onClose={() => setCollecting(undefined)} onConfirm={take} />
+            <CollectDialog key={collecting?.orderId} mode="collect" row={collecting} onClose={() => setCollecting(undefined)} onConfirm={take} withdrawn={!mayCollect} />
             <CollectDialog
                 key={"receive-" + receiving?.orderId}
                 mode="receive"
                 row={receiving}
                 onClose={() => setReceiving(undefined)}
                 onConfirm={takeIn}
-                onReject={(row) => { setReceiving(undefined); setRejecting(row); }}
+                withdrawn={!mayReceive}
+                onReject={mayReject ? (row) => { setReceiving(undefined); setRejecting(row); } : undefined}
             />
             <RejectSpecimenDialog
                 key={"reject-" + rejecting?.orderId}
                 row={rejecting}
                 onClose={() => setRejecting(undefined)}
                 onReject={turnAway}
+                withdrawn={!mayReject}
             />
 
             <OrderDetailsDialog
                 row={viewing}
                 onClose={() => setViewing(undefined)}
-                onEnterResult={(row) => { setViewing(undefined); enterResult(row); }}
-                onRecordRefusal={(row) => { setViewing(undefined); setRefusing(row); }}
+                onEnterResult={mayEnterResult ? (row) => { setViewing(undefined); enterResult(row); } : undefined}
+                onRecordRefusal={mayRefuse ? (row) => { setViewing(undefined); setRefusing(row); } : undefined}
             />
 
             <EnterTestResultDialog
@@ -280,9 +311,10 @@ const BenchPage = () => {
                 order={entering?.orderId ? { orderId: entering.orderId, test: entering.test, testCode: entering.testCode, testCodeSystem: entering.testCodeSystem, patient: entering.patientDisplay, detail: entering.accession } : undefined}
                 onClose={() => setEntering(undefined)}
                 onSaved={() => void reload()}
+                withdrawn={!mayEnterResult}
             />
 
-            <RecordRefusalDialog row={refusing} onClose={() => setRefusing(undefined)} onRecorded={() => void reload()} />
+            <RecordRefusalDialog row={refusing} onClose={() => setRefusing(undefined)} onRecorded={() => void reload()} withdrawn={!mayRefuse} />
 
             <ReleaseResultDialog
                 orderId={releasing?.orderId}
@@ -293,6 +325,9 @@ const BenchPage = () => {
                 detail={releasing ? joined(releasing.accession, dayAndTime(releasing.enteredAt) ? `Entered ${dayAndTime(releasing.enteredAt)}` : undefined) : undefined}
                 onClose={() => setReleasing(undefined)}
                 onReleased={() => { if (releasing?.orderId) markReleased(releasing.orderId); }}
+                withdrawn={!mayRelease}
+                // The control records are this page's own strip, at its top.
+                onOpenControls={() => window.scrollTo({ top: 0, behavior: "smooth" })}
             />
         </div>
     );

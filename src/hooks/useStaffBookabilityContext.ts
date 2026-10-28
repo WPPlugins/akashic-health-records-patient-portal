@@ -16,6 +16,7 @@ import {
   type StaffBookabilityInput,
 } from '../utils/booking/staffBookabilityContext';
 import type { BookabilityContext } from '../utils/booking/resolveBookability';
+import type { ServiceCatalogueBasis } from '../utils/booking/serviceCatalogueBasis';
 
 // Assembles the staff-side BookabilityContext from the hooks that own the schedule helpers, so every staff
 // surface asks the bookability question the same way. Consumers stay one line.
@@ -37,6 +38,16 @@ export interface UseStaffBookabilityContextOptions {
  * before its catalog loads. Widener detection under-reports rather than reporting something false.
  */
   healthcareServicesList?: HealthcareService[];
+  /**
+ * Optional. True only once healthcareServicesList is this practice's whole loaded catalogue; a block service
+ * outside it then offers nothing. Leave it unset when the list may be partial or not loaded yet.
+ */
+  healthcareServicesComplete?: boolean;
+  /**
+ * Optional. The verified catalogue: when given it replaces the two options above, so a service held back from it
+ * offers nothing and readiness names the basis it stands on.
+ */
+  serviceBasis?: ServiceCatalogueBasis;
   /** Optional. Only affects whether an all-locations widening is worth mentioning. */
   locationCount?: number;
   /** Optional override, chiefly for tests. */
@@ -46,6 +57,8 @@ export interface UseStaffBookabilityContextOptions {
 export const useStaffBookabilityContext = ({
   practitioners,
   healthcareServicesList,
+  healthcareServicesComplete,
+  serviceBasis,
   locationCount,
   now,
 }: UseStaffBookabilityContextOptions): BookabilityContext => {
@@ -71,7 +84,9 @@ export const useStaffBookabilityContext = ({
 
   return useMemo(() => {
     const input: StaffBookabilityInput = {
-      healthcareServicesList: healthcareServicesList ?? [],
+      healthcareServicesList: serviceBasis ? serviceBasis.services : healthcareServicesList ?? [],
+      catalogueComplete: serviceBasis ? serviceBasis.state === 'complete' : healthcareServicesComplete === true && healthcareServicesList !== undefined,
+      ...(serviceBasis ? { serviceBasis: { state: serviceBasis.state, unconfirmed: serviceBasis.unconfirmed } } : {}),
       locationCount: locationCount ?? 0,
       roleForSchedule,
       bookingFlags: (s) => getScheduleBookingFlags(s),
@@ -105,6 +120,8 @@ export const useStaffBookabilityContext = ({
     return buildStaffBookabilityContext(input);
   }, [
     healthcareServicesList,
+    healthcareServicesComplete,
+    serviceBasis,
     locationCount,
     roleForSchedule,
     getScheduleAvailabilityEvents,

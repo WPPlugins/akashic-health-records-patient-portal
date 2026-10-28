@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FoundingState } from '../../lib/billingCheckout.ts';
 import type { BillingReadOutcome, BillingReadOwner } from '../../services/BillingContext.tsx';
 import type { ReceiptsNote, SettlementCheck } from './CheckoutOutcome';
 import type { SubscriptionRowKey } from './subscriptionRows';
@@ -26,6 +27,32 @@ export function useOwnerSession(generation: number, sessionRef: { current: numbe
     }, []);
     return useCallback((owner: number) => mounted.current && opened.current?.generation === owner
         && sessionRef?.current === opened.current.session, [sessionRef]);
+}
+
+// A practice still on the free plan may have a purchase the server is finishing from before this page opened.
+// One read-only check per owner says where it stands; it never opens a payment form or starts a purchase, and a
+// check that fails or runs out of time says nothing rather than guessing.
+export function useFoundingCheck(args: {
+    wanted: boolean;
+    owner: number;
+    ownerIsLive: (generation: number) => boolean;
+    check: (signal: AbortSignal) => Promise<FoundingState | 'none'>;
+}): FoundingState | null {
+    const { wanted, owner } = args;
+    const latest = useRef(args);
+    latest.current = args;
+    const [standing, setStanding] = useState<{ owner: number; state: FoundingState } | null>(null);
+    useEffect(() => {
+        if (!wanted) return undefined;
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), CHECK_ALLOWANCE_MS);
+        latest.current.check(controller.signal).then((state) => {
+            if (controller.signal.aborted || !latest.current.ownerIsLive(owner)) return;
+            setStanding(state === 'none' ? null : { owner, state });
+        }, () => undefined).finally(() => window.clearTimeout(timer));
+        return () => { window.clearTimeout(timer); controller.abort(); };
+    }, [wanted, owner]);
+    return wanted && standing?.owner === owner ? standing.state : null;
 }
 
 type Purchase = {

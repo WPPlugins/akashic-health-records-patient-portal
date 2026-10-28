@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -73,7 +74,7 @@ export const useImmunizationRecommendationService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchImmunizationRecommendations = useCallback(async (patient: Patient): Promise<Bundle<ImmunizationRecommendation>> => {
+    const fetchImmunizationRecommendations = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<ImmunizationRecommendation>> => {
         return overlayHeldBundle('ImmunizationRecommendation', await fetchAllPagesAsBundle<ImmunizationRecommendation>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -81,7 +82,7 @@ export const useImmunizationRecommendationService = () => {
             params.append('patient', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<ImmunizationRecommendation>>(`${API_URL}/ImmunizationRecommendation?${params.toString()}`);
+            return get<Bundle<ImmunizationRecommendation>>(`${API_URL}/ImmunizationRecommendation?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<ImmunizationRecommendation>;
     }, [get]);
 
@@ -139,8 +140,8 @@ export const useImmunizationRecommendationService = () => {
         return get<ImmunizationRecommendation>(`${API_URL}/ImmunizationRecommendation/${id}`);
     }, [get, immunizationRecommendationsList]);
 
-    const fetchImmunizationRecommendationHistory = useCallback(async (id: string): Promise<Bundle<ImmunizationRecommendation>> => {
-        return get<Bundle<ImmunizationRecommendation>>(`${API_URL}/ImmunizationRecommendation/${id}/_history`);
+    const fetchImmunizationRecommendationHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<ImmunizationRecommendation>> => {
+        return get<Bundle<ImmunizationRecommendation>>(`${API_URL}/ImmunizationRecommendation/${id}/_history`, options);
     }, [get]);
 
     const createImmunizationRecommendation = useCallback(async (immunizationRecommendation: ImmunizationRecommendation): Promise<ImmunizationRecommendation> => {

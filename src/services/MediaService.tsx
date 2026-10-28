@@ -23,6 +23,35 @@ import { useCacheOwner } from '../utils/cacheOwner';
 // produce `.../R4Media`. Same repair already proven in `ImagingStudyService` / `ImagingFrameService`.
 const API_URL = environment.fhirClinicalApi;
 
+const ORGANIZATION_TAG = 'https://akashichealthrecords.com/fhir/tags/organization';
+const CREATED_AT = 'https://akashichealthrecords.com/fhir/extensions/createdAtOrganization';
+
+// Offered for editing only when its server stamp proves this practice created it and its version is known, as the
+// server requires; anything else is read-only here. The server still decides.
+export const mediaChangeableHere = (media: Media | null | undefined, practiceId: string | null | undefined): boolean => {
+    if (!media?.meta?.versionId || !practiceId) return false;
+    const tags = (media.meta.tag ?? []).filter((tag) => tag?.system === ORGANIZATION_TAG);
+    const stamps = (media.extension ?? []).filter((extension) => typeof extension?.url === 'string' && extension.url.endsWith('/createdAtOrganization'));
+    return tags.length === 1 && stamps.length === 1 && stamps[0].url === CREATED_AT
+        && tags[0].code === practiceId && stamps[0].valueReference?.reference === `Organization/${practiceId}`;
+};
+
+const MEDIA_REFUSALS: Record<string, string> = {
+    MEDIA_OTHER_PRACTICE: 'Only the practice that added this media can change or remove it.',
+    MEDIA_ORIGIN_UNCONFIRMED: "This media's practice cannot be confirmed, so it cannot be changed or removed here.",
+    MEDIA_EDITION_STALE: 'This media changed since you opened it. Nothing was saved. Reload it before editing again.',
+    MEDIA_EDITION_REQUIRED: 'This media changed since you opened it. Nothing was saved. Reload it before editing again.',
+    MEDIA_EDITION_MISSING: "This media's stored version could not be read, so nothing was changed. Reload it and try again.",
+    MEDIA_CHANGED: 'This media changed before it could be saved or removed. Nothing was changed. Reload it and try again.',
+};
+
+/** The server's own words for a refused Media change it names by code, or undefined. */
+export const mediaRefusalCopy = (error: unknown): string | undefined => {
+    const body = (error as { body?: unknown } | null)?.body;
+    const code = typeof body === 'object' && body !== null ? (body as { code?: unknown }).code : undefined;
+    return typeof code === 'string' ? MEDIA_REFUSALS[code] : undefined;
+};
+
 export const useMediaService = () => {
     const { get, post, put, delete: del } = useHttpService();
     const {

@@ -26,7 +26,8 @@ interface UseFhirSchedulesReturn {
     maySeeSchedules: boolean;
     loading: boolean;
     error: string | undefined;
-    loadSchedules: () => Promise<void>;
+    /** `force` reads past the shared five-minute cache, as an explicit retry must. */
+    loadSchedules: (force?: boolean) => Promise<void>;
     clearError: () => void;
     schedulesBundle: ReturnType<typeof useScheduleServiceContext>['schedulesBundle'];
     schedulesList: ReturnType<typeof useScheduleServiceContext>['schedulesList'];
@@ -72,7 +73,7 @@ export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhir
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
 
-    const loadSchedules = useCallback(async () => {
+    const loadSchedules = useCallback(async (force = false) => {
         if (!userRole) {
             return;
         }
@@ -101,7 +102,7 @@ export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhir
  client-side narrowing only ever hid which question was being asked.
  */
         try {
-            await fetchSchedulesWithPolling();
+            await fetchSchedulesWithPolling(undefined, force);
         } catch (err) {
             console.error('Failed to load schedules:', err);
             setError(describeFetchFailure(err, errorMessage));

@@ -67,6 +67,10 @@ export type SetupHelpWidgetProps = {
  * mode arrives the way the assistant did: as different `children`.
  */
   children?: React.ReactNode;
+  /** Counts requests to open the panel, such as help requested from a held invitation. */
+  openRequests?: number;
+  /** Told when such a request could not open the panel, so nobody is told it opened. */
+  onOpenRefused?: () => void;
 };
 
 type PanelBounds = { top: number; right: number; width: number };
@@ -105,11 +109,25 @@ const AssistantHeader = ({
 
 export const SetupHelpWidget = ({
   children,
+  openRequests = 0,
+  onOpenRefused,
 }: SetupHelpWidgetProps) => {
   const narrow = useIsNarrow();
   const [open, setOpen] = useState(false);
   const video = useOptionalVideoServiceContext();
   const callLive = video != null && video.call.phase !== "idle";
+  const callLiveNow = useRef(callLive);
+  callLiveNow.current = callLive;
+
+  // A request from the page opens the panel as a press of its button would, and is refused the same way during a call.
+  const openNow = useRef(open);
+  openNow.current = open;
+  useEffect(() => {
+    if (openRequests === 0) return;
+    if (!callLiveNow.current) setOpen(true);
+    else if (!openNow.current) onOpenRefused?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- answered once per request
+  }, [openRequests]);
 
   /**
  * - A PANEL THAT IGNORED EVERY WAY OF CLOSING A PANEL.

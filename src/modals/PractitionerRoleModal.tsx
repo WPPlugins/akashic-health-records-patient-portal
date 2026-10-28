@@ -16,6 +16,9 @@ import { getAuthenticationGroupForWorkspace } from '../utils/staffRoleCatalog.ts
 import { describeWriteFailure } from '../utils/fetchFailureMessage';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
 import { defaultHoursRows } from '../utils/defaultHoursRows';
+import { useClinicianSeatCreate } from '../hooks/useClinicianSeatCreate';
+import { SavedClinicianSeatActions } from '../components/ClinicianSeat/SavedClinicianSeatActions';
+import { isSaveRetired } from '../utils/saveOperation';
 
 interface PractitionerRoleModalProps {
     isOpen: boolean;
@@ -40,14 +43,21 @@ export const PractitionerRoleModal: React.FC<PractitionerRoleModalProps> = ({
     const {
         transformToFhirPractitionerRole,
         transformFromFhirPractitionerRole,
-        createPractitionerRole,
-        updatePractitionerRole
+        updatePractitionerRole,
+        checkClinicianSeat
     } = usePractitionerRoleServiceContext();
 
     const [submitting, setSubmitting] = useState(false);
     const [success, setSuccess] = useState<string | undefined>();
     const [error, setError] = useState<string | undefined>();
 
+    const [progress, setProgress] = useState<string>();
+    const seatCreation = useClinicianSeatCreate({ active: isOpen, practitionerId: practitionerState?.practitioner?.id,
+        roleId: practitionerRole?.id, editor: 'role-modal' });
+    const savedRoleId = practitionerRole?.id ?? (seatCreation.retained?.created ? seatCreation.retained.roleId : undefined);
+    useEffect(() => {
+        setProgress(undefined); setSuccess(undefined); setError(undefined); setSubmitting(false);
+    }, [isOpen, practitionerRole?.id, practitionerState?.practitioner?.id, wpOrganization.current?.id]);
     const isNew = !practitionerRole;
     const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Staff Role`;
 
@@ -96,93 +106,94 @@ export const PractitionerRoleModal: React.FC<PractitionerRoleModalProps> = ({
         }
     }, [practitionerRole, init]);
 
-    const onSubmit = async (data: any) => {
-        if (!wpOrganization.current) {
-            const errorMsg = 'Organization information is missing. Please try again.';
-            setError(errorMsg);
-            onError?.(errorMsg);
-            return;
-        }
-
-        if (!practitionerState) {
-            const errorMsg = 'Practitioner information is missing. Please try again.';
-            setError(errorMsg);
-            onError?.(errorMsg);
-            return;
-        }
-
-        setSubmitting(true);
-        setSuccess(undefined);
-        setError(undefined);
-
+    const onSubmit = async (data: Record<string, unknown>, mode: 'check' | 'resume' = 'resume') => {
+        const owner = seatCreation.beginSave();
+        let closeScheduled = false;
         try {
+            owner.admit();
+            if (!wpOrganization.current || !practitionerState) throw new Error('Practice and staff information are required.');
+            setSubmitting(true); setSuccess(undefined); setError(undefined); setProgress(undefined);
             const { role, ...withoutUser } = data;
-            let result: PractitionerRole;
-
+            const workspace = typeof role === 'string' ? role : '';
+            const body = transformToFhirPractitionerRole({ ...withoutUser, workspace }, wpOrganization.current, practitionerState.practitioner);
+            let result: PractitionerRole | undefined;
+            let ready = true;
             if (isNew) {
-                result = await createPractitionerRole({
-                    practitioner: practitionerState.practitioner as Practitioner,
-                    practitionerRole: transformToFhirPractitionerRole({
-                        ...withoutUser,
-                        workspace: role,
-                    }, wpOrganization.current, practitionerState.practitioner),
-                    userGroup: getAuthenticationGroupForWorkspace(role)
-                });
-
-                setPractitionerState((prev) =>
-                    prev ? {
-                        practitioner: prev.practitioner,
-                        roles: [...prev.roles, result]
-                    } : prev
-                );
-
-                setPractitionersList(prev =>
-                    prev.map(item =>
-                        item.practitioner.id === practitionerState.practitioner.id
-                            ? { ...item, roles: [...item.roles, result] }
-                            : item
-                    )
-                );
+                const outcome = await owner.step(() => seatCreation.create({
+                    practitioner: practitionerState.practitioner as Practitioner, practitionerRole: body,
+                    userGroup: getAuthenticationGroupForWorkspace(workspace),
+                }, owner, mode), mode !== 'check');
+                owner.admit(); result = outcome.role;
+                ready = !outcome.keyed || outcome.standing === 'enabled' || outcome.standing === 'created';
+                if (!ready) setProgress(outcome.standing === 'checkout-required'
+                    ? 'The staff role is saved without a clinician seat. Continue to checkout when you are ready.'
+                    : 'This role creation is not confirmed. Check or resume the original creation.');
             } else {
-                result = await updatePractitionerRole({
-                    id: practitionerRole?.id,
-                    ...transformToFhirPractitionerRole({
-                        ...withoutUser,
-                        workspace: role,
-                    }, wpOrganization.current, practitionerState.practitioner)
-                });
-
-                setPractitionerState((prev) =>
-                    prev ? {
-                        practitioner: prev.practitioner,
-                        roles: prev.roles.map(p => p.id === result.id ? result : p)
-                    } : prev
-                );
-
-                setPractitionersList(prev =>
-                    prev.map(item =>
-                        item.practitioner.id === practitionerState.practitioner.id
-                            ? { ...item, roles: item.roles.map(p => p.id === result.id ? result : p) }
-                            : item
-                    )
-                );
+                if (!practitionerRole?.meta?.versionId
+                    || practitionerRole.practitioner?.reference !== `Practitioner/${owner.clientScope.practitionerId}`
+                    || practitionerRole.organization?.reference !== `Organization/${owner.clientScope.organizationId}`) {
+                    throw new Error('Reload this staff role before saving its current version.');
+                }
+                result = await owner.step(() => updatePractitionerRole({ ...body, id: practitionerRole?.id }, {
+                    transport: owner.transport, organizationId: owner.clientScope.organizationId,
+                    expectedVersion: practitionerRole?.meta?.versionId,
+                }), true);
             }
-
-            const successMsg = `Staff role ${isNew ? 'created' : 'updated'} successfully.`;
-            setSuccess(successMsg);
-            onSuccess?.(result);
-
+            owner.admit();
+            if (result) {
+                const saved = result;
+                const merge = (roles: PractitionerRole[]) => [...roles.filter(item => item.id !== saved.id), saved];
+                setPractitionerState(previous => owner.isCurrentScope() && previous?.practitioner.id === owner.clientScope.practitionerId
+                    ? { ...previous, roles: merge(previous.roles) } : previous);
+                setPractitionersList(previous => owner.isCurrentScope() ? previous.map(item =>
+                    item.practitioner.id === owner.clientScope.practitionerId ? { ...item, roles: merge(item.roles) } : item) : previous);
+            }
+            if (!ready || !result) return;
+            setSuccess(`Staff role ${isNew ? 'created' : 'updated'} successfully.`);
+            owner.admit(); onSuccess?.(result);
+            closeScheduled = true;
             setTimeout(() => {
-                setSuccess(undefined);
-                onClose();
+                try { owner.admit(); setSuccess(undefined); onClose(); }
+                catch { /* A retired editor does not close a later opening. */ }
+                finally { owner.retire(); }
             }, 1500);
-        } catch (err: any) {
-            console.error(`Error ${isNew ? 'creating' : 'updating'} staff role:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} staff role`);
-            setError(errorMsg);
-            onError?.(errorMsg);
+        } catch (error: unknown) {
+            if (!owner.belongs() || isSaveRetired(error)) return;
+            const message = describeWriteFailure(error, `Failed to ${isNew ? 'create' : 'update'} staff role`);
+            setError(message); onError?.(message);
         } finally {
-            setSubmitting(false);
+            if (owner.belongs()) setSubmitting(false);
+            if (!closeScheduled) owner.retire();
+        }
+    };
+
+    const checkSavedRole = async () => {
+        const owner = seatCreation.beginSave();
+        try {
+            owner.admit();
+            if (!savedRoleId) throw new Error('A saved role is required.');
+            setSubmitting(true); setError(undefined); setSuccess(undefined); setProgress(undefined);
+            const result = await owner.step(() => checkClinicianSeat(savedRoleId, {
+                transport: owner.transport, organizationId: owner.clientScope.organizationId,
+                practitionerId: owner.clientScope.practitionerId,
+            }));
+            owner.admit();
+            if (result.role) {
+                const saved = result.role;
+                const merge = (roles: PractitionerRole[]) => [...roles.filter(role => role.id !== saved.id), saved];
+                setPractitionerState(previous => owner.isCurrentScope() && previous?.practitioner.id === owner.clientScope.practitionerId
+                    ? { ...previous, roles: merge(previous.roles) } : previous);
+                setPractitionersList(previous => owner.isCurrentScope() ? previous.map(item =>
+                    item.practitioner.id === owner.clientScope.practitionerId ? { ...item, roles: merge(item.roles) } : item) : previous);
+            }
+            setProgress(result.standing === 'enabled' ? 'This saved role has an enabled clinician seat.'
+                : result.standing === 'disabled' ? 'This saved role does not have an enabled clinician seat.'
+                : 'The clinician seat is not confirmed. Check this saved role again.');
+        } catch (error: unknown) {
+            if (owner.belongs() && !isSaveRetired(error)) setError(describeWriteFailure(error, 'Could not check the saved role'));
+        } finally {
+            if (owner.belongs()) setSubmitting(false);
+            owner.retire();
         }
     };
 
@@ -195,22 +206,41 @@ export const PractitionerRoleModal: React.FC<PractitionerRoleModalProps> = ({
             size="large"
             style={{ maxWidth: '900px' }}
             headerActions={[
-                <Flex justify="end">
+                <Flex key="save" justify="end">
                     <FlexItem>
                         <button
                             type="button"
                             className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
-                            onClick={handleSubmit(onSubmit, onInvalid)}
-                            disabled={submitting}
+                            onClick={handleSubmit(data => onSubmit(data), onInvalid)}
+                            disabled={submitting || seatCreation.discovering}
                         >
-                            {isNew ? 'Create' : 'Update'}
+                            {isNew ? seatCreation.retained ? 'Resume original creation' : 'Create' : 'Update'}
                         </button>
                     </FlexItem>
+                    {isNew && seatCreation.retained && <FlexItem><button type="button" className="btn"
+                        disabled={submitting} onClick={handleSubmit(data => onSubmit(data, 'check'), onInvalid)}>
+                        Check original creation
+                    </button></FlexItem>}
+                    {savedRoleId && <FlexItem><button type="button" className="btn"
+                        disabled={submitting || seatCreation.discovering} onClick={() => { void checkSavedRole(); }}>
+                        Check saved role
+                    </button></FlexItem>}
                 </Flex>
             ]}
         >
             <FormProvider {...methods}>
                 <form>
+                    {savedRoleId && <SavedClinicianSeatActions ownerKey={seatCreation.ownerKey} roleId={savedRoleId} disabled={submitting}
+                        beginSave={seatCreation.beginSave} onRole={async (saved, owner) => {
+                            owner.admit(); await seatCreation.observeEnabledRole(saved, owner); owner.admit();
+                            const merge = (roles: PractitionerRole[]) => [...roles.filter(role => role.id !== saved.id), saved];
+                            setPractitionerState(previous => owner.isCurrentScope() && previous?.practitioner.id === owner.clientScope.practitionerId
+                                ? { ...previous, roles: merge(previous.roles) } : previous);
+                            setPractitionersList(previous => owner.isCurrentScope() ? previous.map(item =>
+                                item.practitioner.id === owner.clientScope.practitionerId ? { ...item, roles: merge(item.roles) } : item) : previous);
+                        }} />}
+                    {progress && <DismissibleAlert status="info" onDismiss={() => setProgress(undefined)} className="mb-4">{progress}</DismissibleAlert>}
+                    {seatCreation.needsReentry && <p>Re-enter the original role details to check or resume this creation.</p>}
                     {success && (
                         <DismissibleAlert status="success" onDismiss={() => setSuccess(undefined)} className="mb-4">
                             {success}

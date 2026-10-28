@@ -1,3 +1,4 @@
+import { useCallback, useRef } from "react";
 import {
   Dialog,
   DialogContent,
@@ -5,7 +6,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog.tsx";
-import TaskPage from "../../pages/DashboardPage/HomePage/TaskPage/TaskPage.tsx";
+import TaskPage, { type TaskPageProps } from "../../pages/DashboardPage/HomePage/TaskPage/TaskPage.tsx";
 import { useMyOrganizations } from "../../hooks/useMyOrganizations.tsx";
 
 /**
@@ -40,19 +41,28 @@ export interface PatientTaskDialogProps {
 
 // The open task, with the patient's own practices so it can name one its owner only references.
 // Read here, inside the open dialog, so a closed dialog asks for nothing.
-const OpenTask = ({ taskId, onExit }: { taskId: string; onExit: () => void }) => {
+const OpenTask = ({ taskId, onExit, registerExitGuard }: { taskId: string; onExit: () => void; registerExitGuard: NonNullable<TaskPageProps["registerExitGuard"]> }) => {
   const { organizations } = useMyOrganizations();
-  return <TaskPage taskId={taskId} onExit={onExit} organizations={organizations} />;
+  return <TaskPage taskId={taskId} onExit={onExit} organizations={organizations} registerExitGuard={registerExitGuard} />;
 };
 
-export const PatientTaskDialog = ({ open, onOpenChange, taskId }: PatientTaskDialogProps) => (
-  <Dialog open={open && !!taskId} onOpenChange={onOpenChange}>
+export const PatientTaskDialog = ({ open, onOpenChange, taskId }: PatientTaskDialogProps) => {
+  const exitGuard = useRef<(() => void) | undefined>(undefined);
+  const registerExitGuard = useCallback((guard: () => void) => {
+    exitGuard.current = guard;
+    return () => { if (exitGuard.current === guard) exitGuard.current = undefined; };
+  }, []);
+  return (
+  <Dialog open={open && !!taskId} onOpenChange={(nextOpen) => {
+    if (!nextOpen && exitGuard.current) exitGuard.current();
+    else onOpenChange(nextOpen);
+  }}>
     <DialogContent showCloseButton={false} className="patient-task-dialog max-h-[85vh] overflow-y-auto pt-4 sm:max-w-2xl">
-      {/* Named for assistive technology before the task loads; the task draws its own status, close and title. */}
+      {/* Named for assistive technology before the task loads, so the description holds for any status; the task draws its own status, close and title. */}
       <DialogHeader className="sr-only">
         <DialogTitle>Your task</DialogTitle>
         <DialogDescription>
-          Complete this without leaving your overview.
+          Shown here, over your overview.
         </DialogDescription>
       </DialogHeader>
 
@@ -62,9 +72,10 @@ export const PatientTaskDialog = ({ open, onOpenChange, taskId }: PatientTaskDia
        * Without the key that is not a stale render that settles - it is one task's form saving into
        * another task's response.
        */}
-      {taskId ? <OpenTask key={taskId} taskId={taskId} onExit={() => onOpenChange(false)} /> : null}
+      {taskId ? <OpenTask key={taskId} taskId={taskId} onExit={() => onOpenChange(false)} registerExitGuard={registerExitGuard} /> : null}
     </DialogContent>
   </Dialog>
-);
+  );
+};
 
 export default PatientTaskDialog;

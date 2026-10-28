@@ -101,7 +101,8 @@ const EditProcedurePage: React.FC = () => {
 
     const archive = useArchive((reason, note) => archiveProcedure(procedure!, reason, note));
 
-    const { requestCorrection, error: correctionError } = useRequestRecordCorrection();
+    const { requestCorrection, error: correctionError, recovery: correctionRecovery } = useRequestRecordCorrection(
+        procedure ? resolveProcedureAuthorReference(procedure) : undefined);
     const handleRequestCorrection = async (note: string) => {
         if (!procedure) return { ok: false };
         const label = formatFhirCodeableConcept(procedure.code) || 'this procedure';
@@ -250,7 +251,8 @@ const EditProcedurePage: React.FC = () => {
                                                            isOpen={true}
                                                            onClose={() => undefined}
                                                            onRequestCorrection={handleRequestCorrection}
-                                                           correctionError={correctionError}/>
+                                                           correctionError={correctionError}
+                                                           correctionRecovery={correctionRecovery}/>
                                     </PrintableRegion>
                                 ) : (
                                     <FhirProcedure elevated={true}

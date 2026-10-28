@@ -7,6 +7,7 @@ import {
   getDaysDifference,
 } from "../../../lib/utils";
 import { appointmentSubjectLine } from '../../../utils/appointmentSubject';
+import { cancellationExplanation } from '../../../utils/appointmentCancellation';
 
 // Shared appointment display helpers (mirrors the ones inside PatientAppointments, kept local so the workspace
 // doesn't depend on that patient-portal component). Exported so the list reuses them.
@@ -43,6 +44,7 @@ export default function WorkspaceAppointmentDetail({
   const { wpOrganization } = useAuthServiceContext();
   const start = appointment.start as string;
   const isBooked = appointment.status === "booked";
+  const isCancelled = appointment.status === "cancelled";
 
   return (
     <div className="space-y-4 py-2">
@@ -53,10 +55,12 @@ export default function WorkspaceAppointmentDetail({
       >
         {isBooked ? "Booking confirmed" : appointment.status || "—"}
       </div>
+      {/* The same explanation its row gives: declined or cancelled, with the recorded reason. */}
+      {isCancelled && <p className="text-sm text-secondary">{cancellationExplanation(appointment)}</p>}
 
       <div className="flex items-center justify-between border-b pb-2">
         <p className="text-xl">{formatDateForDisplay(start)}</p>
-        {start && (
+        {start && !isCancelled && (
           <span className="rounded bg-accent px-2 py-1 text-xs">
             {getDaysDifference(start)}
           </span>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useAkashicAgreementsServiceContext, type AcceptedAgreement, type AgreementKind } from '../../../services/AkashicAgreementsService';
+import { useAkashicAgreementsServiceContext, type AcceptedAgreement, type PatientAgreementKind } from '../../../services/AkashicAgreementsService';
 import { formatDateForDisplay } from '../../../lib/utils';
 import { blocksShowTheirText, deriveBody, resolveCopy, type AgreementCopy } from '../../../components/FirstSignInGate/agreementCopy.ts';
 import { AgreementBlocks } from '../../../components/FirstSignInGate/AgreementBlocks.tsx';
@@ -16,9 +16,9 @@ import { AgreementBlocks } from '../../../components/FirstSignInGate/AgreementBl
  * two documents a patient answered together - so each row carries its own state and says which it is.
  */
 
-const INSTRUMENTS: { kind: AgreementKind; name: string }[] = [
+const INSTRUMENTS: { kind: PatientAgreementKind; name: string }[] = [
     { kind: 'terms-of-service', name: 'Terms of Service' },
-    { kind: 'privacy-consent', name: 'HIPAA Privacy Agreement' },
+    { kind: 'privacy-consent', name: 'HIPAA Privacy Notice' },
 ];
 
 type RowState =
@@ -34,7 +34,7 @@ type RowState =
  * `resolveCopy` - which refuses on any mismatch, so a bundle written for today's text can never stand
  * in for an older acceptance.
  */
-function resolveAcceptedCopy(kind: AgreementKind, accepted: AcceptedAgreement): AgreementCopy | undefined {
+function resolveAcceptedCopy(kind: PatientAgreementKind, accepted: AcceptedAgreement): AgreementCopy | undefined {
     const served = accepted.acceptedCopy;
     const servedCopy: AgreementCopy | undefined =
         served && served.blocks?.length && deriveBody(served.blocks) === served.body && blocksShowTheirText(served.blocks)
@@ -100,7 +100,9 @@ export const AcceptedAgreements = () => {
 
                                 {row.phase === 'read' && row.accepted.applies === false && (
                                     <p className="patient-settings__desc ak-card__description">
-                                        Does not apply. Nobody needs to accept this one for them.
+                                        {row.accepted.applicabilityReason === 'demo'
+                                            ? 'Not applicable in this demo. The Demo agreement governs this fictional visit.'
+                                            : 'Does not apply. Nobody needs to accept this one for them.'}
                                     </p>
                                 )}
 
@@ -108,7 +110,7 @@ export const AcceptedAgreements = () => {
                                     <p className="patient-settings__desc ak-card__description">Not accepted yet.</p>
                                 )}
 
-                                {row.phase === 'read' && row.accepted.accepted && (
+                                {row.phase === 'read' && row.accepted.applies !== false && row.accepted.accepted && (
                                     <>
                                         <p className="patient-settings__desc ak-card__description">
                                             {row.accepted.acceptedByName

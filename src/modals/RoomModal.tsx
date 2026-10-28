@@ -32,6 +32,7 @@ import { useLocationServiceContext } from '../services';
 import { getRoomSiteId, roomPhysicalType } from '../utils/roomLocation';
 import { TIMEZONE_EXTENSION_URL, locationTimeZoneOf } from '../utils/practiceTimezone';
 import { isRecordChanged } from '../utils/recordChanged';
+import { ownFailureSentence } from '../utils/fetchFailureMessage';
 
 export interface RoomModalProps {
     isOpen: boolean;
@@ -103,7 +104,7 @@ const RoomModal = ({ isOpen, onClose, room, sites, organizationId, onSaved }: Ro
         } catch (err) {
             console.error(`Failed to ${isEdit ? 'update' : 'create'} room:`, err);
             // Someone else saved this room first: say so, rather than invite the same refused save again.
-            setError(isRecordChanged(err) ? err.message : `Failed to ${isEdit ? 'update' : 'create'} this room. Please try again.`);
+            setError(isRecordChanged(err) ? ownFailureSentence(err) : `Failed to ${isEdit ? 'update' : 'create'} this room. Please try again.`);
         } finally {
             setSaving(false);
         }

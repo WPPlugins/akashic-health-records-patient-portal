@@ -1,8 +1,12 @@
+import type { SendCloseAnswer } from '../utils/messaging/sendRecovery';
+import type { SendOperation } from '../utils/messaging/sendOperation';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import { readClaimConflict, type ThreadClaimState } from '../utils/messaging/threadClaim';
 import { useCapabilityServiceContext } from './CapabilityService';
 import { FRONT_DESK_POOL_CHANNEL, parsePoolThreadId, readFrontDeskPoolNotice, withThreadPoolKey } from '../utils/messaging/poolThread';
 import { createPoolPingReread } from '../utils/messaging/poolPingReread';
+import { newerEdition } from '../utils/messaging/messageEdition';
+import { isEncounterRoomThreadId } from '../utils/encounterRoomThread';
 import { useOptionalWebSocketServiceContext } from './WebSocketService';
 import { STAFF_INBOX_THREAD_TYPES, belongsInStaffInbox } from '../utils/messaging/staffInboxThreads';
 import { isReferralThreadRequest, withReferralSubject } from '../utils/messaging/referralThread';
@@ -23,7 +27,10 @@ import {
     RelatedPerson
 } from 'fhir/r4';
 import { environment } from '../environments/environment';
-import { useHttpService, HttpError } from './HttpService.tsx';
+import { useHttpService, HttpError, type RequestAdmission } from './HttpService.tsx';
+import type { SaveTransport } from '../utils/saveOperation';
+import { receiptReferenceOf } from '../utils/messaging/receiptReference';
+import { onBehalfOf } from '../utils/messaging/sentOnBehalfBy';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
@@ -41,6 +48,10 @@ import { authStorageArea } from './authStorage';
 import { isRefusedRead } from '../utils/fetchFailureMessage';
 import type { NameRead } from '../utils/messaging/counterpartyRowName';
 import { readMyProxies } from '../hooks/useMyProxies';
+import { SaveRetiredError } from '../utils/saveOperation';
+
+/** The id-only notice the server sends a patient's helpers when a message arrives in one of the patient's threads. */
+const MESSAGE_THREAD_UPDATED = 'message.thread.updated';
 
 const API_URL = environment.fhirClinicalApi;
 const PRACTITIONER_API_URL = environment.fhirIdentityApi;
@@ -107,7 +118,15 @@ interface DirectThread {
 interface CachedDirectThread extends DirectThread {
     shellRequest?: CommunicationRequest;
     cachedAt: string;
+    /** The listing scope (viewer, link, practice) that listed or opened it; only that scope may show it. */
+    listedIn?: string;
 }
+
+/** A listing answer: `complete` false means rows exist that the server could not read this time. */
+export type ThreadListingState = 'unknown' | 'pending' | 'complete' | 'partial' | 'failed' | 'refused';
+
+/** Where an asynchronous action was started: its listing scope, viewing lifetime and cache bucket. */
+interface ActionContext { scope: string; lifetime: number; key: string | null; provider: number }
 
 interface CommunicationThread {
     request: CommunicationRequest;
@@ -389,7 +408,9 @@ export const useCommunicationService = () => {
     // So the failure is carried out to the screen rather than only to the console. It is not an error
     // state for the page: everything that did load still renders, and this only changes what is said in
     // place of "no conversations yet".
-    const [threadListingFailed, setThreadListingFailed] = useState(false);
+    // Published only by a live run, with the scope and lifetime it ran under; read back only by that same pair, so a
+    // scope left and returned to says nothing until its own new run answers.
+    const [threadListing, setThreadListing] = useState<{ scope: string; lifetime: number; state: ThreadListingState } | null>(null);
     // A helper's listing the server refused, for the viewer, acted-as link and practice it was refused under,
     // with the messaging grant read live from their own link (undefined when it could not be read).
     const [listingRefusal, setListingRefusal] = useState<{ key: string; messagingGranted?: boolean } | null>(null);
@@ -400,6 +421,12 @@ export const useCommunicationService = () => {
     listingViewer.current = `${currentUser?.fhir?.id ?? ''}|${actingAs?.relatedPersonId ?? ''}`;
     const liveListingScope = useCallback(() => `${listingViewer.current}|${wpOrganization?.current?.id ?? ''}`, [wpOrganization]);
     const listingRefusedHere = listingRefusal?.key === refusalKey;
+    // Only the newest grant read may publish; an older answer landing after a refresh says nothing now.
+    const grantReadSeq = useRef(0);
+    // A no-practice helper's grant while it is being read, or when it could not be settled: neither is a refusal
+    // nor an empty inbox.
+    const [neutralGrant, setNeutralGrant] = useState<{ key: string; state: 'pending' | 'unknown' } | null>(null);
+    const neutralGrantHere = neutralGrant?.key === refusalKey ? neutralGrant.state : undefined;
     const [shouldReload, setShouldReload] = useState<boolean>(false);
     const [lastUpserted, setLastUpserted] = useState<string | null | undefined>(null);
     const activeThreadId = useRef<string | null>(null);
@@ -408,11 +435,26 @@ export const useCommunicationService = () => {
         initialized: boolean;
         initializing: boolean;
         userId: string | null;
+        /** A refresh was asked for while this load ran: one more is owed when it settles, in this lifetime only. */
+        catchUp?: boolean;
+        /** Whose load this is: identity, viewer, link and practice. Only the same scope may wait on it. */
+        scope?: string;
+        /** The viewing lifetime it started in. A scope left and come back to is a new lifetime, not this one. */
+        lifetime?: number;
     }>({
         initialized: false,
         initializing: false,
         userId: null
     });
+    // The latest load, for a catch-up owed by a run that settled after the render that started it.
+    const loadAgain = useRef<() => void>(() => undefined);
+    // Unmounted, every load and action still out is retired: nothing it finds is read further, cached or shown.
+    // A counter rather than a flag, so a remount never revives an action the earlier mount started.
+    const providerLifetime = useRef(0);
+    useEffect(() => () => {
+        initializationRef.current = { initialized: false, initializing: false, userId: null };
+        providerLifetime.current += 1;
+    }, []);
 
     const newMessageIndicatorStyle = {
         position: 'absolute' as const,
@@ -446,12 +488,13 @@ export const useCommunicationService = () => {
         return directThreadCacheKey(messagingIdentity.resourceType, messagingIdentity.id);
     }, [messagingIdentity]);
 
-    const readCachedDirectThreads = useCallback((): CachedDirectThread[] => {
+    // An explicit key is the bucket an action or listing captured when it started; it never follows a newer identity.
+    const readCachedDirectThreads = useCallback((bucket?: string | null): CachedDirectThread[] => {
         if (typeof window === 'undefined') {
             return [];
         }
 
-        const key = getDirectThreadCacheKey();
+        const key = bucket !== undefined ? bucket : getDirectThreadCacheKey();
         if (!key) {
             return [];
         }
@@ -470,12 +513,12 @@ export const useCommunicationService = () => {
         }
     }, [getDirectThreadCacheKey]);
 
-    const writeCachedDirectThreads = useCallback((threads: CachedDirectThread[]) => {
+    const writeCachedDirectThreads = useCallback((threads: CachedDirectThread[], bucket?: string | null) => {
         if (typeof window === 'undefined') {
             return;
         }
 
-        const key = getDirectThreadCacheKey();
+        const key = bucket !== undefined ? bucket : getDirectThreadCacheKey();
         if (!key) {
             return;
         }
@@ -511,8 +554,9 @@ export const useCommunicationService = () => {
     const reconcileCachedThreads = useCallback((
         liveThreadIds: Set<string>,
         isInScope: (thread: CachedDirectThread) => boolean,
+        bucket?: string | null,
     ) => {
-        const cached = readCachedDirectThreads();
+        const cached = readCachedDirectThreads(bucket);
         // The RULE is pure and lives in utils/reconcileThreadCache.ts, so it can be reasoned about
         // without a service tree; what belongs here is the cache key and the decision of when to apply it.
         const kept = reconcileThreadCache(cached, liveThreadIds, isInScope);
@@ -521,7 +565,7 @@ export const useCommunicationService = () => {
         // every inbox load for no reason, and on a shared front-desk machine that is a needless disk
         // touch of a file holding patient names.
         if (kept.length !== cached.length) {
-            writeCachedDirectThreads(kept);
+            writeCachedDirectThreads(kept, bucket);
         }
     }, [readCachedDirectThreads, writeCachedDirectThreads]);
 
@@ -536,6 +580,24 @@ export const useCommunicationService = () => {
         return nameLifetime.current.id;
     }, [liveListingScope]);
     liveNameLifetime();
+    // An action belongs to the scope, lifetime and cache bucket it started in; anything it finds after those move
+    // is neither cached nor shown, and its caller is told it was retired rather than handed a thread.
+    const liveCacheKey = useRef<string | null>(null);
+    liveCacheKey.current = getDirectThreadCacheKey();
+    const liveTrackedId = useRef<string | null>(null);
+    liveTrackedId.current = messagingIdentity?.id ?? null;
+    // The one comparison every initialization flag and early exit uses: the run answers for what is on screen only
+    // for the same messaging identity, listing scope and viewing lifetime.
+    const runIsCurrent = useCallback((run: { userId: string | null; scope?: string; lifetime?: number }) => (
+        run.userId === liveTrackedId.current && run.scope === liveListingScope() && run.lifetime === liveNameLifetime()
+    ), [liveListingScope, liveNameLifetime]);
+    const startAction = useCallback((): ActionContext => ({
+        scope: liveListingScope(), lifetime: liveNameLifetime(), key: liveCacheKey.current, provider: providerLifetime.current,
+    }), [liveListingScope, liveNameLifetime]);
+    const actionCurrent = useCallback((context: ActionContext) => (
+        providerLifetime.current === context.provider
+        && liveListingScope() === context.scope && liveNameLifetime() === context.lifetime && liveCacheKey.current === context.key
+    ), [liveListingScope, liveNameLifetime]);
     const [participantNameReads, setParticipantNameReads] = useState<{ lifetime: number; reads: Record<string, NameRead> }>({ lifetime: 0, reads: {} });
     const noteNameRead = useCallback((askedIn: number, id: string, read: NameRead) => {
         if (liveNameLifetime() !== askedIn) return;
@@ -676,7 +738,8 @@ export const useCommunicationService = () => {
         ), thread), thread);
     }, [createReferenceObject, currentUser]);
 
-    const upsertDirectThreadShellIntoState = useCallback((thread: DirectThread, shellRequest?: CommunicationRequest) => {
+    // `owns` is read when the update is applied: an update queued before its action retired changes nothing.
+    const upsertDirectThreadShellIntoState = useCallback((thread: DirectThread, shellRequest?: CommunicationRequest, owns: () => boolean = () => true) => {
         const request = shellRequest || createDirectThreadShellRequest(thread);
         const requestId = request.id as string;
 
@@ -685,27 +748,29 @@ export const useCommunicationService = () => {
         }
 
         if (currentUser?.fhir?.resourceType === 'Practitioner') {
-            setPatientCommunicationRequests(prev => dedupeCommunicationRequests([request, ...prev.filter(req => req.id !== requestId)]));
+            setPatientCommunicationRequests(prev => (owns() ? dedupeCommunicationRequests([request, ...prev.filter(req => req.id !== requestId)]) : prev));
         } else {
-            setPatientCommunicationRequests(prev => dedupeCommunicationRequests([request, ...prev.filter(req => req.id !== requestId)]));
+            setPatientCommunicationRequests(prev => (owns() ? dedupeCommunicationRequests([request, ...prev.filter(req => req.id !== requestId)]) : prev));
         }
 
         return request;
     }, [createDirectThreadShellRequest, currentUser]);
 
-    const cacheDirectThread = useCallback((thread: DirectThread, shellRequest?: CommunicationRequest) => {
+    // Written into the bucket and under the listing scope the caller started in, never ones recaptured now.
+    const cacheDirectThread = useCallback((thread: DirectThread, shellRequest: CommunicationRequest | undefined, origin: { key: string | null; scope: string }) => {
         const request = shellRequest || createDirectThreadShellRequest(thread);
-        const existing = readCachedDirectThreads();
+        const existing = readCachedDirectThreads(origin.key);
         const next: CachedDirectThread[] = [
             {
                 ...thread,
                 shellRequest: request,
-                cachedAt: new Date().toISOString()
+                cachedAt: new Date().toISOString(),
+                listedIn: origin.scope,
             },
             ...existing.filter(existingThread => existingThread.threadId !== thread.threadId)
         ];
 
-        writeCachedDirectThreads(next);
+        writeCachedDirectThreads(next, origin.key);
         return request;
     }, [createDirectThreadShellRequest, readCachedDirectThreads, writeCachedDirectThreads, get]);
 
@@ -776,6 +841,12 @@ export const useCommunicationService = () => {
         return `${currentUser.fhir.resourceType}/${currentUser.fhir.id}`;
     }, [currentUser]);
 
+    /** Whom this viewer's read receipts name (see receiptReferenceOf); send attribution stays getCurrentUserReference. */
+    const getReceiptReference = useCallback(
+        (): string | null => receiptReferenceOf(currentUser?.fhir, actingAs),
+        [currentUser, actingAs],
+    );
+
     const getReadReceiptExtensions = useCallback((communication: Communication): ReadReceiptExtension[] => {
         return (communication.extension || []).filter(
             (extension): extension is ReadReceiptExtension =>
@@ -845,7 +916,8 @@ export const useCommunicationService = () => {
 
     const calculateUnreadCount = useCallback((messages: Communication[], threadId: string): number => {
         const currentUserReference = getCurrentUserReference();
-        if (!currentUserReference) return 0;
+        const receiptReference = getReceiptReference();
+        if (!currentUserReference || !receiptReference) return 0;
 
         if (activeThreadId.current === threadId) {
             return 0;
@@ -853,11 +925,11 @@ export const useCommunicationService = () => {
 
         return messages.filter(msg => {
             const senderReference = msg.sender?.reference;
-            const isFromOther = senderReference !== currentUserReference;
-            const isUnread = !hasReadReceiptForReference(msg, currentUserReference);
+            const isFromOther = senderReference !== currentUserReference && onBehalfOf(msg)?.helperReference !== receiptReference;
+            const isUnread = !hasReadReceiptForReference(msg, receiptReference);
             return isFromOther && isUnread;
         }).length;
-    }, [getCurrentUserReference, hasReadReceiptForReference]);
+    }, [getCurrentUserReference, getReceiptReference, hasReadReceiptForReference]);
 
     /**
      * RE-OPENING A THREAD MUST NOT DISCARD A MESSAGE THE SERVER HAS NOT INDEXED YET.
@@ -879,8 +951,8 @@ export const useCommunicationService = () => {
      *
      * SO THE SERVER'S ANSWER STILL WINS FOR EVERYTHING IT RETURNED, and only messages it has never
      * mentioned survive alongside it. That is the narrow direction: a message we hold and the server
-     * has not yet published is kept; a message the server returns is taken as it comes, so an edit or
-     * a read receipt from anybody else is never overwritten by a stale local copy.
+     * has not yet published is kept; a message the server returns is taken as it comes unless we hold a newer
+     * confirmed version of it, so neither a stale local copy nor a lagging search undoes an edit or a read receipt.
      *
      * WHY NOT SIMPLY NOT RE-READ. Every caller of these openers wants the server's answer for a real
      * reason - the claim, a deep link, a reconnect. The bug is not that they read; it is that reading
@@ -894,8 +966,11 @@ export const useCommunicationService = () => {
 
         const fetchedIds = new Set(fetched.map((message) => message.id).filter(Boolean));
         const localOnly = existing.messages.filter((message) => message.id && !fetchedIds.has(message.id));
+        const heldById = new Map(existing.messages.filter((message) => message.id).map((message) => [message.id, message]));
+        const answered = fetched.map((message) => newerEdition(heldById.get(message.id), message));
+        const kept = answered.some((message, index) => message !== fetched[index]) ? answered : fetched;
 
-        return localOnly.length === 0 ? fetched : [...fetched, ...localOnly];
+        return localOnly.length === 0 ? kept : [...kept, ...localOnly];
     }, []);
 
     const createCommunicationThread = useCallback((request: CommunicationRequest, messages: Communication[], forcedThreadId?: string): CommunicationThread => {
@@ -932,6 +1007,9 @@ export const useCommunicationService = () => {
         return classifyCommunicationRequest(request);
     }, [currentUser]);
 
+    // The listing scope the published rows belong to.
+    const shownScope = useRef('');
+    const renderListingScope = liveListingScope();
     useEffect(() => {
         // Tracks messagingIdentity (not the raw login id) so that when it changes -- an act-as
         // switch resolving patientState to the subject, or reverting back to self -- this clears the
@@ -969,8 +1047,17 @@ export const useCommunicationService = () => {
                 initializing: false,
                 userId: trackedId
             };
+        } else if (shownScope.current !== renderListingScope) {
+            // Same identity, another practice or link: its rows are not this scope's. The run is left alone, since the
+            // manager (a child, so its effect ran first) may already have started this scope's own read.
+            setPatientCommunicationRequests([]);
+            setStaffCommunicationRequests([]);
+            setCommunicationThreads(new Map());
+            setCommunicationDataLoaded(false);
+            activeThreadId.current = null;
         }
-    }, [currentUser, messagingIdentity]);
+        shownScope.current = renderListingScope;
+    }, [currentUser, messagingIdentity, renderListingScope]);
 
     const fetchCommunicationRequestsForPractitioner = useCallback(async (practitioner: Practitioner, patient?: Patient): Promise<Bundle<CommunicationRequest>> => {
         const senderParams = new URLSearchParams();
@@ -1086,7 +1173,7 @@ export const useCommunicationService = () => {
  * staff member the moment it hiccuped.
  * A withheld listing now throws, so the screen says it could not show messages instead of saying there are none.
  */
-    const fetchDirectThreads = useCallback(async (): Promise<DirectThread[]> => {
+    const fetchDirectThreads = useCallback(async (): Promise<{ threads: DirectThread[]; complete: boolean }> => {
         // A WITHHELD REQUEST IS A REFUSAL, NOT AN EMPTY INBOX: returning [] here left the patient
         // portal saying it had no messages over one the practice had just emailed them about. The
         // throw makes no request and reaches the screen the same way a failed listing does.
@@ -1094,8 +1181,12 @@ export const useCommunicationService = () => {
             throw new Error('Thread listing withheld: this caller may not list threads');
         }
 
-        const response = await get<{ threads: DirectThread[] }>(`${API_URL}/Communication/thread`);
-        return Array.isArray(response?.threads) ? response.threads : [];
+        // Parsed strictly: a body without a list is a failed read, never an empty inbox. An absent `complete` is a
+        // server from before the flag, whose answers were whole; any other non-boolean is malformed.
+        const response = await get<{ threads?: unknown; complete?: unknown }>(`${API_URL}/Communication/thread`);
+        if (!Array.isArray(response?.threads)) throw new Error('Malformed thread listing: no thread list');
+        if (response.complete !== undefined && typeof response.complete !== 'boolean') throw new Error('Malformed thread listing: completeness');
+        return { threads: response.threads as DirectThread[], complete: response.complete !== false };
     }, [get, mayCall]);
 
     const createCommunicationRequest = useCallback(async (request: CommunicationRequest): Promise<CommunicationRequest> => {
@@ -1106,8 +1197,13 @@ export const useCommunicationService = () => {
         return put<CommunicationRequest>(`${API_URL}/CommunicationRequest/${request.id}`, request);
     }, [put]);
 
-    const createCommunication = useCallback(async (communication: Communication): Promise<Communication> => {
-        return post<Communication>(`${API_URL}/Communication`, communication);
+    const createCommunication = useCallback(async (communication: Communication, send?: SendOperation): Promise<Communication> => {
+        return post<Communication>(`${API_URL}/Communication`, communication, { admit: send?.admit });
+    }, [post]);
+
+    // Settles this sender's own send whose answer was lost: whether it was sent, judged by the server alone.
+    const closeSendOperation = useCallback(async (operationId: string, admit?: RequestAdmission): Promise<SendCloseAnswer> => {
+        return post<SendCloseAnswer>(`${API_URL}/send-operation/${encodeURIComponent(operationId)}/close`, {}, { admit });
     }, [post]);
 
     const resolveDirectThread = useCallback(async (
@@ -1219,11 +1315,14 @@ export const useCommunicationService = () => {
         referralId: string,
         organizationId?: string
     ): Promise<CommunicationThread> => {
+        const context = startAction();
+        const owns = () => actionCurrent(context);
         const thread = await post<DirectThread>(`${API_URL}/Communication/thread`, {
             referralId,
             targetPool: FRONT_DESK_POOL,
             ...(organizationId ? { organizationId } : {})
         });
+        if (!owns()) throw new SaveRetiredError();
 
         const normalizedThread: DirectThread = {
             ...thread,
@@ -1240,9 +1339,10 @@ export const useCommunicationService = () => {
 
         const baseShell = createDirectThreadShellRequest(normalizedThread);
         const shell = await enrichDirectThreadShellRequest(baseShell);
+        if (!owns()) throw new SaveRetiredError();
 
-        cacheDirectThread(normalizedThread, shell);
-        upsertDirectThreadShellIntoState(normalizedThread, shell);
+        cacheDirectThread(normalizedThread, shell, context);
+        upsertDirectThreadShellIntoState(normalizedThread, shell, owns);
 
         const claimSource = thread as Partial<ThreadClaimState>;
         const commThread: CommunicationThread = {
@@ -1257,13 +1357,15 @@ export const useCommunicationService = () => {
         };
 
         setCommunicationThreads(prev => {
+            if (!owns()) return prev;
             const updated = new Map(prev);
             updated.set(thread.threadId, commThread);
             return updated;
         });
 
+        if (!owns()) throw new SaveRetiredError();
         return commThread;
-    }, [cacheDirectThread, createCommunicationThread, createDirectThreadShellRequest, enrichDirectThreadShellRequest, post, upsertDirectThreadShellIntoState]);
+    }, [cacheDirectThread, createCommunicationThread, createDirectThreadShellRequest, enrichDirectThreadShellRequest, post, upsertDirectThreadShellIntoState, startAction, actionCurrent]);
 
     const openDirectThread = useCallback(async (
         patientId: string,
@@ -1271,7 +1373,10 @@ export const useCommunicationService = () => {
         targetStaffRole: 'practitioner' | 'receptionist',
         organizationId?: string
     ): Promise<CommunicationThread> => {
+        const context = startAction();
+        const owns = () => actionCurrent(context);
         const thread = await resolveDirectThread(patientId, targetStaffAccountId, targetStaffRole, organizationId);
+        if (!owns()) throw new SaveRetiredError();
         const normalizedThread: DirectThread = {
             ...thread,
             patientId: thread.patientId || patientId,
@@ -1285,15 +1390,17 @@ export const useCommunicationService = () => {
             enrichDirectThreadShellRequest(createDirectThreadShellRequest(normalizedThread)),
         ]);
         const messages: Communication[] = unpackBundle(bundle);
+        if (!owns()) throw new SaveRetiredError();
 
-        cacheDirectThread(normalizedThread, shell);
-        upsertDirectThreadShellIntoState(normalizedThread, shell);
+        cacheDirectThread(normalizedThread, shell, context);
+        upsertDirectThreadShellIntoState(normalizedThread, shell, owns);
 
         // The server's answer, plus anything we hold that it has not published yet - see
         // `keepLocalOnlyMessages`. Built inside the setter so the merge reads the CURRENT state.
         let commThread = createCommunicationThread(shell, messages, normalizedThread.threadId);
 
         setCommunicationThreads(prev => {
+            if (!owns()) return prev;
             const updated = new Map(prev);
             commThread = createCommunicationThread(
                 shell,
@@ -1304,8 +1411,9 @@ export const useCommunicationService = () => {
             return updated;
         });
 
+        if (!owns()) throw new SaveRetiredError();
         return commThread;
-    }, [cacheDirectThread, createCommunicationThread, createDirectThreadShellRequest, enrichDirectThreadShellRequest, fetchCommunicationByThread, keepLocalOnlyMessages, resolveDirectThread, unpackBundle, upsertDirectThreadShellIntoState]);
+    }, [cacheDirectThread, createCommunicationThread, createDirectThreadShellRequest, enrichDirectThreadShellRequest, fetchCommunicationByThread, keepLocalOnlyMessages, resolveDirectThread, unpackBundle, upsertDirectThreadShellIntoState, startAction, actionCurrent]);
 
     const openFrontDeskThread = useCallback(async (
         patientId: string,
@@ -1313,7 +1421,10 @@ export const useCommunicationService = () => {
         // A "Staff only" row is the office aside about this patient; without it the patient's own thread opens.
         pool?: string
     ): Promise<CommunicationThread> => {
+        const context = startAction();
+        const owns = () => actionCurrent(context);
         const thread = await resolveFrontDeskThread(patientId, organizationId, pool);
+        if (!owns()) throw new SaveRetiredError();
         const normalizedThread: DirectThread = {
             ...thread,
             patientId: thread.patientId || patientId,
@@ -1331,9 +1442,10 @@ export const useCommunicationService = () => {
             enrichDirectThreadShellRequest(createDirectThreadShellRequest(normalizedThread)),
         ]);
         const messages: Communication[] = unpackBundle(bundle);
+        if (!owns()) throw new SaveRetiredError();
 
-        cacheDirectThread(normalizedThread, shell);
-        upsertDirectThreadShellIntoState(normalizedThread, shell);
+        cacheDirectThread(normalizedThread, shell, context);
+        upsertDirectThreadShellIntoState(normalizedThread, shell, owns);
 
         // S5 - carry the claim the SERVER already decided, so the strip shows who is answering
         // the moment the conversation opens rather than a beat later.
@@ -1358,6 +1470,7 @@ export const useCommunicationService = () => {
         };
 
         setCommunicationThreads(prev => {
+            if (!owns()) return prev;
             const updated = new Map(prev);
             commThread = {
                 ...createCommunicationThread(
@@ -1371,16 +1484,19 @@ export const useCommunicationService = () => {
             return updated;
         });
 
+        if (!owns()) throw new SaveRetiredError();
         return commThread;
-    }, [cacheDirectThread, createCommunicationThread, createDirectThreadShellRequest, enrichDirectThreadShellRequest, fetchCommunicationByThread, keepLocalOnlyMessages, resolveFrontDeskThread, unpackBundle, upsertDirectThreadShellIntoState]);
+    }, [cacheDirectThread, createCommunicationThread, createDirectThreadShellRequest, enrichDirectThreadShellRequest, fetchCommunicationByThread, keepLocalOnlyMessages, resolveFrontDeskThread, unpackBundle, upsertDirectThreadShellIntoState, startAction, actionCurrent]);
 
-    const saveCommunicationBundle = useCallback(async (resources: Communication[]) => {
+    // With a transport, every PUT is admitted by it right before it is sent, and one it stops is left out of the answer.
+    const saveCommunicationBundle = useCallback(async (resources: Communication[], transport?: SaveTransport) => {
         if (!resources || resources.length === 0) {
             return [];
         }
 
         const updatePromises = resources.map((resource: Communication) =>
-            put<Communication>(`${API_URL}/Communication/${resource.id}`, resource)
+            put<Communication>(`${API_URL}/Communication/${resource.id}`, resource,
+                transport ? { admit: transport.admit, signal: transport.signal, onSend: transport.onSend, dispatch: transport.dispatch } : {})
                 .catch(error => {
                     console.error(`Error updating Communication/${resource.id}:`, error);
                     return null;
@@ -1390,6 +1506,18 @@ export const useCommunicationService = () => {
         const results = await Promise.all(updatePromises);
         return results.filter(result => result !== null) as Communication[];
     }, [put]);
+
+    // Each line's current stored edition, every GET admitted and cancelled by `transport`. A line whose read fails, is
+    // refused or stopped is left out: its absence proves nothing about what is stored.
+    const readCommunications = useCallback(async (ids: string[], transport?: SaveTransport): Promise<Communication[]> => {
+        const reads = ids.filter((id) => FHIR_ID.test(id)).map((id) =>
+            get<Communication>(`${API_URL}/Communication/${id}`, transport ? { admit: transport.admit, signal: transport.signal } : {})
+                .catch((error) => {
+                    console.error(`Error reading Communication/${id}:`, error);
+                    return null;
+                }));
+        return (await Promise.all(reads)).filter((read): read is Communication => read !== null);
+    }, [get]);
 
     const initializeCommunicationData = useCallback(async (force = false): Promise<void> => {
         // The login-gate stays on the raw currentUser (never patientState) -- this must never wait
@@ -1413,18 +1541,33 @@ export const useCommunicationService = () => {
 
         // A refresh asked for by a live notice must actually refetch: without this the guard
         // below turned every pool ping into a no-op and the desk sat on stale threads.
-        if (!force && initializationRef.current.initialized && initializationRef.current.userId === trackedId) {
+        // Initialized means initialized for this identity, listing scope and lifetime; another scope's run, settled or
+        // still out, neither answers for this one nor stops it.
+        const previous = initializationRef.current;
+        const continuing = runIsCurrent(previous);
+        if (!force && continuing && previous.initialized) {
+            return;
+        }
+        if (continuing && previous.initializing) {
+            // Not a second load beside it, and not a lost one either: the running load reads again once it settles.
+            if (force) previous.catchUp = true;
             return;
         }
 
-        if (initializationRef.current.initializing) {
-            return;
-        }
-
-        // A run started for one identity must not write into the next one's state.
-        const run = initializationRef.current;
-        run.initializing = true;
+        // Adopted before the first await, as a new object: a retired run's result, catch or finally touches only its
+        // own run. A forced reread of the same scope keeps the list it already has on screen.
+        const requestScope = liveListingScope();
         const runLifetime = liveNameLifetime();
+        const run: typeof previous = {
+            initialized: continuing && previous.initialized,
+            initializing: true,
+            userId: trackedId,
+            scope: requestScope,
+            lifetime: runLifetime,
+        };
+        initializationRef.current = run;
+        const runCacheKey = liveCacheKey.current;
+        const publishListing = (state: ThreadListingState) => setThreadListing({ scope: requestScope, lifetime: runLifetime, state });
         // A run that outlived its identity or viewing lifetime publishes and caches nothing, names included.
         const runRetired = () => initializationRef.current !== run || liveNameLifetime() !== runLifetime;
 
@@ -1531,36 +1674,73 @@ export const useCommunicationService = () => {
                 // Acting for someone with no practice selected, there is nothing to scope a listing to and
                 // the server refuses an unscoped one, so none is asked for. The subject's threads that
                 // arrive as requests above still load; nothing here is read as an empty inbox.
-                setThreadListingFailed(false);
+                publishListing('pending');
+                // With no listing to be refused, the helper's own link says whether messaging was withheld.
+                const key = liveListingScope();
+                const link = actingAs.relatedPersonId;
+                const seq = ++grantReadSeq.current;
+                const settled = () => seq === grantReadSeq.current && liveListingScope() === key && !runRetired();
+                const unknown = () => {
+                    setListingRefusal((shown) => (shown?.key === key ? null : shown));
+                    setNeutralGrant({ key, state: 'unknown' });
+                    publishListing('unknown');
+                };
+                setNeutralGrant({ key, state: 'pending' });
+                void readMyProxies(get, undefined, currentUser.fhir.id)
+                    .then((rows) => {
+                        if (!settled()) return;
+                        const allowMessaging = rows.find((row) => row.relatedPersonId === link)?.allowMessaging;
+                        if (allowMessaging === false) {
+                            reconcileCachedThreads(new Set(), () => true, runCacheKey);
+                            setNeutralGrant(null);
+                            setListingRefusal({ key, messagingGranted: false });
+                            publishListing('refused');
+                        } else if (allowMessaging === true) {
+                            setNeutralGrant(null);
+                            setListingRefusal((shown) => (shown?.key === key ? null : shown));
+                            publishListing('complete');
+                        } else {
+                            unknown();
+                        }
+                    })
+                    .catch(() => { if (settled()) unknown(); });
             } else if (listsOwnThreads) {
-                const askedUnder = liveListingScope();
+                const askedUnder = requestScope;
                 try {
-                    const directThreads = await fetchDirectThreads();
+                    const { threads: directThreads, complete } = await fetchDirectThreads();
                     if (runRetired()) return;
                     const live = directThreads.filter(thread => !!thread.threadId && thread.isActive !== false);
 
-                    live.forEach(thread => cacheDirectThread(thread));
+                    live.forEach(thread => cacheDirectThread(thread, undefined, { key: runCacheKey, scope: askedUnder }));
 
                     // - and retire what the server no longer lists. This branch asks for EVERY
-                    // direct thread, so it is authoritative for the whole cache.
-                    reconcileCachedThreads(new Set(live.map(thread => thread.threadId as string)), () => true);
-                    setThreadListingFailed(false);
+                    // direct thread, so a COMPLETE answer is authoritative for what this scope listed. A partial one
+                    // retires nothing: an unlisted thread may be one the server could not read this time.
+                    if (complete) {
+                        reconcileCachedThreads(
+                            new Set(live.map(thread => thread.threadId as string)),
+                            (thread) => thread.listedIn === askedUnder,
+                            runCacheKey,
+                        );
+                    }
+                    publishListing(complete ? 'complete' : 'partial');
                     if (liveListingScope() === askedUnder) setListingRefusal(null);
                 } catch (error) {
                     if (runRetired()) return;
-                    setThreadListingFailed(true);
                     // An answer asked under another viewer, link or practice says nothing about this one.
                     const inScope = liveListingScope() === askedUnder;
+                    publishListing(inScope && actingAs && isRefusedRead(error) ? 'refused' : 'failed');
                     if (inScope && actingAs && isRefusedRead(error)) {
                         // Nothing of an inbox this helper may not read is kept on screen.
-                        reconcileCachedThreads(new Set(), () => true);
+                        reconcileCachedThreads(new Set(), () => true, runCacheKey);
                         const key = askedUnder;
                         const link = actingAs.relatedPersonId;
                         setListingRefusal({ key });
+                        const seq = ++grantReadSeq.current;
                         void readMyProxies(get, undefined, currentUser.fhir.id)
                             .then((rows) => {
                                 const messagingGranted = rows.find((row) => row.relatedPersonId === link)?.allowMessaging;
-                                if (liveListingScope() !== key || runRetired()) return;
+                                if (seq !== grantReadSeq.current || liveListingScope() !== key || runRetired()) return;
                                 setListingRefusal((shown) => (shown?.key === key ? { key, messagingGranted } : shown));
                             })
                             .catch(() => undefined);
@@ -1595,10 +1775,11 @@ export const useCommunicationService = () => {
                     reconcileCachedThreads(
                         new Set(),
                         (thread) => STAFF_INBOX_THREAD_TYPES.includes(thread.threadType as (typeof STAFF_INBOX_THREAD_TYPES)[number]),
+                        runCacheKey,
                     );
-                    setThreadListingFailed(false);
+                    publishListing('complete');
                 } else try {
-                    const listedThreads = await fetchDirectThreads();
+                    const { threads: listedThreads, complete } = await fetchDirectThreads();
                     if (runRetired()) return;
 
                     // AND THE CALLER'S OWN PATIENT THREADS, WHICH THIS FILTER USED TO DROP ON THE FLOOR.
@@ -1627,7 +1808,7 @@ export const useCommunicationService = () => {
                     // would add a surface rather than repair one.
                     const live = listedThreads.filter(belongsInStaffInbox);
 
-                    live.forEach(thread => cacheDirectThread(thread));
+                    live.forEach(thread => cacheDirectThread(thread, undefined, { key: runCacheKey, scope: requestScope }));
 
                     /*
  * - AND A RETIRED POOL THREAD LEAVES THE DESK.
@@ -1649,22 +1830,32 @@ export const useCommunicationService = () => {
  *
  * A legacy entry with no marker is still left alone, which under-removes rather than
  * over-removes - the recoverable direction.
+ *
+ * Only a COMPLETE answer retires, and only what this scope listed: a partial one may be missing exactly the
+ * thread it would remove, and practice B's answer is no proof about practice A's rows.
  */
-                    reconcileCachedThreads(
-                        new Set(live.map(thread => thread.threadId as string)),
-                        (thread) => STAFF_INBOX_THREAD_TYPES.includes(thread.threadType as (typeof STAFF_INBOX_THREAD_TYPES)[number]),
-                    );
-                    setThreadListingFailed(false);
+                    if (complete) {
+                        reconcileCachedThreads(
+                            new Set(live.map(thread => thread.threadId as string)),
+                            (thread) => thread.listedIn === requestScope
+                                && STAFF_INBOX_THREAD_TYPES.includes(thread.threadType as (typeof STAFF_INBOX_THREAD_TYPES)[number]),
+                            runCacheKey,
+                        );
+                    }
+                    publishListing(complete ? 'complete' : 'partial');
                 } catch (error) {
                     if (runRetired()) return;
-                    setThreadListingFailed(true);
+                    publishListing('failed');
                     // NO RECONCILE HERE - see the sibling branch above. A failed pool listing must never
                     // be read as "the practice has no pool threads".
                     console.warn('Failed to list front-desk pool threads; the rest of the inbox is unaffected.', error);
                 }
             }
 
-            const cachedDirectThreads = readCachedDirectThreads();
+            // Retained is not shown: only a thread this scope listed or opened becomes a row here. Another practice's
+            // entry, or one cached before provenance existed, waits in storage until a listing here names it.
+            const storedDirectThreads = readCachedDirectThreads(runCacheKey);
+            const cachedDirectThreads = storedDirectThreads.filter((thread) => thread.listedIn === requestScope);
             const cachedShellRequests = (await Promise.all(
                 cachedDirectThreads.map(async (thread) => {
                     // - RE-STAMPED, never trusted. A shell cached by an earlier build carries no
@@ -1683,12 +1874,12 @@ export const useCommunicationService = () => {
             )).filter((request): request is CommunicationRequest => !!request?.id);
 
             if (cachedShellRequests.length > 0 && !runRetired()) {
-                const refreshedCachedThreads: CachedDirectThread[] = cachedDirectThreads.map((thread, index) => ({
-                    ...thread,
-                    shellRequest: cachedShellRequests[index],
-                    cachedAt: new Date().toISOString()
-                }));
-                writeCachedDirectThreads(refreshedCachedThreads);
+                const refreshed = new Map(cachedShellRequests.map((request) => [request.id as string, request]));
+                const refreshedCachedThreads: CachedDirectThread[] = readCachedDirectThreads(runCacheKey).map((thread) => {
+                    const shellRequest = thread.listedIn === requestScope ? refreshed.get(thread.threadId as string) : undefined;
+                    return shellRequest ? { ...thread, shellRequest, cachedAt: new Date().toISOString() } : thread;
+                });
+                writeCachedDirectThreads(refreshedCachedThreads, runCacheKey);
             }
 
             // A THREAD THAT ALSO HAS A CommunicationRequest MUST NOT ARRIVE TWICE.
@@ -1770,6 +1961,8 @@ export const useCommunicationService = () => {
             // per-thread re-reads do, the server's answer wins for everything it returned and only what it
             // has not mentioned yet survives alongside it.
             setCommunicationThreads((prev) => {
+                // Checked where React runs it, which can be after a successor run has published its own map.
+                if (runRetired()) return prev;
                 const merged = new Map(threadsMap);
                 merged.forEach((thread, threadId) => {
                     const kept = keepLocalOnlyMessages(thread.messages, prev.get(threadId));
@@ -1785,13 +1978,17 @@ export const useCommunicationService = () => {
         } catch (error: unknown) {
             if (runRetired()) return;
             // Nothing could be read, so the inbox is unavailable rather than empty.
-            setThreadListingFailed(true);
+            publishListing('failed');
             console.error('Error initializing communication data:', error);
             throw error;
         } finally {
             run.initializing = false;
+            if (run.catchUp) {
+                run.catchUp = false;
+                if (!runRetired()) loadAgain.current();
+            }
         }
-    }, [currentUser, messagingIdentity, actingAs, wpOrganization, fetchCommunicationRequestsForPatient, fetchCommunicationRequestsForRelatedPerson, fetchCommunicationRequestsForPractitioner, fetchCommunication, fetchCommunicationByThread, fetchDirectThreads, cacheDirectThread, unpackBundle, createCommunicationThread, keepLocalOnlyMessages, readCachedDirectThreads, createDirectThreadShellRequest, enrichDirectThreadShellRequest, writeCachedDirectThreads, reconcileCachedThreads, get, mayCall, liveListingScope, liveNameLifetime]);
+    }, [currentUser, messagingIdentity, actingAs, wpOrganization, fetchCommunicationRequestsForPatient, fetchCommunicationRequestsForRelatedPerson, fetchCommunicationRequestsForPractitioner, fetchCommunication, fetchCommunicationByThread, fetchDirectThreads, cacheDirectThread, unpackBundle, createCommunicationThread, keepLocalOnlyMessages, readCachedDirectThreads, createDirectThreadShellRequest, enrichDirectThreadShellRequest, writeCachedDirectThreads, reconcileCachedThreads, get, mayCall, liveListingScope, liveNameLifetime, runIsCurrent]);
 
     /*
  * THE FRONT-DESK PING IS HEARD BY THE SERVICE THAT HOLDS THE INBOX, NOT BY ONE SCREEN OF IT.
@@ -1810,12 +2007,14 @@ export const useCommunicationService = () => {
     const unsubscribeFromSocket = socket?.unsubscribe;
     const listensForTheDesk = currentUser?.fhir?.resourceType === 'Practitioner';
     const deskOrganizationId = wpOrganization?.current?.id;
+    loadAgain.current = () => {
+        // A failed catch-up read keeps the last inbox.
+        initializeCommunicationData(true).catch(() => undefined);
+    };
     const rereadInbox = useRef<() => void>(() => undefined);
     rereadInbox.current = () => {
-        initializeCommunicationData(true).catch((error) => {
-            // The next ping or re-read asks again; a failed refresh leaves the last list standing.
-            console.warn('Front-desk refresh failed; keeping the last inbox.', error);
-        });
+        // The next ping or re-read asks again; a failed refresh leaves the last list standing.
+        initializeCommunicationData(true).catch(() => undefined);
     };
 
     useEffect(() => {
@@ -1833,6 +2032,60 @@ export const useCommunicationService = () => {
             reread.cancel();
         };
     }, [subscribeToSocket, unsubscribeFromSocket, listensForTheDesk, deskOrganizationId]);
+
+    /*
+     * A HELPER'S OPEN THREAD HEARS THE DESK. A reply addresses the patient a guardian or caregiver acts for, and their
+     * socket is their own RelatedPerson, so the server tells them by the thread's id only (`message.thread.updated`).
+     * Heard here, where the inbox lives, and answered with the same fenced read a reload does: what they see is what
+     * they may read now. Only for a thread of the person they act for (one this inbox holds, or that person's office
+     * thread); switching person or Exit ends the listener and its pending re-reads, and a read already started for
+     * the old person publishes nothing (`runRetired`).
+     */
+    const actingForSubject = currentUser?.fhir?.resourceType === 'Patient' && actingAs
+        && messagingIdentity?.id === actingAs.subjectPatientId ? actingAs.subjectPatientId : undefined;
+    // The listener's whole lifetime: viewer, link and practice as well as the person. Any change ends it with its re-reads.
+    const helperListeningScope = actingForSubject ? `${liveListingScope()}|${actingForSubject}` : undefined;
+    const heldThreadIds = useRef<ReadonlySet<string>>(new Set());
+    heldThreadIds.current = new Set(communicationThreads.keys());
+
+    useEffect(() => {
+        if (!subscribeToSocket || !unsubscribeFromSocket || !actingForSubject) return;
+        const reread = createPoolPingReread(() => rereadInbox.current());
+        const onThreadUpdated = (notice?: unknown) => {
+            const threadId = (notice as { threadId?: unknown } | undefined)?.threadId;
+            if (typeof threadId !== 'string') return;
+            const theirOffice = Boolean(parsePoolThreadId(threadId)) && threadId.startsWith(`direct#${actingForSubject}#`);
+            if (!heldThreadIds.current.has(threadId) && !theirOffice) return;
+            rereadInbox.current();
+            reread.ping();
+        };
+        subscribeToSocket(MESSAGE_THREAD_UPDATED, onThreadUpdated);
+        return () => {
+            unsubscribeFromSocket(MESSAGE_THREAD_UPDATED, onThreadUpdated);
+            reread.cancel();
+        };
+    }, [subscribeToSocket, unsubscribeFromSocket, actingForSubject, helperListeningScope]);
+
+    // A visit room's own patient and host hear its id-only notice too: a read receipt changes a line the inbox already
+    // holds, so the inbox reads again, by the same fenced read, across the search lag. Helpers are heard above.
+    const holdsARoom = [...communicationThreads.keys()].some((threadId) => isEncounterRoomThreadId(threadId));
+    const roomListeningScope = !actingForSubject && holdsARoom && messagingIdentity?.id ? `${liveListingScope()}|${messagingIdentity.id}` : undefined;
+
+    useEffect(() => {
+        if (!subscribeToSocket || !unsubscribeFromSocket || !roomListeningScope) return;
+        const reread = createPoolPingReread(() => rereadInbox.current());
+        const onRoomUpdated = (notice?: unknown) => {
+            const threadId = (notice as { threadId?: unknown } | undefined)?.threadId;
+            if (typeof threadId !== 'string' || !isEncounterRoomThreadId(threadId) || !heldThreadIds.current.has(threadId)) return;
+            rereadInbox.current();
+            reread.ping();
+        };
+        subscribeToSocket(MESSAGE_THREAD_UPDATED, onRoomUpdated);
+        return () => {
+            unsubscribeFromSocket(MESSAGE_THREAD_UPDATED, onRoomUpdated);
+            reread.cancel();
+        };
+    }, [subscribeToSocket, unsubscribeFromSocket, roomListeningScope]);
 
     const getCommunicationThread = useCallback((threadOrRequestId: string): CommunicationThread | undefined => {
         return communicationThreads.get(threadOrRequestId);
@@ -2400,6 +2653,15 @@ export const useCommunicationService = () => {
         return `${displayName}${status}${prioritySuffix}${dateSuffix}`;
     }, [messagingIdentity, formatDateTimeForDisplay]);
 
+    const renderScope = liveListingScope();
+    const renderLifetime = liveNameLifetime();
+    const currentRun = runIsCurrent(initializationRef.current);
+    // Changes with every identity, scope or lifetime, so the manager is woken for a new scope with nothing else moving.
+    const listingRunKey = `${liveTrackedId.current ?? ''}|${renderScope}#${renderLifetime}`;
+    const threadListingState: ThreadListingState = threadListing && threadListing.scope === renderScope && threadListing.lifetime === renderLifetime
+        ? threadListing.state
+        : 'unknown';
+
     return {
         // Exported so message CONSUMERS resolve "who am I, in this conversation" from the SAME value
         // the service scopes threads by. Two components (dashboard/Messages.tsx, MessagesPage.tsx)
@@ -2419,7 +2681,11 @@ export const useCommunicationService = () => {
         staffUnreadMessages,
 
         initializeCommunicationData,
-        isInitialized: initializationRef.current.initialized,
+        // Both flags speak only for the run of this identity, scope and lifetime: another practice's run, settled or
+        // still out, reads as neither, so nothing waits on it and the manager starts this scope's own read.
+        isInitialized: currentRun && initializationRef.current.initialized,
+        listingRunKey,
+        threadListingState,
         // NOT a duplicate of `isInitialized` above, which reads the REF during render and therefore only
         // changes when something else re-renders this provider. A consumer that must distinguish "no
         // conversations" from "not asked yet" needs a value that CAUSES the re-render.
@@ -2427,11 +2693,13 @@ export const useCommunicationService = () => {
         // TRUE MEANS "COULD NOT ASK", WHICH IS NOT THE SAME CLAIM AS "NOTHING IS THERE". See its
         // declaration: a consumer that renders an empty state must say the first one when this is set,
         // because the two are indistinguishable on screen and only one of them is honest.
-        threadListingFailed,
+        threadListingFailed: threadListingState === 'failed' || threadListingState === 'refused',
         threadListingRefused: listingRefusedHere,
+        // A no-practice helper's grant still being read ('pending') or not settled by its read ('unknown').
+        helperGrantState: neutralGrantHere,
         participantNameRead,
         refusedMessagingGrant: listingRefusedHere ? listingRefusal?.messagingGranted : undefined,
-        isInitializing: initializationRef.current.initializing,
+        isInitializing: currentRun && initializationRef.current.initializing,
 
         fetchCommunicationRequestsForPractitioner,
         fetchCommunicationRequestsForPatient,
@@ -2439,7 +2707,9 @@ export const useCommunicationService = () => {
         fetchCommunication,
         fetchCommunicationByThread,
         saveCommunicationBundle,
+        readCommunications,
         createCommunication,
+        closeSendOperation,
         createCommunicationRequest,
         updateCommunicationRequest,
         resolveDirectThread,
@@ -2476,6 +2746,7 @@ export const useCommunicationService = () => {
         getCommunicationThreadId,
 
         getCurrentUserReference,
+        getReceiptReference,
         hasReadReceiptForReference,
         addReadReceiptForReference,
 

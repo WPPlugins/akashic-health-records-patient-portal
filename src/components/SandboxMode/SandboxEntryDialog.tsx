@@ -2,6 +2,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckboxControl } from '../ui/checkbox-control';
 import { useSandboxEntry } from './useSandboxEntry';
+import { CHECK_FAILED_COPY } from './sandboxLifecycle';
 import RestoreSetupSheet from './RestoreSetupSheet';
 import { PREPARING_LABEL } from './prepareSandbox';
 import { readSandboxAgreement, type SandboxAgreementAnswer } from './sandboxAgreement';
@@ -24,7 +25,10 @@ export const AGREEMENT_UNREADABLE_COPY = 'The Sandbox agreement could not be loa
 // sandbox. The copy is the Sandbox agreement published on the live stack, read fresh on each opening; the box
 // starts unchecked each time and again whenever the copy changes, and only the copy on screen is agreed to.
 const SandboxEntryDialog = ({ onClose, beforeEnter }: SandboxEntryDialogProps) => {
-    const { enter, owner, pending, refusal, notice, restore, canRestore } = useSandboxEntry(beforeEnter);
+    const {
+        enter, owner, pending, refusal, notice, restore, canRestore,
+        restoreHeld, restoreStatus, checkFailed, canResume, checkRestore, resumeRestore,
+    } = useSandboxEntry(beforeEnter);
     const { get } = useHttpService();
     const [confirmingRestore, setConfirmingRestore] = useState(false);
     // Copy and choice belong to the owner they were read and made under; another owner sees neither.
@@ -110,12 +114,24 @@ const SandboxEntryDialog = ({ onClose, beforeEnter }: SandboxEntryDialogProps) =
                             label="I understand. I will use only made-up information in Sandbox."
                             checked={agreed}
                             onChange={setAgreed}
-                            disabled={pending || !copy}
+                            disabled={pending || !copy || restoreHeld}
                         />
                         {refusal && <p role="alert" className="ak-field-error">{refusal}</p>}
                         {notice && <p role="status" className="ak-field-help">{notice}</p>}
+                        {restoreStatus && <p role="status" className="ak-field-help">{restoreStatus}</p>}
+                        {checkFailed && <p role="alert" className="ak-field-error">{CHECK_FAILED_COPY}</p>}
                     </div>
                     <div className="ak-overlay__footer">
+                        {restoreHeld && (
+                            <button type="button" onClick={() => void checkRestore()} className="btn btn-blue-ghost">
+                                Check
+                            </button>
+                        )}
+                        {canResume && (
+                            <button type="button" onClick={() => void resumeRestore()} disabled={pending} className="btn btn-blue-ghost">
+                                Resume
+                            </button>
+                        )}
                         {canRestore && (
                             <button type="button" onClick={() => setConfirmingRestore(true)} disabled={pending} className="btn btn-blue-ghost">
                                 Restore setup from live
@@ -129,7 +145,7 @@ const SandboxEntryDialog = ({ onClose, beforeEnter }: SandboxEntryDialogProps) =
                         <button type="button" onClick={onClose} disabled={pending} className="btn btn-blue-ghost">
                             Cancel
                         </button>
-                        <button type="button" onClick={() => void agree()} disabled={pending || !agreed || !copy} className="btn btn-blue">
+                        <button type="button" onClick={() => void agree()} disabled={pending || !agreed || !copy || restoreHeld} className="btn btn-blue">
                             {pending ? PREPARING_LABEL : 'Enter Sandbox'}
                         </button>
                     </div>

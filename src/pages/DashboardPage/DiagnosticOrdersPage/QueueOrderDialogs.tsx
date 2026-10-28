@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { formatDateTime } from "../../../utils/dateUtils";
 import type { Attachment } from "fhir/r4";
 import { AlertCircle, Loader2 } from "lucide-react";
@@ -16,9 +16,11 @@ import { ReportAddenda } from "../../../components/LabReports/ReportAddenda";
 import type { DiagnosticOrderQueueRow } from "../../../hooks/useDiagnosticOrderQueue.ts";
 import { useLabReportsOnOrder } from "../../../hooks/useLabReportsOnOrder.ts";
 import { REFUSAL_NEXT_STEPS } from "../../../hooks/useRecordOrderRefusal.ts";
-import { useDiagnosticResult } from "../../../hooks/useDiagnosticResult.ts";
+import { useDiagnosticResult, type EnteredResult } from "../../../hooks/useDiagnosticResult.ts";
 import { useReturnDiagnosticResult } from "../../../hooks/useReturnDiagnosticResult.ts";
 import { openPdfInTab } from "../../../hooks/useSendOutDiagnosticOrder.ts";
+import { useOrderResultRead } from "../../../hooks/useOrderResultRead.ts";
+import { onViewerChange, viewerEpoch } from "../../../utils/writeThroughHold";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import {
   DIAGNOSTIC_ORDER_STATE_LABELS,
@@ -27,6 +29,8 @@ import {
 } from "../../../utils/diagnosticOrderQueue.ts";
 import { awaitsSpecimen, deliveryLine, isAwaitingResult, returnLine, stateLabel } from "./queueLines.ts";
 import { useStaffPermissionServiceContext } from "../../../services";
+import { controlRunLine, qualityControlAtRelease } from "../../../utils/qualityControlNotice";
+import { labStatusWords } from "../HeldLabResultsPage/heldLabResultWords.ts";
 import "../BenchPage/BenchPage.css";
 import "./ReleaseResultDialog.css";
 import "./RecordRefusalDialog.css";
@@ -65,40 +69,54 @@ const fromLine = (row: DiagnosticOrderQueueRow) =>
       ? `From ${row.fromOutside} · Sender’s order ${row.theirOrderNumber}`
       : undefined;
 
-/** The laboratory report is fetched when somebody asks for it, not with the order. */
+/** The laboratory's attached files are fetched when somebody asks for them, not with the order. */
 const useReportOnDemand = (orderId?: string) => {
   const readLabReports = useLabReportsOnOrder();
-  // Keyed to the order, so a report read on one order is never shown on the next one opened.
-  const [shown, setShown] = useState<{ orderId: string; reports: Attachment[] }>();
-  const [failed, setFailed] = useState<{ orderId: string; message: string }>();
-  const [reading, setReading] = useState(false);
-  const reports = orderId && shown?.orderId === orderId ? shown.reports : undefined;
-  const error = orderId && failed?.orderId === orderId ? failed.message : undefined;
+  // Each opening is its own: a new order, or this one closed and opened again. A read answers only the opening
+  // that asked, so files read for one are never shown in the next.
+  const opening = useRef(0);
+  const openFor = useRef<string | undefined>();
+  if (openFor.current !== orderId) {
+    openFor.current = orderId;
+    opening.current += 1;
+  }
+  const [shown, setShown] = useState<{ opening: number; reports: Attachment[]; withheld?: string }>();
+  const [failed, setFailed] = useState<{ opening: number; message: string }>();
+  const [readingFor, setReadingFor] = useState<number>();
+  const mine = shown?.opening === opening.current ? shown : undefined;
+  const reports = mine && !mine.withheld ? mine.reports : undefined;
+  const withheld = mine?.withheld;
+  const error = failed?.opening === opening.current ? failed.message : undefined;
+  const reading = readingFor === opening.current;
 
   const toggle = async () => {
     if (!orderId) return;
-    if (reports) { setShown(undefined); return; }
-    setReading(true);
+    if (mine) { setShown(undefined); return; }
+    const asked = opening.current;
+    setReadingFor(asked);
     setFailed(undefined);
     try {
       const found = await readLabReports(orderId);
-      setShown({ orderId, reports: found.reports ?? [] });
+      if (opening.current !== asked) return;
+      setShown({ opening: asked, reports: found.reports ?? [],
+        ...(found.withheld ? { withheld: found.message || "These files are not available to you yet." } : {}) });
     } catch (failure) {
-      console.error("Error reading the lab reports on an order:", failure);
-      setFailed({ orderId, message: relayServerFailure(failure, "Could not open the report just now.") });
+      if (opening.current !== asked) return;
+      console.error("Error reading the attached laboratory files on an order:", failure);
+      setFailed({ opening: asked, message: relayServerFailure(failure, "Could not open the attached files just now.") });
     } finally {
-      setReading(false);
+      setReadingFor((current) => (current === asked ? undefined : current));
     }
   };
 
-  return { reports, error, reading, toggle };
+  return { reports, withheld, error, reading, toggle, open: Boolean(mine) };
 };
 
 type ReportOnDemand = ReturnType<typeof useReportOnDemand>;
 
 const ReportButton = ({ report }: { report: ReportOnDemand }) => (
   <Button className="btn btn-blue-ghost" disabled={report.reading} onClick={() => void report.toggle()}>
-    {report.reading ? "Opening…" : report.reports ? "Hide the report" : "View laboratory report"}
+    {report.reading ? "Opening…" : report.open ? "Hide attached files" : "View attached laboratory files"}
   </Button>
 );
 
@@ -110,14 +128,58 @@ const ReportShown = ({ report }: { report: ReportOnDemand }) => (
         <AlertDescription>{report.error}</AlertDescription>
       </Alert>
     )}
-    {/* No report filed and could not ask mean opposite things, so the empty case is said. */}
+    {/* Withheld, none attached and could not ask are three different answers, and none says the result is missing. */}
+    {report.withheld ? (
+      <p className="ak-field-help" role="status">The attached laboratory files can’t be shown here: {report.withheld}</p>
+    ) : null}
     {report.reports && (report.reports.length ? (
       <LabReports reports={report.reports} />
     ) : (
-      <p className="ak-field-help">No report from the laboratory was filed with this result.</p>
+      <p className="ak-field-help">No laboratory files are attached to this result.</p>
     ))}
   </>
 );
+
+const ASKED = "Asked. What the laboratory sends back is filed on this order, or held for a person to match. Nothing reaches the patient until it is released.";
+
+/**
+ * Asking the laboratory that confirmed this order for its results now, offered only with its receipt and diagnostics
+ * manage; a refusal is shown in the server's words. An ask belongs to the opening it was made in (this order, this
+ * viewer): once that ends nothing more is sent or shown for it, and an older ask's answer never clears a newer one.
+ */
+const useAskForResults = (row?: DiagnosticOrderQueueRow) => {
+  const { canManage } = useStaffPermissionServiceContext();
+  const { askForResults } = useOrderResultRead();
+  const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+  const opening = useRef(0);
+  const openFor = useRef<{ orderId?: string; viewer?: number }>({});
+  if (openFor.current.orderId !== row?.orderId || openFor.current.viewer !== viewer) {
+    openFor.current = { orderId: row?.orderId, viewer };
+    opening.current += 1;
+  }
+  useEffect(() => () => { opening.current += 1; }, []);
+  const latest = useRef(0);
+  const [asked, setAsked] = useState<{ id: number; opening: number; busy?: boolean; said?: string; failed?: boolean }>();
+  const ask = async () => {
+    const orderId = row?.orderId;
+    if (!orderId) return;
+    const mine = { id: ++latest.current, opening: opening.current };
+    // The viewer is read live, not through the last render, so a change just before sending retires the ask.
+    const viewerAt = viewerEpoch();
+    const owns = () => opening.current === mine.opening && viewerEpoch() === viewerAt;
+    const settle = (next: { said?: string; failed?: boolean }) => setAsked((now) => (now?.id === mine.id ? { ...mine, ...next } : now));
+    setAsked({ ...mine, busy: true });
+    try {
+      settle(await askForResults(orderId, owns)
+        ? { said: ASKED }
+        : { said: "The laboratory was not asked for results.", failed: true });
+    } catch (failure) {
+      settle({ said: relayServerFailure(failure, "Could not ask the laboratory for results. Try again."), failed: true });
+    }
+  };
+  const current = asked?.opening === opening.current ? asked : undefined;
+  return { offered: Boolean(row?.labConfirmed && row.orderId && canManage("diagnostics")), ask, ...current };
+};
 
 export const QueueOrderDialog = ({
   row,
@@ -128,9 +190,11 @@ export const QueueOrderDialog = ({
   onSendOut,
   onSendToRead,
   onRefused,
+  onWithdraw,
   onRefusalDealtWith,
   onRelease,
   onEnter,
+  onRetryTransmission,
 }: {
   row?: DiagnosticOrderQueueRow;
   panelOf?: number;
@@ -141,11 +205,18 @@ export const QueueOrderDialog = ({
   /** A performed, unreported study, to a reader on Akashic or not; absent when it cannot go. */
   onSendToRead?: (row: DiagnosticOrderQueueRow) => void;
   onRefused: (row: DiagnosticOrderQueueRow) => void;
+  /** The ordering clinician takes the order back; offered only where the server says it would admit it. */
+  onWithdraw?: (row: DiagnosticOrderQueueRow) => void;
   onRefusalDealtWith: (row: DiagnosticOrderQueueRow) => void;
   onRelease: (row: DiagnosticOrderQueueRow) => void;
   onEnter: (row: DiagnosticOrderQueueRow) => void;
+  /** An electronic send saved but not confirmed queued, handed on again under the same send-out. */
+  onRetryTransmission?: (row: DiagnosticOrderQueueRow) => void;
 }) => {
   const report = useReportOnDemand(row?.orderId);
+  const asking = useAskForResults(row);
+  const { canManage, permissionsSettled } = useStaffPermissionServiceContext();
+  const mayWork = row?.kind !== "laboratory" || (permissionsSettled && canManage("diagnostics"));
   if (!row) return null;
 
   // Offered moves come from the state, so a button whose only outcome is a refusal is never shown.
@@ -185,7 +256,7 @@ export const QueueOrderDialog = ({
             )}
             {row.refusal.theirCode && <span>Their reference: {row.refusal.theirCode}</span>}
             {refusalNextStep(row.refusal.nextStep) && <span>Next: {refusalNextStep(row.refusal.nextStep)}</span>}
-            {row.orderId && (
+            {mayWork && row.orderId && (
               <Button className="btn btn-blue-ghost" disabled={busy} onClick={() => onRefusalDealtWith(row)}>
                 Dealt with
               </Button>
@@ -211,7 +282,7 @@ export const QueueOrderDialog = ({
         )}
 
         <div className="bench-actions">
-          {moves.map((state) =>
+          {mayWork && moves.map((state) =>
             // Sending asks where rather than just stamping; marking it without a laboratory left orders sent to nobody.
             state === "sent" ? (
               <Button key={state} className="btn btn-blue-ghost" disabled={busy || !row.orderId} onClick={() => onSendOut(row)}>
@@ -223,13 +294,23 @@ export const QueueOrderDialog = ({
               </Button>
             ),
           )}
-          {onSendToRead && row.orderId && (
+          {onRetryTransmission && row.transmissionOwed && row.orderId && (
+            <Button className="btn btn-blue-ghost" disabled={busy} onClick={() => onRetryTransmission(row)}>
+              Retry electronic send
+            </Button>
+          )}
+          {onRetryTransmission && row.deliveryOwed && row.orderId && (
+            <Button className="btn btn-blue-ghost" disabled={busy} onClick={() => onRetryTransmission(row)}>
+              Deliver to laboratory
+            </Button>
+          )}
+          {mayWork && onSendToRead && row.orderId && (
             <Button className="btn btn-blue-ghost" disabled={busy} onClick={() => onSendToRead(row)}>
               Send out to be read
             </Button>
           )}
           {/* A result reaches nobody until somebody releases it. */}
-          {row.awaitingRelease && row.orderId && (
+          {mayWork && row.awaitingRelease && row.orderId && (
             <Button className="btn btn-blue-ghost" disabled={busy} onClick={() => onRelease(row)}>
               Review &amp; release
             </Button>
@@ -237,23 +318,79 @@ export const QueueOrderDialog = ({
           {/* A refused order waits on the refusal being dealt with, not on a result. A test performed
               here waits for its specimen to be received; one sent out is entered from the other
               laboratory's report. */}
-          {isAwaitingResult(row.state) && row.orderId && !row.refusal
+          {mayWork && isAwaitingResult(row.state) && row.orderId && !row.refusal
             && !awaitsSpecimen(row) && (
             <Button className="btn btn-blue" disabled={busy} onClick={() => onEnter(row)}>
               Enter result
             </Button>
           )}
           {row.resultOnFile && row.orderId && <ReportButton report={report} />}
+          {asking.offered && (!asking.said || asking.failed) && (
+            <Button className="btn btn-blue-ghost" disabled={busy || asking.busy} onClick={() => void asking.ask()}>
+              {asking.busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+              Ask the laboratory for results
+            </Button>
+          )}
+          {onWithdraw && row.withdrawable && row.orderId && (
+            <Button className="btn btn-red-ghost" disabled={busy} onClick={() => onWithdraw(row)}>
+              Withdraw order
+            </Button>
+          )}
           {/* The laboratory would not take it, which is not the sample being refused. */}
-          {row.orderId && !row.refusal && !row.awaitingRelease && (
+          {mayWork && row.orderId && !row.refusal && !row.awaitingRelease && (
             <Button className="btn btn-red-ghost" disabled={busy} onClick={() => onRefused(row)}>
               Record order refusal
             </Button>
           )}
         </div>
+        {asking.said ? <p className="release-note" role={asking.failed ? "alert" : "status"}>{asking.said}</p> : null}
         <ReportShown report={report} />
       </DialogContent>
     </Dialog>
+  );
+};
+
+/**
+ * Who released the result and when, as the report records it. Never the viewer, the ordering practitioner or an
+ * addendum's author, and never inferred: a result not released says so, and a missing signer says it was not recorded.
+ */
+/**
+ * Where a report filed from a laboratory came from, and the laboratory's own status and time. Said apart from the
+ * release line, because the laboratory finishing a report is not anyone here releasing it.
+ */
+const LaboratorySource = ({ from }: { from: NonNullable<EnteredResult["fromLaboratory"]> }) => (
+  <p className="release-note" data-testid="result-from-laboratory">
+    {[`From ${from.laboratory ?? "the laboratory"}: their report ${from.theirReport}, version ${from.version}`,
+      labStatusWords(from.laboratoryStatus), from.issued ? `issued ${formatDateTime(from.issued)}` : undefined]
+      .filter(Boolean).join(" · ")}
+  </p>
+);
+
+const ReleaseAttribution = ({ result }: { result: EnteredResult }) => {
+  const at = result.status === "final" ? result.released?.at : undefined;
+  return (
+    <p className="release-note" data-testid="result-release">
+      {!at
+        ? "Not released yet."
+        : result.released?.by
+          ? `Signed by ${result.released.by} · ${formatDateTime(at)}`
+          : `Signed ${formatDateTime(at)} · signer not recorded`}
+    </p>
+  );
+};
+
+/**
+ * Where quality control stood when the result went out, from the position stamped on it, never today's. Said only
+ * when the server sent the stamped position, so a missing answer is not mistaken for one released before stamping.
+ */
+const QualityControlAtRelease = ({ result, test }: { result: EnteredResult; test?: string }) => {
+  if (result.status !== "final" || result.qualityControlAtRelease === undefined) return null;
+  const run = controlRunLine(result.qualityControlAtRelease ?? undefined);
+  return (
+    <p className="release-note" data-testid="result-quality-control">
+      {qualityControlAtRelease(result.qualityControlAtRelease, test)}
+      {run ? <><br />{run}</> : null}
+    </p>
   );
 };
 
@@ -357,6 +494,9 @@ export const QueueResultDialog = ({
               result.criticalFinding.at ? formatDateTime(result.criticalFinding.at) : undefined].filter(Boolean).join(" ")}
           </p>
         ) : null}
+        {result?.fromLaboratory ? <LaboratorySource from={result.fromLaboratory} /> : null}
+        {result ? <ReleaseAttribution result={result} /> : null}
+        {result && row.kind !== "imaging" ? <QualityControlAtRelease result={result} test={row.test} /> : null}
         {result?.addenda?.length ? <ReportAddenda addenda={result.addenda} /> : null}
         {panelOf > 1 ? <p className="release-note">Other tests in this panel keep their own status.</p> : null}
 

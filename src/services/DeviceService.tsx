@@ -1,34 +1,52 @@
+import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
     Bundle,
     Device,
     Patient,
-    CodeableConcept,
     Reference,
     DeviceUdiCarrier
 } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { useHttpService } from './HttpService.tsx';
-import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
 import { formatFhirCodeableConcept } from '../utils/fhirCodeableConcept.tsx';
-import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedResource';
+import { isArchived, type ArchiveReason } from '../utils/archivedResource';
+import type { SaveTransport } from '../utils/saveOperation';
 import { statusLabel } from '../utils/fhirStatusVocabulary';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
 
 const API_URL = environment.fhirBaseApi;
+const equipmentFields = [
+    'identifier', 'udiCarrier', 'deviceName', 'manufacturer', 'distinctIdentifier',
+    'modelNumber', 'partNumber', 'serialNumber', 'lotNumber', 'manufactureDate',
+    'expirationDate', 'status',
+] as const;
+type EquipmentEdit = Device & { clearEquipmentFields?: (typeof equipmentFields[number])[] };
+function equipmentFacts(device: Device): Partial<Device> {
+    const facts: Partial<Device> = {};
+    for (const key of equipmentFields) {
+        if (Object.prototype.hasOwnProperty.call(device, key)) Object.assign(facts, { [key]: device[key] });
+    }
+    return facts;
+}
+function equipmentEdition(device: Device): { headers: { 'If-Match': string } } {
+    const version = device.meta?.versionId;
+    if (!device.id || !/^[A-Za-z0-9.-]+$/.test(device.id) || !version || !/^[A-Za-z0-9.-]+$/.test(version)) {
+        throw new Error('Reload this equipment record before saving.');
+    }
+    return { headers: { 'If-Match': `W/"${version}"` } };
+}
 
 export const useDeviceService = () => {
-    const { get, post, put, delete: del } = useHttpService();
+    const { get, post, put } = useHttpService();
     const { patientState } = usePatientServiceContext();
     const {
-        transformToCodeableConcept,
         transformFromCodeableConcept,
-        createReferenceObject,
         formatDate,
         unpackBundle,
         transformToIdentifier,
@@ -68,19 +86,25 @@ export const useDeviceService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchDevices = useCallback(async (patient: Patient): Promise<Bundle<Device>> => {
-        return overlayHeldBundle('Device', await fetchAllPagesAsBundle<Device>((pageParam) => {
-            let params = new URLSearchParams();
-
+    const fetchDevices = useCallback(async (patient: Patient, transport?: SaveTransport, options?: ReadOptions): Promise<Bundle<Device>> => {
+        transport?.admit();
+        const bundle = await fetchAllPagesAsBundle<Device>(async (pageParam) => {
+            transport?.admit();
+            const params = new URLSearchParams();
             params.append('_count', searchPageSize('100'));
             params.append('patient', patient.id as string);
             if (pageParam) params.set('page', pageParam);
-
-            return get<Bundle<Device>>(`${API_URL}/Device?${params.toString()}`);
-        }), (resource) => refersToPatient(resource, patient.id)) as Bundle<Device>;
+            const url = `${API_URL}/Device?${params.toString()}`;
+            const page = transport ? await get<Bundle<Device>>(url, withRead(transport, options)) : await get<Bundle<Device>>(url, options);
+            transport?.admit();
+            return page;
+        });
+        transport?.admit();
+        return overlayHeldBundle('Device', bundle, (resource) => refersToPatient(resource, patient.id)) as Bundle<Device>;
     }, [get]);
 
-    const fetchDevicesWithPolling = useCallback(async (patient: Patient, forceReload = false): Promise<Bundle<Device>> => {
+    const fetchDevicesWithPolling = useCallback(async (patient: Patient, forceReload = false, transport?: SaveTransport): Promise<Bundle<Device>> => {
+        transport?.admit();
         const now = Date.now();
         const cacheAge = now - lastFetchTimeRef.current;
         const cacheFresh = cacheAge < 5 * 60 * 1000;
@@ -106,17 +130,33 @@ export const useDeviceService = () => {
         let entries: Device[];
 
         do {
-            bundle = await fetchDevices(patient);
+            bundle = await fetchDevices(patient, transport);
+            transport?.admit();
             entries = unpackBundle(bundle);
             found = lastUpserted ? entries.some(e => e.id === lastUpserted) || isHeld('Device', lastUpserted) : true;
 
             if (!found) {
-                await new Promise(resolve => setTimeout(resolve, delay));
+                transport?.admit();
+                await new Promise<void>((resolve, reject) => {
+                    const signal = transport?.signal;
+                    const finish = () => { signal?.removeEventListener('abort', cancel); resolve(); };
+                    const timer = setTimeout(finish, delay);
+                    const cancel = () => {
+                        clearTimeout(timer);
+                        signal?.removeEventListener('abort', cancel);
+                        try { transport?.admit(); reject(new Error('Equipment read was cancelled.')); }
+                        catch (error) { reject(error); }
+                    };
+                    if (signal?.aborted) cancel();
+                    else signal?.addEventListener('abort', cancel, { once: true });
+                });
+                transport?.admit();
             }
             retries--;
         } while (!found && retries > 0 && cacheOwner.publishes(operation));
 
 
+        transport?.admit();
         if (!cacheOwner.publishes(operation)) return cacheOwner.answerFor(operation, bundle);
         setDevicesBundle(bundle);
         setDevicesList(entries.filter((r) => !isArchived(r)));
@@ -130,44 +170,49 @@ export const useDeviceService = () => {
         return bundle;
     }, [fetchDevices, unpackBundle, lastUpserted, shouldReload]);
 
-    const fetchDevice = useCallback(async (id: string): Promise<Device> => {
+    const fetchDevice = useCallback(async (id: string, transport?: SaveTransport): Promise<Device> => {
         const cachedDevice = cacheOwner.isCurrent(cacheOwner.claimed) ? devicesList.find(device => device.id === id) : undefined;
-        if (cachedDevice) {
+        if (cachedDevice && !transport) {
             return cachedDevice;
         }
 
-        return get<Device>(`${API_URL}/Device/${id}`);
+        return get<Device>(`${API_URL}/Device/${id}`, transport);
     }, [get, devicesList]);
 
-    const fetchDeviceHistory = useCallback(async (id: string): Promise<Bundle<Device>> => {
-        return get<Bundle<Device>>(`${API_URL}/Device/${id}/_history`);
+    const fetchDeviceHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Device>> => {
+        return get<Bundle<Device>>(`${API_URL}/Device/${id}/_history`, options);
     }, [get]);
 
-    const createDevice = useCallback(async (device: Device): Promise<Device> => {
+    const createDevice = useCallback(async (device: Device, transport?: SaveTransport): Promise<Device> => {
         let params = new URLSearchParams();
 
         params.append('patient', extractReferenceId(device.patient) as string);
 
-        return post<Device>(`${API_URL}/Device?${params.toString()}`, device);
+        return post<Device>(`${API_URL}/Device?${params.toString()}`, { resourceType: 'Device', patient: device.patient, ...equipmentFacts(device) }, transport);
     }, [post, extractReferenceId]);
 
-    const updateDevice = useCallback(async (device: Device): Promise<Device> => {
-        return put<Device>(`${API_URL}/Device/${device.id}`, device);
+    const updateDevice = useCallback(async (device: EquipmentEdit, transport?: SaveTransport): Promise<Device> => {
+        const options = equipmentEdition(device);
+        return put<Device>(`${API_URL}/Device/${device.id}`, { resourceType: 'Device', id: device.id, ...equipmentFacts(device),
+            ...(device.clearEquipmentFields?.length && { clearEquipmentFields: device.clearEquipmentFields }) }, { ...transport, ...options });
     }, [put]);
 
-    const deleteDevice = useCallback(async (device: Device): Promise<Device> => {
-        return del<Device>(`${API_URL}/Device/${device.id}`);
-    }, [del]);
+    const deleteDevice = useCallback(async (_device: Device): Promise<Device> => {
+        throw new Error('Use the equipment archive action to retain this record and its history.');
+    }, []);
 
-    const archiveDevice = useCallback(async (device: Device, reason: ArchiveReason, note?: string): Promise<Device> => {
-        return put<Device>(`${API_URL}/Device/${device.id}`, applyArchive(device, reason, note));
+    const archiveDevice = useCallback(async (device: Device, reason: ArchiveReason, note?: string, transport?: SaveTransport): Promise<Device> => {
+        const options = equipmentEdition(device);
+        if (!['duplicate', 'no-longer-applies', 'other'].includes(reason)) {
+            throw new Error('Choose an administrative equipment archive reason.');
+        }
+        if (note?.trim()) throw new Error('Archive equipment with a reason. Clinical notes require their original correction workflow.');
+        return put<Device>(`${API_URL}/Device/${device.id}`, { action: 'archive', reason }, { ...transport, ...options });
     }, [put]);
 
-    const transformToFhirDevice = useCallback((item: any, patient: Patient): Device => {
+    const transformToFhirDevice = useCallback((item: any, patient: Patient): EquipmentEdit => {
         const {
             status,
-            statusReason,
-            type,
             deviceName,
             manufacturer,
             distinctIdentifier,
@@ -178,15 +223,12 @@ export const useDeviceService = () => {
             expirationDate,
             manufactureDate,
             udiCarrier,
-            note,
-            meta,
             identifier
         } = item;
 
-        const patientReference: Reference = createReferenceObject('Patient', patient.id as string, formatFhirHumanName(patient.name));
-        const usCoreImplantableDevice: string = 'http://hl7.org/fhir/us/core/StructureDefinition/us-core-implantable-device';
+        const patientReference: Reference = { reference: `Patient/${patient.id}` };
 
-        const transformedUdiCarrier = udiCarrier.map((udi: DeviceUdiCarrier) => {
+        const transformedUdiCarrier = (udiCarrier ?? []).map((udi: DeviceUdiCarrier) => {
             const deviceUdiCarrier: DeviceUdiCarrier = {
                   ...(udi.deviceIdentifier && { deviceIdentifier: udi.deviceIdentifier }),
                   ...(udi.carrierHRF && { carrierHRF: udi.carrierHRF }),
@@ -200,13 +242,14 @@ export const useDeviceService = () => {
             return null;
         }).filter(Boolean);
 
-        const device: Device = {
+        const clearEquipmentFields = equipmentFields.filter(key => Object.prototype.hasOwnProperty.call(item, key)
+            && (item[key] === '' || (Array.isArray(item[key]) && item[key].length === 0)
+                || (key === 'udiCarrier' && transformedUdiCarrier.length === 0)));
+        const device: EquipmentEdit = {
             resourceType: 'Device',
             patient: patientReference,
-            meta: { ...meta, profile: [usCoreImplantableDevice] },
+            ...(clearEquipmentFields.length && { clearEquipmentFields }),
             ...(status && { status: status }),
-            ...(statusReason && statusReason.length !== 0 && { statusReason: transformToCodeableConcept(statusReason) }),
-            ...(type && { type: transformToCodeableConcept(type) as CodeableConcept }),
             ...(deviceName && deviceName.length !== 0 && { deviceName: deviceName }),
             ...(manufacturer && { manufacturer: manufacturer }),
             ...(distinctIdentifier && { distinctIdentifier: distinctIdentifier }),
@@ -217,12 +260,11 @@ export const useDeviceService = () => {
             ...(expirationDate && { expirationDate: formatDate(expirationDate) }),
             ...(manufactureDate && { manufactureDate: formatDate(manufactureDate) }),
             ...(transformedUdiCarrier && transformedUdiCarrier.length !== 0 && { udiCarrier: transformedUdiCarrier }),
-            ...(note && note.length !== 0 && { note: note }),
             ...(identifier && identifier.length !== 0 && { identifier: transformToIdentifier(identifier) })
         };
 
         return device;
-    }, [createReferenceObject, transformToCodeableConcept, formatDate, transformToIdentifier]);
+    }, [formatDate, transformToIdentifier]);
 
     const transformFromFhirDevice = useCallback((device: Device): any => {
         const {

@@ -20,16 +20,22 @@ import {
 } from '../../../../hooks';
 import { useAuthServiceContext, useClinicalImpressionServiceContext } from '../../../../services';
 import { mayEditRecord } from '../../../../utils/recordEditability';
+import { useSeatStanding } from '../../../../utils/seatStanding';
 import { patientNoteTitle, patientNoteVisitPath } from '../../../../utils/patientNoteRow';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const ClinicalImpressions = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const seatStanding = useSeatStanding();
     const { getClinicalImpressionDisplay } = useClinicalImpressionServiceContext();
     const { loading, error, clearError, clinicalImpressionsList, attempted } = useFhirClinicalImpressions();
     const [selectedClinicalImpression, setSelectedClinicalImpression] = useState<ClinicalImpression | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own clinical impressions under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(clinicalImpressionsList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedClinicalImpression(null); });
 
     useFhirClinicalImpressionBroadcast();
     useFhirClinicalImpressionTargetedBroadcast({
@@ -77,7 +83,7 @@ const ClinicalImpressions = () => {
      * somebody whose seat was turned off this morning - so the page offered Add and Edit, and the save
      * came back refused. A refusal that arrives after the typing has already spent the work.
      */
-    const seat = mayEditRecord({
+    const seat = mayEditRecord({ seatStanding,
         resourceType: 'ClinicalImpression',
         viewerIsStaff: Boolean(userRole)
             && ![USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string),
@@ -147,9 +153,10 @@ const ClinicalImpressions = () => {
                     <AppSpinner />
                 ) : (
                     <ScrollableTab>
-                        {clinicalImpressionsList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {clinicalImpressionsList.map((clinicalImpression: ClinicalImpression) => {
+                                {practiceView.shown.map((clinicalImpression: ClinicalImpression) => {
                                     const displayTitle = viewerIsPatient
                                         ? patientNoteTitle(clinicalImpression, getClinicalImpressionDisplay(clinicalImpression))
                                         : getClinicalImpressionDisplay(clinicalImpression);

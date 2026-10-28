@@ -123,5 +123,6 @@ export * from './FhirCommunicationRequestDisplay/FhirCommunicationRequestDisplay
 export * from './OperationStatusToast/OperationStatusToast.tsx';
 export * from './CustomTaskAssignmentModal/CustomTaskAssignmentModal.tsx';
 export * from './QuestionnaireTaskAssignmentModal/QuestionnaireTaskAssignmentModal.tsx';
+export * from './PacketAssignmentModal/PacketAssignmentModal.tsx';
 export * from './CustomTaskDetails/CustomTaskDetails.tsx';
 export { default as StaffWorkspaceAssignment } from './StaffWorkspaceAssignment/StaffWorkspaceAssignment.tsx';

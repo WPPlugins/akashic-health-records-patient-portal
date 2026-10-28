@@ -120,10 +120,13 @@ import {
   Hospital,
   Eye,
   CircleArrowOutDownLeft,
+  Link2,
 } from "lucide-react";
 import { useClosureGateDetail } from "../../services/PracticeClosureService";
 import { PRACTICE_CLOSURE_ACCOUNT_PATH, PRACTICE_CLOSURE_PATH } from "./OrganizationPage/PracticeClosure/closureText";
 import ClosedPracticeGate from "./OrganizationPage/PracticeClosure/ClosedPracticeGate";
+import MsaOwnerGate from "./OrganizationPage/BaaPage/MsaOwnerGate";
+import { useMsaOwnerEntry } from "../../hooks/useMsaOwnerEntry";
 import { Button } from "../../components/ui/button.tsx";
 import {
   Select,
@@ -307,9 +310,12 @@ const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
     "/dashboard/diagnostic-orders": { label: diagnosticsQueueLabel().heading, parent: "/dashboard" },
     "/dashboard/diagnostic-orders/:orderId/schedule": { label: "Schedule", parent: "/dashboard/diagnostic-orders" },
     "/dashboard/inbound-requisitions": { label: "Requisitions received", parent: "/dashboard" },
+    "/dashboard/held-lab-results": { label: "Lab results to match", parent: "/dashboard" },
     "/dashboard/reading": { label: "Reading", parent: "/dashboard" },
     "/dashboard/referrals": { label: "Referrals", parent: "/dashboard" },
     "/dashboard/records": { label: "Records requests", parent: "/dashboard" },
+    "/dashboard/records/connections": { label: "Connections", parent: "/dashboard/records" },
+    "/dashboard/records/connections/return": { label: "Connecting", parent: "/dashboard/records/connections" },
   "/dashboard/fax-settings": { label: "Faxing", parent: "/dashboard" },
     "/dashboard/support": { label: "Support", parent: "/dashboard" },
     "/dashboard/support/:ticketId": { label: "Ticket Details", parent: "/dashboard/support" },
@@ -371,6 +377,8 @@ const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
     "/dashboard/profile": { label: "Profile", parent: "/dashboard" },
     "/dashboard/profile/edit": { label: "Edit Profile", parent: "/dashboard/profile" },
     "/dashboard/my-appointments": { label: "Appointments", parent: "/dashboard" },
+    "/dashboard/my-records/connections": { label: "Records from other health systems", parent: "/dashboard" },
+    "/dashboard/my-records/connections/return": { label: "Connecting", parent: "/dashboard/my-records/connections" },
     // No "/dashboard/book-appointment" entry: the booking PAGE is retired and the route only
     // redirects now, so a breadcrumb for it would name a crumb nobody can ever be standing on.
     "/dashboard/messages": { label: "Messages", parent: "/dashboard" },
@@ -1318,6 +1326,14 @@ const DashboardPage = () => {
                   onClick: () => navigate("/dashboard/my-history"),
                 },
                 {
+                  id: "records-connections",
+                  label: "Records from other health systems",
+                  icon: <Link2 className="size-5" />,
+                  to: "/dashboard/my-records/connections",
+                  activeMatch: "prefix",
+                  onClick: () => navigate("/dashboard/my-records/connections"),
+                },
+                {
                   id: "settings",
                   label: "Settings",
                   icon: <Settings className="size-5" />,
@@ -1547,6 +1563,16 @@ const DashboardPage = () => {
         to: "/dashboard/inbound-requisitions",
         activeMatch: "prefix",
         onClick: () => navigate("/dashboard/inbound-requisitions"),
+      });
+      // Laboratory results that came back electronically and could not be matched on their own: the same arrivals
+      // work, on the same predicate.
+      items.push({
+        id: "held-lab-results",
+        label: "Lab results to match",
+        icon: <FlaskConical className="size-5" />,
+        to: "/dashboard/held-lab-results",
+        activeMatch: "prefix",
+        onClick: () => navigate("/dashboard/held-lab-results"),
       });
     }
 
@@ -2084,6 +2110,7 @@ const DashboardPage = () => {
 
   const { gate: closureGate, isOwner: closedOwner, retry: retryClosure } = useClosureGateDetail(isStaffExperience() ? currentOrganization : undefined);
   const closedToStaff = closureGate !== "open";
+  const { entry: msaOwnerEntry, retry: retryMsaOwnerEntry } = useMsaOwnerEntry(isStaffExperience() && closureGate === "open");
   // A practice with no owner yet has its staff reads refused by the owner gate, which is expected, not a system error.
   // Asked only while the communication error is showing.
   const practiceNeedsOwner = usePracticeNeedsOwner(isStaffExperience() ? currentOrganization?.id : undefined, Boolean(communicationError));
@@ -2416,7 +2443,7 @@ const DashboardPage = () => {
             <div className="ahr-nav-me flex items-start gap-1 p-2">
               <Link
                 to="/dashboard/profile"
-                className="flex gap-3 p-2 flex-1 min-w-0 rounded hover:bg-muted"
+                className="flex gap-3 p-2 flex-1 min-w-0 rounded"
                 aria-label="View your profile"
               >
                 <NavMeAvatar photo={hasOwnPhoto ? imageUrl : undefined} name={getUserDisplayName()} />
@@ -2797,7 +2824,9 @@ const DashboardPage = () => {
               [[reference-a-consumer-without-its-provider-bricks-a-workspace]]. */}
           {agreementGateStatus === 'outstanding' || agreementGateStatus === 'unknown'
             ? null
-            : <ClosedPracticeGate state={closureGate} onRetry={retryClosure} />}
+            : closureGate === "open"
+              ? <MsaOwnerGate entry={msaOwnerEntry} onRetry={retryMsaOwnerEntry} />
+              : <ClosedPracticeGate state={closureGate} onRetry={retryClosure} />}
         </PatientNavProvider>
       </div>
     </div>

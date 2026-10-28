@@ -86,7 +86,10 @@ import type { AgreementBlock } from '../components/FirstSignInGate/agreementCopy
 // in this repo to catch a typo'd environment key.
 const API_URL = environment.apiUrl;
 
-export type AgreementKind = 'terms-of-service' | 'privacy-consent';
+/** The instruments a patient answers, and the only ones this client carries copy for. */
+export type PatientAgreementKind = 'terms-of-service' | 'privacy-consent';
+// Patients and healthcare staff answer separate Terms; the server says which one this person owes.
+export type AgreementKind = PatientAgreementKind | 'staff-terms-of-service';
 export type AgreementSurface = 'patient-portal' | 'staff';
 export type AgreementDecisionOutcome = 'accept' | 'decline';
 
@@ -123,6 +126,7 @@ export interface OutstandingAgreement {
 
 export interface OutstandingAgreementsResponse {
     outstanding: OutstandingAgreement[];
+    notApplicable?: AgreementKind[];
 }
 
 /**
@@ -146,6 +150,7 @@ export interface OutstandingAgreementsResponse {
 export interface AcceptedAgreement {
     /** False when nobody owes this instrument for the person being acted as, such as a login-less child. */
     applies?: boolean;
+    applicabilityReason?: 'demo';
     /** True when a parent or guardian accepted it on this person's behalf. */
     acceptedByGuardian?: boolean;
     /** The name of whoever answered on this person's behalf, when it can be read. */
@@ -153,8 +158,8 @@ export interface AcceptedAgreement {
     /** Has ever accepted, version-blind - true even when the wording has moved on since. */
     accepted: boolean;
     /** The wording in force now. */
-    currentVersion: string;
-    agreementUri: string;
+    currentVersion?: string;
+    agreementUri?: string;
     /** The version this person accepted, absent when they never have. */
     acceptedVersion?: string;
     acceptedVersionUri?: string;
@@ -178,6 +183,7 @@ export interface AcceptedAgreement {
 // used for a read. Two purposes sharing one constant is how a write ends up pointed at a read's path.
 const ACCEPTED_ENDPOINT: Record<AgreementKind, string> = {
     'terms-of-service': `${API_URL}/akashic-terms`,
+    'staff-terms-of-service': `${API_URL}/akashic-terms`,
     'privacy-consent': `${API_URL}/akashic-privacy-consent`,
 };
 
@@ -188,6 +194,7 @@ const ACCEPTED_ENDPOINT: Record<AgreementKind, string> = {
 // callers only). Both are POST-only writes; this map is never used for a read.
 const DECISION_ENDPOINT_BASE: Record<AgreementKind, string> = {
     'terms-of-service': `${API_URL}/akashic-terms`,
+    'staff-terms-of-service': `${API_URL}/akashic-terms`,
     'privacy-consent': `${API_URL}/akashic-privacy-consent`,
 };
 
@@ -240,12 +247,19 @@ export const useAkashicAgreementsService = () => {
         forPatientId?: string,
         // The version on screen. The server refuses one no longer in force (409 stale-version).
         version?: string,
+        options?: GateRequestOptions,
     ): Promise<void> => {
-        await post<unknown>(`${DECISION_ENDPOINT_BASE[kind]}/${outcome}`, {
+        await ownedSave((signal) => post<unknown>(`${DECISION_ENDPOINT_BASE[kind]}/${outcome}`, {
             surface,
             ...(forPatientId ? { forPatientId } : {}),
             ...(version ? { version } : {}),
-        });
+            // Both Terms share one route, so a Terms answer names the Terms shown; the server refuses the other one.
+            ...(kind === 'privacy-consent' ? {} : { kind }),
+        }, {
+            signal,
+            // A retired attempt is never sent, even if the token/proof wait outlasted the viewer switch.
+            admit: () => { if (signal.aborted) throw new BirthDateSaveRetired(); },
+        }), options);
     }, [post]);
 
     // PUT {fhirIdentityApi}/my-birth-date -> {birthDate}. The signed-in patient's own missing birth date, which the

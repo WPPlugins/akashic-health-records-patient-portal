@@ -64,6 +64,14 @@ function InputControl({
   // A generated id is what lets the label be a real <label for=...> rather than a floating <span>.
   // Falls back to the caller's id when one is given, so an existing aria-describedby or test query
   // keeps working.
+  // A date and time box holding only a day, a month or a year shows it at that precision, unchanged: the box itself
+  // cannot show a date without a time, and there is no native year box, so a year is a number.
+  const held = props.type === "datetime-local" && typeof props.value === "string" ? props.value : undefined
+  const shownType = held === undefined ? props.type
+    : /^\d{4}-\d{2}-\d{2}$/.test(held) ? "date"
+    : /^\d{4}-\d{2}$/.test(held) ? "month"
+    : /^\d{4}$/.test(held) ? "number"
+    : props.type
   const generated = React.useId().replace(/:/g, "")
   const inputId = id ?? `input-control-${generated}`
   const helpId = help ? `${inputId}-help` : undefined
@@ -89,6 +97,7 @@ function InputControl({
             className={cn(className)}
             onChange={onChange ? (event) => onChange(event.target.value, { event }) : undefined}
             {...props}
+          type={shownType}
           />
         </div>
       ) : (
@@ -98,6 +107,7 @@ function InputControl({
           className={cn(className)}
           onChange={onChange ? (event) => onChange(event.target.value, { event }) : undefined}
           {...props}
+          type={shownType}
         />
       )}
 

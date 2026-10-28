@@ -42,17 +42,21 @@ export const sortQueue = (rows: DiagnosticOrderQueueRow[]): DiagnosticOrderQueue
 export const deliveryLine = (row: DiagnosticOrderQueueRow): string | undefined => {
   // An Akashic laboratory has the order in its intake once sent; acceptance and return are its own facts.
   if (row.akashicRoute) {
-    const laboratory = row.akashicRoute.laboratory ?? "the laboratory";
+    const laboratory = row.akashicRoute.laboratory ?? row.sentOut?.laboratory ?? "the laboratory";
     if (row.akashicRoute.returnedAt) return `Released result returned by ${laboratory} against this order`;
     // The refusal and its reason stand on the row below.
     if (row.akashicRoute.refusedAt) return `Refused by ${laboratory}`;
     if (row.akashicRoute.acceptedAt) return `Accepted by ${laboratory} · specimen receipt not confirmed`;
+    // Saved sent, but the laboratory has not been given it yet; it is delivered from the order.
+    if (row.deliveryOwed) return `Not yet delivered to ${laboratory} · deliver it from the order`;
     return `To ${laboratory} · Awaiting ${laboratory} acceptance`;
   }
   if (!row.sentOut) return undefined;
   const laboratory = row.sentOut.laboratory ?? "the laboratory";
   // Once their result is filed, that is where the order stands; the send is history.
   if (row.resultOnFile) return `Performed by ${laboratory} · result filed here`;
+  // Saved, but nothing confirms the electronic send was handed on; it is retried from the order.
+  if (row.transmissionOwed) return `Electronic send to ${laboratory} not confirmed · retry it from the order`;
   if (row.transmission?.outcome === "accepted") return `Delivered to ${laboratory} · acceptance not confirmed`;
   if (row.transmission?.outcome === "failed") {
     return `Sent to ${laboratory} · delivery status unavailable. Check this attempt before sending again.`;

@@ -7,12 +7,14 @@ import {
     useWebSocketServiceContext
 } from '../services';
 import { isArchived } from '../utils/archivedResource';
+import { useNoticeFence } from './useNoticeFence';
 
 export const useFhirObservationBroadcast = () => {
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
-    const { observationsList, setObservationsList } = useObservationServiceContext();
+    const { observationsList, setObservationsList, fetchObservation } = useObservationServiceContext();
     const { patientState } = usePatientServiceContext();
     const { extractReferenceId } = useFhirServiceContext();
+    const fence = useNoticeFence(patientState?.id);
 
     useEffect(() => {
         if (!patientState) {
@@ -23,6 +25,29 @@ export const useFhirObservationBroadcast = () => {
             const observation: Observation = cloudEvent.data;
             const eventType = cloudEvent.type;
             const patientId = extractReferenceId(observation.subject);
+
+            // The patient's own channel names which result changed and nothing of it: what may be shown is read
+            // again through the gated GET, and a result that read no longer returns leaves the list.
+            // Every event about a result retires a reread still pending for it, and so does a change of patient.
+            const stands = patientState.id === patientId && observation.id ? fence.claim(observation.id) : () => false;
+            if (patientState.id === patientId && cloudEvent.data?.invalidated === true && observation.id) {
+                const id = observation.id;
+                if (eventType === 'com.akashichealthrecords.fhir.observation.deleted') {
+                    setObservationsList(prev => prev.filter(p => p.id !== id));
+                    return;
+                }
+                fetchObservation(id, true)
+                    .then((fresh) => {
+                        if (!stands()) return;
+                        setObservationsList(prev => (isArchived(fresh)
+                            ? prev.filter(p => p.id !== id)
+                            : prev.some(p => p.id === id) ? prev.map(p => p.id === id ? fresh : p) : [...prev, fresh]));
+                    })
+                    .catch(() => {
+                        if (stands()) setObservationsList(prev => prev.filter(p => p.id !== id));
+                    });
+                return;
+            }
 
             if (patientState.id === patientId) {
                 switch (eventType) {
@@ -61,5 +86,5 @@ export const useFhirObservationBroadcast = () => {
             unsubscribe('com.akashichealthrecords.fhir.observation.updated', handleObservationEvent);
             unsubscribe('com.akashichealthrecords.fhir.observation.deleted', handleObservationEvent);
         };
-    }, [patientState, subscribe, unsubscribe, extractReferenceId, observationsList]);
+    }, [patientState, subscribe, unsubscribe, extractReferenceId, observationsList, setObservationsList, fetchObservation, fence]);
 };

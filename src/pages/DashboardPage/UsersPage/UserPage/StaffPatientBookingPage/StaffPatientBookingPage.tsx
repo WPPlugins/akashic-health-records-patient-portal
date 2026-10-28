@@ -2,7 +2,8 @@ import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Check, X } from 'lucide-react';
 import { usePractitionerServiceContext } from '../../../../../services';
-import { useFhirHealthcareServices, useFhirLocations } from '../../../../../hooks';
+import { useFhirLocations } from '../../../../../hooks';
+import { useServiceCatalogueBasis } from '../../../../../hooks/useServiceCatalogueBasis';
 import { useFhirSchedules } from '../../../../../hooks/useFhirSchedules';
 import { useStaffBookabilityContext } from '../../../../../hooks/useStaffBookabilityContext';
 import { useStaffPermissionServiceContext } from '../../../../../services/StaffPermissionService';
@@ -24,7 +25,8 @@ const StaffPatientBookingPage = () => {
     const { practitionerState } = usePractitionerServiceContext();
     const { canManage } = useStaffPermissionServiceContext();
     const navigate = useNavigate();
-    const { healthcareServicesList } = useFhirHealthcareServices();
+    const serviceBasis = useServiceCatalogueBasis();
+    const healthcareServicesList = serviceBasis.services;
     const { locationsList } = useFhirLocations();
     const { schedulesList } = useFhirSchedules();
 
@@ -32,7 +34,7 @@ const StaffPatientBookingPage = () => {
 
     const bookabilityCtx = useStaffBookabilityContext({
         practitioners: practitionerState ? [practitionerState] : [],
-        healthcareServicesList,
+        serviceBasis,
         locationCount: locationsList?.length ?? 0,
     });
 
@@ -81,6 +83,12 @@ const StaffPatientBookingPage = () => {
                 </p>
             </div>
 
+            {serviceBasis.state !== 'complete' ? (
+                <div className="ak-notice flex-wrap" role="status" data-testid="services-unverified">
+                    {serviceBasis.state === 'checking' ? 'Checking available services' : 'Available services could not be verified.'}
+                    {serviceBasis.state === 'unavailable' && <button type="button" className="btn btn-blue ml-2" onClick={() => void serviceBasis.retry()}>Retry</button>}
+                </div>
+            ) : (<>
             <BookabilityPanel
                 scope={{ kind: 'practitioner', practitionerId }}
                 input={scopeInput}
@@ -130,6 +138,7 @@ const StaffPatientBookingPage = () => {
                     ))}
                 </ul>
             </div>
+            </>)}
         </div>
     );
 };

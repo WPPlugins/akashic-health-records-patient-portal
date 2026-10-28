@@ -49,8 +49,8 @@ export const SubscriptionRowItem: React.FC<Props> = ({ row, draftQuantity, chang
         <div
             // Decision 7 - a changed row is tinted with a LEFT RAIL and tagged, so what is about to be
             // bought is visible in place rather than only in the bar at the bottom.
-            className={`flex flex-col gap-3 border-l-4 px-[14px] py-3 sm:flex-row sm:items-start sm:justify-between ${
-                changed ? '!border-l-primary bg-accent/40' : '!border-l-transparent'
+            className={`flex flex-col gap-3 border-l-4 border-t-border px-[14px] py-3 sm:flex-row sm:items-start sm:justify-between ${
+                changed ? 'border-l-primary bg-accent/40' : 'border-l-transparent'
             }`}
             data-row={row.key}
             data-changed={changed ? 'true' : 'false'}
@@ -81,14 +81,8 @@ export const SubscriptionRowItem: React.FC<Props> = ({ row, draftQuantity, chang
                 {/* Decision 9 — the one-time cost is declared BEFORE the toggle, in the attention colour.
                     ⛔ Finding it at checkout reads as a bait.
 
-                    AND IT SAYS WHEN, because "Plus" beside a monthly price reads as "on this bill" and
-                    it is not. The server charges the carriers' fee when a registration is actually
-                    submitted, never at purchase - its own module says so: an organization that buys SMS
-                    and never registers costs us nothing, so billing them for a registration we had not
-                    bought would be owed straight back. Until 2026-09-14 this line promised a charge that
-                    no code path makes, which is a smaller harm than taking the money and a worse one
-                    than it looks: the practice is told a price, is not charged it, and meets it again
-                    later. */}
+                    AND IT SAYS WHEN: the server bills it on its own invoice when SMS first turns on, once
+                    per carrier registration, never on the monthly bill. */}
                 {/* A SPAN, BECAUSE A PARAGRAPH CANNOT BE AMBER HERE. index.css normalises colour on
                     the root and on p, li, label, input, select, textarea and button at a specificity
                     the utility layer cannot beat, and later in the file - so this line rendered as
@@ -96,8 +90,8 @@ export const SubscriptionRowItem: React.FC<Props> = ({ row, draftQuantity, chang
                     sentences about money on this screen. A span is not on that list. */}
                 {row.oneTimeCents !== undefined && !row.enabled && (
                     <span className="mt-1 block text-sm font-medium text-warning dark:text-amber-500">
-                        A one-time {formatMoney(row.oneTimeCents)} carrier registration is charged when
-                        you register a sending number, not today.
+                        A one-time {formatMoney(row.oneTimeCents)} carrier registration is charged
+                        on its own invoice when SMS is turned on, unless your current registration is already paid for.
                     </span>
                 )}
 

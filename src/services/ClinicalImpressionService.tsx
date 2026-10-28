@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -24,6 +25,8 @@ import { statusLabel } from '../utils/fhirStatusVocabulary';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
+import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
+import type { SaveTransport } from '../utils/saveOperation';
 
 const API_URL = environment.fhirClinicalApi;
 
@@ -78,7 +81,7 @@ export const useClinicalImpressionService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchClinicalImpressions = useCallback(async (patient: Patient): Promise<Bundle<ClinicalImpression>> => {
+    const fetchClinicalImpressions = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<ClinicalImpression>> => {
         return overlayHeldBundle('ClinicalImpression', await fetchAllPagesAsBundle<ClinicalImpression>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -86,7 +89,7 @@ export const useClinicalImpressionService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<ClinicalImpression>>(`${API_URL}/ClinicalImpression?${params.toString()}`);
+            return get<Bundle<ClinicalImpression>>(`${API_URL}/ClinicalImpression?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<ClinicalImpression>;
     }, [get]);
 
@@ -134,38 +137,59 @@ export const useClinicalImpressionService = () => {
         return bundle;
     }, [fetchClinicalImpressions, unpackBundle, lastUpserted, shouldReload]);
 
-    const fetchClinicalImpression = useCallback(async (id: string): Promise<ClinicalImpression> => {
-        const cachedImpression = cacheOwner.isCurrent(cacheOwner.claimed) ? clinicalImpressionsList.find(impression => impression.id === id) : undefined;
+    // `fresh`: read on purpose (Reload, a check after a lost answer), so the list held here is not the answer.
+    const fetchClinicalImpression = useCallback(async (id: string, fresh = false, transport?: SaveTransport): Promise<ClinicalImpression> => {
+        const cachedImpression = !fresh && cacheOwner.isCurrent(cacheOwner.claimed) ? clinicalImpressionsList.find(impression => impression.id === id) : undefined;
         if (cachedImpression) {
             return cachedImpression;
         }
 
-        return get<ClinicalImpression>(`${API_URL}/ClinicalImpression/${id}`);
+        const read = await get<ClinicalImpression>(`${API_URL}/ClinicalImpression/${id}`, fresh ? { cache: 'no-store', ...transport } : { ...transport });
+        transport?.admit();
+        return read;
     }, [get, clinicalImpressionsList]);
 
-    const fetchClinicalImpressionHistory = useCallback(async (id: string): Promise<Bundle<ClinicalImpression>> => {
-        return get<Bundle<ClinicalImpression>>(`${API_URL}/ClinicalImpression/${id}/_history`);
+    const fetchClinicalImpressionHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<ClinicalImpression>> => {
+        return get<Bundle<ClinicalImpression>>(`${API_URL}/ClinicalImpression/${id}/_history`, options);
     }, [get]);
 
-    const createClinicalImpression = useCallback(async (clinicalImpression: ClinicalImpression): Promise<ClinicalImpression> => {
+    // `transport`: the save this belongs to; the request is admitted and cancelled with it, and its answer used only while
+    // it still belongs.
+    const createClinicalImpression = useCallback(async (clinicalImpression: ClinicalImpression, transport?: SaveTransport): Promise<ClinicalImpression> => {
         let params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(clinicalImpression.subject) as string);
 
-        return post<ClinicalImpression>(`${API_URL}/ClinicalImpression?${params.toString()}`, clinicalImpression);
+        const created = await post<ClinicalImpression>(`${API_URL}/ClinicalImpression?${params.toString()}`, clinicalImpression, { ...transport });
+        transport?.admit();
+        return created;
     }, [post, extractReferenceId]);
 
-    const updateClinicalImpression = useCallback(async (clinicalImpression: ClinicalImpression): Promise<ClinicalImpression> => {
-        return put<ClinicalImpression>(`${API_URL}/ClinicalImpression/${clinicalImpression.id}`, clinicalImpression);
+    // CONDITIONAL: written only over `basedOn`, the version the editor opened on. A refusal is a RecordChangedError
+    // (412 another write landed first, 428 no version named); a lost answer stays a lost answer. `transport`: the save
+    // this belongs to, admitted and cancelled with it, and its answer is used only while it still belongs.
+    const updateClinicalImpression = useCallback(async (clinicalImpression: ClinicalImpression, basedOn: string | undefined, transport?: SaveTransport): Promise<ClinicalImpression> => {
+        if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
+        const saved = await put<ClinicalImpression>(`${API_URL}/ClinicalImpression/${clinicalImpression.id}`, clinicalImpression, { headers: ifMatch(basedOn), ...transport })
+            .catch((error: unknown) => { throw asRecordChanged(error); });
+        transport?.admit();
+        return saved;
     }, [put]);
 
     const deleteClinicalImpression = useCallback(async (clinicalImpression: ClinicalImpression): Promise<ClinicalImpression> => {
         return del<ClinicalImpression>(`${API_URL}/ClinicalImpression/${clinicalImpression.id}`);
     }, [del]);
 
+    // Archiving writes the whole note as held, so it too is written only over the version held.
     const archiveClinicalImpression = useCallback(
-        async (clinicalImpression: ClinicalImpression, reason: ArchiveReason, note?: string): Promise<ClinicalImpression> =>
-            put<ClinicalImpression>(`${API_URL}/ClinicalImpression/${clinicalImpression.id}`, applyArchive(clinicalImpression, reason, note)),
+        async (clinicalImpression: ClinicalImpression, reason: ArchiveReason, note?: string, transport?: SaveTransport): Promise<ClinicalImpression> => {
+            const basedOn = clinicalImpression.meta?.versionId;
+            if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
+            const archived = await put<ClinicalImpression>(`${API_URL}/ClinicalImpression/${clinicalImpression.id}`, applyArchive(clinicalImpression, reason, note), { headers: ifMatch(basedOn), ...transport })
+                .catch((error: unknown) => { throw asRecordChanged(error); });
+            transport?.admit();
+            return archived;
+        },
         [put],
     );
 

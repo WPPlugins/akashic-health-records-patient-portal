@@ -17,6 +17,7 @@ import {
   Clock4,
   House,
   Video,
+  X,
 } from "lucide-react";
 import { Button } from "../../../../../components/ui/button";
 import { EmptyState } from "../../../../../components/ui/empty-state";
@@ -24,6 +25,7 @@ import { VisitInvitationPanel } from "../../../../../components/VisitInvitation/
 import type { VisitSheetAudience } from "../../../../../utils/visitInvitationWords";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
@@ -346,14 +348,17 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
         <div
           className={`ahr-appt-status ${held ? "ahr-appt-status--held" : upcoming ? "" : "ahr-appt-status--past"}`}
         >
-          {upcoming
+          <span>{upcoming
             ? held
               ? AWAITING_PRACTICE_SENTENCE
               : appointment.status === "booked"
                 ? "Booking Confirmed"
                 // The shared words for a status, never the code; an unmapped one says nothing specific.
                 : statusLabel(appointment.status) ?? "Upcoming appointment"
-            : pastAppointmentBand(appointment.status)}
+            : pastAppointmentBand(appointment.status)}</span>
+          <DialogClose className="ahr-appt-close focus-visible:outline-2 focus-visible:outline-offset-2" aria-label="Close appointment details">
+            <X aria-hidden="true" />
+          </DialogClose>
         </div>
         <div className="ahr-appt-head">
           <div className="ahr-appt-head-d">
@@ -389,7 +394,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
               <span className="ahr-appt-flab">Location</span>
               <span className="ahr-appt-val">
                 <LocationGlyph appointment={appointment} />
-                {getLocationName(appointment)}
+                <span>{getLocationName(appointment)}</span>
               </span>
               {address && <span className="ahr-appt-addr">{address}</span>}
             </div>
@@ -591,7 +596,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
       )}
 
       <Dialog open={Boolean(selectedAppointment)} onOpenChange={(next) => { if (!next) setSelectedId(undefined); }}>
-        <DialogContent className="ahr-appt-dialog w-[448px] p-0">
+        <DialogContent className="ahr-appt-dialog w-[448px] p-0" showCloseButton={false}>
           <DialogTitle className="sr-only">Appointment details</DialogTitle>
           <DialogDescription className="sr-only">
             When and where this appointment is, and what you can do about it.

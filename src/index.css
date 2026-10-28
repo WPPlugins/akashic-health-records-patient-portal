@@ -4820,6 +4820,27 @@
   grid-template-columns: 16px minmax(0, 1fr);
   column-gap: 8px;
 }
+#akashic-health-records-patient-portal-root .ak-notice[data-slot="alert"].ak-notice--dismissible {
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+}
+#akashic-health-records-patient-portal-root .ak-notice--dismissible > .ak-notice__description {
+  grid-column: 1;
+}
+#akashic-health-records-patient-portal-root .ak-notice__dismiss {
+  display: grid;
+  place-items: center;
+  grid-column: 2;
+  grid-row: 1;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
 /* flex: none, or a long line in the flex notice squeezes the icon to a dot at phone width. */
 #akashic-health-records-patient-portal-root .ak-notice > svg {
   flex: none;

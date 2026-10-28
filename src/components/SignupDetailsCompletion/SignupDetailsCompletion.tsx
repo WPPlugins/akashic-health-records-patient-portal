@@ -64,7 +64,6 @@ export const SignupDetailsCompletion = () => {
                 toast.dismiss(RECOVERY_TOAST);
             } catch (error) {
                 if (isSaveRetired(error)) return;
-                console.warn('Signup details were not added to the record.', error);
                 if (saving && !outcomeUnknown(error) && !isRetryableFailure(error)) {
                     toast.error('Your phone number from sign-up was not saved. You can add it in My details.', { id: RECOVERY_TOAST, duration: Infinity });
                     return;

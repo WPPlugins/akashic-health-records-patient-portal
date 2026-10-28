@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   CognitoIdentityProviderClient,
+  CognitoIdentityProviderClientConfig,
   InitiateAuthCommand,
   SignUpCommand,
   ConfirmSignUpCommand,
@@ -28,7 +29,15 @@ import {
 } from "@aws-sdk/client-cognito-identity-provider";
 import { AuthenticationResultType } from "@aws-sdk/client-cognito-identity-provider/dist-types/models/models_0";
 import { environment } from "../environments/environment.ts";
-import { authStorage, demoClientFor, demoTabAtLoad } from "./authStorage";
+import { authStorage, credentials, demoClientFor, demoTabAtLoad } from "./authStorage";
+import {
+  CredentialOutcomeUnknown,
+  CredentialStorageUnavailable,
+  CredentialSuperseded,
+  SignOutUnconfirmed,
+  type CommittedSession,
+  type LoginTicket,
+} from "./credentialRecord";
 import { DEMO_ENDED_EVENT } from "./demoTab";
 
 // Production signs people in by emailed code only, so a password is refused before it leaves the browser.
@@ -74,12 +83,13 @@ import { admittedWithin, isJustJoined, JOIN_PROBES, JoinNotReady, joinProbesFor,
 import { onPractitionerRolesChanged } from "../utils/practitionerRolesChanged";
 import { adoptOwnNewRole } from "../utils/adoptOwnNewRole";
 import { clearAllDirectThreadCaches } from "../utils/directThreadCacheStorage.ts";
-import { withCrossTabRefreshLock } from "../utils/crossTabRefreshLock";
 import { clearPortalSession } from '../environments/portalStorageKey';
+import { portalSendRecovery } from '../utils/messaging/portalSendRecovery';
 import { revokeRefreshToken } from '../utils/revokeRefreshToken';
 import { clearCognitoLibrarySession } from '../utils/cognitoLibrarySession';
 import { akashicFetch } from '../config/clientManifest';
 import { setWriteThroughViewer } from '../utils/writeThroughHold';
+import { clearReceiptAttempts } from '../utils/unconfirmedReceipts';
 
 const viewerScope = (userId: string | undefined, relatedPersonId: string | undefined, organizationId: string | undefined): string | null =>
   (userId ? `${userId}|${relatedPersonId ?? ''}|${organizationId ?? ''}` : null);
@@ -132,9 +142,20 @@ export type ActingAsTarget = {
 
 export type ActingAsScope = 'billing' | 'messaging';
 
+/** An entry that did not happen: refused by the server, or never answered. Neither is a grant that ended. */
+export type ActingAsEntryNotice = { subjectName: string; outcome: 'refused' | 'unknown' };
+
 const cognitoClient = new CognitoIdentityProviderClient({
   region: environment.region,
 });
+
+/**
+ * The client a refresh token is spent through: one attempt only. The SDK otherwise resends a transient failure itself,
+ * and a rotating refresh token sent twice may already have been rotated by the first.
+ */
+export const singleAttemptRefreshClient = (requestHandler?: CognitoIdentityProviderClientConfig['requestHandler']) =>
+  new CognitoIdentityProviderClient({ region: environment.region, maxAttempts: 1, ...(requestHandler ? { requestHandler } : {}) });
+export const refreshClient = singleAttemptRefreshClient();
 
 const LOCAL_STORAGE_PREFIX = environment.localStoragePrefix;
 
@@ -142,41 +163,21 @@ const LOCAL_STORAGE_PREFIX = environment.localStoragePrefix;
 // this exact key, so it's a single constant rather than three independent template literals.
 const ACTING_AS_STORAGE_KEY = `${LOCAL_STORAGE_PREFIX}_actingAs`;
 
-/**
- * Delays before each refresh attempt - one immediate try, then two short backoffs.
- *
- * WHY THIS EXISTS: a token refresh runs whenever the 30-minute access token expires, i.e. during
- * every working session. Before this, ANY failure - a dropped packet on clinic wifi, a transient 5xx
- * - logged the user out on the first attempt. On a flaky connection that is a random sign-out every
- * half hour, and our sign-in is email OTP, so recovering means going to an inbox for a code.
- *
- * KEEP THE TOTAL WELL UNDER THE ROTATION GRACE PERIOD (30s, set on the Cognito app clients).
- * Under refresh-token rotation a superseded token stays valid only for that grace window, so a slow
- * exponential backoff would retry with a token that has already expired out from under us and turn a
- * recoverable blip into the logout this exists to prevent. ~4s of backoff leaves ample headroom.
- */
-const REFRESH_RETRY_DELAYS_MS = [0, 1000, 3000];
 
-/**
- * WHICH SESSION THIS PORTAL'S STORAGE HOLDS, shared by every tab on it. Written when a session is established
- * (`login`), gone with the sign-out sweep (it is under the prefix and not a survivor), and untouched by a token
- * rotation, so it names the session rather than the token. A refresh is bound to the id it was asked under:
- * once another tab signs out or signs somebody else in, the id has changed and that refresh does nothing more.
- */
-const SESSION_ID_KEY = `${LOCAL_STORAGE_PREFIX}_sessionId`;
-const newSessionId = (): string =>
-  globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-const storedSessionId = (): string | null => authStorage.getItem(SESSION_ID_KEY);
-/**
- * The session a refresh asked now belongs to. A session already signed in before this id existed is given one
- * here, once, so it can still refresh; with no session in storage it is null, and a refresh asked then runs
- * exactly as before (with no refresh token it signs this tab out).
- */
-const refreshOrigin = (): string | null => {
-  if (!storedSessionId() && authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_accessToken`)) {
-    authStorage.setItem(SESSION_ID_KEY, newSessionId());
-  }
-  return storedSessionId();
+// How long a tab waits on another tab's renewal of the same tuple before it asks for a new sign-in instead.
+const OTHER_RENEWAL_WAIT_MS = 20000;
+
+// The committed session (epoch) a refresh, re-mint or grant was asked under, and the tuple it holds now. A new
+// sign-in or sign-out in any tab changes the epoch, and nothing asked under the old one spends, saves or ends anything.
+const committedEpoch = (): string | null => credentials().epoch();
+const committedTuple = () => {
+  const view = credentials().current();
+  return view.state === "signed-in" ? view.session.tuple : undefined;
+};
+const unexpiredToken = (epoch: string | null): string | undefined => {
+  const view = credentials().current();
+  if (view.state !== "signed-in" || view.session.epoch !== epoch) return undefined;
+  return Date.now() < view.session.tuple.expiresAt ? view.session.tuple.accessToken : undefined;
 };
 
 // A persisted act-as target is usable only if it carries the two string fields the header
@@ -195,8 +196,7 @@ const isActingAsTarget = (value: unknown): value is ActingAsTarget =>
 // fires its first fetch (useHttpService reads actingAsRef directly). read* returns null on
 // anything missing/unparsable/malformed so a corrupt value never wedges the app in a broken
 // proxy view; write* mirrors the actingAsRef/actingAs set-or-clear pair (see setActingAs below).
-const readPersistedActingAs = (): ActingAsTarget | null => {
-  const raw = authStorage.getItem(ACTING_AS_STORAGE_KEY);
+const readPersistedActingAs = (raw: string | null): ActingAsTarget | null => {
   if (!raw) {
     return null;
   }
@@ -218,12 +218,25 @@ const readPersistedActingAs = (): ActingAsTarget | null => {
   return parsed;
 };
 
-const writePersistedActingAs = (target: ActingAsTarget | null): void => {
+// Each entry is stored with its own attempt, so a clear removes only the exact value this tab wrote or loaded, never a
+// newer entry another tab of the same browser wrote since. Web Storage has no compare-and-remove: a write landing
+// between the read and the removal below is still lost.
+const persistedActingAsRaw = (): string | null => authStorage.getItem(ACTING_AS_STORAGE_KEY);
+const writePersistedActingAs = (target: ActingAsTarget | null, owned: string | null): string | null => {
   if (target) {
-    authStorage.setItem(ACTING_AS_STORAGE_KEY, JSON.stringify(target));
-  } else {
-    authStorage.removeItem(ACTING_AS_STORAGE_KEY);
+    const raw = JSON.stringify({ ...target, attempt: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` });
+    authStorage.setItem(ACTING_AS_STORAGE_KEY, raw);
+    return raw;
   }
+  let stored: string | null;
+  try {
+    stored = persistedActingAsRaw();
+  } catch {
+    // Unreadable storage is left in place; there is no stored target to act as.
+    return null;
+  }
+  if (stored !== null && stored === owned) authStorage.removeItem(ACTING_AS_STORAGE_KEY);
+  return null;
 };
 
 const COGNITO_GROUP_TAG_SYSTEM =
@@ -289,9 +302,8 @@ export const useAuthService = () => {
   const [selectedRelatedPatient, setSelectedRelatedPatient] =
     useState<Patient>();
   const [relatedPatientLoading, setRelatedPatientLoading] = useState(false);
-  const [isLoggedIn, setIsLoggedIn] = useState(
-    !!authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_accessToken`),
-  );
+  // Only a committed read signs this page in; until the first one settles, protected routes show loading.
+  const [isLoggedIn, setIsLoggedIn] = useState(() => credentials().current().state === "signed-in");
   const [loggedInAs, setLoggedInAsState] = useState<"Patient" | "RelatedPerson">();
 
   /**
@@ -354,9 +366,15 @@ export const useAuthService = () => {
     useState(false);
   const wpOrganization = useRef<Organization | null>(null);
   const [currentOrganization, setCurrentOrganization] = useState<Organization | null>(null);
-  // Single read shared by the ref + state initializers below - both must agree on the exact same
-  // hydrated value (or lack thereof) on mount, so read the persisted target once rather than twice.
-  const persistedActingAs = readPersistedActingAs();
+  // One read on mount: the target this tab starts as and the stored value it owns come from the same snapshot.
+  const [hydrated] = useState(() => {
+    const raw = persistedActingAsRaw();
+    const target = readPersistedActingAs(raw);
+    return { target, raw: target ? raw : null };
+  });
+  const persistedActingAs = hydrated.target;
+  // The stored value this tab loaded or last wrote: the only one its own clear may remove.
+  const ownedActingAsRaw = useRef<string | null>(hydrated.raw);
   const actingAsRef = useRef<ActingAsTarget | null>(persistedActingAs);
   const [actingAs, setActingAsState] = useState<ActingAsTarget | null>(persistedActingAs);
   // WHICH SESSION AN ANSWER WAS ASKED IN. Moves on every set or clear of acting-as (the same person entered
@@ -374,6 +392,12 @@ export const useAuthService = () => {
   // banner - one of them is a Patient fetch three providers away - and a notice only one writer
   // can reach is a notice most writers will forget.
   const [actingAsEnded, setActingAsEnded] = useState<{ subjectName: string } | null>(null);
+  // Why an entry did not happen, held here because entering remounts the page that asked. Shown only to the viewer
+  // it failed for; a new entry or an acknowledgement retires it.
+  const [entryNotice, setEntryNotice] = useState<(ActingAsEntryNotice & { viewer: string }) | null>(null);
+  const noteActingAsEntryFailed = useCallback((target: ActingAsTarget, outcome: ActingAsEntryNotice['outcome']) => {
+    setEntryNotice({ subjectName: target.subjectName || 'that account', outcome, viewer: sessionScopeRef.current });
+  }, []);
   // A write held for one viewer, subject or practice is never laid over another's lists; see writeThroughHold.
   const viewerUserId = useRef<string | undefined>(undefined);
   viewerUserId.current = currentUser?.fhir?.id;
@@ -391,7 +415,7 @@ export const useAuthService = () => {
   const pendingUserInitialization = useRef(false);
   // Holds the single in-flight token refresh so concurrent callers share one network round trip.
   // See refreshAccessToken below for why this is load-bearing rather than an optimisation.
-  // Keyed by the session it was asked for (see SESSION_ID_KEY), so a later session never picks it up as its own.
+  // Keyed by the committed epoch it was asked for, so a later session never picks it up as its own.
   const refreshInFlight = useRef<{ origin: string | null; run: Promise<string | null> } | null>(null);
 
   const getCognitoGroup = useCallback(
@@ -623,16 +647,21 @@ export const useAuthService = () => {
      * from storage. Left alone deliberately: writing here to make a comment true would put a second
      * writer on a key that already has exactly one.
      */
-    const restored = recoverSignedInAs({
-      stored: authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_loggedInAs`),
-      idToken: authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_idToken`),
-      patientClientId: environment.cognitoPatientClient,
-      relatedPersonClientId: environment.cognitoRelatedPersonClient,
-    });
 
-    if (restored) {
-      setLoggedInAs(restored);
-    }
+    // The ID token is read from the committed tuple once the first read settles, before the user is initialized.
+    let live = true;
+    void credentials().ready().then(() => {
+      const restored = live && recoverSignedInAs({
+        stored: authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_loggedInAs`),
+        idToken: committedTuple()?.idToken ?? null,
+        patientClientId: environment.cognitoPatientClient,
+        relatedPersonClientId: environment.cognitoRelatedPersonClient,
+      });
+      if (restored) {
+        setLoggedInAs(restored);
+      }
+    });
+    return () => { live = false; };
   }, []);
 
   const getClientId = useCallback((signInAs?: "Patient" | "RelatedPerson") => {
@@ -687,12 +716,13 @@ export const useAuthService = () => {
     actingAsRef.current = target;
     actingAsSessionRef.current += 1;
     setActingAsState(target);
-    writePersistedActingAs(target);
+    ownedActingAsRaw.current = writePersistedActingAs(target, ownedActingAsRaw.current);
 
     if (target) {
       // Switching in clears any standing notice: they are somewhere else now and the old one
       // would be describing a session two switches ago.
       setActingAsEnded(null);
+      setEntryNotice(null);
       return;
     }
 
@@ -701,43 +731,9 @@ export const useAuthService = () => {
     }
   }, []);
 
-  const saveTokenData = useCallback(
-      (tokens: AuthenticationResultType | undefined) => {
-        if (!tokens?.AccessToken || !tokens?.IdToken || !tokens?.ExpiresIn) {
-          throw new Error("Missing required authentication token data.");
-        }
-
-        const currentTime = Date.now();
-        const tokenExpiration = currentTime + tokens.ExpiresIn * 1000;
-
-        authStorage.setItem(
-            `${LOCAL_STORAGE_PREFIX}_accessToken`,
-            tokens.AccessToken,
-        );
-        authStorage.setItem(`${LOCAL_STORAGE_PREFIX}_idToken`, tokens.IdToken);
-
-        if (tokens.RefreshToken) {
-          authStorage.setItem(
-              `${LOCAL_STORAGE_PREFIX}_refreshToken`,
-              tokens.RefreshToken,
-          );
-        }
-
-        authStorage.setItem(
-            `${LOCAL_STORAGE_PREFIX}_tokenExpiration`,
-            tokenExpiration.toString(),
-        );
-
-        // Card 251 §1c item 20 — a server-readable hint that a session exists, so PHP can pick the
-        // frame BEFORE first paint. Set here, beside the tokens, because this is the one place that
-        // knows a session has just begun. Carries no secret and no PHI; see authHintCookie.ts.
-        setAuthHint();
-      },
-      [],
-  );
-
-  const logout = useCallback(() => {
-    noteSessionEndingHere();
+  // Everything a sign-out does in this tab for the session it ends, once that session's retirement is under way.
+  const signOutHere = useCallback((ending: CommittedSession | undefined, retire: () => Promise<unknown>, replaced?: () => boolean) => {
+    noteSessionEndingHere(ending?.epoch ?? null);
     // Card 072 — tell the server this sign-out was DELIBERATE, so My History can say "Signed out"
     // rather than the TTL sweeper's "Session ended". Fire-and-forget, and deliberately FIRST: it needs
     // the access token, which the next line clears. It never throws and is never awaited - logging out
@@ -750,18 +746,13 @@ export const useAuthService = () => {
     // request no longer starts in this synchronous turn. `keepalive` only carries a request that has
     // already STARTED, and the reload at the end of this function would otherwise race it.
     // Hold the promise and wait for the request to be ISSUED - never answered - before reloading.
-    const beaconIssued = sendSignOutBeacon(wpOrganization.current?.id);
+    const beaconIssued = sendSignOutBeacon(wpOrganization.current?.id, {
+      loggedInAs: authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_loggedInAs`),
+      accessToken: ending?.tuple.accessToken ?? null,
+      expiresAt: ending?.tuple.expiresAt ?? 0,
+    });
 
-    // REVOKED BEFORE THE SWEEP, because the sweep is what destroys the token this needs. Read here and
-    // handed on: by the time the removals below have run there is nothing left to revoke, and a sign-out
-    // that cleared the browser while leaving the session mintable for another seven days is the half of
-    // this that nobody could see.
-    //
-    // Fire-and-forget for the same reason as the beacon - somebody walking away from a shared machine is
-    // never held on the network. The local half has already made the session unusable HERE; this is what
-    // makes it unusable anywhere.
-    const refreshTokenToRevoke = authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_refreshToken`);
-    void revokeRefreshToken(cognitoClient, getClientId(), refreshTokenToRevoke);
+    const retired = retire();
 
     // Card 251 §1c item 20 — clear the frame hint in the same breath as the tokens. If it outlived
     // them, the login page would render with the APP's minimal header instead of the practice's real
@@ -781,6 +772,9 @@ export const useAuthService = () => {
     // under the prefix that must survive a sign-out is named in `SESSION_SURVIVORS`, where the reason
     // has to be written down; there is deliberately no way to omit a key by accident.
     clearPortalSession(LOCAL_STORAGE_PREFIX, authStorage);
+    // This tab's unconfirmed-send record goes too, and no send begun before can write it back.
+    portalSendRecovery().clear();
+    clearReceiptAttempts();
     // AND THE SECOND STORE, WHICH IS NOT UNDER THAT PREFIX AND SO SURVIVED EVERY SIGN-OUT UNTIL NOW.
     // `amazon-cognito-identity-js` caches its own copy of the session under
     // `CognitoIdentityServiceProvider.<clientId>.*` whenever a password sign-in succeeds. Measured on a
@@ -793,7 +787,7 @@ export const useAuthService = () => {
     // The REF, not the state: this callback has an empty dependency list, so closed-over state here is
     // whatever it was on the first render - and a related person signs in on a third app client, whose
     // keys a `getClientId()` with no argument would leave behind while clearing a client they never used.
-    clearCognitoLibrarySession(getClientId(loggedInAsRef.current), localStorage);
+    clearCognitoLibrarySession(ending?.tuple.clientId ?? getClientId(loggedInAsRef.current), localStorage);
     // The IN-MEMORY copy, and it has to be here rather than left to a re-render. The stored
     // acting-as key is under the prefix and goes with the sweep above; this ref is not. Now that
     // `fetchUserData` reads the ref, a stale one outlives the session it belongs to: sign out as a
@@ -855,239 +849,246 @@ export const useAuthService = () => {
     // Do NOT await the beacon's RESPONSE. This waits for it to be sent, not answered; the server's reply
     // is of no interest to someone who has already left.
     const reload = () => {
+      if (replaced?.()) return;
       window.location.href = `${window.location.pathname}${window.location.search}`;
     };
-    void Promise.race([beaconIssued, new Promise((resolve) => setTimeout(resolve, BEACON_ISSUE_TIMEOUT_MS))])
+    // A retirement still writing when this reloads is owed in this tab and finished by the next load.
+    void Promise.race([Promise.all([beaconIssued, retired]), new Promise((resolve) => setTimeout(resolve, BEACON_ISSUE_TIMEOUT_MS))])
       .then(reload, reload);
   }, []);
 
-  // `commitAllowed` is asked before anything this refresh reads, sends, writes or ends: on starting, before every
-  // attempt reads the refresh token and sends it, and before the tokens are saved or a refusal signs out. Every
-  // caller passes one bound to the session that asked for it (SESSION_ID_KEY, shared across tabs). Once that
-  // session has ended or been replaced, here or in another tab, the refresh neither spends the replacement's
-  // refresh token (which rotation would supersede) nor saves over it nor signs it out.
-  const performTokenRefresh = useCallback(async (commitAllowed: () => boolean = () => true): Promise<string | null> => {
-    if (!commitAllowed()) return null;
-    const refreshToken = authStorage.getItem(
-      `${LOCAL_STORAGE_PREFIX}_refreshToken`,
-    );
-    if (!refreshToken) {
-      // Nothing to renew with. To the person this is indistinguishable from a refusal, and it is the
-      // same sentence either way: the session ended and could not be renewed.
-      recordSessionEnd("refresh-rejected");
+  const logout = useCallback(() => {
+    // The exact session this sign-out ends, captured before anything is cleared; a later one is never touched.
+    const signedIn = credentials().current();
+    const ending = signedIn.state === "signed-in" ? signedIn.session : undefined;
+    // Retired for every tab before any tab is told, then only that session's own token is revoked, at the client
+    // that issued it. Revocation stays fire-and-forget: nobody leaving a shared machine is held on the network.
+    // A retirement the browser cannot record ends this tab and says the other tabs may still be signed in.
+    // Sign-ins admitted before this press are cancelled with it, pending or committed while it waited.
+    signOutHere(ending, () => credentials().signOut(ending?.epoch, credentials().pendingLogins()).then(
+      (held) => held ?? ending,
+      (error) => {
+        if (error instanceof SignOutUnconfirmed) recordSessionEnd("signout-unconfirmed");
+        return ending;
+      },
+    ).then((held) => {
+      if (held?.tuple.refreshToken) void revokeRefreshToken(cognitoClient, held.tuple.clientId, held.tuple.refreshToken);
+    }));
+  }, [signOutHere]);
+
+  // Ends the named session only, as the record holds it now: a failure from an older one never signs out, clears or
+  // reloads the session that replaced it, even one this tab has not yet heard about.
+  const endOwnSession = useCallback(async (epoch: string | null, reason?: Parameters<typeof recordSessionEnd>[0]) => {
+    if (epoch === null) {
+      if (committedEpoch() !== null) return;
+      if (reason) recordSessionEnd(reason);
       logout();
-      throw new Error("No refresh token available.");
+      return;
     }
-
-    const clientId = getClientId(loggedInAs);
-
-    // CARD 260 — what this refresh is allowed to claim about the browser's key.
-    //
-    // THE EXPIRED ACCESS TOKEN IS THE ORACLE, and it is still readable: nothing removes it from
-    // storage when it expires - only the comparison against `tokenExpiration` changes - so it stays a
-    // perfectly good statement of what this session was bound to.
-    // Reading the key STORE instead would let a session move onto whatever key the browser happens to
-    // hold, which is a token-holder improving their own binding without presenting credentials.
-    const plan = planClientRefresh({
-      tokenJkt: readDpopJkt(
-        authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_accessToken`),
-      ),
-      storedJkt: (await dpopKeyStore.currentThumbprint()) ?? undefined,
-    });
-    if (!commitAllowed()) return null;
-
-    if (plan.kind === "key-lost") {
-      if (!commitAllowed()) return null;
-      // The token is bound to a key this browser can no longer produce. Do NOT mint a replacement:
-      // the server refuses an unregistered key on a refresh, and that refusal THROWS inside token
-      // generation - so the session ends either way. This way it ends legibly and on our terms, which is
-      // the stated requirement: a key lost mid-session signs the user out cleanly.
-      console.error(
-        "This device can no longer prove the key its session was issued to — signing out.",
-      );
-      // THE ONE NOBODY CAN GUESS, and the only one whose explanation is actionable: it is specific to
-      // THIS browser, so the same person on their phone is unaffected.
-      recordSessionEnd("device-key-lost");
-      logout();
-      throw new Error("Refresh token rejected: DPoP key unavailable");
+    const current = await credentials().readSession();
+    if (typeof current !== "object" || current.epoch !== epoch) return;
+    let held: CommittedSession | undefined;
+    let unconfirmed = false;
+    // Marked as ending here first, so its own retirement is never shown as an end from elsewhere.
+    noteSessionEndingHere(epoch);
+    try {
+      held = await credentials().retire(epoch);
+    } catch (error) {
+      if (!(error instanceof SignOutUnconfirmed)) throw error;
+      unconfirmed = true;
     }
-
-    // ClientMetadata is OMITTED ENTIRELY when unbound, never sent empty. An empty or undefined
-    // `dpop_jkt` reaches `planDpopBinding` as a MALFORMED thumbprint, and that refusal fails token
-    // generation - turning "this session has no key" into "this user cannot stay signed in".
-    const clientMetadata =
-      plan.kind === "bound" ? { dpop_jkt: plan.jkt } : undefined;
-
-    let lastError: unknown;
-
-    for (let attempt = 0; attempt < REFRESH_RETRY_DELAYS_MS.length; attempt++) {
-      if (REFRESH_RETRY_DELAYS_MS[attempt] > 0) {
-        await new Promise((r) => setTimeout(r, REFRESH_RETRY_DELAYS_MS[attempt]));
+    // Replaced before its retirement ran: the newer session is left exactly as it is.
+    if (!held && !unconfirmed) return;
+    const ending = held ?? current;
+    const revoke = async () => {
+      if (ending.tuple.refreshToken) void revokeRefreshToken(cognitoClient, ending.tuple.clientId, ending.tuple.refreshToken);
+    };
+    // A retirement that was not recorded says nothing of who holds the record now, and this tab's view was forced signed
+    // out. Its shared state is cleared only when a fresh read finds this session or none; another owner, or no answer,
+    // keeps this session's own retirement owed and its own revocation, and leaves everything else as it is.
+    if (unconfirmed) {
+      const owner = await credentials().readOwner();
+      if (owner === "unreadable" || (owner && owner.epoch !== epoch)) {
+        void revoke();
+        return;
       }
-      // Asked again after the pause: the refresh token read next may already belong to whoever replaced us.
-      if (!commitAllowed()) return null;
+    }
+    // Another session may have committed while this retirement finished: only this session's own token goes then, and
+    // nothing of the tab now showing the other one is cleared, reset or reloaded.
+    const replaced = () => {
+      const now = credentials().current();
+      return now.state === "signed-in" && now.session.epoch !== epoch;
+    };
+    if (replaced()) {
+      if (held) void revoke();
+      return;
+    }
+    if (reason) recordSessionEnd(reason);
+    if (unconfirmed) recordSessionEnd("signout-unconfirmed");
+    signOutHere(ending, revoke, replaced);
+  }, [logout, signOutHere]);
 
-      // Re-read on every attempt: another tab may have refreshed (and, under rotation, superseded
-      // ours) while we were backing off. Retrying with a token we know is stale would waste the
-      // attempt and burn grace-period budget.
-      const current =
-        authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_refreshToken`) ?? refreshToken;
+  // Another tab holds the one renewal of this tuple: wait for its result and read it, never spending the token a
+  // second time. A renewal whose outcome is unknown, or one that outlasts the wait, asks for a new sign-in instead.
+  const awaitOtherRenewal = useCallback(async (epoch: string, commitAllowed: () => boolean): Promise<string | null> => {
+    const coordinator = credentials();
+    const deadline = Date.now() + OTHER_RENEWAL_WAIT_MS;
+    for (;;) {
+      const view = await coordinator.reread();
+      if (!commitAllowed() || view.state !== "signed-in" || view.session.epoch !== epoch) return null;
+      if (!view.refreshing) return Date.now() < view.session.tuple.expiresAt ? view.session.tuple.accessToken : null;
+      if (view.refreshing === "unknown" || Date.now() >= deadline) {
+        recordSessionEnd("renewal-unknown");
+        logout();
+        throw new CredentialOutcomeUnknown();
+      }
+      await coordinator.nextChange(Math.max(0, deadline - Date.now()));
+    }
+  }, [logout]);
 
+  // One renewal of `epoch`'s committed tuple, claimed in the record before its refresh token is read, so no other tab
+  // spends it. `commitAllowed` is asked before every send; a provider answer always goes through the record, which
+  // alone decides whether it still owns the tuple.
+  const performTokenRefresh = useCallback(async (epoch: string | null, commitAllowed: () => boolean = () => true): Promise<string | null> => {
+    if (!epoch || !commitAllowed()) return null;
+    const coordinator = credentials();
+    const claim = await coordinator.reserveRefresh(epoch);
+    if (claim.kind === "gone") return null;
+    if (claim.kind === "elsewhere") return awaitOtherRenewal(epoch, commitAllowed);
+    const { reservation } = claim;
+    const owned = async () => commitAllowed() && (await coordinator.refreshCurrent(reservation));
+    // Once the provider has answered, the claim is never let go: its token may already be rotated.
+    let answered = false;
+    try {
+      if (!(await owned())) return null;
+      const refreshToken = reservation.tuple.refreshToken;
+      if (!refreshToken) {
+        // Nothing to renew with. To the person this is indistinguishable from a refusal, and it is the
+        // same sentence either way: the session ended and could not be renewed.
+        answered = true;
+        recordSessionEnd("refresh-rejected");
+        logout();
+        throw new Error("No refresh token available.");
+      }
+
+      // What this refresh is allowed to claim about the browser key. THE COMMITTED ACCESS TOKEN IS
+      // THE ORACLE: it stays a statement of what this session was bound to after it expires. Reading the key
+      // STORE instead would let a session move onto whatever key the browser holds without presenting credentials.
+      const plan = planClientRefresh({
+        tokenJkt: readDpopJkt(reservation.tuple.accessToken),
+        storedJkt: (await dpopKeyStore.currentThumbprint()) ?? undefined,
+      });
+      if (!(await owned())) return null;
+
+      if (plan.kind === "key-lost") {
+        // The token is bound to a key this browser can no longer produce. Do NOT mint a replacement: the server
+        // refuses an unregistered key on a refresh, so the session ends either way - this way legibly.
+        answered = true;
+        console.error("This device can no longer prove the key its session was issued to - signing out.");
+        recordSessionEnd("device-key-lost");
+        logout();
+        throw new Error("Refresh token rejected: DPoP key unavailable");
+      }
+
+      // ClientMetadata is OMITTED ENTIRELY when unbound, never sent empty: an empty `dpop_jkt` reaches
+      // `planDpopBinding` as a MALFORMED thumbprint and fails token generation.
+      const clientMetadata =
+        plan.kind === "bound" ? { dpop_jkt: plan.jkt } : undefined;
+
+      // Asked once more just before the token leaves: the claim may have been retired by a sign-out or a new sign-in.
+      if (!(await owned())) return null;
+
+      let result: { AuthenticationResult?: AuthenticationResultType };
       try {
-        // GetTokensFromRefreshToken - NOT the `/oauth2/token` POST this used to make. That OAuth2
-        // endpoint has NO ClientMetadata parameter at all, so a refresh through it can never carry the
-        // thumbprint and every refreshed access token comes back UNBOUND. At a 30-minute access token
-        // that is the whole customer base losing its binding within the hour, which would make the
-        // authorizer's refusal a mass sign-out rather than a security boundary.
-        // This is the other of the two paths AWS supports under refresh-token ROTATION - the auth
-        // template's own comment names both - and it is the one that can speak to the pre-token trigger.
-        const result = await cognitoClient.send(
-          new GetTokensFromRefreshTokenCommand({
-            ClientId: clientId,
-            RefreshToken: current,
-            ClientMetadata: clientMetadata,
-          }),
-        );
-
-        const authentication = result.AuthenticationResult;
-        if (!commitAllowed()) return null;
-
-        // NO LOCAL "is the result complete" GUARD HERE, ON PURPOSE. I wrote one and mutation proved it
-        // EQUIVALENT: `saveTokenData` already refuses a token set missing AccessToken, IdToken or
-        // ExpiresIn, and it refuses by THROWING - which lands in the catch below with no
-        // `$metadata.httpStatusCode`, i.e. on the transient path, so the ladder tries again and the live
-        // session's tokens are never overwritten with undefined. A second check read as load-bearing and
-        // was not. One enforcement point, and it is the one every other caller already goes through.
-        saveTokenData({
-          ...authentication,
-          // Under refresh-token ROTATION the response carries a fresh refresh token that supersedes the
-          // one we sent - persist it so the next refresh uses the current one. The fallback covers a
-          // pool where rotation is off and the response omits it.
-          RefreshToken: authentication?.RefreshToken ?? current,
+        // GetTokensFromRefreshToken - NOT the `/oauth2/token` POST, which has no ClientMetadata at all, so a refresh
+        // through it could never carry the thumbprint and every refreshed access token would come back UNBOUND.
+        // Sent to the client that issued this tuple, which is not always the one this page would sign in with.
+        const command = new GetTokensFromRefreshTokenCommand({
+          ClientId: reservation.tuple.clientId,
+          RefreshToken: refreshToken,
+          ClientMetadata: clientMetadata,
         });
-
-        // Reachable only because `saveTokenData` threw otherwise.
-        return authentication!.AccessToken!;
+        // From here the token is the provider's: whatever happens next, this claim is never let go.
+        answered = true;
+        result = await refreshClient.send(command);
       } catch (error) {
-        // A logout() below rethrows through here on a later attempt; do not retry a decided session.
-        if (error instanceof Error && /rejected/.test(error.message)) throw error;
-
-        // A REFUSAL AND A BLIP ARE NOT THE SAME EVENT, and treating them alike is what signed users
-        // out at random. A 4xx means Cognito looked at this token and rejected it - retrying cannot
-        // change the answer, so end the session cleanly. 5xx and 429 mean it never reached a verdict.
-        // AN ABSENT STATUS IS TREATED AS TRANSIENT, deliberately. The SDK surfaces a network failure
-        // with no `$metadata.httpStatusCode`, and that is precisely the case this ladder exists for;
-        // reading "no status" as a refusal would restore the random sign-out it was built to stop.
+        // Only a 4xx is Cognito's verdict on this token. Anything else - a 5xx, a 429, a network failure with no
+        // status - may have reached it and rotated the token, so it is never sent again and its claim is kept.
         const status = (error as { $metadata?: { httpStatusCode?: number } })
           ?.$metadata?.httpStatusCode;
         if (status !== undefined && status >= 400 && status < 500 && status !== 429) {
-          if (!commitAllowed()) return null;
-          console.error(`Refresh refused (${status}) — the session is over.`);
+          // Only the session that owned the tuple is ended; a refusal for an older one ends nothing newer.
+          if (committedEpoch() !== epoch) return null;
+          console.error(`Refresh refused (${status}) - the session is over.`);
           recordSessionEnd("refresh-rejected");
           logout();
           throw new Error(`Refresh token rejected: ${status}`);
         }
-
-        lastError = error;
+        // Not a refusal, so the committed tuple stays; the held claim sends the next request to a new sign-in.
+        await coordinator.holdUnknown(reservation);
+        console.error("The session could not be renewed and may have been rotated:", error);
+        throw new CredentialOutcomeUnknown();
       }
-    }
 
-    /**
-     *  CARD 650 — THIS USED TO CALL `logout()`, AND IT CONTRADICTED THE LADDER THREE LINES ABOVE IT.
-     *
-     * By construction, every error that reaches here is one the ladder classified as **"it never reached
-     * a verdict"** - a 5xx, a 429, or a network failure with no status at all. A genuine refusal already
-     * returned above. Signing out here destroys a session **on the strength of learning nothing**,
-     * which is exactly what Spencer ruled against on 2026-08-05: *"transport failure shouldn't log anyone
-     * out. A dropped connection is not a refusal - we learned NOTHING, so nothing may be destroyed on the
-     * strength of it."* That ruling is quoted in `utils/orgFetchFailure.ts` and honoured by
-     * `OrganizationCheck`; **the auth path itself was still doing the thing the ruling forbids.**
-     *
-     * WHY IT MATTERS SO MUCH MORE HERE THAN ON THE ORG FETCH, measured 2026-08-22: the plugin's staff
-     * sign-in uses **PractitionerPublicClient**, whose access token is **30 MINUTES** - not the 24 hours
-     * the ConfidentialClient allows, which the product does not use from the browser. So a staff session
-     * refreshes **every half hour, all day**. The retry budget is ~4 seconds (0ms - 1s - 3s), and a blip
-     * lasting longer than that used to end the shift. **Four chances every two hours**, which is the
-     * interval six cards independently reported.
-     *
-     * The tokens are LEFT IN PLACE and the caller is told the refresh failed. The next request tries
-     * again. The cost of the two mistakes is not symmetric: keeping a session alive through a blip
-     * shows a failed request, ending one wrongly puts a receptionist back at the login screen mid-shift
-     * with no idea why.
-     */
-    console.error(
-      "Could not reach Cognito to refresh the session — keeping it and letting the next request retry:",
-      lastError,
-    );
-    throw lastError;
-  }, [logout, saveTokenData, getClientId, loggedInAs]);
+      // The provider answered and may have rotated the token, so it is kept through the record before anything else.
+      try {
+        const committed = await coordinator.commitRefresh(reservation, result.AuthenticationResult);
+        setAuthHint();
+        return commitAllowed() ? committed.tuple.accessToken : null;
+      } catch (error) {
+        if (error instanceof CredentialSuperseded) return null;
+        if (error instanceof CredentialOutcomeUnknown) {
+          recordSessionEnd("renewal-unknown");
+          logout();
+        }
+        throw error;
+      }
+    } finally {
+      if (!answered) await coordinator.releaseRefresh(reservation);
+    }
+  }, [logout, awaitOtherRenewal]);
 
   /**
-   * Refreshes the access token, collapsing concurrent callers onto ONE request.
-   *
-   * The mutex is a correctness requirement, not an optimisation. `getValidToken` is reached from ~24
-   * call sites and only refreshes once the token has ALREADY expired, so a screen firing several requests
-   * at the expiry boundary starts several refreshes at once. That is merely wasteful while a refresh
-   * token is reusable - but under refresh-token ROTATION the first response invalidates the token the
-   * other in-flight calls are holding, they fail, and the catch above calls logout(). The symptom is
-   * users being signed out at random. Rotation is only safe with this in place.
-   *
-   * Access-token lifetime was cut 24h -> 30m on 2026-08-10, which is what turned "the expiry boundary is
-   * hit once a day" into "every session hits it".
+   * Refreshes the access token, collapsing concurrent callers in this page onto ONE request; the credential record
+   * collapses them across tabs. Under refresh-token ROTATION the first response invalidates the token any other
+   * in-flight call holds, so a second spend of the same tuple is what signed users out at random.
    */
   const refreshAccessToken = useCallback(async (): Promise<string | null> => {
-    // Shared only within one session: a refresh another session started is not this one's to wait on.
-    const origin = refreshOrigin();
-    const sameSession = () => storedSessionId() === origin;
+    await credentials().ready();
+    // Shared only within one session: a refresh another session started is not this one to wait on.
+    const origin = committedEpoch();
+    const sameSession = () => committedEpoch() === origin;
     if (refreshInFlight.current?.origin === origin) {
       return refreshInFlight.current.run;
     }
 
-    // Assigned in the same tick the promise is created - nothing can interleave between the two, so a
-    // second caller either sees no in-flight refresh or sees this one, never a half-set ref.
-    //
-    //  CARD 749 — AND THE SAME COLLAPSING ACROSS TABS, because the ref above is one per page instance.
-    // Two tabs share one localStorage and therefore one ROTATING refresh token, so without this the
-    // second tab's refresh fails against a token the first tab just rotated, and the catch calls
-    // logout() - the "signed out at random" this function's own comment predicts. Measured: it happened
-    // the moment a second tab was opened, and it removed exactly the four token keys.
-    const run = withCrossTabRefreshLock(
-      () => performTokenRefresh(sameSession),
-      // Once the lock is held, look again: the tab that went first may already have written a good
-      // token. Serialising two refreshes would otherwise just rotate twice in a row. Only if it is still
-      // this session's: a token another session wrote meanwhile is not ours to hand back.
-      () => {
-        if (!sameSession()) return null;
-        const expiresAt = parseInt(
-          authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_tokenExpiration`) ?? "0",
-          10,
-        );
-        const stored = authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_accessToken`);
-        return stored && Date.now() < expiresAt ? stored : undefined;
-      },
-    );
+    // Assigned in the same tick the promise is created, so a second caller sees this one or none.
+    const run = (async () => {
+      // Another tab may already have renewed this session; that tuple is used as it stands, never renewed again.
+      await credentials().reread();
+      return unexpiredToken(origin) ?? performTokenRefresh(origin, sameSession);
+    })();
     const entry = { origin, run };
     refreshInFlight.current = entry;
 
     try {
       return await run;
     } finally {
-      // Cleared on FAILURE as well as success. A ref left holding a rejected promise would hand the same
-      // rejection to every later caller for the life of the page, so a single network blip would become
-      // a permanently unrecoverable session. Only its own entry: a later session's refresh may hold it now.
+      // Cleared on FAILURE as well as success, so one blip never becomes a permanently failing session.
       if (refreshInFlight.current === entry) refreshInFlight.current = null;
     }
   }, [performTokenRefresh]);
 
-  // A new token even while the stored one is still valid: one minted before the role index caught up carries
-  // too few scopes, and refreshAccessToken would hand that same token back. Same lock and in-flight collapsing.
+  // A new token even while the committed one is still valid: one minted before the role index caught up carries
+  // too few scopes, and refreshAccessToken would hand that same token back. Same claim and in-flight collapsing.
   const remintAccessToken = useCallback(async (commitAllowed?: () => boolean): Promise<string | null> => {
-    const origin = refreshOrigin();
-    const sameSession = () => storedSessionId() === origin && (commitAllowed?.() ?? true);
+    await credentials().ready();
+    const origin = committedEpoch();
+    const sameSession = () => committedEpoch() === origin && (commitAllowed?.() ?? true);
     if (refreshInFlight.current?.origin === origin) await refreshInFlight.current.run.catch(() => null);
     // Asked again after the wait: a session that ended meanwhile has nothing left to re-mint.
     if (!sameSession()) return null;
-    const run = withCrossTabRefreshLock(() => performTokenRefresh(sameSession), () => undefined);
+    const run = performTokenRefresh(origin, sameSession);
     const entry = { origin, run };
     refreshInFlight.current = entry;
     try {
@@ -1118,17 +1119,17 @@ export const useAuthService = () => {
     };
   }, [isCurrentUserPractitionerRole, remintAccessToken, upsertCurrentUserPractitionerRole]);
 
+  // Only a committed tuple is handed out, read from the record now: a wakeup another tab never delivered cannot leave
+  // a retired or replaced session's token in use here.
   const getValidToken = useCallback(async (): Promise<string> => {
-    const tokenExpiration = parseInt(
-      authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_tokenExpiration`) ?? "0",
-      10,
-    );
-    const accessToken = authStorage.getItem(
-      `${LOCAL_STORAGE_PREFIX}_accessToken`,
-    );
-
-    if (accessToken && Date.now() < tokenExpiration) {
-      return accessToken;
+    await credentials().ready();
+    const session = await credentials().readSession();
+    if (session === "unreadable") throw new CredentialStorageUnavailable();
+    if (!session) {
+      throw new Error("No signed-in session.");
+    }
+    if (Date.now() < session.tuple.expiresAt) {
+      return session.tuple.accessToken;
     }
 
     const newAccessToken = await refreshAccessToken();
@@ -1275,17 +1276,21 @@ export const useAuthService = () => {
     [],
   );
 
-  const fetchUserData = useCallback(async (options?: { keepSession?: boolean }): Promise<boolean> => {
+  const fetchUserData = useCallback(async (options?: { keepSession?: boolean; epoch?: string | null }): Promise<boolean> => {
+    // The committed session this read is for. Once another replaces it, nothing read here is published and nothing
+    // here ends the replacement.
+    const epoch = options?.epoch !== undefined ? options.epoch : committedEpoch();
+    const replaced = () => committedEpoch() !== epoch;
     // A refresh of a session already in use passes keepSession: a failed read then reports false and the
     // person stays signed in, rather than being signed out over a dropped request.
     let loaded = true;
     const endSession = (reason: Parameters<typeof recordSessionEnd>[0]) => {
       loaded = false;
       if (options?.keepSession) return;
-      recordSessionEnd(reason);
-      logout();
+      void endOwnSession(epoch, reason);
     };
     const cognitoUser = await fetchUserInfo();
+    if (replaced()) return false;
     const practitionerIds = deserializeIds(
       cognitoUser["custom:practitionerIds"],
     );
@@ -1386,7 +1391,7 @@ export const useAuthService = () => {
     // A JOIN'S RESULT COUNTS ONLY WHILE ITS OPERATION IS CURRENT. A sign-out, another user or practitioner, or a
     // practice change moves `joinScope`; a join that ends after that, read or refused, writes nothing at all:
     // no user, roles, workspace, Terms state, storage, end reason or sign-out. Asked again after every await.
-    const superseded = () => joining && joinScope.current.op !== joinOp;
+    const superseded = () => replaced() || (joining && joinScope.current.op !== joinOp);
 
     try {
       // A member who joined this practice seconds ago can be refused here until the role index catches
@@ -1410,7 +1415,7 @@ export const useAuthService = () => {
       const grant = (error as { status?: number })?.status === 403
         ? agencyGrantFor(
           error instanceof JoinNotReady
-            ? authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_accessToken`)
+            ? committedTuple()?.accessToken ?? null
             : await getValidToken().catch(() => null),
           wpOrganization.current?.id,
         )
@@ -1444,6 +1449,9 @@ export const useAuthService = () => {
       console.error("Failed to fetch FHIR resource for user:", error);
       return false;
     }
+    if (superseded()) return false;
+    // Read from the record itself before anything is shown: a replacement whose wakeup has not arrived still counts.
+    if (epoch && !(await credentials().stillCommitted(epoch))) return false;
     if (superseded()) return false;
 
     if (fhirResourceType === USER_ROLES.PRACTITIONER) {
@@ -1525,6 +1533,7 @@ export const useAuthService = () => {
           USER_ROLES.PATIENT,
           fhirResource.patient.reference.split("/")[1],
         );
+        if (replaced()) return false;
         setSelectedRelatedPatient(relatedPatient);
 
         if (!relatedPatient) {
@@ -1533,6 +1542,7 @@ export const useAuthService = () => {
           console.error("The related patient this session opens against could not be resolved.");
         }
       } catch (error: any) {
+        if (replaced()) return false;
         endSession("profile-unreadable");
         console.error("Failed to fetch the related patient for this session:", error);
       } finally {
@@ -1547,7 +1557,7 @@ export const useAuthService = () => {
     getValidToken,
     getCognitoGroup,
     loggedInAs,
-    logout,
+    endOwnSession,
     remintAccessToken,
     gatewaysAdmit,
     openJoinScope,
@@ -1576,22 +1586,43 @@ export const useAuthService = () => {
     return check;
   }, [gatewaysAdmit, settleJoinScope]);
 
+  /**
+   * Reserves the epoch a sign-in will commit under, before the provider is asked for tokens. Every sign-in path
+   * takes one here and hands it to `login`; a later admission, in this tab or another, supersedes it.
+   */
+  const admitSignIn = useCallback(
+    // `clientId` names the app client a sign-in that does not go through `getClientId` will mint at.
+    (signInAs?: "Patient" | "RelatedPerson", clientId?: string): Promise<LoginTicket> =>
+      credentials().admitLogin(clientId ?? getClientId(signInAs)),
+    [getClientId],
+  );
+
   const login = useCallback(
-    async (authenticationResult: AuthenticationResultType) => {
-      // A new session, here and in every other tab: a refresh still in flight for the one before it may no
-      // longer spend, save or end anything.
-      authStorage.setItem(SESSION_ID_KEY, newSessionId());
-      saveTokenData(authenticationResult);
+    async (authenticationResult: AuthenticationResultType | undefined, ticket: LoginTicket) => {
+      // Only the admitted sign-in commits, and only a complete tuple that reads back as committed signs this page in.
+      // A newer sign-in or sign-out in any tab supersedes it, and a refresh still in flight for the session before
+      // it may no longer spend, save or end anything.
+      let session: CommittedSession;
+      try {
+        session = await credentials().commitLogin(ticket, authenticationResult);
+      } catch (error) {
+        if (error instanceof CredentialStorageUnavailable) recordSessionEnd("credential-storage");
+        throw error;
+      }
+      // A server-readable hint that a session exists, set only once one is committed; see authHintCookie.ts.
+      setAuthHint();
       setIsLoggedIn(true);
 
       try {
-        await fetchUserData();
+        await fetchUserData({ epoch: session.epoch });
       } catch (error) {
         console.error("Failed to fetch user info after login:", error);
-        logout();
+        await endOwnSession(session.epoch);
       }
+      // Replaced while its profile was read: this sign-in is not the one now shown, so it does not finish as one.
+      if (committedEpoch() !== session.epoch) throw new CredentialSuperseded();
     },
-    [fetchUserData],
+    [fetchUserData, endOwnSession],
   );
 
   // Administrator access granted to the signed-in person takes effect in this session once a renewed token
@@ -1599,10 +1630,10 @@ export const useAuthService = () => {
   // Its re-mints belong to the session that asked: once that one ends, a later try spends nobody else's token.
   const takeUpAdminGrant = useCallback(
     (organizationId: string): Promise<AdminGrantOutcome> => {
-      const origin = refreshOrigin();
+      const origin = committedEpoch();
       return settleAdminGrant({
         organizationId,
-        reMint: () => remintAccessToken(() => storedSessionId() === origin),
+        reMint: () => remintAccessToken(() => committedEpoch() === origin),
         reloadProfile: () => fetchUserData({ keepSession: true }),
         wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       });
@@ -1625,9 +1656,11 @@ export const useAuthService = () => {
 
     pendingUserInitialization.current = true;
 
-    const accessToken = authStorage.getItem(
-      `${LOCAL_STORAGE_PREFIX}_accessToken`,
-    );
+    // Settled before any protected route or authenticated request: there is no legacy-key fallback to read meanwhile.
+    const view = await credentials().ready();
+    const accessToken = view.state === "signed-in";
+    // Storage that cannot be read is said plainly, never shown as a signed-in or a merely signed-out page.
+    if (view.state === "unavailable") recordSessionEnd("credential-storage");
 
     // Card 316 — bring the portal frame into line with the session that ACTUALLY exists.
     //
@@ -1636,9 +1669,10 @@ export const useAuthService = () => {
     // expired or dropped stayed missing - and the practice's WordPress header sat above the app through
     // every reload, which is what claude-4 observed on the signed-in staff portal.
     // Runs BEFORE the network: the frame must not wait on `fetchUserData` to be right.
-    syncAuthFrame(Boolean(accessToken));
+    syncAuthFrame(accessToken);
 
     if (accessToken) {
+      setIsLoggedIn(true);
       try {
         await fetchUserData();
       } catch (error) {
@@ -1969,10 +2003,15 @@ export const useAuthService = () => {
     setActingAs,
     actingAsEnded,
     acknowledgeActingAsEnded: () => setActingAsEnded(null),
+    actingAsEntryNotice: entryNotice && entryNotice.viewer === sessionScope
+      ? { subjectName: entryNotice.subjectName, outcome: entryNotice.outcome } : null,
+    noteActingAsEntryFailed,
+    acknowledgeActingAsEntryNotice: () => setEntryNotice(null),
     isActingAsEntering,
     setIsActingAsEntering,
     initiateAuth,
     signInWithPassword,
+    admitSignIn,
     login,
     logout,
     signUp,

@@ -1,4 +1,5 @@
 import { Coding, FhirResource } from 'fhir/r4';
+import { EMAIL_PATTERN } from './registerPatientRequirements';
 
 // The server stamps the Cognito username (the sign-in email) onto the resource it creates for a user,
 // and re-applies it on every PUT so a client edit cannot change or forge it. See the infrastructure repo:
@@ -18,6 +19,15 @@ export const getCognitoUsername = (resource: FhirResource | undefined): string |
     }
 
     return resource.meta.tag.find((tag: Coding) => tag.system === COGNITO_USERNAME_TAG_SYSTEM)?.code;
+};
+
+/**
+ * The sign-in email from the username tag, only when the tag is an email address. A newer account's
+ * username is its UUID, which is not an address: never show it or send to it as one.
+ */
+export const getLoginEmail = (resource: FhirResource | undefined): string | undefined => {
+    const username = getCognitoUsername(resource);
+    return username && EMAIL_PATTERN.test(username) ? username : undefined;
 };
 
 // Written ONLY by the child-activation handler, and it means "a login was activated here". That handler

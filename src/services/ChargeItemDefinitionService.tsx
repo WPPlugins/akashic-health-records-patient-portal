@@ -4,6 +4,7 @@ import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { buildChargeItemDefinitionSearchParams } from './chargeItemDefinitionSearch';
 import { skuSearchToken } from '../config/chargeItemDefinition';
+import { markSearchStarted, overlayHeldPage, startSearch } from '../utils/writeThroughHold';
 
 // ChargeItemDefinition lives on the same FHIR gateway as Invoice (fhir-base) - NOT `apiUrl`.
 const API_URL = environment.fhirBaseApi;
@@ -17,11 +18,12 @@ export const useChargeItemDefinitionService = () => {
     // it (as every pre-Plan-1 caller does) to get the whole mixed list exactly as before.
     const fetchChargeItemDefinitions = useCallback(
         async (pageSize: number, pageParam?: string, query?: string, category?: 'fee' | 'inventory'): Promise<Bundle<ChargeItemDefinition>> => {
+            const started = startSearch();
             const params = buildChargeItemDefinitionSearchParams({ pageSize, pageParam, query, category });
             // SEARCH-BOUNDED: single-page ON PURPOSE - this backs a UI Paginator, so the CALLER owns the
             // cursor and passes `pageParam` back in. Same shape as `fetchInvoices`. Wrapping it in a
             // paginator would make "next page" fetch every page, which is the opposite of the ask.
-            return get<Bundle<ChargeItemDefinition>>(`${API_URL}/ChargeItemDefinition?${params.toString()}`);
+            return overlayHeldPage('ChargeItemDefinition', markSearchStarted(await get<Bundle<ChargeItemDefinition>>(`${API_URL}/ChargeItemDefinition?${params.toString()}`), started)) as Bundle<ChargeItemDefinition>;
         },
         [get],
     );

@@ -1,5 +1,6 @@
 import type { PractitionerRole, Schedule } from 'fhir/r4';
 import { isClinicianEnabled } from '../clinicianEnabled';
+import { practitionerIdOfRole, seatCapacityAdmits, type SeatStanding } from '../seatStanding';
 
 /**
  * Can this schedule's owner be booked to perform a service?
@@ -35,4 +36,5 @@ import { isClinicianEnabled } from '../clinicianEnabled';
 export const canBeBookedAsClinician = (
     schedule: Schedule,
     role: PractitionerRole | undefined,
-): boolean => Boolean(schedule.id) && isClinicianEnabled(role);
+    seat: SeatStanding | null,
+): boolean => Boolean(schedule.id) && isClinicianEnabled(role) && seatCapacityAdmits(practitionerIdOfRole(role), seat);

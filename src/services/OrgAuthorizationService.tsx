@@ -36,6 +36,22 @@ const DOCUMENT_REFERENCE_API_URL = environment.fhirFoundationApi;
 // opened one. The practice keeps what it saw before a withdrawal; after a decline there is nothing to keep.
 export type OrgAuthorizationStatusValue = 'none' | 'proposed' | 'active' | 'withdrawn' | 'declined';
 
+export type PracticeDecisionConsequences = {
+    appointmentsStillStanding?: number;
+    appointmentSearchFailed?: boolean;
+    tasksUnsettled?: boolean;
+    teamMembershipsNotRemoved?: number;
+    teamDiscoveryIncomplete?: boolean;
+    teamLineageUnresolved?: boolean;
+    teamBindingUnresolved?: boolean;
+    teamRemovalUnconfirmed?: boolean;
+    referralConsentsNotDeactivated?: number;
+    referralConsentCleanupUnconfirmed?: boolean;
+    teamEvidencePending?: boolean;
+    decisionTimeUnproved?: boolean;
+    followUpUnconfirmed?: boolean;
+};
+
 export type OrgAuthorizationDeclineResponse = {
     declined: boolean;
     /** ISO-8601. Present when declined is true - including on a repeat call, where it is the FIRST answer. */
@@ -48,7 +64,9 @@ export type OrgAuthorizationDeclineResponse = {
     /** How many appointments with the practice the decline cancelled. */
     appointmentsCancelled?: number;
     /** Present only when some end-of-care step did not finish; what it names is for the practice, not the patient. */
-    consequencesIncomplete?: Record<string, unknown>;
+    consequencesIncomplete?: PracticeDecisionConsequences;
+    teamMembershipsRemoved?: number;
+    consequenceRetrying?: boolean;
 };
 
 export type OrgAuthorizationWithdrawResponse = {
@@ -62,7 +80,9 @@ export type OrgAuthorizationWithdrawResponse = {
     /** How many appointments this call cancelled - a count, never which ones. */
     appointmentsCancelled?: number;
     /** Present when the withdrawal stands but its cleanup did not finish. */
-    consequencesIncomplete?: { appointmentsStillStanding?: number; appointmentSearchFailed?: boolean };
+    consequencesIncomplete?: PracticeDecisionConsequences;
+    teamMembershipsRemoved?: number;
+    consequenceRetrying?: boolean;
     message?: string;
 };
 

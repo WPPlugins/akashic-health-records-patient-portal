@@ -7,6 +7,7 @@ import { BTN_CLASS } from './queueItemDisplay';
 import { RoomPickerDialog } from './RoomPickerDialog';
 import type { PatientTaskCount } from '../../../utils/patientTaskCount';
 import { resolveAppointmentPatientLabel, type PatientNameResolution } from '../../../utils/appointmentParticipants';
+import { EmptyState } from '../../../components/ui/empty-state';
 
 interface Props {
   items: QueueItem[];
@@ -47,12 +48,12 @@ export const RoomingDayPanel: React.FC<Props> = ({
   return (
     <div className="ak-roomingday bg-surface border border-line rounded-xl p-5 space-y-5">
       {items.length === 0 ? (
-        <p className="ak-empty">No visits at the practice today.</p>
+        <EmptyState title="No visits at the practice today." />
       ) : buckets.map((bucket) => (
         <section key={bucket.key} aria-labelledby={`rooming-${bucket.key}`}>
           <h2 id={`rooming-${bucket.key}`} className="ak-section-title">{bucket.title}</h2>
           {byBucket[bucket.key].length === 0
-            ? <p className="ak-empty ak-empty--compact">{bucket.empty}</p>
+            ? <EmptyState size="compact" title={bucket.empty} />
             : (
               <ul className="divide-y divide-line">
                 {byBucket[bucket.key].map((item) => {

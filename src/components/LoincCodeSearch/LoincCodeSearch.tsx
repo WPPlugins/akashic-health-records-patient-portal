@@ -94,10 +94,11 @@ const LoincCodeSearch = ({
             <li key={result.code}>
               <button
                 type="button"
-                className="flex w-full items-center justify-between gap-3 border-b px-3 py-2 text-left text-sm last:border-b-0 hover:bg-muted"
+                className="flex w-full items-start justify-between gap-3 border-b px-3 py-2 text-left text-sm last:border-b-0 hover:bg-muted"
                 onClick={() => pick(result)}
               >
-                <span className="truncate">{result.display}</span>
+                {/* The whole name, wrapped: its end (specimen, method) is what tells two concepts apart. */}
+                <span className="min-w-0 break-words">{result.display}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">
                   LOINC {result.code}
                 </span>

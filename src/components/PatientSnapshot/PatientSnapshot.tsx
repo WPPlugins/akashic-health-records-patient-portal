@@ -93,6 +93,7 @@ export function PatientSnapshot() {
             ) : (
                 <SnapshotChart
                     results={results}
+                    staffReader
                     emptyLabel={`as of ${formattedAsOf}`}
                     discloseTruncatedTypes
                 />

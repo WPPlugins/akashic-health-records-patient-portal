@@ -36,6 +36,7 @@ import { mayMissRecentWrite } from '../../../../utils/recentWritesUnresolved';
 import { useMyProxies } from '../../../../hooks/useMyProxies';
 import { describeProxyCannotAddToRecord, mayAddToRecordAsProxy, proxyStanding } from '../../../../utils/proxyFormAuthority';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomePage?: boolean; elevated?: boolean }) => {
     const { standing: recordStanding } = useChartRecordStanding();
@@ -53,6 +54,9 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
     const mayBeIncomplete = !loading && !error && listIsThisPatients && mayMissRecentWrite(allergyIntolerancesBundle);
     const [selectedAllergyIntolerance, setSelectedAllergyIntolerance] = useState<AllergyIntolerance | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+    // The record's practice context: its own allergies under a named practice; the empty state speaks for the whole record.
+    const practiceView = useRecordPracticeView(allergyIntolerancesList, recordPracticeId);
+    useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedAllergyIntolerance(null); });
     // An allergy the list no longer holds (removed, or retired with a read that could not show it) is not kept open.
     const selectedGone = Boolean(selectedAllergyIntolerance) && !loading
         && !allergyIntolerancesList.some((allergy) => allergy.id === selectedAllergyIntolerance?.id);
@@ -241,9 +245,10 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
                     <AppSpinner/>
                 ) : (
                     <ScrollableTab>
-                        {allergyIntolerancesList.length !== 0 && (
+                        <RecordPracticeNote view={practiceView} />
+                        {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {allergyIntolerancesList.map((allergyIntolerance: AllergyIntolerance) => {
+                                {practiceView.shown.map((allergyIntolerance: AllergyIntolerance) => {
                                     const displayTitle = getAllergyIntoleranceDisplay(allergyIntolerance);
                                     const isHighCriticality = allergyIntolerance.criticality === 'high';
 

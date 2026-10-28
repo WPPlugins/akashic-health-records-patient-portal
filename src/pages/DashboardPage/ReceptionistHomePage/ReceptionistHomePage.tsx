@@ -31,6 +31,8 @@ import {
   applyReceptionistAppointmentStatus,
   getReceptionistAppointmentStatus,
   checkStatusChange,
+  STATUS_CHANGE_UNCONFIRMED,
+  STATUS_CHANGE_UNREADABLE,
   STATUS_CHANGE_SUPERSEDED,
   noShowUnavailableReason,
   settleStatusChange,
@@ -1580,7 +1582,7 @@ export default function ReceptionistHomePage() {
   ) => {
     if (outcome.state === "unknown") {
       setUnconfirmedStatuses((current) => ({ ...current, [appointmentId]: requested }));
-      patchStatusFlow(appointmentId, { error: "We could not confirm whether this change was saved." });
+      patchStatusFlow(appointmentId, { error: outcome.unreadable ? STATUS_CHANGE_UNREADABLE : STATUS_CHANGE_UNCONFIRMED });
       return;
     }
     settleUnconfirmed(appointmentId);

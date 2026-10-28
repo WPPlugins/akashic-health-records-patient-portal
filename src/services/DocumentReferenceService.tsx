@@ -1,5 +1,6 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isAsOfIncomplete } from '../utils/searchTruncation';
-import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
+import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useMemo, useRef } from 'react';
 import {
     Bundle,
     DocumentReference,
@@ -12,6 +13,9 @@ import {
     Organization
 } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
+import type { SaveTransport } from '../utils/saveOperation';
+import { filingApi, underFiling } from './DocumentFilingService';
+import { usePhotoUploadService } from './PhotoUploadService';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { useHttpService } from './HttpService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
@@ -30,6 +34,9 @@ const API_URL = environment.fhirFoundationApi;
 
 export const useDocumentReferenceService = () => {
     const { get, post, put, delete: del } = useHttpService();
+    const { uploadSigned } = usePhotoUploadService();
+    // The staff document filings this practice member prepares, uploads under and recovers (DocumentFilingService.tsx).
+    const filings = useMemo(() => filingApi(get, post, uploadSigned), [get, post, uploadSigned]);
     const { userRole } = useAuthServiceContext();
     const { patientState } = usePatientServiceContext();
     const {
@@ -103,7 +110,7 @@ export const useDocumentReferenceService = () => {
     useEffect(() => onViewerChange(resetDocuments), [resetDocuments]);
 
     // The documents as the search index has them, with nothing held laid over them.
-    const searchDocumentReferencesAsIndexed = useCallback(async (patient: Patient | undefined, organization: Organization | null | undefined, isRoot: boolean = false): Promise<Bundle<DocumentReference>> => {
+    const searchDocumentReferencesAsIndexed = useCallback(async (patient: Patient | undefined, organization: Organization | null | undefined, isRoot: boolean = false, options?: ReadOptions): Promise<Bundle<DocumentReference>> => {
         return fetchAllPagesAsBundle<DocumentReference>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -124,14 +131,14 @@ export const useDocumentReferenceService = () => {
 
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<DocumentReference>>(`${API_URL}/DocumentReference?${params.toString()}`);
+            return get<Bundle<DocumentReference>>(`${API_URL}/DocumentReference?${params.toString()}`, options);
         });
     }, [get]);
 
     // The documents a current list shows: the search with this viewer's own saves and deletes laid over it once.
-    const fetchDocumentReferences = useCallback(async (patient: Patient | undefined, organization: Organization | null | undefined, isRoot: boolean = false): Promise<Bundle<DocumentReference>> => {
+    const fetchDocumentReferences = useCallback(async (patient: Patient | undefined, organization: Organization | null | undefined, isRoot: boolean = false, options?: ReadOptions): Promise<Bundle<DocumentReference>> => {
         const listScope: DocumentListScope = { isRoot, patientId: patient?.id, organizationId: organization?.id };
-        const searched = await searchDocumentReferencesAsIndexed(patient, organization, isRoot);
+        const searched = await searchDocumentReferencesAsIndexed(patient, organization, isRoot, options);
         return overlayHeldBundle('DocumentReference', searched, (document) => belongsToList(document, listScope)) as Bundle<DocumentReference>;
     }, [searchDocumentReferencesAsIndexed]);
 
@@ -245,14 +252,16 @@ export const useDocumentReferenceService = () => {
         return currentDocumentReference(id) ?? get<DocumentReference>(`${API_URL}/DocumentReference/${id}`);
     }, [get, currentDocumentReference]);
 
-    const fetchDocumentReferenceHistory = useCallback(async (id: string): Promise<Bundle<DocumentReference>> => {
-        return get<Bundle<DocumentReference>>(`${API_URL}/DocumentReference/${id}/_history`);
+    const fetchDocumentReferenceHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<DocumentReference>> => {
+        return get<Bundle<DocumentReference>>(`${API_URL}/DocumentReference/${id}/_history`, options);
     }, [get]);
 
     // Undefined when the save succeeded but this viewer's read withholds the document (SAVED_WITHHELD_MESSAGE).
-    const createDocumentReference = useCallback(async (documentReference: DocumentReference): Promise<DocumentReference | undefined> => {
+    // `filingId`: the staff filing the document's files were issued under; `transport`: the save it belongs to.
+    const createDocumentReference = useCallback(async (documentReference: DocumentReference, options: { filingId?: string; transport?: Partial<SaveTransport> } = {}): Promise<DocumentReference | undefined> => {
         const startedIn = startWrite();
-        const answer = await post<unknown>(`${API_URL}/DocumentReference`, documentReference);
+        const answer = await post<unknown>(`${API_URL}/DocumentReference`, underFiling(documentReference, options.filingId), { ...options.transport });
+        options.transport?.admit?.();
         if (isWithheldReceipt(answer)) return undefined;
         const created = answer as DocumentReference;
         const listScope = listScopeRef.current;
@@ -266,9 +275,10 @@ export const useDocumentReferenceService = () => {
         return created;
     }, [post]);
 
-    const updateDocumentReference = useCallback(async (documentReference: DocumentReference): Promise<DocumentReference> => {
-        const updated = await put<DocumentReference>(`${API_URL}/DocumentReference/${documentReference.id}`, documentReference);
-        return updated;
+    const updateDocumentReference = useCallback(async (documentReference: DocumentReference, options: { filingId?: string; transport?: Partial<SaveTransport> } = {}): Promise<DocumentReference | undefined> => {
+        const updated = await put<unknown>(`${API_URL}/DocumentReference/${documentReference.id}`, underFiling(documentReference, options.filingId), { ...options.transport });
+        options.transport?.admit?.();
+        return isWithheldReceipt(updated) ? undefined : updated as DocumentReference;
     }, [put]);
 
     const deleteDocumentReference = useCallback(async (documentReference: DocumentReference): Promise<DocumentReference> => {
@@ -474,6 +484,7 @@ export const useDocumentReferenceService = () => {
         fetchDocumentReferenceHistory,
         createDocumentReference,
         updateDocumentReference,
+        filings,
         deleteDocumentReference,
         archiveDocumentReference,
 

@@ -1,5 +1,7 @@
-import { useAuthServiceContext } from "../../../services";
-import { useRouteAuthorization } from "../../../hooks";
+import { useState } from "react";
+import { useAuthServiceContext, usePatientServiceContext } from "../../../services";
+import { useFhirTasks, useRouteAuthorization } from "../../../hooks";
+import { NO_PACKETS, PacketSummaryReader, packetRefreshKey, type PatientPacketSummaries } from "../../../hooks/usePatientPacketSummaries.ts";
 import AccountSummary from "./AccountSummary.tsx";
 import HomeWelcome from "./HomeWelcome.tsx";
 import PatientHomeBanner from "./PatientHomeBanner.tsx";
@@ -14,10 +16,11 @@ import { PatientUnpaidInvoicesProvider } from "./usePatientUnpaidInvoices.tsx";
 import { PatientHomeReferralsProvider } from "./PatientHomeReferralsProvider.tsx";
 import { isOrglessPatientsHost } from "../../../utils/hostedMount";
 import { isAdolescentSelf } from "../../../utils/adolescentFeatureGate.ts";
+import { readsForAnother } from "../../../utils/visitListProvesNoneBooked.ts";
 import PracticesWaitingOnYou from "./PracticesWaitingOnYou.tsx";
 
 const HomePage = () => {
-  const { USER_ROLES, currentUser } = useAuthServiceContext();
+  const { USER_ROLES, currentUser, userRole, actingAs } = useAuthServiceContext();
   usePatientAppointmentsStayCurrent();
 
   // Asked ONCE, HERE, because this is the only component that renders the banner and the queue as
@@ -31,6 +34,12 @@ const HomePage = () => {
   const urgentNotice = usePatientUrgentNotice();
   // Messaging is 18+: a signed-in 12-17 patient gets no message action anywhere on the home.
   const canMessage = !isAdolescentSelf(currentUser);
+
+  // The patient's packets, read here for the queue below as the banner facts are, and only while a packet form is listed.
+  const { tasksList } = useFhirTasks({ autoLoad: false });
+  const patientId = usePatientServiceContext().patientState?.id;
+  const packetRefresh = packetRefreshKey(tasksList ?? []);
+  const [packetRead, setPacketRead] = useState<PatientPacketSummaries>(NO_PACKETS);
 
   /**
  * AND THE SECOND THING ONLY THIS COMPONENT CAN SEE: is the banner already offering the patient their
@@ -118,10 +127,13 @@ const HomePage = () => {
               📌 Nothing is lost — both surfaces still exist at their own routes, reachable from the
               door list and from the summary band's counts. What the home no longer carries is the
               Tasks card's COMPLETED tab, which has no place in a queue of things that need you. */}
+          {packetRefresh && <PacketSummaryReader patientId={patientId} refresh={packetRefresh} onRead={setPacketRead} />}
           <PatientQueue
+            packetRead={packetRefresh ? packetRead : undefined}
             urgentBannerOffersMessaging={Boolean(canMessage && urgentNotice && offersMessageAction(urgentNotice))}
             canMessage={canMessage}
             setupBannerOffersItems={bannerOccupant.kind === "setup"}
+            readerIsHelper={readsForAnother({ userRole, USER_ROLES, actingAs })}
           />
         </div>
 

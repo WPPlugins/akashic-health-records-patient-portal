@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { YourVisitAnswer } from './YourVisitAnswer';
-import { acceptIsUnfinished, acceptedSentence, cleanDeclineReason, noOneToInviteSentence, readAnswerRefusal, refusalSentence, type VisitSheetAudience } from '../../utils/visitInvitationWords';
+import { acceptIsClosed, acceptIsUnfinished, visitTimePhase, acceptedSentence, visitIsOver, visitIsHistory, historySentence, cleanDeclineReason, noOneToInviteSentence, readAnswerRefusal, refusalSentence, type VisitSheetAudience } from '../../utils/visitInvitationWords';
 import { Loader2, ShieldCheck, UserPlus, Users } from 'lucide-react';
 
 import { useAppointmentServiceContext } from '../../services/AppointmentService.tsx';
@@ -9,6 +9,10 @@ import { Checkbox } from '../ui/checkbox.tsx';
 import { DismissibleAlert } from '../ui/dismissible-alert.tsx';
 import { Label } from '../ui/label.tsx';
 import { Separator } from '../ui/separator.tsx';
+import { RadioGroup, RadioGroupItem } from '../ui/radio-group.tsx';
+import { onViewerChange, viewerEpoch } from '../../utils/writeThroughHold';
+import { useVisitClock } from '../../hooks/useVisitClock';
+import { useOptionalWebSocketServiceContext } from '../../services/WebSocketService.tsx';
 import type {
     VisitInviteeNotice,
     VisitInviteeView,
@@ -22,7 +26,8 @@ import {
     parseParticipantReference,
     type ResolvableParticipantType,
 } from '../video/participantIdentity.ts';
-import { relayServerFailure } from '../../utils/fetchFailureMessage';
+import { mayHaveBeenWritten, relayServerFailure } from '../../utils/fetchFailureMessage';
+import { DemoVisitRoleContext } from '../../pages/Demo/DemoRoleSwitch';
 
 // - the two-party negotiation over who may JOIN a telehealth visit.
 //
@@ -39,6 +44,11 @@ import { relayServerFailure } from '../../utils/fetchFailureMessage';
 // the caller is, and never marks anything released - it renders what the server returned and posts intent
 // back. That is deliberate: a client-side gate is not a gate (),
 // and this one guards who can see a patient's visit.
+
+/** A change stopped before it was sent because the visit is now history. */
+class VisitIsHistoryError extends Error {}
+/** A change whose panel, appointment or viewer has moved on: nothing more is sent or said for it. */
+class ChangeRetiredError extends Error {}
 
 interface VisitInvitationPanelProps {
     appointmentId: string;
@@ -92,41 +102,42 @@ const neutralLabelFor = (ref: string): string => {
     return 'Someone from the collaboration team';
 };
 
-/**
- * The invitation email is content-free by design ("You have a telehealth visit invitation. Sign in to
- * view.") - so the only thing worth reporting here is when it could not be delivered at all.
- *
- * NOT AN ERROR. The approval succeeded and the invitee can still find it in their own list; what the
- * practice needs to know is that nobody was nudged, because they are the only party who can fix that.
- * Both non-'sent' outcomes are surfaced, but only 'no-address' is actionable by the reader, so it gets the
- * specific sentence and a send failure gets the honest generic one.
- */
+// The approval succeeded; these sentences only say who the content-free email could not reach and why,
+// as the server reports it ('no-address' or 'send-failed'), never claiming delivery.
 const undeliveredNotice = (notified?: VisitInviteeNotice[]): string | undefined => {
     const missing = (notified ?? []).filter((entry) => entry.outcome === 'no-address').length;
     const failed = (notified ?? []).filter((entry) => entry.outcome === 'send-failed').length;
-    if (missing) {
-        return `Invitation approved, but ${missing} member${missing === 1 ? ' has' : 's have'} no email address on file — they will see it when they next sign in.`;
-    }
-    if (failed) {
-        return `Invitation approved, but the email could not be sent to ${failed} member${failed === 1 ? '' : 's'} — they will see it when they next sign in.`;
-    }
-    return undefined;
+    const members = (count: number) => `${count} member${count === 1 ? '' : 's'}`;
+    const said = [
+        ...(missing ? [`An invitation email address is not available for ${members(missing)}.`] : []),
+        ...(failed ? [`The invitation email could not be queued for ${members(failed)}.`] : []),
+    ];
+    if (!said.length) return undefined;
+    return [...said, 'They will see the invitation when they next sign in.'].join(' ');
 };
 
-/** What the OTHER side still owes, phrased for the person reading it rather than as a state name. */
-const statusOf = (invitee: VisitInviteeView, released: string[]): { text: string; tone: 'pending' | 'sent' | 'yes' | 'no' } => {
-    // Accepted is only finished once their time is held (or they hold no time, as a related person). A missing
-    // reservation cannot vouch for the hold, so it is not finished either.
-    if (acceptIsUnfinished(invitee)) {
-        return { text: invitee.reservation ? 'Accepted — their time is not held yet' : 'Accepted — their time is not confirmed as held', tone: 'pending' };
+/**
+ * What the OTHER side still owes, phrased for the person reading it rather than as a state name. Once the visit is
+ * history nothing is owed any more, so an unanswered row says what was recorded rather than that someone is waiting.
+ */
+const statusOf = (invitee: VisitInviteeView, released: string[], history = false): { text: string; tone: 'pending' | 'sent' | 'yes' | 'no' } => {
+    if (history) {
+        if (invitee.reservation && acceptIsUnfinished(invitee)) return { text: 'Accepted — time not held', tone: 'sent' };
+        if (invitee.response === 'accepted') return { text: 'Accepted', tone: 'yes' };
+        if (invitee.response === 'declined') return { text: 'Declined', tone: 'no' };
+        if (released.includes(invitee.ref)) return { text: 'Invited — no answer recorded', tone: 'sent' };
+        return { text: 'No agreement recorded', tone: 'sent' };
     }
+    // Whether another person's time is held is theirs to see: the organizer's view withholds it, and a withheld
+    // reservation is no evidence the time is unconfirmed, so that accept reads Accepted. One the view carries is reported.
+    if (invitee.reservation && acceptIsUnfinished(invitee)) return { text: 'Accepted — their time is not held yet', tone: 'pending' };
     if (invitee.response === 'accepted') return { text: 'Accepted', tone: 'yes' };
     if (invitee.response === 'declined') return { text: 'Declined', tone: 'no' };
     if (released.includes(invitee.ref)) return { text: 'Invited — waiting for their answer', tone: 'sent' };
     return { text: 'Waiting for the other party to agree', tone: 'pending' };
 };
 
-export const VisitInvitationPanel = ({
+const OrdinaryVisitInvitationPanel = ({
     appointmentId,
     resolveDisplayName,
     className,
@@ -137,6 +148,12 @@ export const VisitInvitationPanel = ({
         useAppointmentServiceContext();
 
     const [view, setView] = useState<VisitInvitationView | null>(null);
+    // The view as last rendered, for a change still waiting to be sent.
+    const shown = useRef(view);
+    shown.current = view;
+    // The appointment and viewer as rendered now, before any effect has caught up with a change of either.
+    const rendered = useRef('');
+    rendered.current = `${appointmentId}|${viewerEpoch()}`;
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -144,31 +161,133 @@ export const VisitInvitationPanel = ({
     // An accept whose time is not held yet is not a success, so the notice carries its own tone.
     const [noticeTone, setNoticeTone] = useState<'success' | 'warning'>('success');
     const [checked, setChecked] = useState<Set<string>>(new Set());
+    // The team the reader chose to ask from, when the patient has several and the visit has none yet.
+    const [chosenTeam, setChosenTeam] = useState<string | undefined>(undefined);
+    // Which appointment the work in flight belongs to: a choice, a load or a save made for one appointment says
+    // nothing once the panel shows another.
+    const scope = useRef(0);
+    // Each read is numbered; only the newest read may show its result.
+    const reads = useRef(0);
+    // Who is viewing (account, acted-as subject, practice): a change retires the panel's work like a new appointment.
+    const [viewer, setViewer] = useState(viewerEpoch);
+    useEffect(() => onViewerChange(() => setViewer(viewerEpoch())), []);
+    // The opening this panel is for, and the opening what it shows was loaded for. They differ from the first render
+    // after a change, before any effect runs, so that render shows only that it is loading: nothing of the last
+    // opening (its team, roster, checks or Ask) is ever committed under the new one.
+    const opening = `${appointmentId}|${viewer}`;
+    const openingRef = useRef(opening);
+    const [shownFor, setShownFor] = useState<string | null>(null);
 
     const load = useCallback(async () => {
+        const mine = scope.current;
+        const read = ++reads.current;
         try {
             setError(null);
-            setView(await fetchVisitInvitation(appointmentId));
+            const loaded = await fetchVisitInvitation(appointmentId);
+            if (scope.current === mine && read === reads.current) {
+                setView(loaded);
+                setShownFor(openingRef.current);
+            }
         } catch (loadError) {
             // Stated rather than swallowed: a panel that silently renders nothing is indistinguishable
             // from "this appointment has no invitations", which is a different and misleading fact.
-            setError(relayServerFailure(loadError, 'Could not load visit invitations.'));
+            if (scope.current === mine && read === reads.current) {
+                setError(relayServerFailure(loadError, 'Could not load visit invitations.'));
+                setShownFor(openingRef.current);
+            }
         } finally {
-            setLoading(false);
+            if (scope.current === mine) setLoading(false);
         }
     }, [appointmentId, fetchVisitInvitation]);
 
+    // After a saved change, read the view again. Only the newest read may show its result; a failed read reports
+    // false and never undoes the save.
+    const rereadAfterSave = useCallback(async (mine: number): Promise<boolean> => {
+        const read = ++reads.current;
+        try {
+            const refreshed = await fetchVisitInvitation(appointmentId);
+            if (scope.current === mine && read === reads.current) setView(refreshed);
+            return true;
+        } catch {
+            return false;
+        }
+    }, [appointmentId, fetchVisitInvitation]);
+
+    // A new appointment, or a new viewer, retires everything shown for the last one at once: its roster, choice
+    // and checks are not offered while the new answer loads.
     useEffect(() => {
+        scope.current += 1;
+        openingRef.current = `${appointmentId}|${viewer}`;
+        setView(null);
+        setLoading(true);
+        setError(null);
+        setChosenTeam(undefined);
+        setChecked(new Set());
+        setNotice(null);
+        setBusy(false);
         void load();
-    }, [load]);
+    }, [load, viewer, appointmentId]);
+
+    // Closing the panel retires its work too: nothing answered later is published or reported.
+    useEffect(() => () => {
+        scope.current += 1;
+    }, []);
+
+    // Another person's answer is announced content-free (appointment and revision); this opening re-reads its own
+    // view. A failed refresh says so and keeps what was shown.
+    const sockets = useOptionalWebSocketServiceContext();
+    const subscribe = sockets?.subscribe;
+    const unsubscribe = sockets?.unsubscribe;
+    useEffect(() => {
+        if (!subscribe || !unsubscribe) return;
+        const mine = scope.current;
+        const onAnswered = (event: { data?: { appointmentId?: unknown } } | undefined) => {
+            if (event?.data?.appointmentId !== appointmentId || scope.current !== mine) return;
+            const read = ++reads.current;
+            fetchVisitInvitation(appointmentId).then(
+                (refreshed) => {
+                    if (scope.current !== mine || read !== reads.current) return;
+                    setView(refreshed);
+                    setShownFor(openingRef.current);
+                    // Fresh evidence replaces an earlier refresh's warning that the latest could not be read.
+                    setError(null);
+                },
+                () => {
+                    if (scope.current !== mine || read !== reads.current) return;
+                    setError('Someone answered this invitation, but the latest could not be read. Reopen it to see the answer.');
+                },
+            );
+        };
+        subscribe(VISIT_INVITATION_ANSWERED, onAnswered);
+        return () => unsubscribe(VISIT_INVITATION_ANSWERED, onAnswered);
+    }, [subscribe, unsubscribe, appointmentId, viewer, fetchVisitInvitation]);
 
     const act = useCallback(
         async (request: Parameters<typeof updateVisitInvitation>[0], successMessage?: string) => {
+            const mine = scope.current;
+            const opening = rendered.current;
+            const viewerAt = viewerEpoch();
+            let sent = false;
+            // A change belongs to the panel, appointment and viewer it was made in, checked again at every step: the
+            // viewer as it is now, not as last rendered.
+            const ours = () => scope.current === mine && rendered.current === opening && viewerEpoch() === viewerAt;
             setBusy(true);
             setError(null);
             setNotice(null);
             try {
-                const result = await updateVisitInvitation(request);
+                // A visit that is history before the change is sent takes none, as the view already says; once sent
+                // before its end, the change keeps its answer.
+                const historyNow = () => Boolean(shown.current && visitIsHistory(shown.current, Date.now()));
+                if (historyNow()) return;
+                const result = await updateVisitInvitation(request, {
+                    admit: () => {
+                        if (!ours()) throw new ChangeRetiredError();
+                        if (!sent && historyNow()) throw new VisitIsHistoryError();
+                    },
+                    onSend: () => { sent = true; },
+                });
+                // Answered after the panel moved to another appointment: nothing of it is said about that one.
+                if (!ours()) return;
                 // - DO NOT `setView(result)`. The type says it is safe
                 // (`VisitInvitationWriteResult extends VisitInvitationView`) and **the server does not
                 // honour that**: `AppointmentVisitInvitation/put.ts` returns appointmentId, allowed,
@@ -183,7 +302,10 @@ export const VisitInvitationPanel = ({
                 // genuinely CHANGES as a result of the mutation (a withdrawn invitee is restored to it),
                 // so the previous view's copy is stale too. Only the server can compute it. This is the
                 // same shape `respond()` below already uses.
-                setView(await fetchVisitInvitation(appointmentId));
+                // The change is saved: it is reported once below whether the read that follows succeeds, fails or is
+                // overtaken by a newer one.
+                const reread = await rereadAfterSave(mine);
+                if (!ours()) return;
                 setChecked(new Set());
                 // Told only on SUCCESS - a parent that re-derives after a failed write convinces itself
                 // something happened. Pinned by its own test.
@@ -202,17 +324,22 @@ export const VisitInvitationPanel = ({
                         `${result.rejected.length} selection${result.rejected.length === 1 ? ' is' : 's are'} no longer on this patient's collaboration team and ${result.rejected.length === 1 ? 'was' : 'were'} not added.`,
                     );
                 } else if (undelivered) {
-                    setNotice(undelivered);
+                    setNotice(`${successMessage ?? 'Invitation approved.'} ${undelivered}`);
                 } else if (successMessage) {
                     setNotice(successMessage);
                 }
+                if (!reread && !result.rejected?.length) setError('Saved, but the latest could not be read. Reopen it to see it.');
             } catch (actionError) {
-                setError(relayServerFailure(actionError, 'That change could not be saved.'));
+                if (actionError instanceof VisitIsHistoryError || actionError instanceof ChangeRetiredError) return;
+                if (!ours()) return;
+                setError(sent && mayHaveBeenWritten(actionError)
+                    ? 'Whether that change was saved is not known. Reopen this visit to check before changing it again.'
+                    : relayServerFailure(actionError, 'That change could not be saved.'));
             } finally {
-                setBusy(false);
+                if (scope.current === mine) setBusy(false);
             }
         },
-        [updateVisitInvitation, fetchVisitInvitation, appointmentId, onChanged],
+        [updateVisitInvitation, rereadAfterSave, onChanged],
     );
 
     // The invitee's own answer. No ref is sent: the server takes the responder from the auth context, so
@@ -222,15 +349,39 @@ export const VisitInvitationPanel = ({
     // appointment alone.
     const respond = useCallback(
         async (response: 'accepted' | 'declined', declineReason?: string) => {
+            const mine = scope.current;
             setBusy(true);
             setError(null);
             setNotice(null);
             try {
+                // Read the visit again just before answering: one cancelled meanwhile is shown as it is and not answered.
+                // A failed read is not taken to mean cancelled; the answer is sent and the server decides.
+                const current = await fetchVisitInvitation(appointmentId).catch(() => undefined);
+                if (scope.current !== mine) return;
+                if (current && visitIsOver(current.appointmentStatus)) {
+                    setView(current);
+                    return;
+                }
+                // The time is read now, at the moment of sending, from the visit as it was just read (or as shown, when
+                // that read failed). Once its scheduled end has passed it takes no answer at all, a decline included:
+                // it is history. From its start the server refuses an accept, so none is sent. Nothing more is said
+                // here: the answer re-renders at this time and says it once, in its own place.
+                const sending = current ?? view ?? {};
+                if (visitTimePhase(sending, Date.now()) === 'ended' || (response === 'accepted' && acceptIsClosed(sending, Date.now()))) {
+                    // A fresh copy, so the sheet is shown again at this time even when the read failed or came back
+                    // unchanged.
+                    const shown = current ?? view;
+                    if (shown) setView({ ...shown });
+                    return;
+                }
                 const result = await respondToVisitInvitation(appointmentId, response, {
                     revision: view?.revision,
                     declineReason: cleanDeclineReason(declineReason),
                 });
-                setView(await fetchVisitInvitation(appointmentId));
+                if (scope.current !== mine) return;
+                // The answer is saved: confirmed and reported once below whatever becomes of the read that follows.
+                const reread = await rereadAfterSave(mine);
+                if (scope.current !== mine) return;
                 if (response === 'declined') {
                     setNoticeTone('success');
                     setNotice('You declined this visit.');
@@ -240,30 +391,53 @@ export const VisitInvitationPanel = ({
                     setNoticeTone(said.tone);
                     setNotice(said.text);
                 }
+                if (!reread) setError('Saved, but the latest could not be read. Reopen it to see it.');
                 onChanged?.();
             } catch (respondError) {
+                if (scope.current !== mine) return;
                 const refusal = readAnswerRefusal(respondError);
                 const said = refusalSentence(refusal);
                 setError(refusal.code === 'OTHER' ? relayServerFailure(respondError, 'That answer could not be saved.') : said.text);
                 // The answer was refused because what they saw is out of date: show them the current invitation.
                 if (said.reread) {
                     try {
-                        setView(await fetchVisitInvitation(appointmentId));
+                        const current = await fetchVisitInvitation(appointmentId);
+                        if (scope.current === mine) setView(current);
                     } catch {
                         // The refusal is already on screen; a failed refresh must not replace it.
                     }
                 }
             } finally {
-                setBusy(false);
+                if (scope.current === mine) setBusy(false);
             }
         },
-        [appointmentId, fetchVisitInvitation, respondToVisitInvitation, view?.revision, onChanged],
+        [appointmentId, fetchVisitInvitation, respondToVisitInvitation, rereadAfterSave, view?.revision, onChanged],
     );
 
     const invitedRefs = useMemo(() => new Set((view?.invitees ?? []).map((i) => i.ref)), [view]);
+    // A visit asks from one team (TEAM_REQUIRED). The team in use is the visit's bound team; or, unbound, the
+    // patient's only team with someone to ask; or the one the reader chose among several, never one chosen for them.
+    // A bound team that is no longer available offers no one, never a member of another team. An older server
+    // that names no teams keeps the list it gave.
+    const teams = view?.teams;
+    const offeredTeams = useMemo(() => (teams ?? []).filter((t) => t.eligibleMembers.length > 0), [teams]);
+    const boundTeam = view?.teamId ? teams?.find((t) => t.teamId === view.teamId) : undefined;
+    const bindingUnavailable = teams !== undefined && Boolean(view?.teamId) && !boundTeam;
+    // Team members can be asked to join video visits only, which the write enforces. A visit the view says is in person,
+    // or whose modality could not be read, offers no Ask and says why; a view that says nothing leaves it to the write.
+    const askBlocked = view?.modality === 'in-person' || view?.modality === 'unknown';
+    // A cancelled, entered-in-error or ended visit is history to its organizers: shown as it was, with nothing to change.
+    const now = useVisitClock(view ? [view] : []);
+    const history = view ? visitIsHistory(view, now) : false;
+    const askOff = askBlocked || history;
+    const choosingTeam = !askOff && teams !== undefined && !view?.teamId && offeredTeams.length > 1;
+    const teamInUse = teams === undefined ? undefined
+        : view?.teamId ? boundTeam
+            : offeredTeams.length === 1 ? offeredTeams[0]
+                : offeredTeams.find((t) => t.teamId === chosenTeam);
     const eligible = useMemo(
-        () => (view?.eligibleMembers ?? []).filter((m) => !invitedRefs.has(m.ref)),
-        [view, invitedRefs],
+        () => (teams === undefined ? view?.eligibleMembers ?? [] : teamInUse?.eligibleMembers ?? []).filter((m) => !invitedRefs.has(m.ref)),
+        [teams, teamInUse, view, invitedRefs],
     );
 
     // THIS ADDS NO NEW PROVIDER REQUIREMENT, and that was checked rather than assumed - a panel that
@@ -284,13 +458,18 @@ export const VisitInvitationPanel = ({
         ],
         [view],
     );
-    const { names, attempted } = useFhirReferenceNames(referencedRefs);
+    // Names read for this viewer only: another viewer's read never names, or approves, anyone for this one.
+    const { names, attempted } = useFhirReferenceNames(referencedRefs, viewer);
 
     const displayFor = useCallback(
         (ref: string) => {
             // A caller-supplied resolver still wins - it is the surface's own, already-loaded answer.
             const supplied = resolveDisplayName?.(ref);
             if (supplied) return supplied;
+
+            // The server's name for somebody on this visit, whom this caller's own read may not reach.
+            const forApproval = view?.approvalNames?.[ref];
+            if (forApproval) return forApproval;
 
             const resolved = names[ref];
             if (resolved) return resolved;
@@ -299,7 +478,7 @@ export const VisitInvitationPanel = ({
             // and the reader is told which.
             return attempted.has(ref) ? neutralLabelFor(ref) : RESOLVING_LABEL;
         },
-        [resolveDisplayName, names, attempted],
+        [resolveDisplayName, view, names, attempted],
     );
 
     //
@@ -328,6 +507,12 @@ export const VisitInvitationPanel = ({
         (ref: string) => Boolean(resolveDisplayName?.(ref) || names[ref]),
         [resolveDisplayName, names],
     );
+    // An approval invites a real person, so it needs a real name: the surface's own, the server's for this approval,
+    // or this caller's read. A placeholder ("A practitioner") never approves; Decline needs no name.
+    const approvalNamed = useCallback(
+        (ref: string) => Boolean(resolveDisplayName?.(ref) || view?.approvalNames?.[ref] || names[ref]),
+        [resolveDisplayName, view, names],
+    );
     // Only people with a name are offered. One still being asked for is held back rather than drawn
     // as a placeholder row, so the list only ever grows by people the reader can recognise; one asked
     // for and not named is counted below instead. Keyed on "finished asking", never on label text.
@@ -335,7 +520,7 @@ export const VisitInvitationPanel = ({
     const resolvingCount = eligible.filter((m) => !isNamed(m.ref) && !attempted.has(m.ref)).length;
     const unnameableCount = eligible.length - addable.length - resolvingCount;
 
-    if (loading) {
+    if (loading || shownFor !== opening) {
         return (
             <div className={`flex items-center gap-2 text-sm text-muted-foreground ${className ?? ''}`}>
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -426,7 +611,11 @@ export const VisitInvitationPanel = ({
             {/* Layer 1 — the practice's switch. Staff only: a patient turning off the practitioner's
                 ability to propose would be a veto dressed as a setting, and the patient already holds a
                 real veto — refusing to approve. */}
-            {isStaff && (
+            {history && (
+                <p className="text-sm font-medium" data-testid="visit-invitation-history">{historySentence(view.appointmentStatus)}</p>
+            )}
+
+            {isStaff && !history && (
                 <div className="flex items-start gap-2">
                     <Checkbox
                         id="visit-invitation-allowed"
@@ -460,7 +649,7 @@ export const VisitInvitationPanel = ({
                 <>
                     {/* Layer 2 — what THIS caller still owes a decision on. The server tells us; we never
                         infer it, because "whose turn is it" is the whole two-party gate. */}
-                    {view.awaitingYourApproval.length > 0 && (
+                    {!history && view.awaitingYourApproval.length > 0 && (
                         <div className="rounded-md border border-border p-3 space-y-2">
                             <div className="flex items-center gap-2 text-sm font-medium">
                                 <ShieldCheck className="h-4 w-4" aria-hidden="true" />
@@ -473,19 +662,31 @@ export const VisitInvitationPanel = ({
                             </p>
                             <ul className="space-y-2">
                                 {view.awaitingYourApproval.map((ref) => (
-                                    <li key={ref} className="flex items-center justify-between gap-3">
-                                        <span className="text-sm">{displayFor(ref)}</span>
+                                    <li key={ref} className="flex flex-wrap items-center justify-between gap-3">
+                                        <span className="grid gap-0.5">
+                                            <span className="text-sm">{displayFor(ref)}</span>
+                                            {!approvalNamed(ref) && attempted.has(ref) && (
+                                                <span className="text-xs text-muted-foreground">
+                                                    Their name could not be shown, so they cannot be approved yet.{' '}
+                                                    <button type="button" className="btn btn-blue-ghost-sm" disabled={busy || loading}
+                                                            onClick={() => void load()}>
+                                                        Try again
+                                                    </button>
+                                                </span>
+                                            )}
+                                        </span>
                                         <span className="flex gap-2">
                                             <button
                                                 type="button"
                                                 className="btn btn-green"
-                                                disabled={busy}
-                                                onClick={() =>
+                                                disabled={busy || !approvalNamed(ref)}
+                                                onClick={() => {
+                                                    if (!approvalNamed(ref)) return;
                                                     void act(
                                                         { appointmentId, action: 'approve', refs: [ref] },
                                                         `${displayFor(ref)} has been invited.`,
-                                                    )
-                                                }
+                                                    );
+                                                }}
                                             >
                                                 Approve
                                             </button>
@@ -516,7 +717,7 @@ export const VisitInvitationPanel = ({
                     {view.invitees.length > 0 && (
                         <ul className="space-y-2">
                             {view.invitees.map((invitee) => {
-                                const status = statusOf(invitee, view.released);
+                                const status = statusOf(invitee, view.released, history);
                                 return (
                                     <li key={invitee.ref} className="flex flex-wrap items-center justify-between gap-3">
                                         <span className="grid min-w-0 gap-0.5">
@@ -537,7 +738,7 @@ export const VisitInvitationPanel = ({
                                             <Badge variant={status.tone === 'yes' ? 'default' : 'secondary'}>
                                                 {status.text}
                                             </Badge>
-                                            <button
+                                            {!history && <button
                                                 type="button"
                                                 className="btn btn-red"
                                                 disabled={busy}
@@ -549,7 +750,7 @@ export const VisitInvitationPanel = ({
                                                 }
                                             >
                                                 Remove
-                                            </button>
+                                            </button>}
                                         </span>
                                     </li>
                                 );
@@ -557,12 +758,52 @@ export const VisitInvitationPanel = ({
                         </ul>
                     )}
 
-                    {(addable.length > 0 || unnameableCount > 0) && <Separator />}
+                    {!history && bindingUnavailable && (
+                        <p className="text-sm text-muted-foreground">
+                            This visit’s collaboration team is no longer available, so no one else can be asked to join.
+                        </p>
+                    )}
+                    {askBlocked && !history && (
+                        <p className="text-sm text-muted-foreground">
+                            {view?.modality === 'in-person'
+                                ? 'Collaboration team members can be asked to join video visits only, and this visit is in person.'
+                                : 'Whether this is a video visit could not be confirmed, so no one can be asked to join right now.'}
+                        </p>
+                    )}
+                    {choosingTeam && (
+                        <div className="space-y-2">
+                            <p id="visit-invitation-team-choice" className="text-sm font-medium">
+                                Ask from which collaboration team?
+                            </p>
+                            <RadioGroup
+                                aria-labelledby="visit-invitation-team-choice"
+                                value={chosenTeam ?? ''}
+                                onValueChange={(next) => {
+                                    // A new team starts with nobody checked: a member of the last one may not be on it.
+                                    setChosenTeam(next);
+                                    setChecked(new Set());
+                                }}
+                                disabled={busy}
+                            >
+                                {offeredTeams.map((team) => (
+                                    <div key={team.teamId} className="flex items-center gap-2">
+                                        <RadioGroupItem id={`invite-team-${team.teamId}`} value={team.teamId} />
+                                        <Label htmlFor={`invite-team-${team.teamId}`} className="font-normal">{team.name}</Label>
+                                    </div>
+                                ))}
+                            </RadioGroup>
+                        </div>
+                    )}
+                    {!askOff && !choosingTeam && teamInUse && (
+                        <p className="text-xs text-muted-foreground">From {teamInUse.name}</p>
+                    )}
+
+                    {!askOff && (addable.length > 0 || unnameableCount > 0) && <Separator />}
 
                     {/* The checklist. Per-member, never per-team: the team is the ELIGIBLE SET, not the
                         unit of invitation — fanning an entire cardiac team into a routine follow-up is
                         noise and tells eight people about one appointment. */}
-                    {(addable.length > 0 || unnameableCount > 0) && (
+                    {!askOff && (addable.length > 0 || unnameableCount > 0) && (
                         <div className="space-y-2">
                             <div className="flex items-center gap-2 text-sm font-medium">
                                 <UserPlus className="h-4 w-4" aria-hidden="true" />
@@ -640,7 +881,7 @@ export const VisitInvitationPanel = ({
                                 disabled={busy || checked.size === 0}
                                 onClick={() =>
                                     void act(
-                                        { appointmentId, action: 'propose', refs: [...checked] },
+                                        { appointmentId, action: 'propose', refs: [...checked], ...(teamInUse ? { teamId: teamInUse.teamId } : {}) },
                                         'Sent for approval.',
                                     )
                                 }
@@ -650,7 +891,7 @@ export const VisitInvitationPanel = ({
                         </div>
                     )}
 
-                    {view.invitees.length === 0 && addable.length === 0 && resolvingCount === 0 && (
+                    {!history && view.invitees.length === 0 && addable.length === 0 && resolvingCount === 0 && !choosingTeam && !bindingUnavailable && (
                         <p className="text-sm text-muted-foreground">
                             {/* An empty state that names the REASON. "No one to add" would send a
                                 receptionist hunting a bug; the real cause is that this patient has no
@@ -663,6 +904,16 @@ export const VisitInvitationPanel = ({
             )}
         </section>
     );
+};
+
+/** The content-free notice the server sends after an invitee's answer is saved (respond.ts, announceAnswer). */
+export const VISIT_INVITATION_ANSWERED = 'com.akashichealthrecords.fhir.visitinvitation.answered';
+
+export const VisitInvitationPanel = (props: VisitInvitationPanelProps) => {
+    const inDemoVisit = useContext(DemoVisitRoleContext) !== undefined;
+    return inDemoVisit
+        ? <p className={props.className}>Visit invitations are unavailable in this demo.</p>
+        : <OrdinaryVisitInvitationPanel {...props} />;
 };
 
 export default VisitInvitationPanel;

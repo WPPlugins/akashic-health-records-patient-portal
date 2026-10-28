@@ -70,11 +70,12 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
   const [copies, setCopies] = useState<SignedAuthorization[]>([]);
   const [openCopy, setOpenCopy] = useState<string | null>(null);
   const [copiesFailed, setCopiesFailed] = useState(false);
+  const [availability, setAvailability] = useState<string | null>(null);
   const [showCopies, setShowCopies] = useState(false);
 
   const loadCopies = useCallback(() => {
     readAuthorizations()
-      .then((signed) => { setCopies(signed); setCopiesFailed(false); })
+      .then((signed) => { setCopies(signed.authorizations); setAvailability(typeof signed.availability === 'string' ? signed.availability : null); setCopiesFailed(false); })
       .catch(() => setCopiesFailed(true));
   }, [readAuthorizations]);
   const [now, setNow] = useState(() => Date.now());
@@ -180,7 +181,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
   const toggleSignedCopy = async (offerRef: string) => {
     if (signedCopy !== null) return setSignedCopy(null);
     try {
-      const copy = (await readAuthorizations()).find((signed) => signed.offerRef === offerRef);
+      const copy = (await readAuthorizations()).authorizations.find((signed) => signed.offerRef === offerRef);
       setSignedCopy(copy ? copy.signedText : "Your signed copy could not be found. Try again in a moment.");
     } catch (failure) {
       setError(refusalOf(failure, "Your signed copy could not be opened. Try again."));
@@ -201,7 +202,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
 
         {phase.kind === "intro" && (
           <ul className="share-access-terms">
-            <li>They see your name and can reach you straight away. Your clinical record, including what is added later, opens to them as Akashic finishes sorting out what is specially protected, until you stop sharing.</li>
+            <li>They see your name and can reach you straight away. They see a structured summary of your clinical information, including what is added later, until you stop sharing. Notes, documents, images and attachments are not shared.</li>
             <li>They can message you and join case conferences about your care. They cannot book or start visits.</li>
             <li>Substance use treatment records, psychotherapy notes and other specially protected records are not shared.</li>
             <li>Nothing is shared until you see who used the code and approve them.</li>
@@ -214,6 +215,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
             <button type="button" className="btn btn-stripped share-access-history-title" onClick={() => setShowCopies((shown) => !shown)}>
               {`Your signed authorizations${copies.length ? ` (${copies.length})` : ""}`}
             </button>
+            {availability && <p className="share-access-note">{availability}</p>}
             {copiesFailed && (
               <p className="share-access-note" role="alert">
                 Your signed authorizations could not be loaded.{" "}
@@ -297,8 +299,9 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
         {phase.kind === "approved" && (
           <div className="share-access-deciding">
             <p className="share-access-note" role="status">
-              {phase.name} can now see your record. You can stop sharing from the team at any time.
+              {phase.name} can now message you and join case conferences about your care. You can stop sharing from the team at any time.
             </p>
+            {availability && <p className="share-access-note">{availability}</p>}
             <button type="button" className="btn btn-stripped share-access-doc-toggle" onClick={() => void toggleSignedCopy(phase.offerRef)}>
               {signedCopy !== null ? "Hide your signed authorization" : "Read your signed authorization"}
             </button>

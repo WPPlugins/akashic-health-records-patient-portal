@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Encounter, Patient } from 'fhir/r4';
 import { Activity, Pause, CheckCircle2, Clock, Plus, Video } from 'lucide-react';
 import './EncounterWorkspace.css';
@@ -13,8 +13,16 @@ import { ConditionModal } from '../../../modals/ConditionModal';
 import { LiveFinishConfirmDialog } from './LiveFinishConfirmDialog';
 import { EncounterVideoPane } from '../../../components/video/EncounterVideoPane';
 import { useVideoServiceContext } from '../../../services/VideoService';
+import { useEncounterServiceContext } from '../../../services/EncounterService';
+import { HttpError } from '../../../services/HttpService';
+import { moveEncounter } from '../../../utils/encounterChange';
+import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
 import { encounterContext } from '../../../services/video/videoContract';
 import { registerEncounterFinisher } from '../../../components/video/encounterFinish';
+import {
+  admitFinish, finishBlockedMessage, isFinishRefusal, recordingTarget, unsettledRecording, useViewerEpoch,
+  type FinishAdmission, type FinishRefusal,
+} from '../../../services/scribe/recordingDisposition';
 import { encounterIsVirtual } from '../../../utils/encounterClass';
 import { isVideoPrevisit } from '../../../utils/videoPrevisit';
 import { useWebSocketServiceContext } from '../../../services/WebSocketService';
@@ -33,7 +41,8 @@ interface Props {
   item: QueueItem;
   patient?: Patient;
   encounter: Encounter;
-  onFinish: () => void;
+  /** Awaited: the visit stays held for this Finish until it resolves. */
+  onFinish: (admission?: FinishAdmission) => void | Promise<void>;
   onSetOnLeave: () => void;
   /** - the reason is optional to the CALLER; the prompt below is what collects it. */
   onReopen: (reopenReason?: string) => void;
@@ -42,11 +51,75 @@ interface Props {
 
 const ENCOUNTER_UPDATED = 'com.akashichealthrecords.fhir.encounter.updated';
 
+const WITHHELD_START: Record<string, string> = {
+  'agreements-outstanding': "The visit has not started: this patient's agreements are not all in place.",
+  'agreements-unreadable': "The visit has not started: the patient's agreements could not be checked.",
+  'agreements-changed': "The visit has not started: the patient's agreements changed as it was starting.",
+  'basis-not-retained': 'The visit has not started on its own.',
+};
+const SESSION_REREAD_MS = 15_000;
+
+const refusalOf = (error: unknown): string => {
+  const said = error instanceof HttpError ? (error.body as { message?: unknown } | undefined)?.message : undefined;
+  return typeof said === 'string' && said ? said : 'The visit could not be started. Try again in a moment.';
+};
+
+// The deliberate recheck for a held start: the clinician's own start of this visit, which the server admits afresh on
+// the agreements in force now. Nothing here starts the visit on a timer or on a read. Each press belongs to this
+// opening of this practice's visit and this viewer: once it closes or moves on, its answer or refusal is not shown.
+const HeldStartRecheck: React.FC<{ item: QueueItem; encounterId: string; practiceRef?: string; onRefused: () => void }> = ({
+  item, encounterId, practiceRef, onRefused,
+}) => {
+  const { replaceActive } = useActiveEncounterContext();
+  const { changeEncounter } = useEncounterServiceContext();
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
+  const scope = useSaveScope(`${practiceRef ?? ''}|${encounterId}`, () => {
+    setBusy(false);
+    setRefusal(undefined);
+  });
+  const start = async () => {
+    const operation = scope.start();
+    setBusy(true);
+    setRefusal(undefined);
+    try {
+      const started = await operation.step(() => changeEncounter(encounterId, moveEncounter(['planned', 'arrived', 'triaged'], 'in-progress',
+        (current) => ({ period: { ...current.period, start: current.period?.start ?? new Date().toISOString() } })),
+        { transport: operation.transport }), true);
+      if (!operation.belongs()) return;
+      replaceActive({ item: { ...item, status: 'in-progress', encounter: started }, encounter: started });
+    } catch (error) {
+      if (isSaveRetired(error) || !operation.belongs()) return;
+      setRefusal(refusalOf(error));
+      onRefused();
+    } finally {
+      if (operation.belongs()) setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <button type="button" className="btn btn-blue" onClick={() => void start()} disabled={busy}>
+        {busy ? 'Checking agreements…' : 'Check agreements and start'}
+      </button>
+      {refusal && <span>{refusal}</span>}
+    </div>
+  );
+};
+
 // The server starts a video visit once both people are in the video; this unlocks the workspace in place.
-// Mounted only for a previsit, so an ordinary workspace needs no socket.
-const PrevisitStartWatch: React.FC<{ item: QueueItem; encounterId: string }> = ({ item, encounterId }) => {
+// Mounted only for a previsit, so an ordinary workspace needs no socket. A start the server held back is said
+// here, read from the participants' session record; reading it never starts the visit.
+const PrevisitStartWatch: React.FC<{ item: QueueItem; encounterId: string; practiceRef?: string }> = ({ item, encounterId, practiceRef }) => {
   const { replaceActive } = useActiveEncounterContext();
   const { subscribe, unsubscribe } = useWebSocketServiceContext();
+  const { call: videoCall, startWithheld, refreshSession } = useVideoServiceContext();
+  const inThisCall = videoCall.phase !== 'idle' && videoCall.context === encounterContext(encounterId);
+  useEffect(() => {
+    if (!inThisCall) return;
+    refreshSession();
+    const timer = window.setInterval(refreshSession, SESSION_REREAD_MS);
+    return () => window.clearInterval(timer);
+  }, [inThisCall, refreshSession]);
   useEffect(() => {
     const onUpdated = (event: { data?: Encounter }) => {
       const next = event?.data;
@@ -56,7 +129,13 @@ const PrevisitStartWatch: React.FC<{ item: QueueItem; encounterId: string }> = (
     subscribe(ENCOUNTER_UPDATED, onUpdated);
     return () => unsubscribe(ENCOUNTER_UPDATED, onUpdated);
   }, [encounterId, item, replaceActive, subscribe, unsubscribe]);
-  return null;
+  if (!inThisCall || !startWithheld) return null;
+  return (
+    <div className="mb-3 rounded-md border border-[var(--amber-line)] bg-amber-soft px-4 py-3 text-sm text-amber-ink">
+      <p role="status">{WITHHELD_START[startWithheld.code] ?? 'The visit has not started yet.'}</p>
+      <HeldStartRecheck item={item} encounterId={encounterId} practiceRef={practiceRef} onRefused={refreshSession} />
+    </div>
+  );
 };
 
 export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, onFinish, onSetOnLeave, onReopen, busy }) => {
@@ -89,6 +168,16 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
   const callIsThisEncounter = call.phase !== 'idle'
     && call.context === encounterContext(encounter.id ?? '');
   const [finishing, setFinishing] = useState(false);
+  const [finishRefused, setFinishRefused] = useState<string | null>(null);
+  // Each press belongs to its opening: another visit, viewer or practice, or leaving, ends it, and its pending
+  // Finish no longer greys out the button for the opening that follows.
+  const viewerEpoch = useViewerEpoch();
+  const openingRef = useRef(0);
+  useLayoutEffect(() => {
+    openingRef.current += 1;
+    setFinishing(false);
+    return () => { openingRef.current += 1; };
+  }, [item.patientId, encounter.id, viewerEpoch]);
 
   /*
  - FINISHING WITH A CALL LIVE ASKS FIRST, AND ONLY THEN.
@@ -107,6 +196,9 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
  */
   const [confirmFinishOpen, setConfirmFinishOpen] = useState(false);
   const requestFinish = () => {
+    // Refused before the live-call question too: there is nothing to confirm while the recording is undecided.
+    const unsettled = unsettledRecording(recordingTarget(item.patientId, encounter.id));
+    if (unsettled) { setFinishRefused(finishBlockedMessage(unsettled)); return; }
     if (callIsThisEncounter) {
       setConfirmFinishOpen(true);
       return;
@@ -114,8 +206,24 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
     void handleFinish();
   };
 
-  const handleFinish = async () => {
+  const handleFinish = async (): Promise<FinishRefusal | undefined> => {
     setConfirmFinishOpen(false);
+    // Checked and held before anything ends: the call, the note and the visit stay as they are on a refusal.
+    const opening = openingRef.current;
+    const admission = admitFinish(recordingTarget(item.patientId, encounter.id), () => openingRef.current === opening);
+    if (isFinishRefusal(admission)) {
+      const said = finishBlockedMessage(admission.blocked);
+      if (said) setFinishRefused(said);
+      return admission;
+    }
+    setFinishRefused(null);
+    try {
+      return await endThenFinish(admission);
+    } finally {
+      admission.release();
+    }
+  };
+  const endThenFinish = async (admission: FinishAdmission): Promise<undefined> => {
     setFinishing(true);
     try {
       // A no-op when no call is running, which is the overwhelmingly common case - an in-person
@@ -128,11 +236,15 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
       // not flip to `finished` - that flip is the anchor. The practitioner is not left guessing: the
       // failure lands on `call.error`, which outlives every video surface, and `CallOverlay` reports
       // it. Finish re-enables below, so this is a retry, not a dead end.
-      return;
+      return undefined;
     } finally {
-      setFinishing(false);
+      // A press whose opening ended leaves the button to the opening now on screen.
+      if (admission.holds()) setFinishing(false);
     }
-    onFinish();
+    // Ended for another visit, viewer or practice while the call was ending: nothing more is started for this one.
+    if (!admission.holds()) return undefined;
+    await onFinish(admission);
+    return undefined;
   };
   // Derive from the authoritative encounter (item.status is a stale queue snapshot - e.g. after a
   // queue-reopen or a scheduled->in-progress start it lags the real Encounter.status).
@@ -154,7 +266,7 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
 
   return (
     <Card flush className="gap-0 overflow-hidden">
-      {previsit && encounter.id && <PrevisitStartWatch item={item} encounterId={encounter.id} />}
+      {previsit && encounter.id && <PrevisitStartWatch item={item} encounterId={encounter.id} practiceRef={encounter.serviceProvider?.reference} />}
       {/* header + lifecycle */}
       <div className="px-4 py-3 border-b border-line flex items-start gap-3 flex-wrap">
         <div className="min-w-0">
@@ -196,6 +308,13 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
         </div>
       </div>
 
+      {finishRefused && (
+        <div role="alert" className="ak-notice ak-notice--error mx-4 mt-3">
+          {finishRefused}
+          {notesLocation === 'meeting' && ' The recording is in the video meeting window.'}
+          {notesLocation === 'floating' && ' The recording is in the floating notes window.'}
+        </div>
+      )}
       <div className="p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* left: documentation */}
         <div className="space-y-4">

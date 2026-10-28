@@ -9,11 +9,13 @@ import { FhirRangeDisplay } from '../../utils/fhirRange';
 import { formatDateTime } from '../../utils/dateUtils';
 import { FhirPeriodDisplay } from '../../utils/fhirPeriod';
 import { renderField } from '../../utils/renderField';
+import { conditionStatusText } from '../../utils/conditionStatus';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Card, CardHeader, CardContent } from '../ui/card';
 import { FieldHistoryProvider, FieldHistoryScope } from '../FieldHistory/FieldHistoryProvider';
 import { ShowFieldHistoryToggle } from '../FieldHistory/ShowFieldHistoryToggle';
 import { RecordEditedMarker } from '../FieldHistory/RecordEditedMarker';
+import type { ScopedSendRecovery } from '../../hooks/useScopedSendRecovery';
 import { CorrectionRequestButton, CorrectionRequestComposer, useCorrectionRequest, type SendCorrectionRequest } from '../CorrectionRequest/CorrectionRequest';
 import { FieldGroup, Section } from '../FieldHistory/FieldLayout';
 
@@ -25,6 +27,7 @@ interface FhirConditionDisplayProps {
     /** Offered to a patient for a provider-authored record, which they can ask to correct but never edit. */
     onRequestCorrection?: SendCorrectionRequest;
     correctionError?: string;
+    correctionRecovery?: ScopedSendRecovery;
 }
 
 export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
@@ -34,6 +37,7 @@ export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
                                                                               title = "Condition Details",
                                                                               onRequestCorrection,
                                                                               correctionError,
+                                                                              correctionRecovery,
                                                                           }) => {
     const renderOnsetDetails = () => {
         if (condition.onsetDateTime) {
@@ -181,7 +185,7 @@ export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
                         </DialogHeader>
 
                         {onRequestCorrection && (
-                            <CorrectionRequestComposer request={correction} onSend={onRequestCorrection} error={correctionError} idPrefix="condition" />
+                            <CorrectionRequestComposer request={correction} onSend={onRequestCorrection} error={correctionError} idPrefix="condition" earlier={correctionRecovery} />
                         )}
 
                         <Card>
@@ -199,8 +203,8 @@ export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
                             {renderField('Identification of the condition, problem or diagnosis', <FhirCodeableConceptDisplay code={condition.code} />, 'code.coding[0].display')}
                             {renderField('Category', <FhirCodeableConceptDisplay code={condition.category} multiple={true} />)}
                             {renderField('Subjective severity of condition', <FhirCodeableConceptDisplay code={condition.severity} />, 'severity.coding[0].display')}
-                            {renderField('Clinical Status', <FhirCodeableConceptDisplay code={condition.clinicalStatus} />, 'clinicalStatus.coding[0].code')}
-                            {renderField('Verification Status', <FhirCodeableConceptDisplay code={condition.verificationStatus} />, 'verificationStatus.coding[0].code')}
+                            {renderField('Clinical Status', <span>{conditionStatusText(condition.clinicalStatus, 'clinical')}</span>, 'clinicalStatus.coding[0].code')}
+                            {renderField('Verification Status', <span>{conditionStatusText(condition.verificationStatus, 'verification')}</span>, 'verificationStatus.coding[0].code')}
                             {renderField('Anatomical location, if relevant', <FhirCodeableConceptDisplay code={condition.bodySite} multiple={true} />)}
                             {renderField('Subject', <FhirReferenceDisplay references={condition.subject} />)}
                             {renderField('Encounter created as part of', <FhirReferenceDisplay references={condition.encounter} />)}

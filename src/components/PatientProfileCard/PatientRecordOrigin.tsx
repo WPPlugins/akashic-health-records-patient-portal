@@ -8,9 +8,8 @@ import {
     describeSelfRecordOrigin,
     findLatestChangeByOthersPaged,
     describeLatestChangeByOthers,
-    type MyHistoryPageResponse,
 } from '../../utils/recordOrigin/selfRecordOrigin';
-import type { MyHistoryEvent } from '../../utils/history/collapseHistory';
+import { parseMyHistoryResponse } from '../../utils/history/parseMyHistoryResponse';
 import { environment } from '../../environments/environment';
 import { fetchAllPagesAsBundle } from '../../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../../utils/pageSizeOverride';
@@ -83,11 +82,12 @@ const PatientRecordOrigin: React.FC<Props> = ({
 
         let cancelled = false;
 
-        get<{ events: MyHistoryEvent[] }>(`${environment.fhirGuardianshipApi}/my-history`)
-            .then((response) => {
+        // Both self reads go through the shared parser: an unreadable answer throws into the silent catch.
+        get<unknown>(`${environment.fhirGuardianshipApi}/my-history`)
+            .then((body) => {
                 if (cancelled) return;
                 setText(describeSelfRecordOrigin(
-                    findSelfRecordOrigin(response?.events ?? [], patientId),
+                    findSelfRecordOrigin(parseMyHistoryResponse(body).events, patientId),
                     viewerReferences,
                 ) ?? null);
             })
@@ -102,7 +102,7 @@ const PatientRecordOrigin: React.FC<Props> = ({
         findLatestChangeByOthersPaged((before) => {
             const changes = new URLSearchParams({ resource: `Patient/${patientId}`, changes: 'true' });
             if (before) changes.set('before', before);
-            return get<MyHistoryPageResponse>(`${environment.fhirGuardianshipApi}/my-history?${changes.toString()}`);
+            return get<unknown>(`${environment.fhirGuardianshipApi}/my-history?${changes.toString()}`).then(parseMyHistoryResponse);
         }, patientId, viewerReferences, undefined, () => cancelled)
             .then((change) => {
                 if (cancelled) return;

@@ -15,6 +15,7 @@ import { usePatientUnpaidInvoices } from "./usePatientUnpaidInvoices.tsx";
 import { exactOwedCents } from "./exactOwedCents";
 import { openReferrals, usePatientHomeReferrals } from "./patientHomeReferrals.ts";
 import { isStandingPlanInstruction } from "../../../utils/planActivity.ts";
+import { mayMissRecentWrite } from "../../../utils/recentWritesUnresolved.ts";
 
 /**
  * Feeds the account summary from the sources the home ALREADY holds., slice 2.
@@ -104,6 +105,7 @@ export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] 
   const { tasksBundle, cachedForPatientId } = useTaskServiceContext();
   const { patientState } = usePatientServiceContext();
   const tasksAnswered = Boolean(tasksBundle) && cachedForPatientId === patientState?.id;
+  const tasksMayBeShort = mayMissRecentWrite(tasksBundle);
   // `getCommunicationThread` IS HERE AS AN ARRIVAL TEST, NOT TO READ A THREAD. The unread count does
   // not live on the request - `getUnreadCountForRequest` looks the id up in a SEPARATE threads map and
   // returns 0 for a miss, so between the request list landing and the threads landing every thread
@@ -175,7 +177,8 @@ export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] 
     // initialises `tasksList` to `[]`, so unlike the three sources beside it this one cannot report
     // itself as unarrived: it says "nothing" from the first render. Withholding it until the cache is
     // provably this patient's is what gives this source the third state the others get for free.
-    const tasks: Countable[] | undefined = (tasksAnswered ? tasksList : undefined)
+    // A list that may be missing a recent change has no exact count either, so its count is withheld.
+    const tasks: Countable[] | undefined = (tasksAnswered && !tasksMayBeShort ? tasksList : undefined)
       // `isPatientsOwnTask` FIRST, and every patient task surface applies it: `Task?patient=<id>`
       // returns everything a task is ABOUT this patient, which includes the referrals the practice
       // must send. Counting one here would put a number on the band that no screen can explain.
@@ -202,5 +205,5 @@ export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] 
       },
       now,
     );
-  }, [appointmentsList, appointmentsBundle, tasksList, tasksAnswered, patientCommunicationRequests, messagesAnswered, getUnreadCountForRequest, unpaid, referrals, now]);
+  }, [appointmentsList, appointmentsBundle, tasksList, tasksAnswered, tasksMayBeShort, patientCommunicationRequests, messagesAnswered, getUnreadCountForRequest, unpaid, referrals, now]);
 };

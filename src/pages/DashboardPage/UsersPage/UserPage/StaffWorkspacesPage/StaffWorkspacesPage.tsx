@@ -17,6 +17,7 @@ import {
     shouldConfirmClinicianSeatRemoval,
 } from '../../../../../utils/clinicianSeatCharge';
 import { ClinicianSeatField, ClinicianSeatConfirmDialog, ClinicianSeatWithheldNote } from '../../../../../components/ClinicianSeat/ClinicianSeatField';
+import FreeSeatKeeper from './FreeSeatKeeper.tsx';
 import { ClinicianSeatRemovalDialog } from './ClinicianSeatRemovalDialog';
 import { asksToGiveClinicianSeat } from '../../../../../components/ClinicianSeat/ClinicianSeatStatus';
 import { holdBillingLimitPrompt, onBillingPaymentComplete, useBillingContext } from '../../../../../services/BillingContext.tsx';
@@ -700,6 +701,7 @@ const StaffWorkspacesPage = () => {
                     staffName={staffName}
                     onOpenChange={setSeatRemovalOpen}
                     onConfirmed={handleSeatRemovalConfirmed}
+                    billingStatus={billingStatus}
                 />
             )}
             <ClinicianSeatConfirmDialog
@@ -796,6 +798,8 @@ const StaffWorkspacesPage = () => {
                                     seated={savedClinicianEnabled}
                                 />
                             )}
+                            <FreeSeatKeeper practitionerId={practitionerState?.practitioner?.id} staffName={staffName}
+                                seated={savedClinicianEnabled} mayChoose={canManageClinicianSeats} />
                             <ClinicianSeatIncludes seated={savedClinicianEnabled} entitlements={entitlements} />
 
                             <StaffWorkspaceAssignment

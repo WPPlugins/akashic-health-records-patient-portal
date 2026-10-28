@@ -64,3 +64,39 @@ export const buildVitalObservations = (values: VitalsInput, patientId: string, e
 
   return out;
 };
+
+/** Where the person entering readings says they came from. Only "measured here" can make them this practice's own. */
+export type VitalSource = 'measured-here' | 'from-another-record';
+
+/** One reading as the native vital route takes it: typed fields only; the server owns codes, units and the record. */
+export interface NativeVitalEntry {
+  kind: 'blood-pressure' | 'heart-rate' | 'resp-rate' | 'temperature' | 'spo2' | 'height' | 'weight';
+  value?: number;
+  systolic?: number;
+  diastolic?: number;
+  effectiveDateTime: string;
+  encounterId?: string;
+  source: VitalSource;
+}
+
+const NATIVE_KIND: Record<(typeof SIMPLE_VITALS)[number]['key'], NativeVitalEntry['kind'] | undefined> = {
+  heartRate: 'heart-rate', respRate: 'resp-rate', temperature: 'temperature', spo2: 'spo2', height: 'height', weight: 'weight',
+  systolic: undefined, diastolic: undefined,
+};
+
+/** The entries to send, one per reading. A blood pressure needs both halves; BMI is shown, never sent. */
+export const buildNativeVitalEntries = (
+  values: VitalsInput, encounterId: string | undefined, nowIso: string, source: VitalSource,
+): { field: keyof VitalsInput | 'bloodPressure'; entry: NativeVitalEntry }[] => {
+  const common = { effectiveDateTime: nowIso, source, ...(encounterId ? { encounterId } : {}) };
+  const out: { field: keyof VitalsInput | 'bloodPressure'; entry: NativeVitalEntry }[] = [];
+  if (isNum(values.systolic) && isNum(values.diastolic)) {
+    out.push({ field: 'bloodPressure', entry: { kind: 'blood-pressure', systolic: values.systolic, diastolic: values.diastolic, ...common } });
+  }
+  for (const v of SIMPLE_VITALS) {
+    const value = values[v.key];
+    const kind = NATIVE_KIND[v.key];
+    if (kind && isNum(value)) out.push({ field: v.key, entry: { kind, value, ...common } });
+  }
+  return out;
+};

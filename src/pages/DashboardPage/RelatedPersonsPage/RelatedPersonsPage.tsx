@@ -29,7 +29,7 @@ import {
 } from "../../../services";
 import type { ActingAsScope, ActingAsTarget } from "../../../services/AuthService.tsx";
 import { useRelatedPersonAuthorityService } from "../../../services/RelatedPersonAuthorityService.tsx";
-import { TIER_LABELS, isCurrentGrant, tierShownFor as tierShownForGrants, type AuthorityGrant, type AuthorityTier } from "../../../services/relatedPersonAuthority";
+import { TIER_LABELS, endedFor, isCurrentGrant, tierShownFor as tierShownForGrants, type AuthorityGrant, type AuthorityTier } from "../../../services/relatedPersonAuthority";
 import { shouldShowPendingProofingBadge, type CareAccessState } from "../../../components/FhirRelatedPersonDisplay/careAccess.helpers";
 import CareAccess from "../../../components/FhirRelatedPersonDisplay/CareAccess.tsx";
 import { isMinorPatient } from "../../../utils/adolescentFeatureGate";
@@ -45,6 +45,7 @@ import { useInviteAuthority } from "../../../hooks/useInviteAuthority";
 import { useRereadWhileInvited } from "../../../hooks/useRereadWhileInvited";
 import { useLifetime } from "../../../hooks/useLifetime";
 import { onViewerChange } from "../../../utils/writeThroughHold";
+import { invitationMailNotice, type InvitationMail } from "../../../services/invitationMail";
 import ConfirmActAsDialog from "../../../components/ActAs/ConfirmActAsDialog.tsx";
 import { ArrowLeftRight, Circle, HandHeart, MessageSquare, ScanEye, Minus, Plus, Receipt, SquareArrowRight, UserRoundPen, UserRoundPlus, Users } from "lucide-react";
 import { AddRow, PersonAction, PersonAvatar, PersonHead, useWideFamilyLayout, type PersonTone } from "./FamilyPerson";
@@ -76,9 +77,8 @@ import { toast } from "sonner";
 import { Tabs, TabsList, TabsTrigger } from "../../../components/ui/tabs";
 import { patientCacheGuard } from '../../../utils/cacheOwner';
 
-// Creating a related person sends an invitation; nothing is granted until they accept it.
+// Creating a related person saves an invitation; nothing is granted until they accept it.
 const INVITATION_SENT_DETAIL = "Nothing is granted until they accept.";
-const INVITATION_SENT = `Invitation sent. ${INVITATION_SENT_DETAIL}`;
 
 // The two directions this page shows. Named rather than a bare string union at the use site so the
 // tab value and the render conditions cannot drift into disagreeing about the spelling.
@@ -92,6 +92,7 @@ export const RelatedPersonRow = ({
   relatedPerson,
   onSelect,
   tier,
+  ended = false,
   selected = false,
   subjectIsMinor = false,
 }: {
@@ -101,6 +102,8 @@ export const RelatedPersonRow = ({
   subjectIsMinor?: boolean;
   /** The grant's tier, when the reader may see grants. */
   tier?: AuthorityTier;
+  /** The server says this guardianship has ended: it grants nothing now, so it is never shown as Active. */
+  ended?: boolean;
   /** The person open beside the list. */
   selected?: boolean;
 }) => {
@@ -123,6 +126,11 @@ export const RelatedPersonRow = ({
       </span>
     ) : inviteAnswer === "pending" ? (
       <span className="ak-pill ak-pill--warn" data-testid="invite-pending">Invited</span>
+    ) : ended ? (
+      // Before the first-sign-in check: a guardian who never joined ages out too, and signing in cannot undo it.
+      <span className="access-mark is-declined" data-testid="access-ended">
+        <Minus className="size-3" aria-hidden="true" />Guardianship ended
+      </span>
     ) : joined === false ? (
       // A new-account link is active from creation; only their first sign-in says they joined.
       <span className="ak-pill ak-pill--warn" data-testid="invite-not-joined">Invited, not joined yet</span>
@@ -243,6 +251,16 @@ const AcceptedLinkLine = ({ link, onRetry }: { link: AcceptedLinkSnapshot; onRet
     return (
       <p role="alert" className="ahr-family-note" data-testid="accepted-link-refused">
         {saved}, but this list was refused to your account.
+      </p>
+    );
+  }
+  // The server says this can never show: nothing to wait for, so no Retry.
+  if (link.status === "ended" || link.status === "closed") {
+    return (
+      <p role="status" className="ahr-family-note" data-testid={`accepted-link-${link.status}`}>
+        {link.status === "ended"
+          ? <>You accepted {name}&rsquo;s invitation, but it was to act as a guardian of someone who has since turned 18, so it gives no access now.</>
+          : <>{name}&rsquo;s invitation is no longer open, so it gives no access.</>}
       </p>
     );
   }
@@ -441,21 +459,20 @@ export const MyProxiesSection = () => {
               onClick={() => handleSwitchIn(proxy)}
             />
           )}
-          {/* Only for a subject who does not already have a login: activating an adult with their own
-            * account would ask the server for a SECOND login against one patient (activate.ts guard F2b
-            * refuses it; this is the UX half). An absent flag hides it. */}
-          {proxy.subjectHasLogin === false && proxy.callerIsGuardian === true && (
+          {/* An existing login offers only a retained activation's Check; a fresh action requires a confirmed absence. */}
+          {proxy.callerIsGuardian === true && (
             <ActivateChildDialog
+              hasLogin={proxy.subjectHasLogin !== false}
               confirmEligible={confirmGuardian(proxy)}
               onSettled={(text) => setGuardianAnswer({ owner: answerOwner(proxy), text })}
               childPatientId={proxy.subjectPatientId}
               childName={subjectLabel}
               onActivated={() => refetchUntilHasLogin(proxy.subjectPatientId)}
-              renderTrigger={(open) => mayActAsGuardian(proxy) && (
+              renderTrigger={(open, checking) => mayActAsGuardian(proxy) && (
                 <PersonAction
                   icon={HandHeart}
-                  label="Give them their own login"
-                  sub="They sign in themselves. You keep access until they turn 18."
+                  label={checking ? 'Check login setup' : 'Give them their own login'}
+                  sub={checking ? 'Continue the original activation using its original email.' : 'They sign in themselves. You keep access until they turn 18.'}
                   onClick={() => { setGuardianAnswer(undefined); open(); }}
                 />
               )}
@@ -588,7 +605,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
     useFhirServiceContext();
   const {
     cachedForPatientId: relatedPersonsOwner,
-    createRelatedPerson,
+    inviteRelatedPerson,
     updateRelatedPerson,
     fetchRelatedPerson,
     deleteRelatedPerson,
@@ -721,6 +738,12 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
     setShowDeleteModal(false);
     setEditingRelatedPerson(null);
   }, [editingKept]);
+  // An ended guardianship has no access left to end, so its details can still be edited but it offers no removal; a
+  // confirmation already open when the grants say it ended closes.
+  const editingEnded = Boolean(editingRelatedPerson?.id) && endedFor(grants, editingRelatedPerson?.id);
+  useEffect(() => {
+    if (editingEnded) setShowDeleteModal(false);
+  }, [editingEnded]);
   // The link, then its access. Once the link exists, a retry re-sends only the access the server did not confirm
   // (a full resubmit would mint a duplicate link), and an access decision that ended here creates nothing again.
   // Each opening of the dialog is its own. Shared with RelatedPersonModal.tsx / EditRelatedPersonPage.tsx.
@@ -731,6 +754,15 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
     setSubmitting(false);
     setSaveProblem(null);
   };
+  // What the server said about each new link's email, kept by link so a retry of its access reports the same answer.
+  // Only the opening and viewer that sent the create keep its answer: a retired one never overwrites a newer one's.
+  const mailByLink = useRef(new Map<string, InvitationMail | undefined>());
+  useEffect(() => onViewerChange(() => mailByLink.current.clear()), []);
+  const createRelatedPersonFor = useCallback((stillCurrent: () => boolean) => async (payload: Record<string, unknown>) => {
+    const { relatedPerson, mail } = await inviteRelatedPerson(payload);
+    if (relatedPerson?.id && stillCurrent()) mailByLink.current.set(relatedPerson.id, mail);
+    return relatedPerson;
+  }, [inviteRelatedPerson]);
   // Another viewer, practice or acted-as link: the dialog is usable again, whatever an earlier viewer left running,
   // and says nothing about that viewer's save.
   useEffect(() => onViewerChange(() => {
@@ -991,7 +1023,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
               ),
               ...(photo && { photo }),
             },
-            createRelatedPerson,
+            createRelatedPersonFor(current),
             current,
         );
         // Closed, reopened or another viewer meanwhile: nothing here is about the dialog now on screen.
@@ -1013,9 +1045,9 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
         }
         holdWritten(step.relatedPerson.id, tier, grants);
 
-        toast.success(retrying ? INVITATION_SENT : `Invitation sent to ${firstname.trim()}. ${INVITATION_SENT_DETAIL}`, {
-          position: "top-right",
-        });
+        const mail = step.relatedPerson.id ? mailByLink.current.get(step.relatedPerson.id) : undefined;
+        const notice = invitationMailNotice(mail, retrying ? "them" : firstname.trim());
+        toast[notice.tone](`${notice.text} ${INVITATION_SENT_DETAIL}`, { position: "top-right" });
         setShowAddEditModal(false);
       } else {
         // For update, we still need to transform to FHIR format
@@ -1059,7 +1091,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
   };
 
   const handleDeleteRelatedPerson = async () => {
-    if (!editingRelatedPerson || editingKept) return;
+    if (!editingRelatedPerson || editingKept || editingEnded) return;
 
     setDeleting(true);
     try {
@@ -1174,6 +1206,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                 onSelect={viewRelatedPerson}
                 subjectIsMinor={subjectIsMinor}
                 tier={tierShownFor(relatedPerson.id)}
+                ended={endedFor(grants, relatedPerson.id)}
                 selected={showDirectionTabs && wide && shownPerson?.id === relatedPerson.id}
               />
             ))}
@@ -1200,6 +1233,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                     relatedPerson={shownPerson}
                     displayName={shownDisplayName || "this person"}
                     grant={grantFor(shownPerson.id)}
+                    ended={endedFor(grants, shownPerson.id)}
                     onRevoked={closePerson}
                   />
                 }
@@ -1354,6 +1388,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                         relatedPerson={selectedRelatedPerson}
                         displayName={shownDisplayName || "this person"}
                         grant={grantFor(selectedRelatedPerson.id)}
+                        ended={endedFor(grants, selectedRelatedPerson.id)}
                         onUpdatePermissions={() => setSheetView("permissions")}
                         onShowActivity={() => setSheetView("activity")}
                         onRevoked={closePerson}
@@ -1413,6 +1448,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                       relatedPerson={selectedRelatedPerson}
                       displayName={formatFhirHumanName(selectedName, { emptyText: "" }) || "this person"}
                       grant={grantFor(selectedRelatedPerson.id)}
+                      ended={endedFor(grants, selectedRelatedPerson.id)}
                       onUpdatePermissions={() => setSheetView("permissions")}
                       onRevoked={() => {
                         setShowDisplaySheet(false);
@@ -1471,7 +1507,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                   )}
 
                   <div className="flex justify-end gap-2 mt-6">
-                    {editingRelatedPerson && (
+                    {editingRelatedPerson && !editingEnded && (
                       <Button
                         type="button"
                         variant="destructive"
@@ -1512,7 +1548,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
             )}
 
             {/* Delete Confirmation Dialog */}
-            <Dialog open={showDeleteModal} onOpenChange={setShowDeleteModal}>
+            <Dialog open={showDeleteModal && !editingEnded} onOpenChange={setShowDeleteModal}>
               <DialogContent className="sm:max-w-md lg:p-6 md:p-6 p-3">
                 <DialogHeader className="text-start">
                   <DialogTitle>{isPatient ? "Remove this person" : "Delete Related Person"}</DialogTitle>

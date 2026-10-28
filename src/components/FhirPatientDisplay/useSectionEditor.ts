@@ -5,7 +5,7 @@ import { saveOverCurrent } from "../../utils/saveOverCurrent";
 import { olderThan } from "../../utils/versionOrder";
 import { isRecordChanged } from "../../utils/recordChanged";
 import { isSaveRetired, isSaveTimedOut, useSaveScope, type SaveOperation } from "../../utils/saveOperation";
-import { describeWriteFailure } from "../../utils/fetchFailureMessage";
+import { describeWriteFailure, ownFailureSentence } from "../../utils/fetchFailureMessage";
 import { sectionChangedSince } from "./sectionBaseline";
 
 /** A section's save: the conditional write, admitted by the save it belongs to before anything is installed. */
@@ -115,12 +115,12 @@ export const useSectionEditor = <D,>({ patient, pick, draftOf, apply, updatePati
         return;
       }
       if (isSaveTimedOut(saveError)) {
-        setError(saveError.message);
+        setError(ownFailureSentence(saveError));
         if (saveError.mayHaveSaved) setStale(true);
         return;
       }
       if (isRecordChanged(saveError)) {
-        setError(saveError.message);
+        setError(ownFailureSentence(saveError));
         setStale(true);
         return;
       }

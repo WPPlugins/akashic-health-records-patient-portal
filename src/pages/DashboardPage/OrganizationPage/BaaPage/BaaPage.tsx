@@ -3,9 +3,34 @@ import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
 import { CheckCircle, Clock, Download, FileText, XCircle } from 'lucide-react';
 import { Skeleton } from '../../../../components/ui/skeleton.tsx';
 import { BaaRecord, BaaHistoryEntry, useBAAService } from '../../../../services/BAAService.tsx';
+import { signedRecordFor, type SignProof } from './baaSignOutcome';
 import BaaSignModal from './BaaSignModal.tsx';
 import BaaUploadModal from './BaaUploadModal.tsx';
+import MsaAcceptForm from './MsaAcceptForm.tsx';
 import { relayServerFailure } from '../../../../utils/fetchFailureMessage';
+import { useAuthServiceContext } from '../../../../services/AuthService';
+import { HttpError } from '../../../../services/HttpService.tsx';
+import { isSaveRetired, startSaveOperation } from '../../../../utils/saveOperation';
+import { writeThroughViewer } from '../../../../utils/writeThroughHold';
+import { clearBaaUploadReference, loadBaaUploadReference, type BaaUploadReference } from '../../../../utils/baaUploadAttempt';
+
+/** An earlier upload from this browser that is not settled: unknown, unproved, held, or not yet checkable. */
+type OpenAttempt =
+    | { kind: 'unknown'; reference: BaaUploadReference }
+    | { kind: 'unchecked'; reference: BaaUploadReference }
+    | { kind: 'held'; reference: BaaUploadReference }
+    | { kind: 'unproved' };
+
+const RECOVERED_NOTES: Record<string, string> = {
+    admitted: 'Your earlier submission is awaiting review.',
+    withdrawn: 'Your earlier submission was withdrawn.',
+    replaced: 'Your earlier submission was replaced by a newer one.',
+    executed: 'Your earlier submission was counter-signed and is now in force.',
+    retired: 'Your earlier submission was retired before it arrived.',
+    'not-admitted': 'Your earlier submission never arrived. You can send it again.',
+};
+
+const codeOf = (error: unknown) => (error instanceof HttpError ? (error.body as { code?: string } | undefined)?.code : undefined);
 
 const StatusBadge: React.FC<{ status: BaaRecord['status'] }> = ({ status }) => {
     if (status === 'active') {
@@ -51,7 +76,11 @@ const InfoRow: React.FC<{ label: string; value: string }> = ({ label, value }) =
 );
 
 const BaaPage: React.FC = () => {
-    const { getBaa, getBaaHistory, withdrawPendingBaa } = useBAAService();
+    const { getBaa, getBaaHistory, withdrawPendingBaa, recoverUpload, retireUploadAttempt } = useBAAService();
+    const { wpOrganization, currentUser } = useAuthServiceContext();
+    const [openAttempt, setOpenAttempt] = useState<OpenAttempt | null>(null);
+    const [attemptBusy, setAttemptBusy] = useState(false);
+    const [note, setNote] = useState<string | null>(null);
     const [baaRecord, setBaaRecord] = useState<BaaRecord | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -69,17 +98,117 @@ const BaaPage: React.FC = () => {
     const [withdrawing, setWithdrawing] = useState(false);
     const [withdrawError, setWithdrawError] = useState<string | null>(null);
 
+    const reloadStatus = useCallback(() => {
+        getBaa()
+            .then(setBaaRecord)
+            .catch((err) => setError(relayServerFailure(err, 'Failed to load BAA status.')));
+    }, [getBaa]);
+
+    /**
+     * An upload this browser started and did not see settle - a closed window, a reload - is asked about
+     * once, read-only, with its original reference. Whatever it says is shown; this page never sends its
+     * file again or withdraws anything on its behalf.
+     */
+    const checkOpenAttempt = useCallback(async () => {
+        const practiceId = wpOrganization.current?.id;
+        if (!practiceId) return;
+        const viewer = writeThroughViewer();
+        const stored = loadBaaUploadReference(practiceId, viewer, currentUser?.cognito?.sub);
+        if (!stored) { setOpenAttempt(null); return; }
+        if ('unproved' in stored) { setOpenAttempt({ kind: 'unproved' }); return; }
+        const { reference } = stored;
+        const live = () => wpOrganization.current?.id === practiceId && writeThroughViewer() === viewer;
+        setAttemptBusy(true);
+        try {
+            const answer = await recoverUpload(reference, startSaveOperation(live).transport);
+            if (!live()) return;
+            clearBaaUploadReference(practiceId, reference.attemptId);
+            setOpenAttempt(null);
+            setNote(RECOVERED_NOTES[answer.outcome] ?? null);
+            reloadStatus();
+        } catch (err) {
+            if (!live() || isSaveRetired(err)) return;
+            const code = codeOf(err);
+            setOpenAttempt(code === 'attempt-unknown'
+                ? { kind: 'unknown', reference }
+                : code === 'attempt-changed' || code === 'pending-ambiguous'
+                    ? { kind: 'held', reference }
+                    : { kind: 'unchecked', reference });
+        } finally {
+            setAttemptBusy(false);
+        }
+    }, [wpOrganization, currentUser, recoverUpload, reloadStatus]);
+
+    useEffect(() => { void checkOpenAttempt(); }, [checkOpenAttempt]);
+
+    /** Fences an attempt whose arrival is unknown so it can never land, before anything else is sent. */
+    const retireOpenAttempt = async (reference: BaaUploadReference) => {
+        const practiceId = reference.practiceId;
+        const live = () => wpOrganization.current?.id === practiceId && writeThroughViewer() === reference.viewer;
+        setAttemptBusy(true);
+        try {
+            await retireUploadAttempt(reference, startSaveOperation(live).transport);
+            if (!live()) return;
+            clearBaaUploadReference(practiceId, reference.attemptId);
+            setOpenAttempt(null);
+            setNote('Your earlier submission was retired. You can send it again.');
+            reloadStatus();
+        } catch (err) {
+            if (!live() || isSaveRetired(err)) return;
+            // Admitted first: what it became is read again rather than assumed.
+            if (codeOf(err) === 'attempt-has-standing') void checkOpenAttempt();
+            else setNote(relayServerFailure(err, 'That submission could not be retired. Check it again shortly.'));
+        } finally {
+            setAttemptBusy(false);
+        }
+    };
+
+    const dismissUnproved = () => {
+        const practiceId = wpOrganization.current?.id;
+        if (practiceId) clearBaaUploadReference(practiceId, '');
+        setOpenAttempt(null);
+    };
+
+    const openUpload = () => {
+        if (openAttempt && openAttempt.kind !== 'unproved') {
+            setNote('Your earlier submission is not settled yet. Check it or retire it before sending another.');
+            return;
+        }
+        setShowUploadModal(true);
+    };
+
+    const handleSettled = (message: string) => {
+        setShowUploadModal(false);
+        setShowReplace(false);
+        setNote(message);
+        reloadStatus();
+        loadHistory();
+        void checkOpenAttempt();
+    };
+
     const handleWithdraw = async () => {
+        const shown = baaRecord?.pending;
+        if (!shown) return;
+        const draft = { documentKey: shown.documentKey, signedAt: shown.signedAt };
+        const practiceId = wpOrganization.current?.id;
+        const live = () => wpOrganization.current?.id === practiceId;
         setWithdrawing(true);
         setWithdrawError(null);
         try {
-            await withdrawPendingBaa();
-            // CLEARED LOCALLY RATHER THAN REFETCHED. The read that would confirm this is eventually
-            // consistent, so asking again immediately can return the submission just withdrawn -- and
-            // a practice shown their retraction failing when it succeeded will send another.
-            setBaaRecord((prev) => (prev ? { ...prev, pending: undefined } : prev));
+            await withdrawPendingBaa(draft, startSaveOperation(live).transport);
+            if (!live()) return;
+            // CLEARED LOCALLY RATHER THAN REFETCHED, and only while it is still the draft withdrawn. The
+            // read that would confirm this is eventually consistent, so asking again immediately can
+            // return the submission just withdrawn.
+            setBaaRecord((prev) => (prev?.pending?.documentKey === draft.documentKey && prev.pending.signedAt === draft.signedAt
+                ? { ...prev, pending: undefined }
+                : prev));
             setConfirmWithdraw(false);
         } catch (err) {
+            if (!live() || isSaveRetired(err)) return;
+            // A newer submission, or one no longer awaiting review, is shown as it now is.
+            const code = codeOf(err);
+            if (code === 'replaced' || code === 'not-pending' || code === 'already-counter-signed') reloadStatus();
             // The server distinguishes "there was nothing pending" from "we counter-signed it first,
             // and it is now the agreement in force". Its message says which, and collapsing them would
             // tell a practice their withdrawal worked when the document now binds them.
@@ -113,8 +242,11 @@ const BaaPage: React.FC = () => {
     const replaced = history?.filter((entry) => entry.status === 'superseded') ?? null;
 
     // A signature can retire the agreement in force, so the chooser closes and the history is read again.
-    const handleSigned = (record: BaaRecord) => {
-        setBaaRecord(record);
+    // Applied only for the practice the signature was started on. The receipt stays its own fact beside what
+    // was observed now; nothing of an earlier agreement's signature or copy is carried onto it.
+    const signedFor = (practiceId: string | undefined) => (record: BaaRecord, proof?: SignProof) => {
+        if (wpOrganization.current?.id !== practiceId) return;
+        setBaaRecord((prev) => signedRecordFor(prev, record, proof));
         setShowSignModal(false);
         setShowReplace(false);
         loadHistory();
@@ -125,21 +257,86 @@ const BaaPage: React.FC = () => {
         setShowUploadModal(false);
         setShowReplace(false);
         loadHistory();
+        void checkOpenAttempt();
     };
 
-    const status = baaRecord?.status ?? null;
+    const status = baaRecord?.currentUnconfirmed ? undefined : baaRecord?.status ?? null;
     // A FIRST SUBMISSION IS PENDING WITH NOTHING IN FORCE. The server reports the agreement in force as
     // `status` and a custom one awaiting counter-signature as `pending`, so a practice that has only ever
     // uploaded its own reads `status: null` with `pending` set. That is not "no BAA on file": it is the
     // same waiting state the replace path shows, without an agreement behind it.
     const awaitingFirst = status === null && Boolean(baaRecord?.pending);
+    const msaFirst = baaRecord?.msa?.standing.state === 'outstanding';
 
     return (
         <div>
-            {status === null && !awaitingFirst && !isLoading && !error && (
+            {note && (
+                <div className="mb-4">
+                    <DismissibleAlert status="info" onDismiss={() => setNote(null)}>{note}</DismissibleAlert>
+                </div>
+            )}
+            {openAttempt && (
+                <div className="mb-4 rounded border border-line bg-sunken p-3 text-start text-sm">
+                    {openAttempt.kind === 'unknown' && (
+                        <>
+                            <p>We could not confirm your earlier submission. It may still arrive.</p>
+                            <p className="mt-2 flex gap-2">
+                                <button type="button" className="btn btn-blue-ghost" disabled={attemptBusy} onClick={() => void checkOpenAttempt()}>Check again</button>
+                                <button type="button" className="btn btn-red-ghost" disabled={attemptBusy} onClick={() => void retireOpenAttempt(openAttempt.reference)}>Retire it</button>
+                            </p>
+                        </>
+                    )}
+                    {openAttempt.kind === 'unchecked' && (
+                        <>
+                            <p>We could not check your earlier submission just now.</p>
+                            <p className="mt-2">
+                                <button type="button" className="btn btn-blue-ghost" disabled={attemptBusy} onClick={() => void checkOpenAttempt()}>Check again</button>
+                            </p>
+                        </>
+                    )}
+                    {openAttempt.kind === 'held' && (
+                        <p>Your earlier submission needs Akashic to review it before anything else changes.</p>
+                    )}
+                    {openAttempt.kind === 'unproved' && (
+                        <>
+                            <p>An earlier upload from this browser could not be checked. If a submission seems to be missing, contact Akashic.</p>
+                            <p className="mt-2">
+                                <button type="button" className="btn btn-blue-ghost" onClick={dismissUnproved}>Dismiss</button>
+                            </p>
+                        </>
+                    )}
+                </div>
+            )}
+            {baaRecord?.pendingRead === 'failed' && (
+                <div className="mb-4">
+                    <DismissibleAlert status="warning">
+                        We could not check whether a submission is awaiting review. Reload to try again.
+                    </DismissibleAlert>
+                </div>
+            )}
+            {status === null && !awaitingFirst && !isLoading && !error && msaFirst && baaRecord?.msa?.preview && (
+                // The first BAA, standard or custom, follows the owner's MSA acceptance; an executed BAA never waits on it.
+                <div className="mb-8 space-y-4">
+                    <p className="text-sm">The practice owner accepts the Master Subscription Agreement before your first Business Associate Agreement.</p>
+                    <MsaAcceptForm
+                        key={baaRecord.msa.preview.version + baaRecord.msa.preview.factsDigest}
+                        preview={baaRecord.msa.preview}
+                        onAccepted={reloadStatus}
+                        onRefresh={reloadStatus}
+                    >
+                        {({ body, actions }) => (
+                            <div className="space-y-4">
+                                {body}
+                                {actions}
+                            </div>
+                        )}
+                    </MsaAcceptForm>
+                </div>
+            )}
+            {status === null && !awaitingFirst && !isLoading && !error && !msaFirst && (
                 // Converted off @wordpress/components while here - same layout, no WP dependency.
                 <div className="flex items-center justify-end gap-2 mb-8">
-                    <button type="button" className="btn btn-blue-ghost" onClick={() => setShowUploadModal(true)}>
+                    <button type="button" className="btn btn-blue-ghost" onClick={openUpload}>
                         Upload Your Own BAA
                     </button>
                     <button type="button" className="btn btn-blue" onClick={() => setShowSignModal(true)}>
@@ -201,7 +398,7 @@ const BaaPage: React.FC = () => {
                                 <button
                                     type="button"
                                     className="btn btn-blue-ghost"
-                                    onClick={() => setShowUploadModal(true)}
+                                    onClick={openUpload}
                                 >
                                     Upload Your Own BAA
                                 </button>
@@ -226,7 +423,9 @@ const BaaPage: React.FC = () => {
                             Required under HIPAA for patient portal access.
                         </p>
                     </div>
-                    {status && <StatusBadge status={status} />}
+                    {baaRecord?.currentUnconfirmed
+                        ? <span className="chip">Current status unconfirmed</span>
+                        : status && <StatusBadge status={status} />}
                 </div>
             </div>
             <div className="ak-page-body space-y-2">
@@ -284,6 +483,13 @@ const BaaPage: React.FC = () => {
                     </div>
                 ) : (
                     <div className="space-y-1">
+                        {baaRecord?.ownReceipt && (
+                            <p className="text-sm text-ink-muted" role="status" data-testid="baa-own-receipt">
+                                {baaRecord.currentUnconfirmed
+                                    ? `Your signature was recorded on ${new Date(baaRecord.ownReceipt.signedAt).toLocaleString()}. The agreement now in force could not be confirmed just now.`
+                                    : `Your signature was recorded on ${new Date(baaRecord.ownReceipt.signedAt).toLocaleString()}. The agreement this practice now shows is below.`}
+                            </p>
+                        )}
                         {baaRecord?.signedBy && (
                             <>
                                 <InfoRow label="Signed by" value={`${baaRecord.signedBy.name}, ${baaRecord.signedBy.title}`} />
@@ -475,14 +681,17 @@ const BaaPage: React.FC = () => {
                     htmlTemplateUrl={baaRecord?.htmlTemplateUrl}
                     published={baaRecord?.document}
                     onClose={() => setShowSignModal(false)}
-                    onSigned={handleSigned}
+                    onSigned={signedFor(wpOrganization.current?.id)}
                 />
             )}
 
             {showUploadModal && (
                 <BaaUploadModal
-                    onClose={() => setShowUploadModal(false)}
+                    onClose={() => { setShowUploadModal(false); void checkOpenAttempt(); }}
                     onUploaded={handleUploaded}
+                    onSettled={handleSettled}
+                    shownPending={baaRecord?.pending ? { documentKey: baaRecord.pending.documentKey, signedAt: baaRecord.pending.signedAt } : null}
+                    pendingGeneration={baaRecord?.pendingGeneration}
                     agreementInForce={status === 'active'}
                 />
             )}

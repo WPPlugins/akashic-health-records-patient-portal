@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { SelectControl } from "../../../components/ui/select-control";
 import { TextControl } from "../../../components/ui/text-control";
 import { FormTokenField } from "../../../components/ui/form-token-field";
@@ -14,11 +14,12 @@ import {
     IValueSet,
     useAuthServiceContext,
     useHealthcareServiceServiceContext,
-    useValueSetServiceContext,
 } from '../../../services';
 import { useFhirLocations } from '../../../hooks';
-import { useServiceCategories, ServiceCategory } from '../../../config/serviceCategories';
-import { PRACTICE_TYPE_SYSTEM } from '../../../utils/staffRoleCatalog';
+import type { ServiceCategory } from '../../../config/serviceCategories';
+import {
+    MIN_SNOMED_SEARCH_CHARS, SNOMED_SYSTEM, usePracticeServiceCategories, useScopedServiceTypeSearch,
+} from '../../../components/ServiceTypeSearch/useScopedServiceTypeSearch';
 import {
     SERVICE_DEFAULT_DURATION_EXTENSION_URL,
     DURATION_QUICK_PICK_MINUTES,
@@ -50,9 +51,6 @@ import { relayServerFailure } from '../../../utils/fetchFailureMessage';
 // The slim "Add a service" editor (design §4). Persists a FHIR HealthcareService whose `type` is a SNOMED
 // concept picked via live, category-scoped search (design §3) - the standard code is invisible plumbing. Every
 // other HealthcareService field stays unset (still valid FHIR); the full editor remains the advanced/edit path.
-const SNOMED_SYSTEM = 'http://snomed.info/sct';
-// The terminology server rejects term searches shorter than this (HAPI-0389).
-const MIN_SNOMED_SEARCH_CHARS = 3;
 
 interface AddServiceModalProps {
     onRequestClose: () => void;
@@ -65,12 +63,13 @@ interface AddServiceModalProps {
 }
 
 const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialCategoryCode }: AddServiceModalProps) => {
-    const { categories, loading: categoriesLoading, error: categoriesError } = useServiceCategories();
-    const { searchSnomed } = useValueSetServiceContext();
+    const { categories, scopedCategories, loading: categoriesLoading, error: categoriesError } = usePracticeServiceCategories();
     const {
         createHealthcareService,
         updateHealthcareService,
         deleteHealthcareService,
+        checkHealthcareService,
+        isDeleteUnconfirmed,
         setHealthcareServicesList,
     } = useHealthcareServiceServiceContext();
     const { wpOrganization } = useAuthServiceContext();
@@ -80,8 +79,6 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
 
     const [categoryCode, setCategoryCode] = useState(initialCategoryCode ?? servicePracticeCategoryOf(service) ?? '');
     const [query, setQuery] = useState('');
-    const [results, setResults] = useState<IValueSet[]>([]);
-    const [searching, setSearching] = useState(false);
     const [selectedConcept, setSelectedConcept] = useState<IValueSet | undefined>(() => {
         const coding = service?.type?.[0]?.coding?.[0];
         return coding?.code
@@ -99,6 +96,8 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | undefined>();
     const [confirmingDelete, setConfirmingDelete] = useState(false);
+    const [deleteUnconfirmed, setDeleteUnconfirmed] = useState(false);
+    const [checkWords, setCheckWords] = useState<string>();
 
     // Per-service duration override. '' = inherit the org default; a number string = a quick-pick; 'custom' reveals
     // a free minutes input (uncapped - e.g. a multi-day hospital stay).
@@ -136,19 +135,6 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         [categories, categoryCode],
     );
 
-    // Limit the category picker to the org's selected practice types (unified taxonomy, design §5). If the org
-    // hasn't set any practice types yet, fall back to the full list so services can still be added.
-    const scopedCategories = useMemo(() => {
-        const orgTypeCodes = (wpOrganization.current?.type ?? [])
-            .flatMap((concept) => concept.coding ?? [])
-            .filter((coding) => coding.system === PRACTICE_TYPE_SYSTEM)
-            .map((coding) => coding.code)
-            .filter((code): code is string => Boolean(code));
-        if (orgTypeCodes.length === 0) return categories;
-        const set = new Set(orgTypeCodes);
-        return categories.filter((category) => set.has(category.code));
-    }, [categories, wpOrganization]);
-
     // A new service defaults to the first practice type; an edit keeps what it had, even no category.
     useEffect(() => {
         if (!isEdit && !categoryCode && scopedCategories.length > 0) {
@@ -156,26 +142,8 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         }
     }, [isEdit, scopedCategories, categoryCode]);
 
-    // Debounced SNOMED search within the selected category's ECL scope. A monotonically increasing id guards
-    // against a slow earlier request overwriting a newer one.
-    const searchIdRef = useRef(0);
-    useEffect(() => {
-        if (!selectedCategory || query.trim().length < MIN_SNOMED_SEARCH_CHARS || selectedConcept) {
-            setResults([]);
-            setSearching(false);
-            return;
-        }
-        const currentId = ++searchIdRef.current;
-        setSearching(true);
-        const timer = setTimeout(async () => {
-            const found = await searchSnomed(selectedCategory.ecl, query.trim());
-            if (currentId === searchIdRef.current) {
-                setResults(found);
-                setSearching(false);
-            }
-        }, 300);
-        return () => clearTimeout(timer);
-    }, [selectedCategory, query, selectedConcept, searchSnomed]);
+    // The same scoped search the full service editor uses; it rests while a concept is chosen.
+    const { results, searching } = useScopedServiceTypeSearch(selectedCategory, query, Boolean(selectedConcept));
 
     /*
      * THE NAME IS SEEDED FROM THE CONCEPT, NOT OWNED BY IT, and the difference is the whole point of the
@@ -202,13 +170,11 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         if (nameIsOursToReplace()) setName('');
         setSelectedConcept(undefined);
         setQuery('');
-        setResults([]);
     }, [nameIsOursToReplace]);
 
     const pickConcept = (concept: IValueSet) => {
         if (nameIsOursToReplace()) setName(concept.display);
         setSelectedConcept(concept);
-        setResults([]);
     };
 
     const locationOptions = useMemo(
@@ -368,13 +334,50 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             onDeleted?.();
             onRequestClose();
         } catch (deleteError) {
+            setSaving(false);
+            if (isDeleteUnconfirmed?.(service)) {
+                setConfirmingDelete(false);
+                setDeleteUnconfirmed(true);
+                setCheckWords(undefined);
+                return;
+            }
             setError(relayServerFailure(deleteError, 'Failed to delete service. Please try again.'));
+        }
+    };
+
+    // Check: the exact read. Neither answer ends the earlier request, so the service stays off booking either way.
+    const handleCheckDelete = async () => {
+        if (!service?.id || !checkHealthcareService) return;
+        setSaving(true);
+        try {
+            const found = await checkHealthcareService(service.id);
+            setCheckWords(found === 'absent'
+                ? 'It is no longer listed, but whether the earlier request finished is still not known.'
+                : 'It is still listed, and the earlier request may still finish. You can delete it again.');
+        } catch {
+            setCheckWords('We could not check just now. Try again.');
+        } finally {
             setSaving(false);
         }
     };
 
     return (
         <Modal title={isEdit ? 'Edit service' : 'Add a service'} onRequestClose={onRequestClose} size="medium">
+            {deleteUnconfirmed && (
+                <>
+                    <DismissibleAlert status="warning">
+                        <span role="status">
+                            Deleting “{name.trim() || 'this service'}” could not be confirmed. It is not offered for booking until this is settled.
+                            {checkWords && <> {checkWords}</>}
+                        </span>
+                        <span className="mt-2 flex gap-2">
+                            <button type="button" className="btn btn-blue-ghost-sm" onClick={() => void handleCheckDelete()} disabled={saving}>Check again</button>
+                            <button type="button" className="btn btn-red-ghost" onClick={() => void handleDelete()} disabled={saving}>Delete again</button>
+                        </span>
+                    </DismissibleAlert>
+                    <Spacer margin={4} />
+                </>
+            )}
             {(error || categoriesError) && (
                 <>
                     <DismissibleAlert status="error">

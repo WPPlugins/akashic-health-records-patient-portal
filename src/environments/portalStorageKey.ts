@@ -170,13 +170,11 @@ export const migrateStackSession = (
 };
 
 /**
- * Keys under a portal's prefix that must SURVIVE a sign-out.
- *
- * Empty today, and it is a list rather than an absence on purpose: the sweep below removes everything
- * under the prefix, so anything that must outlive a session has to be NAMED here with a reason. Leaving
- * it out of the sweep by accident is the failure this whole change exists to remove.
+ * Keys under a portal's prefix that must SURVIVE the sweep below, each named with its reason. The legacy token
+ * keys: the session lives in the credential record, and a token an older build left proves nothing about who owns
+ * it, so a sign-out neither reads, revokes nor deletes it.
  */
-export const SESSION_SURVIVORS: readonly string[] = [];
+export const SESSION_SURVIVORS: readonly string[] = ['accessToken', 'idToken', 'refreshToken', 'tokenExpiration', 'sessionId'];
 
 /**
  * Clear one portal's session by PREFIX, not by listing what to remove.

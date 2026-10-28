@@ -7,6 +7,7 @@ import {
     useWebSocketServiceContext
 } from '../services';
 import { isArchived } from '../utils/archivedResource';
+import { useNoticeFence } from './useNoticeFence';
 
 /**
  * A RESULT THE SERVER ALREADY PUSHED, AND NOBODY WAS LISTENING FOR.
@@ -25,9 +26,10 @@ import { isArchived } from '../utils/archivedResource';
  */
 export const useFhirDiagnosticReportBroadcast = () => {
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
-    const { diagnosticReportsList, setDiagnosticReportsList } = useDiagnosticReportServiceContext();
+    const { diagnosticReportsList, setDiagnosticReportsList, fetchDiagnosticReport } = useDiagnosticReportServiceContext();
     const { patientState } = usePatientServiceContext();
     const { extractReferenceId } = useFhirServiceContext();
+    const fence = useNoticeFence(patientState?.id);
 
     useEffect(() => {
         if (!patientState) {
@@ -53,6 +55,29 @@ export const useFhirDiagnosticReportBroadcast = () => {
              */
             const patientId = report?.subject ? extractReferenceId(report.subject) : undefined;
             if (!patientId || patientState.id !== patientId) {
+                return;
+            }
+
+            // The patient's own channel names which report changed and nothing of it: what may be shown is read
+            // again through the gated GET, and a report that read no longer returns leaves the list.
+            // Every event about a report retires a reread still pending for it, and so does a change of patient.
+            const stands = report.id ? fence.claim(report.id) : () => false;
+            if (cloudEvent.data?.invalidated === true && report.id) {
+                const id = report.id;
+                if (eventType === 'com.akashichealthrecords.fhir.diagnosticreport.deleted') {
+                    setDiagnosticReportsList(prev => prev.filter(p => p.id !== id));
+                    return;
+                }
+                fetchDiagnosticReport(id, true)
+                    .then((fresh) => {
+                        if (!stands()) return;
+                        setDiagnosticReportsList(prev => (isArchived(fresh)
+                            ? prev.filter(p => p.id !== id)
+                            : prev.some(p => p.id === id) ? prev.map(p => p.id === id ? fresh : p) : [...prev, fresh]));
+                    })
+                    .catch(() => {
+                        if (stands()) setDiagnosticReportsList(prev => prev.filter(p => p.id !== id));
+                    });
                 return;
             }
 
@@ -94,5 +119,5 @@ export const useFhirDiagnosticReportBroadcast = () => {
             unsubscribe('com.akashichealthrecords.fhir.diagnosticreport.updated', handleDiagnosticReportEvent);
             unsubscribe('com.akashichealthrecords.fhir.diagnosticreport.deleted', handleDiagnosticReportEvent);
         };
-    }, [patientState, subscribe, unsubscribe, extractReferenceId, diagnosticReportsList, setDiagnosticReportsList]);
+    }, [patientState, subscribe, unsubscribe, extractReferenceId, diagnosticReportsList, setDiagnosticReportsList, fetchDiagnosticReport, fence]);
 };

@@ -2,6 +2,7 @@ import type { DiagnosticReport, Encounter, EpisodeOfCare, MedicationRequest, Obs
 import { createdAtOrganization } from "./createdAtOrganization";
 import { readReportText } from "./reportText";
 import { WITHDRAWN_RESULT_TEXT, withheldText } from "./returnedPublication";
+import { medicationNameOf } from "./medicationName";
 
 /**
  * ONE MERGED STREAM ACROSS EVERY PRACTICE - the spine of the approved record.
@@ -476,7 +477,7 @@ export const prescriptionEvent = (request: MedicationRequest): RecordEvent => ({
     id: `MedicationRequest/${request.id}`,
     kind: "prescription",
     when: request.authoredOn,
-    title: request.medicationCodeableConcept?.text?.trim() || "Prescription",
+    title: medicationNameOf(request) ?? "Prescription",
     detail: request.dosageInstruction?.[0]?.text?.trim(),
     ...practiceOf(request, request.requester),
     ...clinicianOf(request.requester),

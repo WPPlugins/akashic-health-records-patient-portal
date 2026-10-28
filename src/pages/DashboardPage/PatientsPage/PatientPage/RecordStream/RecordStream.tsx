@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { FileClock, ListFilter, Search, X } from "lucide-react";
 
@@ -21,6 +21,7 @@ import HealthSummary from "./HealthSummary";
 import RecordFilterSheet from "./RecordFilterSheet";
 import RecordDetailOverlay, { useRecordDetailOpen, useTwoPanes } from "./RecordDetailOverlay";
 import PatientRecordNav from "../PatientRecordNav";
+import { RecordPracticeNote, useGovernedPage, useRecordPractice, useRetireOnPracticeChange, viewForPractice } from "../../../../../contexts/RecordPracticeContext";
 import "./RecordStream.css";
 
 /**
@@ -50,12 +51,30 @@ export const RecordStream = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     // Medications sends vaccinations here with `?lens=now`: they live on the Now lens.
     const [lens, setLens] = useState<Lens>(() => (searchParams.get("lens") === "now" ? "now" : "history"));
-    const [filters, setFilters] = useState<RecordFilters>({});
+    const [ownFilters, setFilters] = useState<RecordFilters>({});
+    // Under a record shell, Where IS the shell's practice: one choice, never two that can disagree. Every Where the
+    // sheet offers goes to the shell, a practice from the record that is no longer one of the patient's included.
+    const { governed, practice, choose } = useRecordPractice();
+    const filters = useMemo<RecordFilters>(
+        () => (governed ? { ...ownFilters, where: practice?.id, whereLabel: practice?.name } : ownFilters),
+        [governed, practice, ownFilters],
+    );
+    const applyFilters = useCallback((next: RecordFilters) => {
+        if (!governed) {
+            setFilters(next);
+            return;
+        }
+        const named = next.where ? events.find((event) => event.organizationId === next.where)?.organizationName : undefined;
+        choose(next.where ? { id: next.where, name: named ?? "A practice" } : undefined);
+        setFilters({ ...next, where: undefined, whereLabel: undefined });
+    }, [governed, choose, events]);
     const [query, setQuery] = useState("");
     const [filtersOpen, setFiltersOpen] = useState(false);
     const navigate = useNavigate();
     const location = useLocation();
     const detailOpen = useRecordDetailOpen();
+    // Only the History lens lists by practice; the Now summary is the whole record, so it carries no practice claim.
+    useGovernedPage(lens === "history");
     const twoPanes = useTwoPanes();
 
     /**
@@ -95,6 +114,11 @@ export const RecordStream = () => {
         [events, filters, query],
     );
     const months = useMemo(() => groupEventsByMonth(shown), [shown]);
+    const practiceView = useMemo(() => viewForPractice(events, practice, (event) => event.organizationId), [events, practice]);
+    // A visit or result left open from before the practice, patient or viewer changed is not shown under the new one.
+    useRetireOnPracticeChange(() => {
+        if (detailOpen) navigate(location.pathname.replace(/\/(visit|result)\/[^/]+\/?$/, ""), { replace: true });
+    });
     const facets = useMemo(() => deriveFacets(events, filters), [events, filters]);
     const chips = useMemo(() => appliedChips(facets, filters), [facets, filters]);
     const setCount = activeFilterCount(filters);
@@ -206,7 +230,7 @@ export const RecordStream = () => {
                                 <button
                                     key={chip.key}
                                     type="button"
-                                    onClick={() => setFilters(withoutFacet(filters, chip.key))}
+                                    onClick={() => applyFilters(withoutFacet(filters, chip.key))}
                                     className="ak-pill ak-pill--info"
                                 >
                                     {chip.label}
@@ -216,13 +240,14 @@ export const RecordStream = () => {
                             ))}
                             <button
                                 type="button"
-                                onClick={() => setFilters({})}
+                                onClick={() => applyFilters({})}
                                 className="ak-link"
                             >
                                 Clear
                             </button>
                         </div>
                     )}
+                    <RecordPracticeNote view={practiceView} />
                 </>
             )}
 
@@ -259,7 +284,7 @@ export const RecordStream = () => {
                             <button
                                 type="button"
                                 onClick={() => {
-                                    setFilters({});
+                                    applyFilters({});
                                     setQuery("");
                                 }}
                                 className="btn btn-blue-ghost-sm"
@@ -314,7 +339,7 @@ export const RecordStream = () => {
                 onOpenChange={setFiltersOpen}
                 events={events}
                 filters={filters}
-                onApply={setFilters}
+                onApply={applyFilters}
                 todayKey={todayKeyOf()}
             />
 

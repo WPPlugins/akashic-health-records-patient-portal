@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
 import { usePublicFormService } from '../../../../services/PublicFormService.tsx';
 import { describePublicFormChanges, PublicFormSnapshot } from '../../../../utils/publicFormChanges.ts';
+import { EmptyState } from '../../../../components/ui/empty-state';
 
 interface Props {
     formHandle: string;
@@ -65,7 +66,7 @@ export function PublishedFormUpdateReview({ formHandle, draft, publishing, error
                     ) : !live ? (
                         <p className="ak-status-line">Comparing with the published version...</p>
                     ) : changes.length === 0 ? (
-                        <p className="ak-body">This draft matches the published form. There is nothing to update.</p>
+                        <EmptyState size="compact" title="This draft matches the published form." description="There is nothing to update." />
                     ) : (
                         <ul aria-label="Changes to the published form" className="ak-body ak-bullets">
                             {changes.map((change, index) => (

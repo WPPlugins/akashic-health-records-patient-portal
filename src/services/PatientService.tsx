@@ -17,10 +17,12 @@ import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { IValueSet } from './ValueSetService.tsx';
 import { useHttpService, HttpError } from './HttpService.tsx';
+import { readRegistrationList, readRegistrationReceipt, type RegistrationList, type RegistrationReceipt } from './registrationReceipt';
 import { v4 as uuidv4 } from 'uuid';
 import { useAuthServiceContext } from './AuthService.tsx';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { asRecordChanged, ifMatch } from '../utils/recordChanged';
+import { markSearchStarted, overlayHeldPage, startSearch, writtenSince } from '../utils/writeThroughHold';
 import { patientSearchFallbacks, patientSearchParams } from '../utils/patientSearchTerm';
 import { enrolledOf, tribalAffiliationExtension } from '../utils/tribalAffiliation';
 
@@ -36,13 +38,10 @@ export type MatchFieldVerdict =
 export interface MatchCandidate {
     candidateToken: string;
     ruleHits: string[];
-    /**
-     * The submitted email already signs this person in.
-     *
-     * Not a duplicate rule and deliberately not one: it is the account key, so this is not a candidate
-     * who might be the same person. Present only when true.
-     */
+    /** Account binding is shown only with corroborated matching evidence. */
     sameAccount?: boolean;
+    inThisPractice?: boolean;
+    patientId?: string;
     fields: Record<'firstname' | 'lastname' | 'email' | 'phone' | 'birthDate' | 'postalCode', MatchFieldVerdict>;
 }
 
@@ -53,7 +52,49 @@ export interface PatientMatchInput {
     phone: string;
     birthDate: string;
     postalCode?: string;
+    ssn?: string;
 }
+
+export interface PatientMatchAdvice {
+    advisory: 'complete' | 'incomplete' | 'rateLimited' | 'unavailable';
+    candidates: MatchCandidate[];
+    displayLimited: boolean;
+    truncated?: boolean;
+}
+
+const matchObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const matchText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const matchId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9.-]{1,64}$/.test(value);
+
+const readMatchAdvice = (value: unknown, submitted: PatientMatchInput): PatientMatchAdvice => {
+    if (!matchObject(value) || typeof value.advisory !== 'string' || !['complete', 'incomplete', 'rateLimited', 'unavailable'].includes(value.advisory)
+        || !Array.isArray(value.candidates) || value.candidates.length > 3 || typeof value.displayLimited !== 'boolean'
+        || ('truncated' in value && typeof value.truncated !== 'boolean')) throw new Error('The matching result could not be confirmed.');
+    const fieldNames = ['firstname', 'lastname', 'email', 'phone', 'birthDate', 'postalCode', 'ssn'] as const;
+    const candidates = value.candidates.map((candidate: unknown) => {
+        if (!matchObject(candidate) || !matchText(candidate.candidateToken) || !Array.isArray(candidate.ruleHits) || candidate.ruleHits.length === 0
+            || !candidate.ruleHits.every(rule => typeof rule === 'string' && ['phone', 'dob-name', 'name-address', 'ssn'].includes(rule))
+            || !matchObject(candidate.fields) || ('sameAccount' in candidate && typeof candidate.sameAccount !== 'boolean')
+            || ('inThisPractice' in candidate && typeof candidate.inThisPractice !== 'boolean')
+            || ('patientId' in candidate && (candidate.inThisPractice !== true || !matchId(candidate.patientId)))) throw new Error('The matching result could not be confirmed.');
+        for (const name of fieldNames) {
+            const field = candidate.fields[name];
+            const raw = submitted[name]?.trim() ?? '';
+            const expected = name === 'ssn' ? ((/^\d{9}$/.test(raw.replace(/\D/g, '')) && !/^(\d)\1{8}$/.test(raw.replace(/\D/g, ''))) ? `•••-••-${raw.replace(/\D/g, '').slice(-4)}` : '') : raw;
+            if (!matchObject(field) || (expected
+                ? field.submitted !== true || field.value !== expected || typeof field.matches !== 'boolean'
+                : field.submitted !== false || field.hidden !== true || 'value' in field)) throw new Error('The matching result could not be confirmed.');
+        }
+        return candidate as unknown as MatchCandidate;
+    });
+    return { advisory: value.advisory as PatientMatchAdvice['advisory'], candidates, displayLimited: value.displayLimited, ...(value.truncated === true ? { truncated: true } : {}) };
+};
+
+const readLinkedPatient = (value: unknown): {patientId: string; linked: true; alreadyAffiliated?: boolean} => {
+    if (!matchObject(value) || !matchId(value.patientId) || value.linked !== true
+        || ('alreadyAffiliated' in value && typeof value.alreadyAffiliated !== 'boolean')) throw new Error('The adoption answer could not be confirmed.');
+    return {patientId: value.patientId, linked: true, ...(typeof value.alreadyAffiliated === 'boolean' ? {alreadyAffiliated: value.alreadyAffiliated} : {})};
+};
 
 // - what `searchPatients` returns. Deliberately an INTERSECTION rather than a wrapper
 // object: it still IS a Bundle<Patient>, so every existing call site keeps working untouched and
@@ -90,7 +131,7 @@ const wasMergedAway = (patient?: Patient): boolean =>
     (patient?.link ?? []).some((l) => l.type === 'replaced-by');
 
 export const usePatientService = () => {
-    const { get, post, put } = useHttpService();
+    const { get, post, put, writeWithHeaders } = useHttpService();
     const { currentUser, userRole, USER_ROLES, selectedRelatedPatient, actingAs, setActingAs } = useAuthServiceContext();
     const {
         transformToIdentifier,
@@ -384,8 +425,10 @@ export const usePatientService = () => {
         }
     }, [put]);
 
+    // A patient list is a filtered search: a held patient is laid over the rows it lists and never added to it.
     const fetchPatients = useCallback(async (pageSize: number = 10, page?: string, searchTerm?: string): Promise<Bundle<Patient>> => {
-        return fetchAllPagesAsBundle<Patient>((pageParam) => {
+        const started = startSearch();
+        const searched = await fetchAllPagesAsBundle<Patient>((pageParam) => {
             const params = new URLSearchParams();
 
             if (pageSize) {
@@ -404,6 +447,7 @@ export const usePatientService = () => {
 
             return get<Bundle<Patient>>(`${API_URL}/Patient?${params.toString()}`);
         });
+        return overlayHeldPage('Patient', markSearchStarted(searched, started)) as Bundle<Patient>;
     }, [get]);
 
     // The patient list's search: the same name, phone or birth-date handle the desk's header search reads.
@@ -417,8 +461,9 @@ export const usePatientService = () => {
         if (searchTerm?.trim()) {
             for (const [key, value] of patientSearchParams(searchTerm)) params.append(key, value);
         }
+        const started = startSearch();
         // SEARCH-BOUNDED: one page by design. The Paginator follows this bundle's link[next] itself.
-        return get<Bundle<Patient>>(`${API_URL}/Patient?${params.toString()}`);
+        return overlayHeldPage('Patient', markSearchStarted(await get<Bundle<Patient>>(`${API_URL}/Patient?${params.toString()}`), started)) as Bundle<Patient>;
     }, [get]);
 
     const searchPatients = useCallback(async (searchTerm: string): Promise<PatientSearchBundle> => {
@@ -507,7 +552,7 @@ export const usePatientService = () => {
         const cacheAge = now - lastFetchTimeRef.current;
         const cacheFresh = cacheAge < 5 * 60 * 1000;
 
-        if (!forceReload && !shouldReload && patientBundleRef.current && cacheFresh) {
+        if (!forceReload && !shouldReload && !writtenSince('Patient', lastFetchTimeRef.current) && patientBundleRef.current && cacheFresh) {
             return patientBundleRef.current;
         }
 
@@ -568,22 +613,37 @@ export const usePatientService = () => {
     }, [get, patientList]);
 
     // `transport`: the opening this request belongs to, when a caller has one; admitted, cancelled and practice-pinned by it.
-    const createPatient = useCallback(async (patient: any, transport?: SaveTransport & { organizationId?: string }): Promise<Patient> => {
-        return post<Patient>(`${API_URL}/Patient`, patient, { ...transport });
-    }, [post]);
+    // A registration is an operation the caller names: a retry of the same id resumes it rather than creating another.
+    const createPatient = useCallback(async (registrationId: string, patient: any, transport?: SaveTransport & { organizationId?: string }): Promise<RegistrationReceipt> => {
+        const { data, header } = await writeWithHeaders<Patient>('POST', `${API_URL}/Patient`, { ...patient, registrationId }, { ...transport });
+        return readRegistrationReceipt(registrationId, data, header);
+    }, [writeWithHeaders]);
+
+    // Check or resume a registration from its id alone; the server answers from what it stored, never from this body.
+    const resumeRegistration = useCallback(async (registrationId: string, transport?: SaveTransport & { organizationId?: string }): Promise<RegistrationReceipt> => {
+        const { data, header } = await writeWithHeaders<Patient>('POST', `${API_URL}/Patient`, { registrationId, resume: true }, { ...transport });
+        return readRegistrationReceipt(registrationId, data, header);
+    }, [writeWithHeaders]);
+
+    // The caller's own registrations at this practice, completed and unfinished; a page says whether it is complete.
+    const listRegistrations = useCallback(async (cursor?: string, transport?: SaveTransport & { organizationId?: string }): Promise<RegistrationList> => {
+        const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+        return readRegistrationList(await get<unknown>(`${API_URL}/Patient/registrations${query}`, { ...transport }));
+    }, [get]);
 
     // - both routes live in templates/fhir/02-fhir-base.yaml, so they are on fhirBaseApi,
     // the SAME base createPatient uses. A wrong base here is a silent 404, not an error.
-    const matchCandidates = useCallback((input: PatientMatchInput, transport?: SaveTransport & { organizationId?: string }): Promise<{
-        candidates: MatchCandidate[]; truncated?: boolean; rateLimited?: boolean;
-    }> => {
-        return post(`${API_URL}/Patient/match-candidates`, input, { ...transport });
+    const matchCandidates = useCallback(async (input: PatientMatchInput, transport?: SaveTransport & { organizationId?: string }): Promise<PatientMatchAdvice> => {
+        const submitted = { ...input };
+        const answer = await post<unknown>(`${API_URL}/Patient/match-candidates`, submitted, { ...transport });
+        return readMatchAdvice(answer, submitted);
     }, [post]);
 
-    const linkExistingPatient = useCallback((input: PatientMatchInput & { candidateToken: string }, transport?: SaveTransport & { organizationId?: string }): Promise<{
+    const linkExistingPatient = useCallback(async (input: PatientMatchInput & { candidateToken: string }, transport?: SaveTransport & { organizationId?: string }): Promise<{
         patientId: string; linked: true; alreadyAffiliated?: boolean;
     }> => {
-        return post(`${API_URL}/Patient/link-existing`, input, { ...transport });
+        const answer = await post<unknown>(`${API_URL}/Patient/link-existing`, { ...input }, { ...transport });
+        return readLinkedPatient(answer);
     }, [post]);
 
     const transformToFhirPatient = useCallback((item: any, photo: Attachment | undefined): Patient => {
@@ -839,6 +899,8 @@ export const usePatientService = () => {
         fetchPatientsWithPolling,
         fetchPatient,
         createPatient,
+        resumeRegistration,
+        listRegistrations,
         matchCandidates,
         linkExistingPatient,
         searchPatients,

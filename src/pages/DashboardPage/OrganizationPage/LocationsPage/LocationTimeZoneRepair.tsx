@@ -8,7 +8,7 @@ import { withNewer } from "../../../../utils/versionOrder";
 import { useLocationTimeZone } from "../../../../hooks/useLocationTimeZone";
 import { formatSingleAddress } from "../../../../utils/fhirAddress";
 import { withTimezoneExtension } from "../../../../utils/practiceTimezone";
-import { describeWriteFailure } from "../../../../utils/fetchFailureMessage";
+import { describeWriteFailure, ownFailureSentence } from "../../../../utils/fetchFailureMessage";
 import { DismissibleAlert } from "../../../../components/ui/dismissible-alert";
 import LocationTimeZoneField from "../../../../components/LocationTimeZoneField/LocationTimeZoneField";
 
@@ -67,7 +67,7 @@ const LocationTimeZoneRepair = ({ location, help, onSaved }: LocationTimeZoneRep
       onSaved(saved);
     } catch (err) {
       if (isSaveRetired(err)) return;
-      setError(isSaveTimedOut(err) ? err.message : describeWriteFailure(err, "The time zone could not be saved"));
+      setError(isSaveTimedOut(err) ? ownFailureSentence(err) : describeWriteFailure(err, "The time zone could not be saved"));
     } finally {
       if (operation.belongs()) setSaving(false);
     }

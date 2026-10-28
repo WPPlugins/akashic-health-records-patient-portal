@@ -37,9 +37,10 @@ interface Props {
     onLink: () => void;
     onDismiss: () => void;
     linking: boolean;
+    allowCreate?: boolean;
 }
 
-export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, linking }: Props) {
+export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, linking, allowCreate = true }: Props) {
     // A phone-only hit is the household case the matcher is known to produce. Steer AWAY from linking:
     // the cost of a wrong link is a stranger's record adopted into this practice.
     //
@@ -142,9 +143,11 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
                     One creates a second patient record and the other joins an existing person; neither
                     is safe and neither is ours to recommend. Painting the join blue and the split grey
                     was the product taking a clinical position in paint. */}
-                <button type="button" className="btn btn-amber" onClick={onDismiss} disabled={linking}>
-                    Different person — create new
-                </button>
+                {!sameAccount && allowCreate && (
+                    <button type="button" className="btn btn-amber" onClick={onDismiss} disabled={linking}>
+                        Different person — create new
+                    </button>
+                )}
                 <button type="button" className="btn btn-amber" onClick={onLink} disabled={linking}>
                     {linking ? "Adding to this practice…" : "Same person — add to this practice"}
                 </button>

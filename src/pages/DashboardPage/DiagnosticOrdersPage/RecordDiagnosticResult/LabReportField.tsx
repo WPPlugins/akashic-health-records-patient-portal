@@ -10,6 +10,7 @@ import {
     questionnaireFileRejection,
 } from "../../../../utils/questionnaireFileAnswer";
 import "./LabReportField.css";
+import { SaveRetiredError, isSaveRetired, useSaveScope, type SaveOperation } from "../../../../utils/saveOperation";
 
 // THE LABORATORY'S OWN REPORT, for a test that was sent out and came back on paper.
 //
@@ -30,11 +31,13 @@ interface Props {
     report?: Attachment;
     onChange: (report: Attachment | undefined) => void;
     disabled?: boolean;
+    /** Rechecked when a file picker returns, before starting its upload. */
+    mayAttach?: () => boolean;
     /** Told while a chosen file is still uploading, so the result is not saved without it. */
     onAttachingChange?: (attaching: boolean) => void;
 }
 
-const LabReportField = ({ orderId, report, onChange, disabled, onAttachingChange }: Props) => {
+const LabReportField = ({ orderId, report, onChange, disabled, mayAttach, onAttachingChange }: Props) => {
     const { uploadDocument } = usePhotoUploadService();
     const input = useRef<HTMLInputElement>(null);
     const [uploading, setUploading] = useState(false);
@@ -43,10 +46,24 @@ const LabReportField = ({ orderId, report, onChange, disabled, onAttachingChange
     // retired attempt's answer attaches nothing, shows no error and releases no hold it no longer owns.
     const attempt = useRef(0);
     const holding = useRef(false);
+    const currentUpload = useRef<SaveOperation>();
     const attaching = useRef(onAttachingChange);
     attaching.current = onAttachingChange;
+    const admission = useRef({ disabled, mayAttach });
+    admission.current = { disabled, mayAttach };
+    const mayUpload = () => !admission.current.disabled && admission.current.mayAttach?.() !== false;
+    const uploads = useSaveScope(mayUpload() ? orderId : undefined, () => {
+        attempt.current += 1;
+        setUploading(false);
+        setError(undefined);
+        if (holding.current) {
+            holding.current = false;
+            attaching.current?.(false);
+        }
+    });
     useEffect(() => () => {
         attempt.current += 1;
+        currentUpload.current?.retire();
         setUploading(false);
         if (holding.current) {
             holding.current = false;
@@ -55,6 +72,7 @@ const LabReportField = ({ orderId, report, onChange, disabled, onAttachingChange
     }, [orderId]);
 
     const choose = async (event: React.ChangeEvent<HTMLInputElement>) => {
+        if (!mayUpload()) return;
         const file = event.target.files?.[0];
         // Cleared first, so choosing the same file again after a failure still fires a change.
         if (event.target.value) event.target.value = "";
@@ -67,6 +85,9 @@ const LabReportField = ({ orderId, report, onChange, disabled, onAttachingChange
         }
 
         const mine = ++attempt.current;
+        currentUpload.current?.retire();
+        const upload = uploads.start();
+        currentUpload.current = upload;
         holding.current = true;
         setUploading(true);
         attaching.current?.(true);
@@ -75,12 +96,23 @@ const LabReportField = ({ orderId, report, onChange, disabled, onAttachingChange
             const { key } = await uploadDocument(file, undefined, {
                 uploadType: "lab-report",
                 orderId,
+                transport: {
+                    signal: upload.transport.signal,
+                    admit: () => {
+                        upload.admit();
+                        if (attempt.current !== mine || !mayUpload()) {
+                            upload.retire();
+                            throw new SaveRetiredError();
+                        }
+                    },
+                },
             });
-            if (attempt.current !== mine) return;
+            if (attempt.current !== mine || !mayUpload() || !upload.belongs()) return;
+            upload.admit();
             onChange(questionnaireFileAnswer({ key, file }));
         } catch (uploadError) {
+            if (isSaveRetired(uploadError) || !upload.belongs() || attempt.current !== mine || !mayUpload()) return;
             console.error("Failed to attach the laboratory report:", uploadError);
-            if (attempt.current !== mine) return;
             // A refusal for the order (it cannot take a result yet) is the server's sentence, which says
             // what to do; sending the same file again would be refused the same way.
             const status = (uploadError as { status?: unknown } | null)?.status;
@@ -93,6 +125,7 @@ const LabReportField = ({ orderId, report, onChange, disabled, onAttachingChange
                 setUploading(false);
                 attaching.current?.(false);
             }
+            upload.retire();
         }
     };
 
@@ -123,6 +156,7 @@ const LabReportField = ({ orderId, report, onChange, disabled, onAttachingChange
                         className="lab-report-input"
                         aria-label="The laboratory report"
                         accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
+                        disabled={disabled || uploading}
                         onChange={(event) => void choose(event)}
                     />
                     <Button

@@ -13,7 +13,12 @@
  * fixes the reported case and leaves the identical bug waiting at every other number - which is the
  * control this card asks for.
  */
-export const importButtonLabel = (createCount: number): string => {
+export const importButtonLabel = (createCount: number, linkCount?: number): string => {
+    // Nothing created and nobody matched: every row was settled or left out, so the button finishes the review.
+    if (createCount <= 0 && linkCount === 0) {
+        return 'Finish review';
+    }
+
     // Nothing to create: the review step still offers the action, and naming a count of zero would be
     // stranger than not naming one. This is the pre-existing wording and is deliberately unchanged.
     if (createCount <= 0) {

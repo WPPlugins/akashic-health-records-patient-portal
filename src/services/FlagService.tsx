@@ -1,3 +1,4 @@
+import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -63,7 +64,7 @@ export const useFlagService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchFlags = useCallback(async (patient: Patient): Promise<Bundle<Flag>> => {
+    const fetchFlags = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<Flag>> => {
         return overlayHeldBundle('Flag', await fetchAllPagesAsBundle<Flag>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -71,7 +72,7 @@ export const useFlagService = () => {
             params.append('subject', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Flag>>(`${API_URL}/Flag?${params.toString()}`);
+            return get<Bundle<Flag>>(`${API_URL}/Flag?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<Flag>;
     }, [get]);
 
@@ -128,8 +129,8 @@ export const useFlagService = () => {
         return get<Flag>(`${API_URL}/Flag/${id}`);
     }, [get, flagsList]);
 
-    const fetchFlagHistory = useCallback(async (id: string): Promise<Bundle<Flag>> => {
-        return get<Bundle<Flag>>(`${API_URL}/Flag/${id}/_history`);
+    const fetchFlagHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Flag>> => {
+        return get<Bundle<Flag>>(`${API_URL}/Flag/${id}/_history`, options);
     }, [get]);
 
     const createFlag = useCallback(async (flag: Flag): Promise<Flag> => {

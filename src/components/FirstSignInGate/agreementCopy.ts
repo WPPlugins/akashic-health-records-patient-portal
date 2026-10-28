@@ -64,7 +64,7 @@
 // default, or a lenient comparison here. Task 3's gate relies on `undefined` meaning "refuse to offer
 // Accept, show an error instead" - see task-2-brief.md.
 
-import type { AgreementKind } from '../../services/AkashicAgreementsService.tsx';
+import type { AgreementKind, PatientAgreementKind } from '../../services/AkashicAgreementsService.tsx';
 
 /**
  * A stretch of a block's text with its formatting. Held BESIDE the text rather than inside it, so the
@@ -171,7 +171,8 @@ export function deriveBody(blocks: AgreementBlock[]): string {
 // as-is, on purpose. When Ed's reviewed copy lands as `v1.0`, this map (and the body text below it) is
 // what gets bumped; until it is, a caller reporting `v1.0` correctly gets `undefined` here, never a
 // stale placeholder silently standing in for it.
-const AGREEMENT_VERSION: Record<AgreementKind, string> = {
+// The staff Terms have no bundled copy: they are shown only as the server serves them, never as patient text.
+const AGREEMENT_VERSION: Record<PatientAgreementKind, string> = {
     'terms-of-service': 'v0.1-placeholder',
     'privacy-consent': 'v0.1-placeholder',
 };
@@ -330,7 +331,7 @@ We will not retaliate against you for filing a complaint.` },
     { type: 'paragraph', text: `Accepted by: [patient] · [date] · version v0.1-placeholder` },
 ];
 
-const AGREEMENT_COPY: Record<AgreementKind, AgreementCopy> = {
+const AGREEMENT_COPY: Record<PatientAgreementKind, AgreementCopy> = {
     'terms-of-service': {
         title: 'Akashic Health Records — Terms of Service',
         blocks: TERMS_OF_SERVICE_BLOCKS,
@@ -345,12 +346,13 @@ const AGREEMENT_COPY: Record<AgreementKind, AgreementCopy> = {
 
 // Exported only so agreementCopy.test.ts can pin it against a hardcoded literal without going through
 // resolveCopy() - a direct drift guard, not part of Task 3's contract. Do not build a fallback on it.
-export const BUNDLED_AGREEMENT_VERSION: Readonly<Record<AgreementKind, string>> = AGREEMENT_VERSION;
+export const BUNDLED_AGREEMENT_VERSION: Readonly<Record<PatientAgreementKind, string>> = AGREEMENT_VERSION;
 
 // kind + version -> copy, iff `version` is an EXACT match for the version this module bundles for that
 // kind. Any mismatch (wrong version, or a kind this module doesn't know) returns undefined - never a
 // fallback. See the header comment for why that's the one property this whole module exists to hold.
 export function resolveCopy(kind: AgreementKind, version: string): AgreementCopy | undefined {
+    if (kind === 'staff-terms-of-service') return undefined;
     const bundledVersion = AGREEMENT_VERSION[kind];
     if (bundledVersion === undefined || bundledVersion !== version) {
         return undefined;

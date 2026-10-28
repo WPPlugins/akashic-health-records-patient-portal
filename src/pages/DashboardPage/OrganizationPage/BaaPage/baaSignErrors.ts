@@ -26,7 +26,9 @@ type RefusalReason =
     | 'attestation-stale'
     | 'attestation-not-signer'
     | 'missing-version'
-    | 'stale-version';
+    | 'stale-version'
+    | 'msa-required'
+    | 'msa-unavailable';
 
 const FALLBACK: Record<RefusalReason, string> = {
     'no-owner':
@@ -43,7 +45,14 @@ const FALLBACK: Record<RefusalReason, string> = {
         'The confirmation has to be made by the person signing.',
     'missing-version': AGREEMENT_CHANGED,
     'stale-version': AGREEMENT_CHANGED,
+    'msa-required':
+        'The practice owner accepts the Master Subscription Agreement before the first BAA. Accept it above, then sign.',
+    'msa-unavailable':
+        'The Master Subscription Agreement could not be checked just now. Try again in a moment.',
 };
+
+/** The first BAA waits for the owner's MSA acceptance; the screen then shows the MSA first. */
+export const isMsaRequired = (error: unknown): boolean => reasonOf(error) === 'msa-required';
 
 /** True when the agreement in force is not the one this page showed; the form then shows the current one. */
 export const isAgreementChanged = (error: unknown): boolean => {

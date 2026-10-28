@@ -10,7 +10,8 @@ export const ArchivedNotice = ({ resource }: { resource?: Record<string, any> | 
     if (!summary) return null;
     const when = summary.at ? ` on ${new Date(summary.at).toLocaleString()}` : '';
     return (
-        <div role="status" className="ak-notice" data-testid="archived-notice">
+        // Stacked: .ak-notice is a flex row, which set each sentence in its own narrow column.
+        <div role="status" className="ak-notice flex-col" data-testid="archived-notice">
             <p className="font-medium">Archived{when}: {summary.reasonLabel}.</p>
             <p>It is no longer in current use. What was recorded is kept as it was.</p>
             {summary.note && <p>{summary.note}</p>}

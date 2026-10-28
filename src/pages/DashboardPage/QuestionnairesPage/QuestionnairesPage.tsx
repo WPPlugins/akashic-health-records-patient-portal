@@ -21,6 +21,7 @@ import {
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
 import QuestionnaireAssignmentModal from './QuestionnaireAssignmentModal/QuestionnaireAssignmentModal.tsx';
+import QuestionnairePackets from './QuestionnairePackets/QuestionnairePackets';
 import { isWpAdminMount } from '../../../utils/mountContext';
 import { isPublicFormDraft } from '../../../utils/publicFormKind';
 import { deletePublicForm } from '../../../utils/wpAdminApi.ts';
@@ -502,31 +503,34 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
                                 <p className="ak-card__meta mt-2" aria-disabled="true">Embedding controls</p>
                             )}
                             {publicForm?.active && !publicLocked && (
-                                // The block leads because an editor that curls the shortcode quotes breaks it.
-                                <details className="mt-2" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                                    <summary className="ak-disclosure__trigger">
-                                        Embedding controls
-                                        <ChevronDown className="ak-chev" aria-hidden="true"/>
-                                    </summary>
-                                    <Spacer margin="4"/>
-                                    <Text variant="muted" size="small">
-                                        In WordPress, add the <strong>Public Form</strong> block and choose this
-                                        form. Or use its shortcode: <code>[akashere_public_form
-                                        handle=&quot;{publicForm.formHandle}&quot;]</code>
-                                    </Text>
-                                    <Spacer margin="4"/>
-                                    <button type="button"
-                                            className="btn btn-blue-ghost-sm"
-                                            onClick={() => void copyShortcode(publicForm.formHandle)}>
-                                        {copiedHandle === publicForm.formHandle ? <Check /> : <Copy />}
-                                        {copiedHandle === publicForm.formHandle ? 'Copied' : 'Copy shortcode'}
-                                    </button>
-                                    <Spacer margin="4"/>
-                                    <Text variant="muted" size="small">
-                                        Publishing makes the form available for embedding. It does not create or
-                                        publish a WordPress page.
-                                    </Text>
-                                </details>
+                                // The block leads because an editor that curls the shortcode quotes breaks it. The wrapper only
+                                // keeps presses inside the panel from opening the card it sits on.
+                                <div role="presentation" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                                    <details className="mt-2">
+                                        <summary className="ak-disclosure__trigger">
+                                            Embedding controls
+                                            <ChevronDown className="ak-chev" aria-hidden="true"/>
+                                        </summary>
+                                        <Spacer margin="4"/>
+                                        <Text variant="muted" size="small">
+                                            In WordPress, add the <strong>Public Form</strong> block and choose this
+                                            form. Or use its shortcode: <code>[akashere_public_form
+                                            handle=&quot;{publicForm.formHandle}&quot;]</code>
+                                        </Text>
+                                        <Spacer margin="4"/>
+                                        <button type="button"
+                                                className="btn btn-blue-ghost-sm"
+                                                onClick={() => void copyShortcode(publicForm.formHandle)}>
+                                            {copiedHandle === publicForm.formHandle ? <Check /> : <Copy />}
+                                            {copiedHandle === publicForm.formHandle ? 'Copied' : 'Copy shortcode'}
+                                        </button>
+                                        <Spacer margin="4"/>
+                                        <Text variant="muted" size="small">
+                                            Publishing makes the form available for embedding. It does not create or
+                                            publish a WordPress page.
+                                        </Text>
+                                    </details>
+                                </div>
                             )}
                         </Item>
                     );
@@ -659,6 +663,12 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
                 {sections.clinical.length} questionnaire{sections.clinical.length === 1 ? '' : 's'} &middot; Create
                 these for clinical questions, not to recapture information already in a patient&apos;s profile.
             </p>
+            <Spacer margin="8"/>
+            <QuestionnairePackets questionnaires={sections.clinical.map((row) => row.questionnaire)}
+                                  onPreview={(questionnaire) => {
+                                      reset(transformFromFhirQuestionnaire(questionnaire));
+                                      setShowPreviewModal(true);
+                                  }}/>
         </section>
     );
 

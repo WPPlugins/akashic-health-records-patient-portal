@@ -16,7 +16,7 @@ export const formatFhirQuantity = (quantity: Quantity | undefined | null): strin
     const unit = quantity.code || quantity.unit || '';
     const comparator = quantity.comparator || '';
 
-    if (!value && !unit && !comparator) {
+    if (value === '' && !unit && !comparator) {
         return '';
     }
 

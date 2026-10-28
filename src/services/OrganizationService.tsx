@@ -22,8 +22,9 @@ import type { ReminderPolicy } from '../config/appointmentReminderPolicy';
 import type { AppointmentPolicy } from '../config/appointmentPolicy';
 import type { ReferralRoutingPolicy } from '../config/referralRouting';
 import type { DiagnosticsDeclaration } from '../utils/organizationDiagnostics';
+import type { Part2DeclarationAnswer, Part2Status } from '../utils/part2Declaration';
 import type { SmsRegistrationForm, SmsRegistrationPublic } from '../config/smsRegistration';
-import type { CampaignSendingIdentitySettings } from '../config/campaignMailingAddress';
+import type { CampaignSendingAnswer, CampaignSendingCheck, CampaignSendingRequest } from '../config/campaignMailingAddress';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 
 /**
@@ -146,8 +147,8 @@ export const useOrganizationService = () => {
  * NOT bypassAuth, unlike the resolve above: claiming is organization:manage and the server checks it.
  */
     const claimPracticeHostname = useCallback(
-        async (label: string): Promise<PracticeHostname> => {
-            return post<PracticeHostname>(`${API_URL}/practice-hostname`, { label });
+        async (label: string, transport?: SaveTransport): Promise<PracticeHostname> => {
+            return post<PracticeHostname>(`${API_URL}/practice-hostname`, { label }, { ...transport });
         },
         [post],
     );
@@ -160,8 +161,8 @@ export const useOrganizationService = () => {
      *
      * Holding none is an ordinary state and answers claimed: false, never a refusal.
      */
-    const fetchMyPracticeHostname = useCallback(async (): Promise<MyPracticeHostname> => {
-        return get<MyPracticeHostname>(`${API_URL}/practice-hostname-mine`);
+    const fetchMyPracticeHostname = useCallback(async (transport?: SaveTransport): Promise<MyPracticeHostname> => {
+        return get<MyPracticeHostname>(`${API_URL}/practice-hostname-mine`, { ...transport });
     }, [get]);
 
     const fetchOrganizationHistory = useCallback(async (id: string): Promise<Bundle<Organization>> => {
@@ -397,9 +398,9 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     // Organization PUT's ADMINS/organization:manage gate. Server applies a system-token fetch+PUT that
     // touches ONLY the notifications extension, so Platform Managers can save without an org-write grant.
     const updateFormSubmissionNotifications = useCallback(
-        async (settings: { enabled: boolean; recipients: string[] }) =>
+        async (settings: { enabled: boolean; recipients: string[] }, transport?: SaveTransport) =>
             put<{ organization: Organization; settings: { enabled: boolean; recipients: string[] } }>(
-                `${API_URL}/form-submission-notification-settings`, settings),
+                `${API_URL}/form-submission-notification-settings`, settings, { ...transport }),
         [put],
     );
 
@@ -409,9 +410,12 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     // which is ADMINS/organization:manage. A PM was denied.
     // THE DENY FIRED ON LOAD, not only on save - the settings screen self-heals a mismatched URL in
     // an effect, so a PM opening a screen they are entitled to got a silent 403 into console.error.
+    // Both portal-link writes take `expectedUrl` and `expectedRevision`: the link, and its revision, the change was decided
+    // from; the server writes only over that revision.
     const updatePatientPortalUrl = useCallback(
-        async (url: string) =>
-            put<{ organization: Organization; url: string }>(`${API_URL}/patient-portal-url`, { url }),
+        async (url: string, transport?: SaveTransport, expectedUrl?: string, expectedRevision?: number) =>
+            put<{ organization: Organization; url: string }>(`${API_URL}/patient-portal-url`,
+                { url, ...(expectedUrl !== undefined ? { expectedUrl } : {}), ...(expectedRevision !== undefined ? { expectedRevision } : {}) }, { ...transport }),
         [put],
     );
 
@@ -420,8 +424,9 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     // symmetry: the generic Organization PUT is ADMINS/organization:manage, this screen is PM-gated, and
     // the denial would fire on LOAD via the self-heal effect where nobody would see it.
     const updateStaffPortalUrl = useCallback(
-        async (url: string) =>
-            put<{ organization: Organization; url: string }>(`${API_URL}/staff-portal-url`, { url }),
+        async (url: string, transport?: SaveTransport, expectedUrl?: string, expectedRevision?: number) =>
+            put<{ organization: Organization; url: string }>(`${API_URL}/staff-portal-url`,
+                { url, ...(expectedUrl !== undefined ? { expectedUrl } : {}), ...(expectedRevision !== undefined ? { expectedRevision } : {}) }, { ...transport }),
         [put],
     );
 
@@ -463,15 +468,24 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     // On fhirBaseApi for the same reason as its neighbours - the route sits with them in
     // 02-fhir-base.yaml, and pointing it at the clinical gateway would 404 silently.
     const updateDiagnosticsSettings = useCallback(
-        async (settings: DiagnosticsDeclaration) =>
-            put<DiagnosticsDeclaration>(`${API_URL}/diagnostics-settings`, settings),
+        async (settings: DiagnosticsDeclaration, transport?: SaveTransport) =>
+            put<DiagnosticsDeclaration & { organization?: Organization }>(`${API_URL}/diagnostics-settings`, settings, { ...transport }),
+        [put],
+    );
+
+    // The practice administrator's Part 2 program declaration. Its own audited route (04-org-authorization.yaml, so on
+    // orgAuthorizationApi), the only writer of the declaration; the server binds it to the caller's practice.
+    const declarePart2Program = useCallback(
+        async (answer: Part2DeclarationAnswer, transport?: SaveTransport) =>
+            put<{ status: Part2Status; coversAllPrograms: boolean; version: string }>(
+                `${environment.orgAuthorizationApi}/Organization/part2-attestation-settings`, answer, { ...transport }),
         [put],
     );
 
     // The practice chooses to run its practice here, which returns the full setup checklist.
     const updateOperatingScope = useCallback(
-        async (scope: 'full' | 'receiving') =>
-            put<{ scope: 'full' | 'receiving' }>(`${API_URL}/operating-scope-settings`, { scope }),
+        async (scope: 'full' | 'receiving', transport?: SaveTransport) =>
+            put<{ scope: 'full' | 'receiving'; organization?: Organization }>(`${API_URL}/operating-scope-settings`, { scope }, { ...transport }),
         [put],
     );
 
@@ -493,9 +507,10 @@ const updateOrganization = useCallback(async (organization: Organization, transp
      * so apiUrl would 404 silently.
      */
     const updateOrganizationNpi = useCallback(
-        async (npi: string) =>
+        // `change`: the change this save is an attempt of, and which attempt; the server runs them in order.
+        async (npi: string, transport?: SaveTransport, change?: { operationId: string; attempt: number }) =>
             put<{ organization?: Organization; settings: { npi: string }; unchanged?: boolean }>(
-                `${API_URL}/organization-npi`, { npi }),
+                `${API_URL}/organization-npi`, { npi, ...change }, { ...transport }),
         [put],
     );
 
@@ -515,10 +530,11 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     // `destination` rather than reading it as a clear, because withdrawing stops every sending practice
     // from delivering here and a request that merely forgot the field must not do that silently.
     const updateReferralRoutingSettings = useCallback(
-        async (settings: ReferralRoutingPolicy) =>
+        async (settings: ReferralRoutingPolicy, transport?: SaveTransport) =>
             put<{ organization: Organization; settings: ReferralRoutingPolicy }>(
                 `${API_URL}/referral-routing-settings`,
                 { destination: settings.destination ?? null },
+                { ...transport },
             ),
         [put],
     );
@@ -534,11 +550,16 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     // which address will be used: two implementations of "what will actually be mailed from" is
     // exactly the drift exists to prevent, and the client copy is the one nobody updates.
     const updateCampaignMailingAddress = useCallback(
-        async (settings: { address: Address | null }) =>
-            put<{
+        async (settings: { address: Address | null }, transport: SaveTransport & { organizationId: string; versionId: string }) => {
+            if (!transport.organizationId || !transport.versionId) throw new Error('Read the current practice before saving its mailing address.');
+            return put<{
                 organization: Organization;
                 settings: { effectiveAddress: Address | null; source: 'override' | 'primary' | 'none' };
-            }>(`${API_URL}/campaign-mailing-address-settings`, settings),
+            }>(`${API_URL}/campaign-mailing-address-settings`, settings, {
+                admit: transport.admit, signal: transport.signal, onSend: transport.onSend,
+                organizationId: transport.organizationId, headers: { 'If-Match': `W/"${transport.versionId}"` },
+            });
+        },
         [put],
     );
 
@@ -549,46 +570,53 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     // The server returns the DNS records to publish. Render those; never re-derive them here. A
     // wrong host does not error anywhere - it just means the domain never verifies while the
     // practice has followed our instructions exactly.
+    //
+    // Every action names what it acts on and the revision it read; the answer is always the stored state.
+    // The read lives on the org-authorization gateway (the base stack is at its ceiling); its PUT and check stay here.
+    const getCampaignSendingIdentity = useCallback(
+        async (transport?: SaveTransport) =>
+            get<CampaignSendingAnswer>(`${environment.orgAuthorizationApi}/campaign-sending-identity`, { ...transport }),
+        [get],
+    );
+
     const updateCampaignSendingIdentity = useCallback(
-        async (settings: { domain: string | null }) =>
-            put<{ organization: Organization; settings: CampaignSendingIdentitySettings }>(
-                `${API_URL}/campaign-sending-identity`, settings),
+        async (request: CampaignSendingRequest, transport?: SaveTransport) =>
+            put<CampaignSendingAnswer>(`${API_URL}/campaign-sending-identity`, request, { ...transport }),
         [put],
     );
 
-    // Polled while DNS propagates (minutes to days). The server only writes when something actually
-    // changed, so polling this does not churn the Organization's version history.
+    // Checks the selection or continues a setup. The server only writes when something actually
+    // changed, so checking does not churn the Organization's version history.
     const checkCampaignSendingIdentity = useCallback(
-        async () =>
-            post<{ organization: Organization; settings: CampaignSendingIdentitySettings }>(
-                `${API_URL}/campaign-sending-identity/check`, {}),
+        async (target: CampaignSendingCheck, transport?: SaveTransport) =>
+            post<CampaignSendingAnswer>(`${API_URL}/campaign-sending-identity/check`, target, { ...transport }),
         [post],
     );
 
     const getSmsRegistration = useCallback(
-        async () => get<SmsRegistrationPublic>(`${API_URL}/sms-registration`),
+        async (transport?: SaveTransport) => get<SmsRegistrationPublic>(`${API_URL}/sms-registration`, { ...transport }),
         [get],
     );
     const saveSmsRegistration = useCallback(
-        async (form: SmsRegistrationForm) =>
-            put<SmsRegistrationPublic>(`${API_URL}/sms-registration`, form),
+        async (form: SmsRegistrationForm, transport?: SaveTransport) =>
+            put<SmsRegistrationPublic>(`${API_URL}/sms-registration`, form, { ...transport }),
         [put],
     );
     const submitSmsRegistration = useCallback(
-        async (form: SmsRegistrationForm) =>
-            post<SmsRegistrationPublic>(`${API_URL}/sms-registration/submit`, form),
+        async (form: SmsRegistrationForm, transport?: SaveTransport) =>
+            post<SmsRegistrationPublic>(`${API_URL}/sms-registration/submit`, form, { ...transport }),
         [post],
     );
     const checkSmsRegistration = useCallback(
-        async () =>
-            post<SmsRegistrationPublic>(`${API_URL}/sms-registration/check`, {}),
+        async (transport?: SaveTransport) =>
+            post<SmsRegistrationPublic>(`${API_URL}/sms-registration/check`, {}, { ...transport }),
         [post],
     );
 
     const updateTaxSettings = useCallback(
-        async (settings: { ratePercent: number }) =>
+        async (settings: { ratePercent: number }, transport?: SaveTransport) =>
             put<{ organization: Organization; settings: { ratePercent: number } }>(
-                `${API_URL}/organization-tax-settings`, settings),
+                `${API_URL}/organization-tax-settings`, settings, { ...transport }),
         [put],
     );
 
@@ -600,11 +628,11 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     // omit it to leave the org's current value unchanged (the InvoiceTermsSettingsSection save does
     // exactly that), or pass it to set it (AllowPartialPaymentsSettingsSection's save).
     const updateInvoiceTermsSettings = useCallback(
-        async (settings: { netDays: number; allowPartialPayments?: boolean }) =>
+        async (settings: { netDays: number; allowPartialPayments?: boolean }, transport?: SaveTransport) =>
             put<{
                 organization: Organization;
                 settings: { netDays: number; allowPartialPayments: boolean };
-            }>(`${API_URL}/organization-invoice-terms`, settings),
+            }>(`${API_URL}/organization-invoice-terms`, settings, { ...transport }),
         [put],
     );
 
@@ -618,17 +646,20 @@ const updateOrganization = useCallback(async (organization: Organization, transp
             publishableKey: string;
             secretKey: string;
             webhookSecret: string;
-        }) =>
+            /** The change this is an attempt of, and which attempt: the server runs attempts of one change in order. */
+            operationId?: string;
+            attempt?: number;
+        }, transport?: SaveTransport) =>
             put<{
                 organization: Organization;
                 settings: { gatewayId: string; publishableKey: string; secretConfigured: boolean };
-            }>(`${API_URL}/payment-settings`, settings),
+            }>(`${API_URL}/payment-settings`, settings, { ...transport }),
         [put],
     );
 
     // Whether the practice's own processor can take online payments now. Served by the org-authorization API.
     const readPaymentReadiness = useCallback(
-        async () => get<PaymentReadiness>(`${environment.orgAuthorizationApi}/payment-settings/readiness`),
+        async (transport?: SaveTransport) => get<PaymentReadiness>(`${environment.orgAuthorizationApi}/payment-settings/readiness`, { ...transport }),
         [get],
     );
 
@@ -654,7 +685,7 @@ const updateOrganization = useCallback(async (organization: Organization, transp
             projectId?: string;
             /** Sinch only - switch on receiving on this service and number, once the account is saved. */
             receive?: { serviceId: string; faxNumber: string };
-        }) =>
+        }, transport?: SaveTransport) =>
             put<{
                 settings: { vendorId: string; fromNumber?: string; credentialsConfigured: boolean } | null;
                 /** Present only on a save with `receive`: how receiving stands, in the server's own words. */
@@ -664,6 +695,7 @@ const updateOrganization = useCallback(async (organization: Organization, transp
             }>(
                 `${API_URL}/fax-settings`,
                 settings,
+                { ...transport },
             ),
         [put],
     );
@@ -673,8 +705,18 @@ const updateOrganization = useCallback(async (organization: Organization, transp
      * practice's, or taken by something else. Uses the stored keys; nothing is saved by asking.
      */
     const listSinchFaxServices = useCallback(
-        async () =>
-            put<{ services: SinchFaxService[] }>(`${API_URL}/fax-settings`, { vendorId: 'sinch', step: 'services' }),
+        async (transport?: SaveTransport) =>
+            put<{ services: SinchFaxService[] }>(`${API_URL}/fax-settings`, { vendorId: 'sinch', step: 'services' }, { ...transport }),
+        [put],
+    );
+
+    /**
+     * Where the practice's Sinch receiving stands for one service and number, read under its fax lock. Nothing is saved
+     * by asking; a setup in progress answers 409 and a status that cannot be established answers 503.
+     */
+    const readSinchReceiving = useCallback(
+        async (selection: { serviceId: string; faxNumber: string }, transport?: SaveTransport) =>
+            put<{ receiving: SinchReceivingStatus }>(`${API_URL}/fax-settings`, { vendorId: 'sinch', step: 'receiving', ...selection }, { ...transport }),
         [put],
     );
 
@@ -695,9 +737,9 @@ const updateOrganization = useCallback(async (organization: Organization, transp
         async (settings: (
             | { requireSignedAuthForm: boolean }
             | { agreementText: string }
-        ) & { instrument?: ConsentInstrumentId }) =>
+        ) & { instrument?: ConsentInstrumentId }, transport?: SaveTransport) =>
             put<{ organization: Organization; settings: { requireSignedAuthForm: boolean } }>(
-                `${environment.orgAuthorizationApi}/Organization/consent-settings`, settings),
+                `${environment.orgAuthorizationApi}/Organization/consent-settings`, settings, { ...transport }),
         [put],
     );
 
@@ -910,10 +952,12 @@ const updateOrganization = useCallback(async (organization: Organization, transp
         updateAppointmentPolicySettings,
         updateDiagnosticsSettings,
         updateOperatingScope,
+        declarePart2Program,
         updateOrganizationNpi,
         lookupLocationTimeZone,
         updateReferralRoutingSettings,
         updateCampaignMailingAddress,
+        getCampaignSendingIdentity,
         updateCampaignSendingIdentity,
         checkCampaignSendingIdentity,
         getSmsRegistration,
@@ -926,6 +970,7 @@ const updateOrganization = useCallback(async (organization: Organization, transp
         readPaymentReadiness,
         updateFaxSettings,
         listSinchFaxServices,
+        readSinchReceiving,
         updateConsentSettings,
         fetchPractitionerRolesForOrganization,
 
@@ -935,6 +980,16 @@ const updateOrganization = useCallback(async (organization: Organization, transp
 };
 
 /** One of the practice's Sinch fax services, as the fax-settings `services` step reports it. */
+/** Where the practice's Sinch receiving stands for one service and number. */
+export interface SinchReceivingStatus {
+    /** The setup for exactly that service and number. */
+    attempt: 'active' | 'pending' | 'none';
+    /** What receives now, if anything. */
+    current: { serviceId: string; faxNumber: string } | null;
+    /** The setup described is in the Sinch project of the account stored now. */
+    sameProject: boolean;
+}
+
 export interface SinchFaxService {
     serviceId: string;
     name: string;

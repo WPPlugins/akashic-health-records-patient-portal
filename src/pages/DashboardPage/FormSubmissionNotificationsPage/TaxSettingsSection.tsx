@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
-import { useAuthServiceContext } from '../../../services/AuthService.tsx';
 import { useOrganizationServiceContext } from '../../../services/OrganizationService.tsx';
 import { Button } from '../../../components/ui/button.tsx';
 import { Input } from '../../../components/ui/input.tsx';
@@ -9,6 +8,7 @@ import { Alert, AlertDescription } from '../../../components/ui/alert.tsx';
 import { getOrganizationTaxRate } from '../../../utils/organizationTaxRate';
 import './TaxSettingsSection.css';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
+import { READ_BACK_FAILED, useBillingDefaultSave } from '../BillingPage/useBillingDefaultSave';
 
 const parseRate = (raw: string): number | undefined => {
     if (raw.trim() === '') {
@@ -22,7 +22,6 @@ const parseRate = (raw: string): number | undefined => {
 };
 
 const TaxSettingsSection = () => {
-    const { currentOrganization, setWpOrganization } = useAuthServiceContext();
     const { updateTaxSettings } = useOrganizationServiceContext();
 
     const [rate, setRate] = useState('0');
@@ -31,20 +30,19 @@ const TaxSettingsSection = () => {
     const [saveError, setSaveError] = useState<string>();
     const [saveSuccess, setSaveSuccess] = useState(false);
 
-    // Seed from the org. Keyed on the org ID (not the object) on purpose: handleSave calls
-    // setWpOrganization(organization) with a NEW object reference, so keying on the whole object
-    // would re-fire this seed right after save and clobber the success alert. ID-keying still
-    // reseeds on load + on org switch. (The same guard every org-settings section needs.)
-    useEffect(() => {
-        const currentRate = getOrganizationTaxRate(currentOrganization ?? undefined);
-        setRate(String(currentRate));
+    // Seeded from the practice on screen whenever it, or the person signed in, changes; whatever was saving is retired.
+    const seed = useRef(() => undefined as void);
+    const { organization, practiceId, save, readBack, unsettled, checksHere } = useBillingDefaultSave('organization-tax-settings', 'tax', () => seed.current());
+    seed.current = () => {
+        setRate(String(getOrganizationTaxRate(organization ?? undefined)));
+        setSaving(false);
         setSaveError(undefined);
         setSaveSuccess(false);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentOrganization?.id]);
+    };
+    useEffect(() => { seed.current(); }, [practiceId]);
 
     const parsedRate = parseRate(rate);
-    const canSave = parsedRate !== undefined;
+    const canSave = parsedRate !== undefined && !unsettled;
 
     const handleSave = async () => {
         if (parsedRate === undefined) {
@@ -54,18 +52,28 @@ const TaxSettingsSection = () => {
         setSaving(true);
         setSaveError(undefined);
         setSaveSuccess(false);
-        try {
-            const { organization } = await updateTaxSettings({ ratePercent: parsedRate });
-            setWpOrganization(organization);
+        const result = await save((transport) => updateTaxSettings({ ratePercent: parsedRate }, transport));
+        if (result.outcome === 'retired') return;
+        setSaving(false);
+        if (result.outcome === 'saved') {
             setSaveSuccess(true);
-        } catch (err) {
-            console.error('Error saving tax settings:', err);
-            setSaveError(
-                relayServerFailure(err, 'Failed to save tax settings. Please try again.'),
-            );
-        } finally {
-            setSaving(false);
+        } else if (result.outcome !== 'unconfirmed' && result.outcome !== 'held') {
+            console.error('Error saving tax settings:', result.error);
+            setSaveError(relayServerFailure(result.error, 'Failed to save tax settings. Please try again.'));
         }
+    };
+
+    const checkSaved = async () => {
+        setSaving(true);
+        const fresh = await readBack();
+        if (fresh === 'retired') return;
+        setSaving(false);
+        if (!fresh) {
+            setSaveError(READ_BACK_FAILED);
+            return;
+        }
+        setRate(String(getOrganizationTaxRate(fresh)));
+        setSaveError(undefined);
     };
 
     return (
@@ -79,10 +87,10 @@ const TaxSettingsSection = () => {
                 </p>
             </div>
 
-            {saveError && (
+            {(saveError || unsettled) && (
                 <Alert variant="destructive" className="ahr-tax-settings__alert">
                     <AlertCircle />
-                    <AlertDescription>{saveError}</AlertDescription>
+                    <AlertDescription>{saveError ?? unsettled}</AlertDescription>
                 </Alert>
             )}
 
@@ -104,6 +112,7 @@ const TaxSettingsSection = () => {
                             max={100}
                             step="0.01"
                             value={rate}
+                            disabled={saving || Boolean(unsettled)}
                             placeholder="0.00"
                             onChange={(event) => {
                                 setRate(event.target.value);
@@ -117,6 +126,11 @@ const TaxSettingsSection = () => {
             </div>
 
             <div className="ahr-tax-settings__save-row">
+                {checksHere && (
+                    <Button className="btn btn-blue-ghost" onClick={() => void checkSaved()} disabled={saving}>
+                        Check what was saved
+                    </Button>
+                )}
                 <Button className="btn btn-green" onClick={handleSave} disabled={saving || !canSave}>
                     {saving && <Loader2 className="ahr-tax-settings__spinner animate-spin" />}
                     {saving ? 'Saving...' : 'Save'}

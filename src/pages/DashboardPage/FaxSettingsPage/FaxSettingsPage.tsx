@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Printer, ShieldCheck } from "lucide-react";
 import { useAuthServiceContext, useOrganizationServiceContext } from "../../../services";
 import { useCapabilityServiceContext } from "../../../services/CapabilityService.tsx";
@@ -7,6 +7,8 @@ import { Input } from "../../../components/ui/input.tsx";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.tsx";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
+import { isSaveRetired, TIMED_OUT_MAY_HAVE_SAVED, useSaveScope } from "../../../utils/saveOperation";
+import { faxSetupHolder, holdFaxSetup, useUnresolvedFaxSetup, watchFaxWrite } from "./unresolvedFaxSetup";
 import ReceiveFaxesSection from "./ReceiveFaxesSection";
 import "./faxingSetup.css";
 
@@ -69,6 +71,28 @@ const FaxSettingsPage = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // Counts the accounts this editor has stored, or may have: receiving starts again with each one.
+  const [accountGeneration, setAccountGeneration] = useState(0);
+  const setupHolder = faxSetupHolder(currentOrganization?.id);
+  const unresolved = useUnresolvedFaxSetup(setupHolder);
+
+  // The editor belongs to one practice, viewer and right to configure. When any of them changes, or the page closes,
+  // a save started before sends nothing more and shows nothing, and the drafts and notices go with it: the editor
+  // starts again from the practice's own stored account, never from typed keys or a choice made for another.
+  const shownOrganization = useRef(currentOrganization);
+  shownOrganization.current = currentOrganization;
+  const owner = `${currentOrganization?.id ?? ""}|${mayConfigure ? "configure" : "view"}`;
+  const saveScope = useSaveScope(owner, () => {
+    const own = readOrganizationFaxSettings(shownOrganization.current);
+    setVendorId(own?.vendorId ?? "");
+    setFromNumber(own?.fromNumber ?? "");
+    setApiKey("");
+    setApiSecret("");
+    setProjectId("");
+    setBusy(false);
+    setError(null);
+    setSaved(false);
+  });
 
   useEffect(() => { setStored(readOrganizationFaxSettings(currentOrganization)); }, [currentOrganization]);
   // Typed keys never outlive the editor that took them.
@@ -84,30 +108,56 @@ const FaxSettingsPage = () => {
   }, [stored]);
   const chosen = VENDORS.find((v) => v.id === vendorId);
   const storedVendor = VENDORS.find((v) => v.id === stored?.vendorId);
+  // Every detail the chosen vendor uses, so a recovery save replaces the whole stored account.
+  const complete = !!chosen && apiKey.trim() !== "" && (!chosen.needsSecret || apiSecret.trim() !== "")
+    && (!("needsProjectId" in chosen && chosen.needsProjectId) || projectId.trim() !== "");
+  const saveAllowed = unresolved.account === "unconfirmed" ? false : unresolved.account === "recovering" ? complete : true;
 
   const save = async () => {
+    const operation = saveScope.start();
+    const holder = setupHolder;
+    const sent = { apiKey, apiSecret };
+    // Admitted again after the token and proof waits, so a save its owner has left is never sent for another.
+    const write = watchFaxWrite((onSend) => updateFaxSettings({
+      vendorId,
+      fromNumber: fromNumber.trim() || undefined,
+      apiKey: apiKey.trim() || undefined,
+      apiSecret: apiSecret.trim() || undefined,
+      projectId: projectId.trim() || undefined,
+    }, { ...operation.transport, onSend }));
     setBusy(true);
     setError(null);
     setSaved(false);
     try {
-      const result = await updateFaxSettings({
-        vendorId,
-        fromNumber: fromNumber.trim() || undefined,
-        apiKey: apiKey.trim() || undefined,
-        apiSecret: apiSecret.trim() || undefined,
-        projectId: projectId.trim() || undefined,
-      });
+      const result = await operation.step(write.run, true);
       setSaved(true);
       if (result?.settings) setStored(result.settings as OrganizationFaxSettings);
+      setAccountGeneration((n) => n + 1);
+      // A confirmed save settles an earlier unconfirmed one: recovery only allows a complete account.
+      holdFaxSetup(holder, { account: undefined });
       // CLEARED FROM MEMORY THE MOMENT IT IS SAVED. The server never echoes these back, so leaving
       // them in a form field is the only place they would linger - on a shared front-desk machine.
-      setApiKey("");
-      setApiSecret("");
+      // Only the keys this save sent: ones typed while it waited are a newer draft, not saved.
+      setApiKey((typed) => (typed === sent.apiKey ? "" : typed));
+      setApiSecret((typed) => (typed === sent.apiSecret ? "" : typed));
     } catch (err) {
+      // Left with no answer: it may have saved. Held for whoever sent it, even if they have moved on.
+      if (write.unconfirmed()) holdFaxSetup(holder, { account: "unconfirmed" });
+      if (isSaveRetired(err) || !operation.belongs() || write.unconfirmed()) return;
       setError(relayServerFailure(err, "Those fax settings could not be saved."));
     } finally {
-      setBusy(false);
+      if (operation.belongs()) setBusy(false);
+      operation.retire();
     }
+  };
+
+  // Settling an unconfirmed save: the whole account is entered again, and only its confirmed save ends the hold.
+  const enterAgain = () => {
+    holdFaxSetup(setupHolder, { account: "recovering" });
+    setApiKey("");
+    setApiSecret("");
+    setProjectId("");
+    setSaved(false);
   };
 
   return (
@@ -143,6 +193,23 @@ const FaxSettingsPage = () => {
       {saved && (
         <Alert>
           <AlertDescription>Fax settings saved.</AlertDescription>
+        </Alert>
+      )}
+      {unresolved.account === "unconfirmed" && (
+        <Alert>
+          <AlertDescription>{TIMED_OUT_MAY_HAVE_SAVED}</AlertDescription>
+          {mayConfigure && (
+            <button type="button" className="btn btn-blue mt-2" onClick={enterAgain}>
+              Enter the account details again
+            </button>
+          )}
+        </Alert>
+      )}
+      {unresolved.account === "recovering" && (
+        <Alert>
+          <AlertDescription>
+            Enter the whole account and save it. Until that save is confirmed, which account details are stored is not known.
+          </AlertDescription>
         </Alert>
       )}
 
@@ -256,7 +323,7 @@ const FaxSettingsPage = () => {
               more.
             </p>
             <div className="flex justify-end">
-              <button type="button" className="btn btn-blue" disabled={busy} onClick={() => void save()}>
+              <button type="button" className="btn btn-blue" disabled={busy || !saveAllowed} onClick={() => void save()}>
                 Save fax settings
               </button>
             </div>
@@ -267,7 +334,15 @@ const FaxSettingsPage = () => {
 
       {/* Receiving needs the saved Sinch account: the services are listed with its stored keys. */}
       {mayConfigure && stored?.vendorId === "sinch" && stored.credentialsConfigured && (
-        <ReceiveFaxesSection fromNumber={stored.fromNumber} onSaved={setStored} />
+        // Its owner retires every read and enable it started: another practice, right to configure or stored account
+        // starts it afresh.
+        <ReceiveFaxesSection
+          owner={`${owner}|${accountGeneration}`}
+          setupHolder={setupHolder}
+          accountSettled={!busy && !unresolved.account}
+          fromNumber={stored.fromNumber}
+          onSaved={setStored}
+        />
       )}
       </div>
     </div>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { environment } from "../environments/environment.ts";
-import { HttpError, useHttpService } from "./HttpService.tsx";
+import { HttpError, useHttpService, type RequestAdmission } from "./HttpService.tsx";
 import { useAuthServiceContext } from "./AuthService.tsx";
 import { isPermanentDenial } from "../utils/fetchFailureMessage";
 
@@ -15,12 +15,23 @@ export interface ClosureRecord {
   closedAt: string;
   completedAt?: string;
   reopenedAt?: string;
+  /** Kept for diagnosis; not exact figures. See `progress`. */
   totals: { cancelled: number; notified: number; unresolved: number; failed: number };
+  /**
+   * How far closing has got is not counted exactly: a step can land before its count is saved, and a retry does not
+   * count it again. A record read without this field is read the same way.
+   */
+  progress?: { kind: "unquantified" };
   /** Present for the Owner only. */
   acknowledgedAppointments?: number;
   run?: { state: "queued" | "running" | "needs-retry" | "stopped" | "finished" };
   billing?: { state: "pending" | "none" | "ending" | "failed" | "restored"; paidThrough?: string };
+  /** The Owner's saved reopen attempt while closed: where it stands, never what it sent. */
+  restore?: { attempt: number; at: string; state: RestoreState };
 }
+
+/** Only not-sent lets the Owner confirm a new attempt; the rest are checked again or are finished. */
+export type RestoreState = "not-sent" | "in-progress" | "unconfirmed" | "payment-pending" | "paid" | "needs-resolution";
 
 export interface ClosureRead {
   active: boolean;
@@ -67,9 +78,16 @@ export interface ClosureOutcome {
   count?: number;
   plan?: PlanQuote;
   paidThrough?: string | null;
+  /** The attempt an unconfirmed restore answer is about. */
+  attempt?: number;
 }
 
 export type ClosureView = ClosureRead | "checking" | "denied" | "failed";
+
+/** The opening a close or reopen belongs to: checked again after the token and proof waits, right before it is sent. */
+export interface ClosureSendOptions {
+  admit?: RequestAdmission;
+}
 
 /** Closing counts from the moment the Owner closes; a reopen that never went active again still counts. */
 export const isUnderClosure = (read: ClosureRead): boolean =>
@@ -84,26 +102,28 @@ export const usePracticeClosureService = () => {
     [get],
   );
 
-  const send = useCallback(async (url: string, body: object): Promise<ClosureOutcome> => {
+  const send = useCallback(async (url: string, body: object, { admit }: ClosureSendOptions = {}): Promise<ClosureOutcome> => {
     const response = await fetchWithAuth(url, {
       method: "POST",
       body: JSON.stringify(body),
       headers: { Accept: "application/json", "Content-Type": "application/json" },
+      ...(admit ? { admit } : {}),
     });
     const parsed = (await response.json().catch(() => ({}))) as Omit<ClosureOutcome, "status">;
     return { ...parsed, status: response.status };
   }, [fetchWithAuth]);
 
   const closePractice = useCallback(
-    (organizationId: string, confirmName: string, acknowledgedAppointments: number) =>
-      send(`${API_URL}/Organization/${organizationId}/close`, { confirmName, acknowledgedAppointments }),
+    (organizationId: string, confirmName: string, acknowledgedAppointments: number, options?: ClosureSendOptions) =>
+      send(`${API_URL}/Organization/${organizationId}/close`, { confirmName, acknowledgedAppointments }, options),
     [send],
   );
 
   const reopenPractice = useCallback(
-    (organizationId: string, confirmedTotal?: number) => send(
+    (organizationId: string, confirmedTotal?: number, options?: ClosureSendOptions) => send(
       `${API_URL}/Organization/${organizationId}/reopen`,
       confirmedTotal === undefined ? {} : { confirmedTotal },
+      options,
     ),
     [send],
   );

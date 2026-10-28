@@ -8,6 +8,7 @@ import {
   type OrgAuthorizationWithdrawResponse,
 } from "../../../../services/OrgAuthorizationService.tsx";
 import { answerEligibilityOf } from "../../../../utils/proxyFormAuthority";
+import { practiceDecisionFollowUp, PRACTICE_TEAM_PENDING_COPY } from '../../../../utils/practiceDecisionFollowUp';
 import AgreementText from "../../../../components/OrgAuthorizationPrompt/AgreementText.tsx";
 import {
     CONSENT_INSTRUMENT_DEFINITIONS,
@@ -126,8 +127,11 @@ export const ProviderAccessSection = ({
   const [affected, setAffected] = useState<AffectedVisits>({ state: "loading" });
   const affectedRead = useRef(0);
   // What became of the visits named in the confirmation, as read back one by one after the withdrawal.
-  const [withdrawalOutcome, setWithdrawalOutcome] = useState<WithdrawalOutcome | null>(null);
-  const [withdrawalIncomplete, setWithdrawalIncomplete] = useState<OrgAuthorizationWithdrawResponse["consequencesIncomplete"]>();
+  const withdrawalReceipt = useRef<ReturnType<typeof beginFollowUp> | null>(null);
+  const [savedWithdrawalOutcome, setWithdrawalOutcome] = useState<WithdrawalOutcome | null>(null);
+  const [savedWithdrawalIncomplete, setWithdrawalIncomplete] = useState<OrgAuthorizationWithdrawResponse["consequencesIncomplete"]>();
+  const withdrawalOutcome = withdrawalReceipt.current?.belongs() ? savedWithdrawalOutcome : null;
+  const withdrawalIncomplete = withdrawalReceipt.current?.belongs() ? savedWithdrawalIncomplete : undefined;
 
   const practice = organizationName || "This practice";
   // ONE TABLE, THREE DOCUMENTS. The sentences differ per document because the documents are not alike -
@@ -208,6 +212,7 @@ export const ProviderAccessSection = ({
       if (!operation.belongs()) return;
       // Closing the dialog ends this answer's opening; the read-back that follows belongs to this patient and practice.
       const followUp = beginFollowUp();
+      withdrawalReceipt.current = followUp;
       setConfirmOpen(false);
       // The server is the authority on the instant, including on a repeat press where it returns the
       // FIRST one - the boundary never moves forward.
@@ -495,13 +500,21 @@ export const ProviderAccessSection = ({
         </p>
       )}
 
-      {phase === "withdrawn" && (withdrawalIncomplete?.appointmentSearchFailed
+        {phase === "withdrawn" && (withdrawalIncomplete?.appointmentSearchFailed || withdrawalIncomplete?.tasksUnsettled
         || (Boolean(withdrawalIncomplete?.appointmentsStillStanding)
           && !(withdrawalOutcome?.state === "read" && withdrawalOutcome.standing.length > 0))) && (
         <p className="text-sm text-secondary" data-testid="withdraw-incomplete-note">
           {practice} may still have visits booked for you. Contact {practice} to check.
         </p>
       )}
+        {phase === 'withdrawn' && practiceDecisionFollowUp(withdrawalIncomplete).teams && (
+          <p className="text-sm text-secondary" data-testid="withdraw-team-pending-note">
+            Your answer is recorded. {PRACTICE_TEAM_PENDING_COPY}
+          </p>
+        )}
+        {phase === 'withdrawn' && practiceDecisionFollowUp(withdrawalIncomplete).other && (
+          <p className="text-sm text-secondary">Your answer is recorded. Some follow-up could not yet be confirmed.</p>
+        )}
 
       {actionError && <p className="text-sm text-destructive">{actionError}</p>}
 

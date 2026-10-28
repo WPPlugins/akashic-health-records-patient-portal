@@ -7,7 +7,7 @@
 // else is still in the room", so nothing could fail when a leaving patient ended their doctor's
 // meeting. A stub that cannot express a distinction cannot protect it. The count is the minimum model
 // that makes `leave` and `end` observably different, which is the whole point.
-import type { VideoTransport } from './VideoTransport';
+import type { LeaveOptions, VideoTransport } from './VideoTransport';
 import type {
     AvailableSession,
     CreateSessionResult,
@@ -54,7 +54,8 @@ export function createStubVideoTransport(): VideoTransport {
             found.participants += 1;
             return { sessionId, chime: { Meeting: found.meeting, Attendee: { AttendeeId: nextId('stub-attendee') } } };
         },
-        async leaveSession(sessionId: string): Promise<SessionStatusResult> {
+        async leaveSession(sessionId: string, options?: LeaveOptions): Promise<SessionStatusResult> {
+            options?.admit?.();
             const found = mustFind(sessionId);
             found.participants = Math.max(0, found.participants - 1);
             // The meeting only dies when the room empties - and then the SERVER kills it, not the
@@ -94,6 +95,10 @@ export function createStubVideoTransport(): VideoTransport {
             // a distinction cannot protect it (see this file's header on `endSession`).
             if (!teamId) throw new Error('A collaboration team id is required');
             // No roster to fan out to in-memory - report the honest zero rather than faking reach.
+            return { sessionId, reached: 0, missed: [] };
+        },
+        async repairDiscovery(sessionId: string): Promise<InviteTeamResult> {
+            mustFind(sessionId);
             return { sessionId, reached: 0, missed: [] };
         },
         async listAvailable(): Promise<AvailableSession[]> {

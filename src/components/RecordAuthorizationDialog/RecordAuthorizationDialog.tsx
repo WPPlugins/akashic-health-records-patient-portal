@@ -113,7 +113,7 @@ const RecordAuthorizationDialog = ({
     instrument = RECORDS_INSTRUMENT,
     patientHasLogin,
     whileReading = 'quiet',
-    reread = 0,
+    reread,
 }: RecordAuthorizationDialogProps) => {
     const { getStatus, getAgreement, attest, uploadSignedForm } = useOrgAuthorizationServiceContext();
     const { wpOrganization } = useAuthServiceContext();
@@ -174,10 +174,11 @@ const RecordAuthorizationDialog = ({
         setChecking(false);
     }), [patientId, instrument]);
 
+    // A row its surface keeps current is read again by that surface's one timer on return, not by its own listener.
     useAgreementAnswerNotice(
         { patientId, instrument, practiceId: () => wpOrganization.current?.id },
         () => { setChecking(true); setRereads((count) => count + 1); },
-        () => setRereads((count) => count + 1),
+        reread === undefined ? () => setRereads((count) => count + 1) : undefined,
     );
 
     useEffect(() => {
