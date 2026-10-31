@@ -440,7 +440,7 @@ const SignupPage = () => {
     const renderTitle = () => {
         switch (authMode) {
             case 'signup':
-                return `Sign up as ${context === 'admin' ? 'Admin' : 'Patient'}`;
+                return context === 'admin' ? 'Create your administrator account' : 'Sign up as Patient';
             case 'verify':
                 return 'Verify your account';
             default:
@@ -665,7 +665,7 @@ const SignupPage = () => {
 
         switch (authMode) {
             case 'signup':
-                buttonText = context === 'admin' ? 'Sign up as Admin' : 'Sign up as Patient';
+                buttonText = context === 'admin' ? 'Create administrator account' : 'Sign up as Patient';
                 break;
             case 'verify':
                 buttonText = 'Verify Account';
@@ -764,6 +764,9 @@ const SignupPage = () => {
                 </Heading>
             )}
 
+            {authMode === 'signup' && context === 'admin' && (
+                <p>This is your personal Akashic account. Use your own name and an email address you control. You&apos;ll use it to sign in and manage your practice.</p>
+            )}
             {success && (
                 <>
                     <DismissibleAlert status="success">

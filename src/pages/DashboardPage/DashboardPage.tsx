@@ -49,6 +49,7 @@ import "./DashboardPage.css";
 import useWebSocketServiceContext from "../../services/WebSocketService.tsx";
 import RoleSwitcher from "../../components/RoleSwitcher/RoleSwitcher.tsx";
 import { useFirstSignInGateStatus } from "../../components/FirstSignInGate/firstSignInGateStatus.tsx";
+import AgreementGatePane from "./AgreementGatePane.tsx";
 import { usePracticeNeedsOwner } from "../../hooks/usePracticeNeedsOwner";
 import ProofingBanner from "../../components/ProofingBanner/ProofingBanner.tsx";
 import CaregiverProofingBanner from "../../components/ProofingBanner/CaregiverProofingBanner.tsx";
@@ -2300,6 +2301,7 @@ const DashboardPage = () => {
     return (
       <div className="dashboard-loading">
         <Spinner className="size-20" />
+        <p>Loading your account…</p>
       </div>
     );
   }
@@ -2822,11 +2824,11 @@ const DashboardPage = () => {
               the Router lives inside those, so withholding there really would blank the whole app.
                The hook still defaults to 'clear' with no provider, so this fails toward rendering
               [[reference-a-consumer-without-its-provider-bricks-a-workspace]]. */}
-          {agreementGateStatus === 'outstanding' || agreementGateStatus === 'unknown'
-            ? null
-            : closureGate === "open"
+          <AgreementGatePane status={agreementGateStatus}>
+            {closureGate === "open"
               ? <MsaOwnerGate entry={msaOwnerEntry} onRetry={retryMsaOwnerEntry} />
               : <ClosedPracticeGate state={closureGate} onRetry={retryClosure} />}
+          </AgreementGatePane>
         </PatientNavProvider>
       </div>
     </div>

@@ -121,43 +121,21 @@ function ownerlessNotice(state: OwnerState, context: OwnerNoticeContext): OwnerN
         };
     }
 
-    // Names the CONSEQUENCE, not the configuration. "No owner is set" is a fact about our data model;
-    // "nobody here can stop the account being taken away" is the thing a practice can act on.
-    //
-    // AND IT SAYS DIFFERENT THINGS TO THE TWO READERS, because they can do different things. An
-    // administrator is being asked to act; a receptionist is being told what is true. The single
-    // instruction "Choose the person this practice belongs to" was addressed to both, so the reader who
-    // cannot choose one was given a job with no way to do it - the same fault as a button that 403s,
-    // which the missing action beside it already avoids.
-    const consequence =
-        'They are the one member of staff nobody else — including an outside platform manager — '
-        + 'can remove from this account.';
-
     if (!context.viewerCanNominate) {
-        // THIS READER NOW HAS A DOOR, and until the claim route existed they had none. The sentence
-        // here used to send them to an administrator, which is a dead end in the case this notice is
-        // for: the agency that founded the practice made itself the only administrator and left.
-        //
-        // The design calls this promotion from within and prefers it: an active member of staff asks,
-        // and a code goes to the practice's OWN recorded address - a channel that existed long before
-        // any dispute, and one a departed contractor cannot read.
-        //
-        // It still says the administrator route first, because a practice that HAS an administrator
-        // should use them: that costs nobody a code and is the same act with less ceremony.
         return {
             tone: 'warning',
-            title: 'This practice has no owner',
-            body: `An administrator here can choose the person this practice belongs to. If there is `
-                + `nobody to ask, you can take it back yourself - we will send a code to this `
-                + `practice's own contact details to confirm it. ${consequence}`,
-            action: 'Take back this practice',
+            title: 'Confirm the practice owner',
+            body: `Confirm ownership with a code sent to the practice's own contact details. `
+                + `If you are a contractor helping a client, ask the client's authorized representative to complete this step.`,
+            action: 'Get a verification code',
         };
     }
 
     return {
         tone: 'warning',
-        title: 'This practice has no owner',
-        body: `Choose the person this practice belongs to. ${consequence}`,
+        title: 'Confirm the practice owner',
+        body: `Choose the practice's authorized representative as its account owner. If you are a `
+            + `contractor helping a client, choose the client's representative.`,
         action: 'Choose an owner',
     };
 }

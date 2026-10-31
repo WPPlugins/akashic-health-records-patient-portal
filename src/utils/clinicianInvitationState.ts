@@ -29,6 +29,17 @@ export const invitationStateOf = (invitation: ClinicianInvitation, { seated }: {
     if (invitation.status === 'revoked') {
         return { words: 'Revoked', tone: 'ended', detail: 'The link no longer works.', action: 'none', revocable: false };
     }
+    // Accepted with no role id published: the admission held, or a role was made and its id not yet recorded. Which
+    // one is not known here, and the invitee's own retry finishes either. The server neither revokes nor resends it.
+    if (invitation.status === 'accepted' && !invitation.practitionerRoleId) {
+        return {
+            words: 'Accepted - joining not finished',
+            tone: 'attention',
+            detail: 'They accepted the invitation, but joining this practice is not finished. Their access here is not confirmed yet.',
+            action: 'none',
+            revocable: false,
+        };
+    }
     if (invitation.status === 'accepted') {
         if (seated) {
             return {

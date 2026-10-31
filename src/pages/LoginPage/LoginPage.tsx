@@ -298,11 +298,14 @@ const LoginPage = () => {
                 // An account that never finished signing up is refused here too. Its confirmation code is sent
                 // and awaited; only a failure any address could meet is shown, as a retry, so nothing here
                 // says whether the address has an account. The code box accepts it - see handleOtpVerification.
+                // A refusal at this practice's door is a confirmed account, so it is sent nothing: its code could never confirm.
                 let unsent = false;
-                try {
-                    await resendConfirmationCode(email);
-                } catch (sendError) {
-                    unsent = isTransientSendFailure(sendError);
+                if (copy.kind === 'no-account') {
+                    try {
+                        await resendConfirmationCode(email);
+                    } catch (sendError) {
+                        unsent = isTransientSendFailure(sendError);
+                    }
                 }
                 setAddressConfirmed(false);
                 openCodeStep(email);
@@ -597,8 +600,14 @@ const LoginPage = () => {
                                 {addressConfirmed
                                     ? `Your email address is confirmed. Check ${signinEmail} for a code to sign in.`
                                     : codeResent
-                                    ? `Check ${signinEmail} for a new code. Use the latest one.`
-                                    : `Check ${signinEmail} for your code. It expires in 15 minutes.`}
+                                    ? `If ${signinEmail} can sign in here, we sent a new code to it. Use the latest one.`
+                                    : `If ${signinEmail} can sign in here, we sent a code to it. A code expires 15 minutes after it is sent.`}
+                            </p>
+                        )}
+                        {/* A refused staff address gets no mail, so the step names what to do; it must not say why. */}
+                        {!error && !sendFailed && !addressConfirmed && !isPatientExperience() && (
+                            <p className="login-code-sent">
+                                No code? Check the address and your spam folder, or ask your practice or contractor administrator to confirm your access.
                             </p>
                         )}
                         {!error && <Spacer margin={spacerMargin} />}

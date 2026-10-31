@@ -68,12 +68,16 @@ export const latestJoinedInvitee = (invitations: ClinicianInvitation[]): { name:
   return latest && { name: invitationName(latest) || latest.email };
 };
 
-/** The dashboard's count of sent, unanswered invitations. */
+/** The dashboard's count of sent, unanswered invitations, and of accepted ones whose joining is not finished. */
 export const pendingInvitationsLine = (invitations: ClinicianInvitation[], unreadable: boolean): string | undefined => {
   if (unreadable) return "Couldn't load invitations";
   const pending = invitations.filter(isSentPending).length;
-  if (pending === 0) return undefined;
-  return `${pending} pending ${pending === 1 ? "invitation" : "invitations"}`;
+  const joining = invitations.filter((invitation) => invitation.status === "accepted" && !invitation.practitionerRoleId).length;
+  const parts = [
+    pending > 0 && `${pending} pending ${pending === 1 ? "invitation" : "invitations"}`,
+    joining > 0 && `${joining} accepted, joining not finished`,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 };
 
 export const invitationName = (invitation: ClinicianInvitation): string =>

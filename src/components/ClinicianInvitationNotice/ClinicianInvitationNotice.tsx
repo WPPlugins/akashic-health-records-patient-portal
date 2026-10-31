@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { UserPlus } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Input } from "../ui/input";
@@ -25,16 +25,25 @@ export const NO_LONGER_OPEN_MESSAGE =
 const noLongerOpen = (failure: unknown): boolean =>
   failure instanceof HttpError && (failure.body as { reason?: string } | undefined)?.reason === "invalid";
 
+// The server finishes a join it already started when the same account asks again, so these are asked again.
+// A role written before its admission proof is visible is the same lag, so that held answer is asked again too.
+const STILL_JOINING = new Set(["binding-in-progress", "binding-uncertain", "admission-held:role-exists-unadmitted"]);
+const stillJoining = (outcome: AcceptOutcome): boolean =>
+  outcome.kind === "refused" && (STILL_JOINING.has(outcome.reason) || STILL_JOINING.has(`${outcome.reason}:${outcome.detail ?? ""}`));
+export const FINISH_RETRY_EVERY_MS = 10_000;
+export const FINISH_RETRY_FOR_MS = 180_000;
+
 type Stage =
   | { kind: "loading" }
   | { kind: "ask"; preview: InvitationPreview }
+  | { kind: "finishing"; preview: InvitationPreview }
   | { kind: "code"; preview: InvitationPreview; invitedEmail: string }
   | { kind: "done"; message: string; accepted?: boolean }
   | { kind: "closed" };
 
 export interface InvitationCalls {
   previewInvitation: (token: string) => Promise<InvitationPreview>;
-  acceptInvitation: (token: string, code?: string) => Promise<AcceptOutcome>;
+  acceptInvitation: (token: string, code?: string, signal?: AbortSignal) => Promise<AcceptOutcome>;
 }
 
 interface NoticeProps {
@@ -60,6 +69,20 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  // On unmount: the pending re-ask is cancelled and the accept in flight is aborted.
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const endWait = useRef<(() => void) | null>(null);
+  const inFlight = useRef<AbortController | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+      endWait.current?.();
+      inFlight.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -92,7 +115,7 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
 
   const onStage = answering?.onStage;
   useEffect(() => {
-    if (stage.kind !== "loading") onStage?.(stage.kind, stage.kind === "done" && stage.accepted === true);
+    if (stage.kind !== "loading" && stage.kind !== "finishing") onStage?.(stage.kind, stage.kind === "done" && stage.accepted === true);
   }, [stage, onStage]);
 
   if (stage.kind === "closed" || stage.kind === "loading" || !token) return null;
@@ -100,8 +123,25 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
   const accept = async (preview: InvitationPreview, withCode?: string) => {
     setBusy(true);
     setError(null);
+    let finishing = false;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    const waitToRetry = () => new Promise<void>((resume) => {
+      endWait.current = resume;
+      retryTimer.current = setTimeout(resume, FINISH_RETRY_EVERY_MS);
+    });
     try {
-      const outcome = await acceptInvitation(token, withCode);
+      const giveUpAt = Date.now() + FINISH_RETRY_FOR_MS;
+      let outcome = await acceptInvitation(token, withCode, controller.signal);
+      if (!mounted.current) return;
+      while (stillJoining(outcome) && Date.now() + FINISH_RETRY_EVERY_MS <= giveUpAt) {
+        finishing = true;
+        setStage({ kind: "finishing", preview });
+        await waitToRetry();
+        if (!mounted.current) return;
+        outcome = await acceptInvitation(token, withCode, controller.signal);
+        if (!mounted.current) return;
+      }
       if (outcome.kind === "accepted") {
         answerInvitationToken(token);
         setStage({
@@ -116,14 +156,23 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
         setStage({ kind: "code", preview, invitedEmail: outcome.invitedEmail });
       } else if (outcome.reason === "code-incorrect" || outcome.reason === "code-expired" || outcome.reason === "code-attempts-exceeded") {
         setError(outcome.message);
+      } else if (stillJoining(outcome)) {
+        // The join may still finish, so the link stays for the next visit.
+        setStage({ kind: "done", message: outcome.message });
       } else {
         forgetToken();
         setStage({ kind: "done", message: outcome.reason === "invalid" ? NO_LONGER_OPEN_MESSAGE : outcome.message });
       }
     } catch (failure) {
-      setError(relayServerFailure(failure, "That could not be completed. Please try again."));
+      const message = relayServerFailure(failure, "That could not be completed. Please try again.");
+      if (!mounted.current) return;
+      if (finishing) setStage({ kind: "done", message });
+      else setError(message);
     } finally {
-      setBusy(false);
+      if (inFlight.current === controller) inFlight.current = null;
+      endWait.current = null;
+      retryTimer.current = null;
+      if (mounted.current) setBusy(false);
     }
   };
 
@@ -137,6 +186,7 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
       <UserPlus className="clinician-invitation-notice__icon" aria-hidden="true" />
       <div className="clinician-invitation-notice__body">
         {stage.kind === "done" && <p>{stage.message}</p>}
+        {stage.kind === "finishing" && <p role="status">Finishing adding you to {stage.preview.organizationName}…</p>}
         {/* Drawn by the stage itself, so it can never stand beside Accept. */}
         {stage.kind === "done" && stage.accepted && answering?.signInWhenUsed && (
           <Link to="/login" className="btn btn-blue-ghost">Go to the staff sign-in</Link>

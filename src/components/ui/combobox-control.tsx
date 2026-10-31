@@ -136,14 +136,17 @@ function ComboboxControl({
 
   // Leaving a fixed list with text that names one option takes it, so "Chicago" is not silently dropped.
   // A search box (onFilterValueChange) is left alone: its options are results, not a closed list.
+  const namedByTyped = () => {
+    if (!typed || onFilterValueChange) return undefined
+    const needle = fold(typed.trim())
+    const exact = options.find((option) => !option.disabled && fold(option.label) === needle)
+    const matches = visibleOptions.filter((option) => !option.disabled)
+    return exact ?? (matches.length === 1 ? matches[0] : undefined)
+  }
+
   const leave = () => {
-    if (typed && !onFilterValueChange) {
-      const needle = fold(typed.trim())
-      const exact = options.find((option) => !option.disabled && fold(option.label) === needle)
-      const matches = visibleOptions.filter((option) => !option.disabled)
-      const pick = exact ?? (matches.length === 1 ? matches[0] : undefined)
-      if (pick && pick.value !== value) onChange?.(pick.value)
-    }
+    const pick = namedByTyped()
+    if (pick && pick.value !== value) onChange?.(pick.value)
     close()
   }
 
@@ -202,6 +205,15 @@ function ComboboxControl({
     if (event.key === "Enter" && isOpen && activeIndex >= 0) {
       event.preventDefault()
       select(visibleOptions[activeIndex])
+      return
+    }
+
+    // Typed text in a fixed list is a choice still being made: a form submit here would save the old selection.
+    if (event.key === "Enter" && typed && !onFilterValueChange) {
+      event.preventDefault()
+      const pick = namedByTyped()
+      if (pick) select(pick)
+      else open()
       return
     }
 

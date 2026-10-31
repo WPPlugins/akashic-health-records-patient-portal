@@ -108,10 +108,11 @@ export const endInvitationSession = (session: InvitationSession): Promise<boolea
 
 type Answer = { ok: boolean; status: number; body: Record<string, unknown>; awsErrorType?: string };
 
-const postAs = async (session: InvitationSession, path: string, body: Record<string, unknown>): Promise<Answer> => {
+const postAs = async (session: InvitationSession, path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Answer> => {
     const url = `${API_URL}${path}`;
     const response = await akashicFetch(url, {
         method: 'POST',
+        signal,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${session.accessToken}`,
@@ -140,9 +141,9 @@ export const invitationCallsFor = (session: InvitationSession, organizationId: s
         if (!answer.ok) throw refusal(answer, 'This invitation link is not valid.');
         return answer.body as unknown as InvitationPreview;
     },
-    acceptInvitation: async (token: string, code?: string): Promise<AcceptOutcome> => {
+    acceptInvitation: async (token: string, code?: string, signal?: AbortSignal): Promise<AcceptOutcome> => {
         const answer = await postAs(
-            session, '/clinician-invitations/accept', code ? { token, code, organizationId } : { token, organizationId },
+            session, '/clinician-invitations/accept', code ? { token, code, organizationId } : { token, organizationId }, signal,
         );
         if (answer.ok) {
             const secret = text((answer.body.signIn as { secret?: unknown } | null | undefined)?.secret);
@@ -159,7 +160,8 @@ export const invitationCallsFor = (session: InvitationSession, organizationId: s
             return { kind: 'code-required', invitedEmail: text(answer.body.invitedEmail) ?? '' };
         }
         if (reason) {
-            return { kind: 'refused', reason, message: text(answer.body.message) ?? 'This invitation could not be accepted.' };
+            const detail = text(answer.body.detail);
+            return { kind: 'refused', reason, message: text(answer.body.message) ?? 'This invitation could not be accepted.', ...(detail ? { detail } : {}) };
         }
         throw refusal(answer, 'That could not be completed. Please try again.');
     },

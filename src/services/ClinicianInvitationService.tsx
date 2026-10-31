@@ -165,11 +165,11 @@ export type AcceptOutcome =
     // without a second emailed code. Null or absent: the page sends them to the staff sign-in.
     | { kind: 'accepted'; organizationId: string; practitionerId?: string; practitionerRoleId?: string; signIn?: { secret: string } | null }
     | { kind: 'code-required'; invitedEmail: string }
-    | { kind: 'refused'; reason: string; message: string };
+    | { kind: 'refused'; reason: string; message: string; detail?: string };
 
-const reasonOf = (error: unknown): { reason?: string; message?: string; invitedEmail?: string } =>
+const reasonOf = (error: unknown): { reason?: string; message?: string; invitedEmail?: string; detail?: string } =>
     error instanceof HttpError && error.body && typeof error.body === 'object'
-        ? error.body as { reason?: string; message?: string; invitedEmail?: string }
+        ? error.body as { reason?: string; message?: string; invitedEmail?: string; detail?: string }
         : {};
 
 export const useClinicianInvitationService = () => {
@@ -236,11 +236,12 @@ export const useClinicianInvitationService = () => {
     [post]);
 
     /** The server's refusals are part of the flow (a code to enter, an expired link), so they are returned. */
-    const acceptInvitation = useCallback(async (token: string, code?: string): Promise<AcceptOutcome> => {
+    const acceptInvitation = useCallback(async (token: string, code?: string, signal?: AbortSignal): Promise<AcceptOutcome> => {
         try {
             const response = await post<{ organizationId: string; practitionerId?: string; practitionerRoleId?: string }>(
                 `${API_URL}/clinician-invitations/accept`,
                 code ? { token, code } : { token },
+                signal ? { signal } : undefined,
             );
             return { kind: 'accepted', ...response };
         } catch (error) {
@@ -249,7 +250,10 @@ export const useClinicianInvitationService = () => {
                 return { kind: 'code-required', invitedEmail: body.invitedEmail ?? '' };
             }
             if (body.reason) {
-                return { kind: 'refused', reason: body.reason, message: body.message ?? 'This invitation could not be accepted.' };
+                return {
+                    kind: 'refused', reason: body.reason, message: body.message ?? 'This invitation could not be accepted.',
+                    ...(typeof body.detail === 'string' && body.detail ? { detail: body.detail } : {}),
+                };
             }
             throw error;
         }

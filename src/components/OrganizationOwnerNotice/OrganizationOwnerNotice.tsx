@@ -87,15 +87,17 @@ interface Props {
  * about who owns the practice.
  */
     onViewerIsOwnerChange?: (viewerIsOwner: boolean | undefined) => void;
+    /** A confirmed claim made this reader the owner; a screen gated on their old access reads it again. */
+    onOwnershipTaken?: () => void;
 }
 
 const OrganizationOwnerNotice: React.FC<Props> = ({
-    organizationId, canNominate, candidates, onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange,
+    organizationId, canNominate, candidates, onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange, onOwnershipTaken,
 }) => {
     // The reports below fire when the owner facts change, not when a parent passes a new callback:
     // a parent that re-reads the owner on a report would otherwise re-read on every render.
-    const reports = useRef({ onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange });
-    reports.current = { onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange };
+    const reports = useRef({ onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange, onOwnershipTaken });
+    reports.current = { onOwnerAssignedChange, onOwnerStateChange, onViewerIsOwnerChange, onOwnershipTaken };
     const {
         fetchOwner, acceptOwner, nominateOwner, startOwnerTransfer, acceptOwnerTransfer,
         startOwnerClaim, confirmOwnerClaim, resumeOwnerOperation,
@@ -367,8 +369,27 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
                 setAgreed(false);
                 setExpanded(false);
                 await takeUpOwnership(belongs);
+                if (belongs()) reports.current.onOwnershipTaken?.();
             });
     }, [organizationId, state?.attestation, claimCode, agreed, confirmOwnerClaim, commit, takeUpOwnership, act, practitionerId]);
+
+    // The founder's first signed-in setup: naming themselves with the statement is their acceptance, bound by the
+    // server to this sign-in and practice. Nothing goes to the practice's contact details.
+    const confirmOwnSetup = useCallback(async () => {
+        if (!organizationId || !practitionerId || !(state?.canSelfNominate || state?.youAreTheNamedOwner) || !state.attestation || !agreed) return;
+        const statement = { statementVersion: state.attestation.version };
+        const self = practitionerId;
+        const operation = newOwnerOperation('nominate', organizationId, self);
+        await act({ action: 'nominate', practitionerId: self, operation },
+            (transport) => nominateOwner(organizationId, self, statement, undefined, transport, operation),
+            async (next, transport, belongs) => {
+                commit(next, transport, belongs);
+                setAgreed(false);
+                if (next.status !== 'accepted') return;
+                await takeUpOwnership(belongs);
+                if (belongs()) reports.current.onOwnershipTaken?.();
+            });
+    }, [organizationId, practitionerId, state?.canSelfNominate, state?.youAreTheNamedOwner, state?.attestation, agreed, act, nominateOwner, commit, takeUpOwnership]);
 
     const transfer = useCallback(async () => {
         if (!organizationId || !chosen) return;
@@ -502,6 +523,33 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
             <div id="organization-owner-notice" tabIndex={-1} role="status" className="mb-4 rounded border border-[var(--amber-line)] bg-[var(--amber-soft)] p-4">
                 <p className="text-sm text-ink-strong">{recovery}</p>
                 {staleNotice}
+            </div>
+        );
+    }
+    // The server's flag decides; a named representative is offered it from the named-owner fact too, and a refusal is shown.
+    if ((state?.canSelfNominate || (state?.youAreTheNamedOwner && state.status !== 'accepted')) && state.attestation && practitionerId) {
+        // An agency's named representative signs for the client organization; they are never told they own it.
+        const representative = state.foundingOrigin === 'agency' || state.youAreTheNamedOwner === true;
+        return (
+            <div id="organization-owner-notice" tabIndex={-1} role="status" className="mb-4 rounded border border-[var(--blue-line)] bg-[var(--blue-soft)] p-4">
+                <p className="flex items-center gap-2 font-semibold text-ink-strong"><ShieldCheck className="h-4 w-4" />{representative ? 'Confirm ownership for your organization' : 'Confirm you own this practice'}</p>
+                <span className="mt-1 block text-sm text-muted-foreground">
+                    {representative
+                        ? 'This finishes setting up the practice. You confirm as the authorized representative of the organization that owns it, and you get administrator access.'
+                        : 'This finishes setting up your practice. Confirming makes you its owner and gives you administrator access.'}
+                </span>
+                {error && <p role="alert" className="mt-2 text-sm font-medium text-destructive">{error}</p>}
+                {outcome && <p className="mt-2 text-sm text-ink-strong">{outcome}</p>}
+                {staleNotice}
+                <label className="mt-3 flex items-start gap-2 text-sm">
+                    <Checkbox checked={agreed} aria-label={state.attestation.text} onCheckedChange={(checked) => setAgreed(checked === true)} />
+                    <span>{state.attestation.text}</span>
+                </label>
+                <div className="mt-3 flex justify-end">
+                    <button type="button" className="btn btn-blue" disabled={!agreed || accepting} onClick={() => void confirmOwnSetup()}>
+                        Confirm ownership
+                    </button>
+                </div>
             </div>
         );
     }
@@ -773,7 +821,7 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
                                     disabled={!claimCode.trim() || !agreed || accepting}
                                     onClick={() => void confirmClaim()}
                                 >
-                                    Take back this practice
+                                    Confirm ownership
                                 </button>
                             </div>
                         </>

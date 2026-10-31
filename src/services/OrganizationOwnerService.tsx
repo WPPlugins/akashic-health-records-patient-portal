@@ -74,6 +74,8 @@ export interface OwnerState {
  * disagree the first time the rule changed.
  */
     needsOwner: boolean;
+    /** Set only for the signed-in founder whose stored Admin role here may name themselves owner, while nobody owns it. */
+    canSelfNominate?: boolean;
     attestation?: OwnerAttestation;
     /**
  * - the wording shown to somebody who is naming SOMEBODY ELSE as owner.

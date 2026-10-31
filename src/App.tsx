@@ -118,6 +118,7 @@ import CampaignComposer from "./pages/DashboardPage/CampaignsPage/CampaignCompos
 // pages
 import LoginPage from "./pages/LoginPage/LoginPage.tsx";
 import PracticeDoorCard from "./pages/LoginPage/PracticeDoorCard.tsx";
+import PracticeContactDetails from "./pages/LoginPage/PracticeContactDetails.tsx";
 import PracticeLandingPage from "./pages/PracticeLandingPage/PracticeLandingPage.tsx";
 import NeutralSignupPage from "./pages/NeutralEntry/NeutralSignupPage.tsx";
 import DashboardPage from "./pages/DashboardPage/DashboardPage.tsx";
@@ -407,7 +408,7 @@ interface FhirCloudEvent<T> {
 // `gate` is the name of the condition that is waiting, written into the DOM. It answers the only
 // question a hung screen is ever asked: which of these ten is it. Cheap, permanent, and it needs no
 // session to read.
-const LoadingSpinner = ({ gate }: { gate: string }) => (
+const LoadingSpinner = ({ gate, message = "Loading…" }: { gate: string; message?: string }) => (
   <div
     data-loading-gate={gate}
     style={{
@@ -418,6 +419,7 @@ const LoadingSpinner = ({ gate }: { gate: string }) => (
     }}
   >
     <Spinner />
+    <p className="ml-3 text-sm text-muted-foreground">{message}</p>
   </div>
 );
 
@@ -852,7 +854,7 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
   ]);
 
   if (isLoading) {
-    return <LoadingSpinner gate="auth-loading" />;
+    return <LoadingSpinner gate="auth-loading" message="Loading your account…" />;
   }
 
   // NOT A REFUSAL SCREEN, and deliberately NOT the `error` branch below. We never got an answer, so
@@ -969,6 +971,7 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
           This practice is not taking patient sign-ups or sign-ins online yet.
           Please contact the practice directly.
         </DismissibleAlert>
+        <PracticeContactDetails organization={wpOrganization.current} />
       </PracticeDoorCard>
     );
   }
@@ -1081,7 +1084,7 @@ const RequireAuth = () => {
   }
 
   if (gate === "loading") {
-    return <LoadingSpinner gate="session-resolving" />;
+    return <LoadingSpinner gate="session-resolving" message="Loading your account…" />;
   }
 
   if (!isLoggedIn) {

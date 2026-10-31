@@ -1,7 +1,9 @@
-import { useCallback, createContext, useContext, ReactNode } from 'react';
+import { useCallback, createContext, useContext, useEffect, useMemo, useRef, ReactNode } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { onViewerChange, viewerEpoch } from '../utils/writeThroughHold.ts';
+import { authSessionId, credentials } from './authStorage';
+import { isPatientExperience } from '../utils/mountContext.ts';
 import { BirthDateSaveRetired, BirthDateSaveUnconfirmed } from './ownBirthDateOutcome.ts';
 
 export { BirthDateSaveRetired, BirthDateSaveUnconfirmed };
@@ -274,7 +276,34 @@ export const useAkashicAgreementsService = () => {
 const AkashicAgreementsServiceContext = createContext<ReturnType<typeof useAkashicAgreementsService> | undefined>(undefined);
 
 export const AkashicAgreementsServiceProvider = ({ children }: { children: ReactNode }) => {
-    const akashicAgreementsService = useAkashicAgreementsService();
+    const service = useAkashicAgreementsService();
+    // The gate's read starts when this page sees a new sign-in land, beside the Practitioner read, not after it. The
+    // gate's first read for that session and surface joins it; any other read, and every retry, asks afresh.
+    const early = useRef<{ epoch: string; surface: AgreementSurface; answer: Promise<OutstandingAgreementsResponse> }>();
+    const read = useRef(service.getOutstanding);
+    read.current = service.getOutstanding;
+    useEffect(() => {
+        let last = credentials().current();
+        return credentials().onChange((view) => {
+            const before = last;
+            last = view;
+            if (view.state !== 'signed-in' || before.state === 'loading') return;
+            if (before.state === 'signed-in' && before.session.epoch === view.session.epoch) return;
+            const surface: AgreementSurface = isPatientExperience() ? 'patient-portal' : 'staff';
+            const answer = read.current(surface);
+            answer.catch(() => undefined);
+            early.current = { epoch: view.session.epoch, surface, answer };
+        });
+    }, []);
+    const getOutstanding = useCallback((surface: AgreementSurface, options?: GateRequestOptions): Promise<OutstandingAgreementsResponse> => {
+        const held = early.current;
+        if (held && held.surface === surface && held.epoch === authSessionId()) {
+            early.current = undefined;
+            return withDeadline(() => held.answer, options);
+        }
+        return service.getOutstanding(surface, options);
+    }, [service.getOutstanding]);
+    const akashicAgreementsService = useMemo(() => ({ ...service, getOutstanding }), [service, getOutstanding]);
     return (
         <AkashicAgreementsServiceContext.Provider value={akashicAgreementsService}>
             {children}

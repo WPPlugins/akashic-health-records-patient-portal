@@ -76,7 +76,7 @@ export const msaClosingLines = (facts: MsaExecutionFacts): string[] => [
   "Customer: " + facts.orgName,
   "Address: " + facts.orgAddress,
   "Phone: " + facts.orgPhone,
-  "Accepted by: " + facts.signerName + ", " + facts.signerTitle,
+  "Accepted by: " + [facts.signerName, facts.signerTitle].filter((part) => part.trim()).join(", "),
   "Date: " + facts.signDate,
 ];
 

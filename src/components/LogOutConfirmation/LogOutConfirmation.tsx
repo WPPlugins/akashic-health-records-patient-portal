@@ -69,7 +69,7 @@ export const LogOutConfirmation = ({
             {/* AMBER, because this is the SAFE half of a destructive confirm. Red would put the safe
                 choice in the danger colour and blue would make backing out look like the primary act;
                 the standard calls amber "a state or a non-primary act", which is exactly this. */}
-            <Button className="btn btn-amber w-full">Stay Logged In</Button>
+            <Button className="btn btn-amber">Stay Logged In</Button>
           </DialogClose>
           <Button className="btn btn-red-ghost" onClick={logout}>
             Log Out

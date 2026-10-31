@@ -918,12 +918,12 @@ const PracticeDashboardPage = ({
           unavailableDetail={shut?.message}
           laterNote={operatingScope === "receiving" ? "More locations, services and clinicians wait until this practice chooses to see its own patients here." : pendingInvitee && !joinedInvitee ? "No seat is held yet. Once they accept and sign in, assign their seat here." : undefined}
           onOpenStep={openSetupStep}
-          patientPagesStep={operatingScope === "receiving" ? undefined : (
+          patientPagesStep={pagesStage ? (
             <PatientPagesDoor
               pagesReady={Boolean(getPatientPortalUrl(organization) && getStaffPortalUrl(organization))}
               onOpen={() => openOverlay("portal-pages")}
             />
-          )}
+          ) : undefined}
           optionalStep={operatingScope === "receiving" ? undefined : sandboxStep ?? sandboxWayBack}
           collapseKey={onboardingCollapseKey(selectedPractitionerRole?.id, organization?.id)}
         />

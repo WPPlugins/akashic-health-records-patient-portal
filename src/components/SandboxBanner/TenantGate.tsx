@@ -86,7 +86,8 @@ export const TenantGate = ({ children }: { children: ReactNode }) => {
     if (noAccess && recovery === 'claim' && organizationId) {
         return (
             <div className="sbx-unknown">
-                <OrganizationOwnerNotice organizationId={organizationId} canNominate={false} candidates={[]} />
+                {/* The server admits the new owner with the confirm; the gate's /tenant answer predates it. */}
+                <OrganizationOwnerNotice organizationId={organizationId} canNominate={false} candidates={[]} onOwnershipTaken={retry} />
                 <div className="sbx-actions">
                     <button type="button" className="btn btn-blue-ghost" onClick={() => logout()}>Sign out</button>
                 </div>
