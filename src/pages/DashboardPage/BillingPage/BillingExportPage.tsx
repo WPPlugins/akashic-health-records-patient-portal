@@ -18,7 +18,7 @@ import {
     SelectValue,
 } from '../../../components/ui/select';
 import SearchSelect, { type SearchSelectOption } from '../../../components/SearchSelect/SearchSelect';
-import { useFhirPractitioners } from '../../../hooks';
+import { useColleagueDirectory } from '../../../hooks/useColleagueDirectory';
 import { useBillingExportServiceContext } from '../../../services/BillingExportService.tsx';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName.tsx';
 import { downloadBlob } from '../../../utils/downloadBlob';
@@ -37,7 +37,7 @@ const ALL_ENCOUNTER_TYPES = 'all';
 
 const BillingExportPage = () => {
     const { currentUser, wpOrganization, actingAsSessionRef } = useAuthServiceContext();
-    const { practitionersList } = useFhirPractitioners();
+    const { list: providerList, status: providerListStatus, retry: retryProviderList } = useColleagueDirectory();
     const { downloadBillingExport } = useBillingExportServiceContext();
 
     const [from, setFrom] = useState('');
@@ -72,10 +72,10 @@ const BillingExportPage = () => {
         setError(undefined);
     });
 
-    // Provider options - a local filter over the already-loaded org roster (useFhirPractitioners
-    // autoloads on mount), mirroring AppointmentsPage's practitioner SearchSelect: only populated once
+    // Provider options - a local filter over the practice's staff (a biller holds no staff:view, so this is the
+    // colleague list every staff role may read), mirroring AppointmentsPage's practitioner SearchSelect: only populated once
     // the biller types something, multi-term substring match against the display name, capped to 10.
-    const practitionerOptions: SearchSelectOption[] = practitionersList
+    const practitionerOptions: SearchSelectOption[] = providerList
         .map((entry) => entry.practitioner)
         .filter((practitioner): practitioner is Practitioner & { id: string } => Boolean(practitioner.id))
         .map((practitioner) => ({
@@ -217,13 +217,24 @@ const BillingExportPage = () => {
                                     All providers
                                 </button>
                             </div>
+                        ) : providerListStatus === 'denied' ? (
+                            <p role="status" className="text-sm text-muted-foreground">
+                                You do not have permission to see the provider list. The export includes all providers.
+                            </p>
+                        ) : providerListStatus === 'failed' ? (
+                            <div role="status" className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+                                <span>We could not load the provider list. The export includes all providers.</span>
+                                <button type="button" className="btn btn-blue-ghost-sm" onClick={retryProviderList}>
+                                    Try again
+                                </button>
+                            </div>
                         ) : (
                             <SearchSelect
                                 value={providerQuery}
                                 options={providerSearchOptions}
                                 placeholder="Search providers by name… (blank = all providers)"
                                 ariaLabel="Search providers"
-                                noResultsText="No matching providers found."
+                                noResultsText={providerListStatus === 'loading' ? 'Loading providers…' : 'No matching providers found.'}
                                 onValueChange={setProviderQuery}
                                 onSelect={(option) => {
                                     setProvider(option.value);

@@ -13,10 +13,11 @@ export const RETRIEVABLE_WORDS: Record<RetrievableType, string> = {
 
 const wordsOf = (type: string): string => RETRIEVABLE_WORDS[type as RetrievableType] ?? type;
 
-/** HL7 observation categories, as the Records screens name them; any other is named by its code. */
+/** HL7 observation and condition categories, as the Records screens name them; any other is named by its code. */
 const CATEGORY_WORDS: Record<string, string> = {
   laboratory: "lab results", "vital-signs": "vital signs", "social-history": "social history", imaging: "imaging", exam: "exam findings",
   procedure: "procedure results", survey: "surveys", therapy: "therapy", activity: "activity",
+  "problem-list-item": "problem list", "encounter-diagnosis": "visit diagnoses",
 };
 export const categoryWords = (categories: readonly string[]): string =>
   "only " + categories.map((code) => CATEGORY_WORDS[code] ?? code.replace(/-/g, " ")).join(", ");

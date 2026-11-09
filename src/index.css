@@ -1206,6 +1206,7 @@
 #akashic-health-records-patient-portal-root input[type="text"]:not(.components-form-token-field__input):not(.components-input-control__input):not(.components-search-control__input):not(.components-combobox-control__input):not(:where(.ak-field-shell) *),
 #akashic-health-records-patient-portal-root input[type="search"]:not(.components-input-control__input):not(.components-search-control__input):not(.components-combobox-control__input):not(:where(.ak-field-shell) *),
 #akashic-health-records-patient-portal-root input[type="email"]:not(:where(.ak-field-shell) *),
+#akashic-health-records-patient-portal-root input#personal-phone,
 #akashic-health-records-patient-portal-root input[type="number"]:not(:where(.ak-field-shell) *),
 #akashic-health-records-patient-portal-root input[type="date"]:not(:where(.ak-field-shell) *),
 #akashic-health-records-patient-portal-root input[type="datetime-local"]:not(:where(.ak-field-shell) *),
@@ -1229,6 +1230,12 @@
   line-height: var(--ak-field-line-height);
   box-shadow: none;
   outline: none;
+}
+
+/* An example must read differently from the location name the person has entered. */
+#akashic-health-records-patient-portal-root .ahr-location-name-input::placeholder {
+  color: var(--ink-muted);
+  opacity: .65;
 }
 
 /* A wrapper that draws the field's box owns it: the input inside is bare text, not a second box. */

@@ -36,7 +36,7 @@ export type SessionEndReason =
    * here would blame the person for our own gateway being unreachable.
    */
   | 'profile-unreadable'
-  /** Refused their own profile, and the token no longer names this practice: removed from its staff. */
+  /** Refused their own profile, and the token does not name this practice: removed, or never had a role there. */
   | 'access-ended'
   /** Just joined a practice, and their access there was not ready before the join wait ran out. */
   | 'join-not-ready'
@@ -65,9 +65,9 @@ const SENTENCES: Record<SessionEndReason, string> = {
   // instruction as the one above: retrying is genuinely worth a try, and a repeat is ours to hear about.
   'profile-unreadable':
     'We could not load your account details, so the session could not be opened. Sign in again, and tell us if it keeps happening.',
-  // Signing in again cannot help someone the practice has removed, so this does not suggest it.
+  // The token cannot tell removed from never added, so the sentence is true for both. Signing in again cannot help either.
   'access-ended':
-    "You were signed out because your account no longer has access to this practice. If you think that's a mistake, ask the practice's administrator.",
+    'You were signed out because your account does not have access to this practice. If you think this is a mistake, ask the practice administrator.',
   // Their membership stands; only the access it gives was late. Signing in again a minute later is the remedy.
   'join-not-ready':
     'You have joined the practice, but your access there was not ready in time, so the session could not be opened. Your membership is kept: sign in again in a minute.',

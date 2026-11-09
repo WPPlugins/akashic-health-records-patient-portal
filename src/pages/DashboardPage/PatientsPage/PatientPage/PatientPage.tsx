@@ -50,6 +50,7 @@ import { chartWaitsForRoutePatient } from "./chartWaitsForRoutePatient";
 import { RecordPracticeBar, RecordPracticeProvider, isRecordReadingPath } from "../../../../contexts/RecordPracticeContext";
 import { isOrglessPatientsHost } from "../../../../utils/hostedMount";
 import { onViewerChange, viewerEpoch } from "../../../../utils/writeThroughHold";
+import { flagLoadNotice } from "./flagLoadNotice";
 
 interface NewPatientFormData {
   email: string;
@@ -339,7 +340,7 @@ const PatientPage = () => {
         await fetchFlagsWithPolling(patientState);
       } catch (error) {
         console.error("Failed to load flags:", error);
-        setError(`Could not load flags. Try again.`);
+        setError(flagLoadNotice(error));
       }
     };
 

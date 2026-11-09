@@ -88,6 +88,7 @@ import {
 } from '../../../hooks';
 import { useAuthServiceContext } from '../../../services/AuthService';
 import { useStaffPermissionServiceContext } from '../../../services/StaffPermissionService';
+import { NoVisitServicesNotice } from './NoVisitServicesNotice';
 import { canBeBookedAsClinician } from '../../../utils/booking/clinicianSeatGate';
 import { useSeatStanding } from '../../../utils/seatStanding';
 import {
@@ -895,7 +896,7 @@ const ReceptionistBookAppointment = ({
     // Which hat the person is wearing right now, not which groups they belong to. The own-schedule seed
     // below is for a clinician booking onto their own calendar, and that is a question about the active
     // workspace - somebody who is both a clinician and an admin is not one while they are in Admin.
-    const { activeWorkspace } = useStaffPermissionServiceContext();
+    const { activeWorkspace, canManage } = useStaffPermissionServiceContext();
     const { readPatientReferralQueue } = useReferralWorkbenchService();
     // Booking advances this patient's open inbound referral and retires its front-desk row. That is the
     // design; what was missing is that the person doing it was never told, so a referral left a
@@ -1078,12 +1079,12 @@ const ReceptionistBookAppointment = ({
     const initializedEditAppointmentIdRef = useRef<string | undefined>();
     const initialScheduleIdRef = useRef<string | undefined>();
 
-    const { error: schedulesLoadError } = useFhirSchedules();
+    const { error: schedulesLoadError } = useFhirSchedules({ refreshOnMount: true });
     useFhirScheduleBroadcast();
-    const { error: practitionersLoadError } = useFhirPractitioners();
+    const { error: practitionersLoadError } = useFhirPractitioners({ refreshOnMount: true });
     useFhirPractitionerRoleBroadcast();
     const { locationsList } = useFhirLocations();
-    const { healthcareServicesList } = useFhirHealthcareServices();
+    const { healthcareServicesList, healthcareServicesBundle, loading: servicesLoading, error: servicesError } = useFhirHealthcareServices();
 
     const appointmentTypeOptions = useMemo(() => {
         const currentTypeValue = getAppointmentTypeValue(appointment);
@@ -1127,6 +1128,8 @@ const ReceptionistBookAppointment = ({
             );
         });
     }, [healthcareServicesList, selectedLocationFilter, currentVisitServiceId]);
+    const noBookableServices = Boolean(healthcareServicesBundle) && !servicesLoading && !servicesError
+        && deskSelectableServices(healthcareServicesList, currentVisitServiceId).length === 0;
     const visitServiceOptionIds = useMemo(() => new Set(visitServiceOptions.map((service) => service.id as string)), [visitServiceOptions]);
     /**
      * TWO SERVICES THAT READ THE SAME ARE A CHOICE NOBODY CAN MAKE - the same rule the practitioner
@@ -2219,9 +2222,9 @@ const ReceptionistBookAppointment = ({
         const site = scheduleSiteFor(selectedSchedule, practitionerRole ?? undefined, locationsList);
         return resolveBookingTimeZone({
             site,
-            organization: wpOrganization.current ?? undefined,
+            organization: currentOrganization,
         });
-    }, [selectedSchedule, practitionerRole, locationsList, wpOrganization]);
+    }, [selectedSchedule, practitionerRole, locationsList, currentOrganization]);
 
     const newerThanEdit = editBasis.newer;
     // A newer version saved elsewhere while this is open marks it changed, as a refused save does.
@@ -4213,6 +4216,7 @@ const ReceptionistBookAppointment = ({
                                             </SelectGroup>
                                         </SelectContent>
                                     </Select>
+                                    {noBookableServices && <NoVisitServicesNotice canAddServices={canManage('organization')} />}
                                 </div>
                             </div>
 

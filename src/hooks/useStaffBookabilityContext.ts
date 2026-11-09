@@ -17,6 +17,7 @@ import {
 } from '../utils/booking/staffBookabilityContext';
 import type { BookabilityContext } from '../utils/booking/resolveBookability';
 import type { ServiceCatalogueBasis } from '../utils/booking/serviceCatalogueBasis';
+import { useSeatStanding } from '../utils/seatStanding';
 
 // Assembles the staff-side BookabilityContext from the hooks that own the schedule helpers, so every staff
 // surface asks the bookability question the same way. Consumers stay one line.
@@ -67,6 +68,7 @@ export const useStaffBookabilityContext = ({
   // - the two org-level telehealth facts, read once here so no call site can forget them.
   const { locationsList } = useFhirLocations();
   const { currentOrganization } = useAuthServiceContext();
+  const seatStanding = useSeatStanding();
 
   const roleForSchedule = useMemo(() => {
     const roleById = new Map<string, PractitionerRole>();
@@ -85,6 +87,7 @@ export const useStaffBookabilityContext = ({
   return useMemo(() => {
     const input: StaffBookabilityInput = {
       healthcareServicesList: serviceBasis ? serviceBasis.services : healthcareServicesList ?? [],
+      seatStanding,
       catalogueComplete: serviceBasis ? serviceBasis.state === 'complete' : healthcareServicesComplete === true && healthcareServicesList !== undefined,
       ...(serviceBasis ? { serviceBasis: { state: serviceBasis.state, unconfirmed: serviceBasis.unconfirmed } } : {}),
       locationCount: locationCount ?? 0,
@@ -129,5 +132,6 @@ export const useStaffBookabilityContext = ({
     now,
     locationsList,
     currentOrganization,
+    seatStanding,
   ]);
 };

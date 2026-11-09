@@ -18,7 +18,7 @@ import { Flex, FlexItem } from '../../../components/ui/flex';
 import { Spacer } from "../../../components/ui/spacer";
 import { FhirPractitionerDisplay } from "../../../components";
 import PresenceDot from "../../../components/PresenceDot/PresenceDot";
-import { heldPractitionerRoles } from '../../../utils/heldPractitionerRoles';
+import { heldPractitionerRoles, notHeldReason, type NotHeldReason } from '../../../utils/heldPractitionerRoles';
 // `Practitioner` came out with the local PractitionerWithRoles copy below - it had no other use here,
 // and an unused type import is TS6133 against the ratchet.
 import { PractitionerRole } from "fhir/r4";
@@ -50,7 +50,7 @@ import { getProviderReadiness } from "../../../utils/practitionerBookingReadines
 import { useStaffBookabilityContext } from "../../../hooks/useStaffBookabilityContext";
 import { useServiceCatalogueBasis } from "../../../hooks/useServiceCatalogueBasis";
 import { onlySites } from "../../../utils/roomLocation";
-import { isOrgWideRole } from "../../../utils/locationAssignments";
+import { directoryRoleLocations, matchesLocationFilter, scheduleLocationIdsFor } from "./staffDirectoryLocations";
 import { getCognitoUsername } from "../../../utils/cognitoIdentity.ts";
 
 // - this file used to re-declare `PractitionerWithRoles` identically to the service's. Now that
@@ -60,6 +60,7 @@ import type { PractitionerWithRoles } from "../../../services/PractitionerServic
 import { staffProfileStatus } from "../../../utils/staffProfileCompleteness";
 import { agencyThatProvidedAny } from "../../../config/agencyProvided";
 import { holdsClinicianSeat } from "../../../utils/clinicianEnabled";
+import { seatCapacityAdmits, useSeatStanding } from "../../../utils/seatStanding";
 import { GIVE_CLINICIAN_SEAT_STATE, GiveClinicianSeatButton } from "../../../components/ClinicianSeat/ClinicianSeatStatus";
 import { useOrganizationContractorsService } from "../../../services/OrganizationContractorsService.tsx";
 import { useOrganizationOwnerService } from "../../../services/OrganizationOwnerService.tsx";
@@ -67,10 +68,19 @@ import { referencesPractitioner } from "../../../components/OrganizationOwnerNot
 import { usePracticeOwner } from "../../../components/OrganizationOwnerNotice/usePracticeOwner";
 import type { ClinicianInvitation } from "../../../services/ClinicianInvitationService";
 import { isAwaited, joinedNotYetListed, StaffInvitationRow, StaffInvitationSheet, useStaffInvitations } from "./StaffInvitations";
+import { useStaffRoleStanding } from "../../../hooks/useStaffRoleStanding";
+import { signInWords } from "../../../utils/staff/staffSignInStanding";
 
 // Radix <SelectItem> throws on an empty-string value, so the "All..." option uses this sentinel
 // (mapped back to '' - the no-filter state).
 const ALL_FILTER_VALUE = "__all__";
+// Why a row holds no role here, in its own words: a role that ran out of its dates was not turned off.
+const NOT_HELD_WORDS: Record<NotHeldReason, string> = {
+  deactivated: "Deactivated",
+  ended: "Role ended",
+  "not-started": "Role not started",
+  "unreadable-period": "Role dates unreadable",
+};
 
 const UsersPage = () => {
   const navigate = useNavigate();
@@ -90,7 +100,9 @@ const UsersPage = () => {
   const { canManage } = useStaffPermissionServiceContext();
   const { loading, error, practitionersList, loadPractitioners } = useFhirPractitioners();
   const { locationsList } = useFhirLocations();
-  const { schedulesList, schedulesBundle } = useFhirSchedules();
+  const { schedulesList, schedulesBundle, restricted: schedulesRestricted, error: schedulesError, loading: schedulesLoading } = useFhirSchedules();
+  // Only the practice's whole schedule list can say where someone without a role location works.
+  const schedulesComplete = schedulesBundle !== null && !schedulesRestricted && !schedulesError && !schedulesLoading;
   // Gate the "Not bookable" badge until schedules have loaded, so it can't flash against an
   // empty schedule list on first render.
   const schedulesLoaded = schedulesBundle !== null;
@@ -104,6 +116,7 @@ const UsersPage = () => {
     locationCount: locationsList?.length ?? 0,
     serviceBasis,
   });
+  const seatStanding = useSeatStanding();
   //: there is no staff seat gate here any more. Non-clinician staff are FREE and
   // UNCAPPED; billing is per CLINICIAN, first free. This read used to be
   // `entitlements?.staffSeatLimit ?? 2` feeding an `atSeatLimit` that DISABLED the Add button - so once
@@ -161,6 +174,16 @@ const UsersPage = () => {
   const canSearchLoginEmail = !isPatient && canManageStaff;
   const { invitations, unreadable: invitationsUnreadable, replace: replaceInvitation } =
     useStaffInvitations(!isPatient && canManageStaff);
+  // Who cannot sign in: whether each current person's roles count, by the server's own grant read. Only whoever
+  // manages staff asks, and only about people who hold a role now.
+  const currentStaffIds = useMemo(
+    () => practitionersList
+      .filter(({ roles }) => heldPractitionerRoles(roles).length > 0)
+      .map(({ practitioner }) => practitioner.id)
+      .filter((id): id is string => Boolean(id)),
+    [practitionersList],
+  );
+  const roleStanding = useStaffRoleStanding(currentStaffIds, !isPatient && canManageStaff);
 
   /*
    * Somebody who has just joined is on neither list without this: their invitation leaves once they hold a
@@ -320,31 +343,20 @@ const UsersPage = () => {
 
   // The directory is already one practice's, so the line names where the person works rather than the
   // practice. Held roles only: a deactivated role is how somebody stops working somewhere.
-  const getLocationsSummary = (allRoles: PractitionerRole[]): string => {
-    const roles = heldPractitionerRoles(allRoles);
-    if (roles.some((role) => (role.location ?? []).length === 0 && isOrgWideRole(role))) {
+  const getLocationsSummary = (allRoles: PractitionerRole[], scheduleLocationIds: string[] | undefined): string => {
+    const placed = heldPractitionerRoles(allRoles).map((role) => directoryRoleLocations(role, scheduleLocationIds));
+    if (placed.includes("all")) {
       return "All locations";
     }
-    const ids = new Set(
-      roles.flatMap((role) =>
-        (role.location ?? [])
-          .map((loc) => loc.reference?.split("/").pop())
-          .filter((id): id is string => Boolean(id)),
-      ),
-    );
+    const ids = new Set(placed.flatMap((locations) => (Array.isArray(locations) ? locations : [])));
     if (ids.size === 0) return "";
     if (ids.size > 1) return `${ids.size} locations`;
     const [only] = ids;
     return locationFilterOptions.find((opt) => opt.id === only)?.display ?? "";
   };
 
-  const isUserActive = (roles: PractitionerRole[]): boolean => {
-    if (!roles || roles.length === 0) {
-      return false;
-    }
-
-    return roles.some((role) => role.active !== false);
-  };
+  // Active means holding a role now: switched on and inside its period, as the server grants it.
+  const isUserActive = (roles: PractitionerRole[]): boolean => heldPractitionerRoles(roles).length > 0;
 
   // Filter options are derived from the staff actually present (so every option matches someone),
   // except locations which come from the org's real Location list (an "All locations" role - empty
@@ -394,7 +406,8 @@ const UsersPage = () => {
   );
 
   // A staff member or an invitation matches when a role satisfies every active filter.
-  const roleMatchesFilters = useCallback((role: PractitionerRole): boolean => {
+  // `undefined` schedule locations mean unknown, so the argument has no default to turn it into none.
+  const roleMatchesFilters = useCallback((role: PractitionerRole, scheduleLocationIds: string[] | undefined): boolean => {
     if (
       roleFilter &&
       !getPractitionerRoleOrganizationCodings(role).some((c) => c.code === roleFilter)
@@ -410,18 +423,7 @@ const UsersPage = () => {
       return false;
     }
     if (locationFilter) {
-      const roleLocations = role.location ?? [];
-      // - an "All locations" (org-wide) role matches any chosen location. Routed through
-      // the shared predicate rather than re-deriving "empty means everywhere" here, because that
-      // rule is migrating to an explicit extension and a copy left behind would keep answering the
-      // old way after the others had moved.
-      if (
-        roleLocations.length > 0 &&
-        !roleLocations.some((loc) => loc.reference?.split("/").pop() === locationFilter)
-      ) {
-        return false;
-      }
-      if (roleLocations.length === 0 && !isOrgWideRole(role)) {
+      if (!matchesLocationFilter(role, scheduleLocationIds, locationFilter)) {
         return false;
       }
     }
@@ -430,8 +432,7 @@ const UsersPage = () => {
 
   const filteredPractitioners = useMemo(() => {
     const query = nameQuery.trim().toLowerCase();
-    const isActive = (rs: PractitionerRole[]) =>
-      rs.some((role) => role.active !== false);
+    const isActive = (rs: PractitionerRole[]) => heldPractitionerRoles(rs).length > 0;
     const matches = practitionersList.filter(({ practitioner, roles }) => {
       if (statusFilter === "invited") return false;
       if (query) {
@@ -454,7 +455,8 @@ const UsersPage = () => {
       }
       if (!roleFilter && !specialtyFilter && !locationFilter) return true;
       // A staff member matches when at least one of their roles satisfies every active filter.
-      return roles.some(roleMatchesFilters);
+      const scheduleLocationIds = scheduleLocationIdsFor(practitioner.id, schedulesList, schedulesComplete);
+      return roles.some((role) => roleMatchesFilters(role, scheduleLocationIds));
     });
 
     // Under "All", bury deactivated staff at the bottom (active first; stable within each group).
@@ -464,7 +466,7 @@ const UsersPage = () => {
       );
     }
     return matches;
-  }, [practitionersList, nameQuery, roleFilter, specialtyFilter, locationFilter, statusFilter, canSearchLoginEmail, roleMatchesFilters]);
+  }, [practitionersList, nameQuery, roleFilter, specialtyFilter, locationFilter, statusFilter, canSearchLoginEmail, roleMatchesFilters, schedulesList, schedulesComplete]);
 
   // Somebody still to accept is on the staff the practice is building, so they list under Active too.
   const invitationRows = useMemo(() => {
@@ -480,7 +482,7 @@ const UsersPage = () => {
         return false;
       }
       if (!roleFilter && !specialtyFilter && !locationFilter) return true;
-      return invitation.practitionerRole ? roleMatchesFilters(invitation.practitionerRole) : false;
+      return invitation.practitionerRole ? roleMatchesFilters(invitation.practitionerRole, []) : false;
     });
   }, [invitations, joinedUnlisted, nameQuery, roleFilter, specialtyFilter, locationFilter, statusFilter, canSearchLoginEmail, roleMatchesFilters]);
 
@@ -630,7 +632,7 @@ const UsersPage = () => {
                   <SelectGroup>
                     <SelectItem value="active">Active</SelectItem>
                     <SelectItem value="invited">Invitation pending</SelectItem>
-                    <SelectItem value="deactivated">Deactivated</SelectItem>
+                    <SelectItem value="deactivated">Ended or deactivated</SelectItem>
                     <SelectItem value="all">All statuses</SelectItem>
                   </SelectGroup>
                 </SelectContent>
@@ -780,6 +782,7 @@ const UsersPage = () => {
                   );
                   const locationsSummary = getLocationsSummary(
                     practitionerWithRoles.roles,
+                    scheduleLocationIdsFor(practitionerWithRoles.practitioner.id, schedulesList, schedulesComplete),
                   );
                   const isActive = isUserActive(practitionerWithRoles.roles);
                   const readiness = getProviderReadiness(
@@ -801,7 +804,11 @@ const UsersPage = () => {
                   // control that does nothing is worse than no control.
                   const rowIsActionable = !(canManageStaff && !organizationSetupComplete);
                   const lacksClinicianSeat = isActive && readiness.isProvider
-                    && !holdsClinicianSeat(practitionerWithRoles.roles);
+                    && (!holdsClinicianSeat(practitionerWithRoles.roles)
+                      || (seatStanding !== null && seatStanding.standing !== 'unknown'
+                        && !seatCapacityAdmits(practitionerWithRoles.practitioner.id, seatStanding)));
+                  const seatChecking = readiness.isProvider && holdsClinicianSeat(practitionerWithRoles.roles)
+                    && (seatStanding === null || seatStanding.standing === 'unknown');
 
                   /*
                    * Read off the tag the server writes onto the role, never a second source: the
@@ -896,10 +903,21 @@ const UsersPage = () => {
                       {(() => {
                         const words: string[] = [];
                         let tone: RowStatusTone = 'plain';
-                        if (!isActive) return <RowStatus tone="danger">Deactivated</RowStatus>;
+                        if (!isActive) return <RowStatus tone="danger">{NOT_HELD_WORDS[notHeldReason(practitionerWithRoles.roles) ?? "deactivated"]}</RowStatus>;
+                        // Who cannot sign in comes first: nothing else on the row works for them until it does.
+                        const signIn = signInWords(
+                          roleStanding[practitionerWithRoles.practitioner.id as string],
+                          heldPractitionerRoles(practitionerWithRoles.roles).map((role) => role.id as string),
+                        );
+                        if (signIn) {
+                          words.push(signIn.text);
+                          if (signIn.tone !== 'plain') tone = signIn.tone;
+                        }
                         if (lacksClinicianSeat) {
                           words.push('No clinician seat');
                           tone = 'attention';
+                        } else if (seatChecking) {
+                          words.push(seatStanding === null ? 'Checking booking' : 'Booking not checked');
                         } else if (schedulesLoaded && readiness.isProvider && readiness.basis !== 'confirmed') {
                           words.push(readiness.basis === 'checking' ? 'Checking booking' : 'Booking not checked');
                         } else if (schedulesLoaded && readiness.isProvider && !readiness.staffBookable) {
@@ -910,7 +928,7 @@ const UsersPage = () => {
                           words.push('Profile incomplete');
                           tone = 'attention';
                         }
-                        if (schedulesLoaded && readiness.isProvider && readiness.staffBookable && readiness.basis === 'confirmed') {
+                        if (!lacksClinicianSeat && !seatChecking && schedulesLoaded && readiness.isProvider && readiness.staffBookable && readiness.basis === 'confirmed') {
                           words.push(readiness.patientSelfBookable ? 'Patients can book' : 'Staff-booking only');
                           if (tone === 'plain' && readiness.patientSelfBookable) tone = 'done';
                         }

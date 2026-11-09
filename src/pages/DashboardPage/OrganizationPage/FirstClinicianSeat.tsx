@@ -6,6 +6,7 @@ import { usePractitionerRoleServiceContext } from "../../../services/Practitione
 import { useBillingContext } from "../../../services/BillingContext.tsx";
 import { isClinicianEnabled, setClinicianEnabled } from "../../../utils/clinicianEnabled";
 import { HttpError } from "../../../services/HttpService";
+import { useOptionalStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
 import { describeClinicianSeatCharge, isSeatPriceChanged } from "../../../utils/clinicianSeatCharge";
 import { describeWriteFailure } from "../../../utils/fetchFailureMessage";
 import { isBillingLimitRefusal } from "../../../utils/billingLimitRefusal";
@@ -14,6 +15,8 @@ const ELLIPSIS = String.fromCharCode(8230);
 const DOT = String.fromCharCode(183);
 
 /** Step 5 once a practitioner is eligible: the seat is assigned here, and a paid one is priced and confirmed first. */
+export const SEAT_NEEDS_THE_GRANT = "Assigning a clinician seat needs Clinician seats for your role. A practice administrator sets that under Role Permissions.";
+
 export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAssigned, onBack, showHeading = true }: {
   practitionerId: string;
   practitionerRoleId: string;
@@ -25,6 +28,7 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
   showHeading?: boolean;
 }) => {
   const { readPractitionerRole, updatePractitionerRole } = usePractitionerRoleServiceContext();
+  const mayAssign = useOptionalStaffPermissionServiceContext()?.canManage("clinicians") === true;
   const { addOnPricing, clinicianCount, clinicianCountSettling, entitlementsUnavailable, billingChecked, isLoading, billingStatus, refreshBilling } = useBillingContext();
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -68,6 +72,19 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
       setSaving(false);
     }
   };
+
+  if (!mayAssign) {
+    return (
+      <div className="first-clinician__form">
+        {showHeading && <h3 className="first-clinician__heading">Assign the first clinician seat</h3>}
+        <p className="first-clinician__detail">{name}</p>
+        <p className="first-clinician__detail">{SEAT_NEEDS_THE_GRANT}</p>
+        <OverlayActions className="first-clinician__form-actions">
+          <button type="button" className="btn btn-blue-ghost" onClick={onBack}>Back</button>
+        </OverlayActions>
+      </div>
+    );
+  }
 
   return (
     <div className="first-clinician__form">

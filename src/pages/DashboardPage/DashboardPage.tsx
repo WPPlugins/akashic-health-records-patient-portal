@@ -159,6 +159,7 @@ import { ScopedSwitchInHeld } from "../../components/ActAs/ScopedSwitchInHeld";
 import { useActAs } from "../../hooks/useActAs";
 import { Avatar, AvatarFallback, AvatarImage } from "../../components/ui/avatar";
 import { initialsOf } from "../../components/ui/org-badge";
+import { isOpaqueSegment } from "../../utils/opaqueSegment";
 
 // Nav ids gated to 18+ ( adolescent confidentiality, Spencer 2026-07-31).
 //
@@ -675,10 +676,7 @@ const DashboardPage = () => {
         // The RICHER answer the finding asks for - the visit's date and type, with the id as
         // metadata - needs the Encounter resource, which this builder does not have and should not
         // fetch. That belongs to the encounter surface itself; this stops the lie in the meantime.
-        const isOpaqueId =
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(lastSegment) ||
-          /^[0-9a-f]{16,}$/i.test(lastSegment) ||
-          /^\d+$/.test(lastSegment);
+        const isOpaqueId = isOpaqueSegment(lastSegment);
 
         if (!isOpaqueId) {
           const formattedLabel = lastSegment

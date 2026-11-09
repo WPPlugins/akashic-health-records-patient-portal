@@ -116,6 +116,7 @@ import {
 import { selfBookingGuardText } from "../../../../../utils/booking/selfBookingGuardMessage";
 import { canBeBookedAsClinician } from "../../../../../utils/booking/clinicianSeatGate";
 import { useSeatStanding } from '../../../../../utils/seatStanding';
+import { usePatientBookingSeat } from '../../../../../hooks/usePatientBookingSeat';
 import { schedulePractitionerName } from "../../../../../utils/booking/schedulePractitionerName";
 import { schedulePractitionerId } from "../../../../../utils/booking/schedulePractitioner";
 import { matchSchedules, evaluateScheduleMatch, offeredServices, type MatchContext } from "../../../../../utils/booking/matchSchedules";
@@ -393,6 +394,7 @@ const PatientBookAppointment = ({
   const bookingOrg: Organization | undefined = awayOrganization ?? wpOrganization.current ?? undefined;
   const orgOverride = awayOrganization?.id;
   const away = useAwayBookingCatalog(awayOrganization, patientState ?? undefined);
+  const refreshAwayClinicians = away?.refreshClinicians;
   const { subscribe, unsubscribe } = useWebSocketServiceContext();
   const { transformFromFhirPractitionerRole } =
     usePractitionerRoleServiceContext();
@@ -864,10 +866,27 @@ const PatientBookAppointment = ({
     enabled: !embedded,
   });
 
-  const { loading: sharedSchedulesLoading } = useFhirSchedules({ autoLoad: !awayOrganization });
+  const { loading: sharedSchedulesLoading } = useFhirSchedules({ autoLoad: !awayOrganization, refreshOnMount: true });
   useFhirScheduleBroadcast();
-  const { loading: sharedPractitionersLoading } = useFhirPractitioners({ autoLoad: !awayOrganization });
+  const { loading: sharedPractitionersLoading, loadPractitioners } = useFhirPractitioners({ autoLoad: !awayOrganization, refreshOnMount: true });
   useFhirPractitionerRoleBroadcast();
+  // A patient may leave this picker open while the practice moves its surviving seat. The shared
+  // practitioner list otherwise stays at its sign-in snapshot even after the seat answer changes.
+  useEffect(() => {
+    const refresh = () => {
+      if (orgOverride) void refreshAwayClinicians?.();
+      else void loadPractitioners(true);
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
+    const timer = window.setInterval(refresh, 30_000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [orgOverride, refreshAwayClinicians, loadPractitioners]);
   useFhirAppointments({ autoLoad: !awayOrganization });
   const schedulesLoading = away ? away.loading : sharedSchedulesLoading;
   const practitionersLoading = away ? away.loading : sharedPractitionersLoading;
@@ -1510,7 +1529,9 @@ const PatientBookAppointment = ({
     return undefined;
   }, [extractReferenceId, extractReferenceType, practitionersList]);
 
-  const seatStanding = useSeatStanding();
+  const staffSeatStanding = useSeatStanding();
+  const patientSeatStanding = usePatientBookingSeat(bookingOrg?.id, viewerIsPatient);
+  const seatStanding = viewerIsPatient ? patientSeatStanding : staffSeatStanding;
   const bookableSchedules = useMemo(
     () =>
       schedulesList.filter((s) => {
@@ -1523,9 +1544,9 @@ const PatientBookAppointment = ({
         // AND EXCLUDE ANYBODY WITHOUT A CLINICIAN SEAT - the same gate the front desk now applies, from
         // the same helper. The per-service self-booking flag decides which SERVICES a patient may book
         // and never which PEOPLE can perform them, so this hole was patient-facing too.
-        return canBeBookedAsClinician(s, role, seatStanding);
+        return (!viewerIsPatient || seatStanding !== null) && canBeBookedAsClinician(s, role, seatStanding);
       }),
-    [schedulesList, getScheduleRole, seatStanding],
+    [schedulesList, getScheduleRole, seatStanding, viewerIsPatient],
   );
 
   // The self-bookable services offered by a schedule's practitioner, read from the practitioner's
@@ -3171,11 +3192,13 @@ const PatientBookAppointment = ({
   const serviceName = isAnswered(flowState.steps.service) ? flowState.steps.service.value : "";
   const locationName = isAnswered(flowState.steps.location) ? flowState.steps.location.value : "";
 
-  const bookingDataPending = isBookingDataLoading ||
+  const bookingSeatChecking = viewerIsPatient && seatStanding === null;
+  const bookingSeatUnavailable = viewerIsPatient && seatStanding?.standing === 'unknown';
+  const bookingDataPending = isBookingDataLoading || bookingSeatChecking ||
     (requireNewPatientExamGate && derivedPatientType === "loading") ||
     (restrictToNewPatientExam && healthcareServicesLoading);
   // A practice with nothing bookable online gets its refusal alone: no how-to note, no Clear All, no Book.
-  const offersNothingOnline = !bookingDataPending && serviceFilterOptions.length === 0;
+  const offersNothingOnline = !bookingDataPending && !bookingSeatUnavailable && serviceFilterOptions.length === 0;
 
   // No progress bar: removed 2026-07-28 (Spencer). The answered-step summary grid above the live question
   // already shows position - how far you've come and what's left - so a 2px bar added nothing. Its
@@ -3320,8 +3343,12 @@ const PatientBookAppointment = ({
                   <Skeleton className="h-12 w-full rounded" />
                   <Skeleton className="h-12 w-full rounded" />
                 </div>
+              ) : bookingSeatUnavailable ? (
+                <div role="status" className="ak-notice flex-wrap">
+                  We could not check this practice’s current clinician seats. Booking choices will refresh shortly.
+                </div>
               ) : offersNothingOnline ? (
-                <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-testid="nothing-to-offer">
+                <div className="ak-notice flex-wrap" data-testid="nothing-to-offer">
                   {describeNothingToOffer(nothingToOffer, bookingOrg?.name)}
                 </div>
               ) : (

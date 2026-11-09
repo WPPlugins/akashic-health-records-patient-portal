@@ -108,13 +108,17 @@ export async function startAddOnCheckout(
  * has not loaded pricing must not be turned into a wall. The check applies when we know.
  */
     unitPriceCents?: Partial<Record<string, number | undefined>>,
+    quotedClinicianCount?: number,
 ): Promise<AddOnCheckoutResult> {
     const successUrlForSeat = `${window.location.origin}${window.location.pathname}#/dashboard/subscription`;
 
     if (upgradeTarget === CLINICIAN_SEAT_TARGET) {
+        if (!Number.isSafeInteger(quotedClinicianCount) || quotedClinicianCount! < 1) {
+            throw new Error('We could not confirm the full clinician seat charge. Refresh billing before payment. Nothing was charged.');
+        }
         // The same price check as below, for the same reason: a checkout that completes and buys
         // nothing is worse than a missing button, because the practice believes they paid.
-        if (unitPriceCents !== undefined && unitPriceCents[CLINICIAN_SEAT_TARGET] === undefined) {
+        if (!Number.isSafeInteger(unitPriceCents?.[CLINICIAN_SEAT_TARGET]) || unitPriceCents![CLINICIAN_SEAT_TARGET]! <= 0) {
             console.error('startAddOnCheckout: the clinician seat has no configured price — not starting a checkout.');
             return UNKNOWN_UPGRADE_TARGET;
         }
@@ -126,6 +130,7 @@ export async function startAddOnCheckout(
             {
                 addOns: Object.fromEntries(PURCHASABLE_TARGETS.map((target) => [target, 0])),
                 clinicianSeat: true,
+                quotedClinicianCount,
                 embedded: true,
                 successUrl: successUrlForSeat,
                 cancelUrl: window.location.href,

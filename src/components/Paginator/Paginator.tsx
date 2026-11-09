@@ -98,9 +98,9 @@ export const Paginator = <T,>({
                 </DismissibleAlert>
             )}
             {!loading && items.length === 0 && !readFailure && (
-                <DismissibleAlert status="info">
+                <p className="ahr-paginator__empty" role="status">
                     {noMatchMessage && displaySearchQuery.trim() ? noMatchMessage : emptyMessage}
-                </DismissibleAlert>
+                </p>
             )}
 
             {loading ? (

@@ -16,10 +16,12 @@ import { Sheet, SheetContent } from "../../../../components/ui/sheet.tsx";
 import { Button } from "../../../../components/ui/button.tsx";
 import { Skeleton } from "../../../../components/ui/skeleton.tsx";
 import { isOutsideProvidersTeam } from "../../../../utils/outsideProviders.ts";
+import { holdsClinicianSeat } from "../../../../utils/clinicianEnabled";
+import { CLINICIAN_SEAT_REQUIRED_REASON } from "../../../../utils/recordEditability";
 
 const CareTeams = () => {
   const navigate = useNavigate();
-  const { userRole, USER_ROLES } = useAuthServiceContext();
+  const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
   const viewerIsPatient = useViewerIsPatient();
   const { loading: teamsLoading, error, answered, careTeamsList } = useFhirCareTeams();
   // A read that has not answered is still loading, never an empty list.
@@ -71,8 +73,11 @@ const CareTeams = () => {
     navigate("new", { relative: "path" });
   };
 
+  // The token carries CareTeam write for staff only on a seated practitioner, so an unseated one is refused at save.
+  const practitionerNeedsSeat =
+    userRole === USER_ROLES.PRACTITIONER && !holdsClinicianSeat(practitionerRoles);
   const isAuthorizedToEdit = () => {
-    return userRole && [USER_ROLES.PRACTITIONER].includes(userRole as string);
+    return userRole === USER_ROLES.PRACTITIONER && !practitionerNeedsSeat;
   };
 
   /**
@@ -123,6 +128,9 @@ const CareTeams = () => {
               <Plus />
               Add
             </Button>
+          )}
+          {practitionerNeedsSeat && (
+            <p className="text-sm text-muted-foreground max-w-xs">{CLINICIAN_SEAT_REQUIRED_REASON}</p>
           )}
         </div>
       </div>

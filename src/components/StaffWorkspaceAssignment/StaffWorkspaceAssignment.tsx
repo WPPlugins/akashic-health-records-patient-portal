@@ -46,8 +46,14 @@ interface StaffWorkspaceAssignmentProps {
      * Defaults to true, so an unwired caller says nothing.
      */
     diagnosticsGranted?: boolean;
+    // Whether these organization roles reach Records requests. Defaults to true, so an unwired caller says nothing.
+    recordsGranted?: boolean;
     // Off where the caller's own section header already states it, so the guidance is said once.
     showGuidance?: boolean;
+    // Off where a save leaves org roles alone (the Workspaces tab), so no box promises to add or remove one.
+    rolesFollowWorkspaces?: boolean;
+    // Option keys this screen offers. Absent => all of them. A caller includes what the person already holds.
+    offeredWorkspaceKeys?: string[];
 }
 
 const normalizeWorkspaceValues = (value: unknown): string[] =>
@@ -78,6 +84,7 @@ export const getCodeEntriesAfterWorkspaceCheck = (
 };
 
 const PRACTITIONER_WORKSPACE_KEY = getWorkspaceFormValue(STAFF_WORKSPACES.PRACTITIONER);
+const RECORDS_WORKSPACE_KEY = getWorkspaceFormValue(STAFF_WORKSPACES.RECORDS);
 const DIAGNOSTICS_WORKSPACE_KEYS = [
     getWorkspaceFormValue(STAFF_WORKSPACES.LAB_TECH),
     getWorkspaceFormValue(STAFF_WORKSPACES.IMAGING_TECH),
@@ -89,7 +96,10 @@ const StaffWorkspaceAssignment = ({
     lockedWorkspaceKeys = [],
     practitionerWorkspaceGranted = true,
     diagnosticsGranted = true,
+    recordsGranted = true,
     showGuidance = true,
+    rolesFollowWorkspaces = true,
+    offeredWorkspaceKeys,
 }: StaffWorkspaceAssignmentProps) => {
     const { control, getValues, setValue } = useFormContext();
     const watchedWorkspaces = useWatch({ control, name: 'workspaces' });
@@ -102,8 +112,9 @@ const StaffWorkspaceAssignment = ({
         name: 'defaultWorkspace',
     }) as string | undefined;
     const workspaceOptions = useMemo(
-        () => BUILT_IN_WORKSPACE_OPTIONS.filter((option) => Boolean(option.key)),
-        [],
+        () => BUILT_IN_WORKSPACE_OPTIONS.filter((option) => Boolean(option.key)
+            && (!offeredWorkspaceKeys || offeredWorkspaceKeys.includes(option.key))),
+        [offeredWorkspaceKeys],
     );
     const [pendingWorkspaceRemoval, setPendingWorkspaceRemoval] =
         useState<{ optionKey: string; description: CoupledRemovalDescription } | undefined>();
@@ -199,7 +210,7 @@ const StaffWorkspaceAssignment = ({
                                     // visible from both sides. Uncoupled workspaces (Admin/Practitioner/Generic)
                                     // resolve to undefined and render nothing extra.
                                     const canonicalWorkspace = getWorkspaceFromFormValue(option.key);
-                                    const couplingNote = canonicalWorkspace
+                                    const couplingNote = rolesFollowWorkspaces && canonicalWorkspace
                                         ? getWorkspaceCouplingNote(canonicalWorkspace)
                                         : undefined;
                                     // THE PRACTICE'S OWN GRANT, EXPLAINED WHERE THE DECISION IS MADE.
@@ -226,13 +237,16 @@ const StaffWorkspaceAssignment = ({
                                     // own permission, so the box stays usable and the admin is told where to set it.
                                     const workWithheld = DIAGNOSTICS_WORKSPACE_KEYS.includes(option.key)
                                         && !diagnosticsGranted;
+                                    const recordsWithheld = option.key === RECORDS_WORKSPACE_KEY && checked && !recordsGranted;
                                     const baseHelp = locked
                                         ? 'Only an administrator can assign this workspace.'
                                         : withheld
                                             ? `This practice does not give these organization roles the practitioner workspace. Turn on Practitioner workspace for their role under Role Permissions first, or it will not open for them.`
                                             : workWithheld
                                                 ? `Their organization roles don’t include Lab and imaging work, so this workspace will have nothing for them yet. Set Lab and imaging work for their role under Role Permissions.`
-                                                : undefined;
+                                                : recordsWithheld
+                                                    ? `Their organization roles don’t include Records requests, so this workspace will have nothing for them yet. Set Records requests for their role under Role Permissions.`
+                                                    : undefined;
 
                                     return (
                                         <div
@@ -255,7 +269,7 @@ const StaffWorkspaceAssignment = ({
 
                                                     if (!nextChecked) {
                                                         const canonical = getWorkspaceFromFormValue(option.key);
-                                                        const description = canonical
+                                                        const description = rolesFollowWorkspaces && canonical
                                                             ? describeCoupledRemoval({ kind: 'workspace', workspace: canonical })
                                                             : undefined;
                                                         if (description) {

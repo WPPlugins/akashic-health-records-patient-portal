@@ -14,6 +14,7 @@ import {
     type StaffPermissionSection,
 } from '../../../../utils/staffAccess.ts';
 import { getWorkspaceDisplay } from '../../../../utils/staffRoleCatalog.ts';
+import { peopleLeftWithNothingToOpen } from '../../../../utils/staff/practitionerInvitationAccess';
 import {
     MATRIX_SECTIONS,
     buildRoleRows,
@@ -186,7 +187,7 @@ const PermissionCell = ({ layout, label, title, description, ariaLabel, value, d
 const RolePermissionsPage = () => {
     const { USER_ROLES, currentOrganization, setWpOrganization } = useAuthServiceContext();
     const { updateOrganization } = useOrganizationServiceContext();
-    const { loading: loadingPractitioners, error: practitionersError, practitionersList } = useFhirPractitioners();
+    const { loading: loadingPractitioners, error: practitionersError, practitionersList, readCurrentPractitioners } = useFhirPractitioners();
     const phone = useIsPhoneWidth();
 
     useRouteAuthorization({
@@ -195,11 +196,14 @@ const RolePermissionsPage = () => {
     });
 
     const rows = useMemo(() => buildRoleRows(practitionersList, currentOrganization), [practitionersList, currentOrganization]);
+    // Retained rows are not a read: a refresh under way or a failed one holds a withdrawal.
+    const staffListUnread = Boolean(practitionersError) || loadingPractitioners;
 
     const confirmedOrganization = useRef<Organization | null>(currentOrganization);
     const queue = useRef<Promise<void>>(Promise.resolve());
     const timers = useRef<number[]>([]);
     const [status, setStatus] = useState<Record<string, CellStatus>>({});
+    const [refusal, setRefusal] = useState<string>();
 
     useEffect(() => {
         confirmedOrganization.current = currentOrganization;
@@ -220,9 +224,20 @@ const RolePermissionsPage = () => {
             const base = confirmedOrganization.current;
             try {
                 if (!base?.id) throw new Error('The organization is not loaded.');
-                const saved = await updateOrganization(
-                    setOrganizationRolePermissionProfile(base, nextRoleProfile(base, row.coding, change)),
-                );
+                const next = setOrganizationRolePermissionProfile(base, nextRoleProfile(base, row.coding, change));
+                // Judged at its turn, on the last confirmed practice and a staff read begun now that holds everyone.
+                if (change.kind === 'practitionerWorkspace' && !change.value) {
+                    const roster = staffListUnread ? undefined : await readCurrentPractitioners().catch(() => undefined);
+                    const stranded = roster?.complete ? peopleLeftWithNothingToOpen(roster.list, base, next) : [];
+                    if (!roster?.complete || stranded.length > 0) {
+                        setRefusal(roster?.complete
+                            ? `${stranded.join(', ')} would have no workspace to open, because Practitioner is the only one they hold. Give them another workspace first. Nothing was changed.`
+                            : 'The staff list could not be read, so nobody can be checked before this workspace is turned off. Try again in a moment. Nothing was changed.');
+                        clearStatus(cellKey);
+                        return;
+                    }
+                }
+                const saved = await updateOrganization(next);
                 confirmedOrganization.current = saved;
                 setWpOrganization(saved);
                 setStatus((current) => ({ ...current, [cellKey]: { state: 'saved' } }));
@@ -345,6 +360,8 @@ const RolePermissionsPage = () => {
                     Staff could not be loaded, so roles people hold may be missing below. Roles the practice has configured are shown.
                 </DismissibleAlert>
             )}
+
+            {refusal && <DismissibleAlert status="error" onDismiss={() => setRefusal(undefined)}>{refusal}</DismissibleAlert>}
 
             {failures.map(({ row, cellKey, part }) => {
                 const failed = status[cellKey];

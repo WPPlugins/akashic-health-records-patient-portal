@@ -288,6 +288,25 @@ export function formatInstantForViewer(instant: Date, timeZone: string = viewerT
  * Returning `null` rather than a label is what keeps the ordinary same-timezone case clean: a suffix on
  * every time everywhere is noise, and noise is how people stop reading the one that matters.
  */
+/**
+ * The site's clock (`America/Phoenix`) when the viewer's clock differs from it on any date a period covers, else
+ * `null`. For recurring hours saved as the site's wall time, such as a schedule's weekly hours. The zone itself is
+ * named because a seasonal abbreviation is wrong for part of any period that crosses a clock change.
+ */
+export function siteClockLabelFor(siteZone: string | null | undefined, period: { start?: string; end?: string } = {},
+    viewerZone: string = viewerTimeZone(), now: Date = new Date()): string | null {
+    if (!siteZone) return null;
+    const day = 24 * 60 * 60 * 1000;
+    const from = period.start ? Date.parse(`${period.start.slice(0, 10)}T12:00:00Z`) : now.getTime();
+    const until = period.end ? Date.parse(`${period.end.slice(0, 10)}T12:00:00Z`) : from + 366 * day;
+    if (!Number.isFinite(from) || !Number.isFinite(until)) return siteZone;
+    // Every fortnight of the period, and its last day, is enough to meet any clock change it crosses.
+    for (let at = from; at <= Math.max(from, until); at += 14 * day) {
+        if (viewerDiffersFromPractice(new Date(at), siteZone, viewerZone)) return siteZone;
+    }
+    return viewerDiffersFromPractice(new Date(until), siteZone, viewerZone) ? siteZone : null;
+}
+
 export function viewerZoneLabelFor(instant: Date, practiceZone: string | null | undefined): string | null {
     if (!practiceZone) return null;
     if (!viewerDiffersFromPractice(instant, practiceZone)) return null;

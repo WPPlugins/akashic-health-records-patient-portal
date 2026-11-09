@@ -104,12 +104,12 @@ export const usePatientConnectionsService = ({ personal = false }: { personal?: 
     );
 
     const startPatientConnection = useCallback(
-        async (issuerId: string, scope?: RecordsCallScope, replacesConnectionId?: string, preparedAttemptId?: string) => {
+        async (issuerId: string, scope?: RecordsCallScope, replacesConnectionId?: string, preparedAttemptId?: string, editionId?: string) => {
             if (personal) {
                 const attemptId = preparedAttemptId;
                 if (!attemptId) throw new Error('Personal authorization requires its retained attempt identity');
                 try {
-                    const answer = await own.authorize(attemptId, issuerId, scope!, replacesConnectionId);
+                    const answer = await own.authorize(attemptId, issuerId, scope!, replacesConnectionId, editionId);
                     if (answer.attemptId !== attemptId) throw new Error('Personal attempt answer changed');
                     return answer;
                 } catch (error) {
@@ -120,6 +120,11 @@ export const usePatientConnectionsService = ({ personal = false }: { personal?: 
             return post<{ attemptId: string; authorizeUrl: string }>(`${API_URL}/records/connections/patient/authorize`, startBody(issuerId, replacesConnectionId), sentUnder(scope));
         },
         [post, personal, own],
+    );
+
+    const searchPatientCatalogue = useCallback(
+        (term: string, scope: RecordsCallScope, cursor?: string) => own.searchCatalogue(term, scope, cursor),
+        [own],
     );
 
     const completePatientConnection = useCallback(
@@ -160,5 +165,5 @@ export const usePatientConnectionsService = ({ personal = false }: { personal?: 
         [post, personal],
     );
 
-    return { listOwnConnections, listPatientIssuers, startPatientConnection, completePatientConnection, switchOffOwnConnection, confirmPatientLink, personalAttempt: own.attempt, personalConnectionsPage: own.connections };
+    return { listOwnConnections, listPatientIssuers, startPatientConnection, searchPatientCatalogue, completePatientConnection, switchOffOwnConnection, confirmPatientLink, personalAttempt: own.attempt, personalConnectionsPage: own.connections };
 };

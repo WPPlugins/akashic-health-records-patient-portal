@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { environment } from '../environments/environment';
 import { HttpError, useHttpService } from './HttpService';
 import type { RecordsCallScope } from './RecordsService';
-import type { CompletedConnection, RecordsConnection, RecordsIssuer, RetrievableType } from './RecordsConnectionsService';
+import type { CataloguePage, CatalogueOffer, CompletedConnection, RecordsConnection, RecordsIssuer, RecordsIssuerOffer, RetrievableType } from './RecordsConnectionsService';
 
 export type PersonalEventEvidence = { state: 'unconfirmed' } | {
     events: Array<{ step: string; state: 'owed' | 'handed-off'; transport?: 'queue' | 'outbox' }>; more?: boolean;
@@ -11,7 +11,9 @@ export type PersonalConnection = RecordsConnection & { disconnectOperationId?: s
 export interface PersonalImport {
     operationId: string; connectionId: string; actor: string; at: string; issuerId: string; types: RetrievableType[];
     state: string; rowVersion: number; eventEvidence?: PersonalEventEvidence; original: { status: 'attached' | 'unconfirmed'; sha256?: string };
-    summary?: Record<string, unknown>; supersededBy?: string; supersedes?: { operationId: string; expectedVersion: number }; evidence: unknown;
+    refusal?: { code: string }; summary?: Record<string, unknown>; supersededBy?: string; supersedes?: { operationId: string; expectedVersion: number }; evidence: unknown;
+    /** A read paused for time; the same start, sent again by the session that began it, reads on. */
+    paused?: { pages: number; at: string };
 }
 export interface PersonalCandidate {
     sourceIdentity: string; sourceEdition: string; proposalDigest: string; kind: RetrievableType;
@@ -34,6 +36,11 @@ export interface PersonalAcceptance {
     items: Array<{ sourceIdentity: string; sourceEdition: string; kind: RetrievableType; decision: string; phase: string;
         reason?: string; resourceId?: string; proof?: { resource: string; versionId: string }; evidence?: unknown; existing?: unknown }>;
 }
+/** A run that accepts every offered record on every page on the server; it goes on without this page. */
+export interface PersonalAcceptAllRun {
+    operationId: string; runId: string; state: 'running' | 'done' | 'stopped' | 'halted'; haltCode?: string; page: number; startedAt: string; updatedAt: string; rowVersion: number;
+    pendingAcceptanceId?: string; tally: { pages: number; accepted: number; alreadyImported: number; held: number; refused: number; skipped: number };
+}
 export type PersonalImportRequest = { operationId: string; connectionId: string; types: RetrievableType[]; supersedes?: { operationId: string; expectedVersion: number } };
 export type PersonalIdentityLink = { evidenceDigest: string; confirm: 'self' | 'self-name-reviewed' };
 export type PersonalIdentityFacts = { birthDate: string; names: string[] };
@@ -42,7 +49,7 @@ export type PersonalIdentityStop = IdentityBinding & ({
     kind: 'review'; code: 'link-required' | 'name-review';
     review: { evidenceDigest: string; outcome: 'match' | 'name-review'; source: PersonalIdentityFacts; local: PersonalIdentityFacts };
 } | { kind: 'hold'; code: 'identity-conflict' | 'facts-missing' | 'reconnect-required' });
-export type PersonalImportStart = { kind: 'started'; status: string; operationId: string } | PersonalIdentityStop;
+export type PersonalImportStart = { kind: 'started'; status: string; operationId: string; continue?: boolean } | PersonalIdentityStop;
 const digest = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const facts = (value: unknown): PersonalIdentityFacts | undefined =>
@@ -82,6 +89,10 @@ const options = (scope: RecordsCallScope) => {
     return { admit: scope.admit, signal: scope.signal, bypassOrganization: true, bypassActingAs: true, organizationId: '' };
 };
 const query = (cursor?: string) => cursor ? '?cursor=' + encodeURIComponent(cursor) : '';
+const catalogueQuery = (term: string, cursor?: string) => '?q=' + encodeURIComponent(term) + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+const CATALOGUE_OFFERS: readonly CatalogueOffer[] = ['none', 'available', 'unavailable'];
+const offerOf = (answer: { issuers: RecordsIssuer[]; catalogue?: unknown }): RecordsIssuerOffer =>
+    Object.assign(answer.issuers, { catalogue: CATALOGUE_OFFERS.find(offer => offer === answer.catalogue) });
 const owned = async <T extends { operationId: string }>(answer: Promise<T>, operationId: string): Promise<T> => {
     const value = await answer;
     if (value.operationId !== operationId) throw new Error('Personal operation answer changed');
@@ -91,10 +102,12 @@ export const usePersonalRecordsService = () => {
     const { get, post } = useHttpService();
     return useMemo(() => ({
         connections: (scope: RecordsCallScope, cursor?: string) => get<{ connections: PersonalConnection[]; cursor?: string }>(root + '/connections' + query(cursor), options(scope)),
-        issuers: async (scope: RecordsCallScope) => (await get<{ issuers: RecordsIssuer[] }>(root + '/connections/issuers', options(scope))).issuers,
-        authorize: (attemptId: string, issuerId: string, scope: RecordsCallScope, replacesConnectionId?: string) => {
+        issuers: async (scope: RecordsCallScope) => offerOf(await get<{ issuers: RecordsIssuer[] }>(root + '/connections/issuers', options(scope))),
+        searchCatalogue: (term: string, scope: RecordsCallScope, cursor?: string) => get<CataloguePage>(root + '/connections/issuers' + catalogueQuery(term, cursor), options(scope)),
+        authorize: (attemptId: string, issuerId: string, scope: RecordsCallScope, replacesConnectionId?: string, editionId?: string) => {
             id(attemptId);
-            return post<{ attemptId: string; authorizeUrl: string }>(root + '/connections/authorize', { attemptId, issuerId, ...(replacesConnectionId ? { replacesConnectionId } : {}) }, options(scope));
+            const body = { attemptId, issuerId, ...(replacesConnectionId ? { replacesConnectionId } : {}), ...(editionId ? { editionId } : {}) };
+            return post<{ attemptId: string; authorizeUrl: string }>(root + '/connections/authorize', body, options(scope));
         },
         complete: (claim: string, attemptId: string, scope: RecordsCallScope) => post<CompletedConnection>(root + '/connections/complete', { claim, attemptId: id(attemptId) }, options(scope)),
         attempt: async (attemptId: string, scope: RecordsCallScope) => {
@@ -111,7 +124,7 @@ export const usePersonalRecordsService = () => {
         },
         disconnect: (connectionId: string, operationId: string, scope: RecordsCallScope) => post<{ connection?: PersonalConnection; operationId: string; status?: string; evidence?: unknown }>(root + '/connections/' + id(connectionId) + '/disconnect', { operationId: id(operationId) }, options(scope)),
         startImport: async (body: PersonalImportRequest & { link?: PersonalIdentityLink }, scope: RecordsCallScope): Promise<PersonalImportStart> => {
-            try { return { ...(await post<{ status: string; operationId: string }>(root + '/imports', body, options(scope))), kind: 'started' }; }
+            try { return { ...(await post<{ status: string; operationId: string; continue?: boolean }>(root + '/imports', body, options(scope))), kind: 'started' }; }
             catch (failure) {
                 const stop = decodeIdentityStop(failure, body);
                 if (stop) return stop;
@@ -131,5 +144,9 @@ export const usePersonalRecordsService = () => {
             return answer;
         },
         resumeAcceptance: (operationId: string, acceptanceId: string, expectedVersion: number, scope: RecordsCallScope) => post<{ status: string; acceptance?: PersonalAcceptance }>(root + '/imports/' + id(operationId) + '/acceptances/' + id(acceptanceId) + '/resume', { expectedVersion }, options(scope)),
+        acceptAllStart: (operationId: string, body: { expectedImportVersion: number; originalVersionId: string; originalSha256: string }, scope: RecordsCallScope) =>
+            owned(post<PersonalAcceptAllRun>(root + '/imports/' + id(operationId) + '/accept-all', body, options(scope)), operationId),
+        acceptAllStatus: (operationId: string, scope: RecordsCallScope) => owned(get<PersonalAcceptAllRun>(root + '/imports/' + id(operationId) + '/accept-all', options(scope)), operationId),
+        acceptAllStop: (operationId: string, scope: RecordsCallScope) => owned(post<PersonalAcceptAllRun>(root + '/imports/' + id(operationId) + '/accept-all/stop', {}, options(scope)), operationId),
     }), [get, post]);
 };

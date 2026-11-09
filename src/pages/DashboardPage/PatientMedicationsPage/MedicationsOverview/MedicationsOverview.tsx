@@ -5,6 +5,7 @@ import { ChevronRight, Pill, Plus } from "lucide-react";
 import { useFhirMedicationRequests, useFhirMedicationStatements } from "../../../../hooks";
 import { EmptyState } from "../../../../components/ui/empty-state";
 import { OrgBadge } from "../../../../components/ui/org-badge";
+import { PersonalRecordSource } from "../../../../components/ui/personal-record-source";
 import { Skeleton } from "../../../../components/ui/skeleton";
 import { relayServerFailure } from "../../../../utils/fetchFailureMessage";
 import { usePracticeToday } from "../../../../hooks/usePracticeToday";
@@ -68,6 +69,7 @@ const MedicationsOverview = () => {
           </span>
         )}
         <span className="ak-card__description ak-meds__by">{row.provenance}</span>
+        {row.imported && <PersonalRecordSource resource={row.imported} />}
         <FillByLine row={row} />
       </span>
     );

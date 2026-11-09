@@ -1018,6 +1018,16 @@ export const getRequiredOrgRoleCodesForWorkspaces = (
         .filter((code): code is string => Boolean(code)),
 ));
 
+// The workspaces the Workspaces tab may offer for these org-role codes. A coupled workspace needs its role, so
+// giving billing access means adding the Billing role on the Roles tab. Healthcare Administrator holds every section,
+// so it allows them all. A workspace with no coupled role is not decided here: Admin, Practitioner and Generic keep
+// their own rules (who may assign Admin, the practice's Practitioner grant).
+export const getWorkspacesAllowedByOrgRoles = (codes: string[]): StaffWorkspace[] =>
+    (Object.values(STAFF_WORKSPACES) as StaffWorkspace[]).filter((workspace) => {
+        const required = WORKSPACE_REQUIRED_ORG_ROLE[workspace];
+        return !required || codes.includes(required) || codes.includes('healthcare-administrator');
+    });
+
 // Org-role codes managed by workspace assignment (auto-attached + auto-removed with their workspace).
 // These ARE selectable in the org-role picker - a coding that grants a permission floor must never
 // exist without the workspace that authorizes it, so selecting either half (the role or the

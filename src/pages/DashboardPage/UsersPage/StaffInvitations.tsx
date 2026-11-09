@@ -192,6 +192,8 @@ export const StaffInvitationSheet = ({
   const unconfirmed = earlier === "unreadable" || earlier.length > 0;
   const state = invitationState(invitation);
   const open = isOpen(invitation);
+  // Accepted with no role: a join held at its admission. The server withdraws it once no join can still write the role.
+  const stuck = invitation.status === "accepted" && !invitation.practitionerRoleId;
   const scope = useSaveScope(invitation.id);
   const name = invitationName(invitation) || invitation.email;
   // One press at a time, decided before anything awaits.
@@ -326,8 +328,11 @@ export const StaffInvitationSheet = ({
               : `The link works until ${new Date(invitation.expiresAt).toLocaleDateString()}.`}
           </p>
           <p>Nothing is added to your practice until they accept, and they get no access before then.</p>
-          {!open && invitation.status === "accepted" && (
-            <p>They accepted, but joining did not finish. It completes when they open the invitation link again.</p>
+          {stuck && (
+            <p>
+              They accepted, but joining did not finish. Opening the invitation link again may finish it. If they still
+              cannot join, withdraw this invitation and invite them again.
+            </p>
           )}
           {open && unconfirmed && (
             <p>
@@ -344,6 +349,13 @@ export const StaffInvitationSheet = ({
                   Check the earlier link
                 </Button>
               )}
+              <Button className="btn btn-red-ghost" disabled={busy} onClick={() => void revoke()}>
+                Withdraw invitation
+              </Button>
+            </div>
+          )}
+          {stuck && (
+            <div className="flex gap-2">
               <Button className="btn btn-red-ghost" disabled={busy} onClick={() => void revoke()}>
                 Withdraw invitation
               </Button>

@@ -24,6 +24,7 @@ const KIND_WORD: Record<RecordEvent["kind"], string> = {
     care: "Course of care",
     results: "Results",
     prescription: "Prescription",
+    "imported-medication": "Imported medication request",
     imaging: "Imaging",
 };
 

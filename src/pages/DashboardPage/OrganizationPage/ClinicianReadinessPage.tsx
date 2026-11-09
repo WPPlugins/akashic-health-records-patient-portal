@@ -13,6 +13,7 @@ import { resolveProviderSetupChain, type ChainLink, type ChainLinkId } from "../
 import { blockerCopy } from "../../../utils/booking/bookabilityCopy";
 import { isPatientOnly, type BookabilityBlocker } from "../../../utils/booking/bookabilityReasons";
 import { isClinicianEnabled } from "../../../utils/clinicianEnabled";
+import { practitionerIdOfRole, seatCapacityAdmits, useSeatStanding, type SeatStanding } from "../../../utils/seatStanding";
 import { useAuthServiceContext } from "../../../services";
 import { locationTimeZoneOf, practiceTimeZoneOf } from "../../../utils/practiceTimezone";
 import { formatScheduleDate } from "../../../utils/initialScheduleHorizon";
@@ -80,8 +81,9 @@ const blockerAction = (code: BookabilityBlocker | undefined): ReasonAction | und
   }
 };
 
-const seatRole = (entry: PractitionerWithRoles): PractitionerRole | undefined =>
-  entry.roles.find((r) => r.active !== false && isClinicianEnabled(r));
+const seatRole = (entry: PractitionerWithRoles, standing: SeatStanding | null): PractitionerRole | undefined =>
+  standing ? entry.roles.find((r) => r.active !== false && isClinicianEnabled(r)
+    && seatCapacityAdmits(practitionerIdOfRole(r), standing)) : undefined;
 
 const initialsOf = (name: string): string => {
   const words = name.trim().split(/\s+/).filter(Boolean);
@@ -106,6 +108,7 @@ const isWhole = (bundle: Pick<Bundle, "link">) => !isSearchTruncated(bundle) && 
 // the reason is the first unmet step of resolveProviderSetupChain. While loading or after a failed
 // read the rows are not an answer, so callers must check both flags before reading them.
 export const useClinicianReadiness = () => {
+  const seatStanding = useSeatStanding();
   const { practitionersList, practitionersBundle, loading: practitionersLoading, error: practitionersError, loadPractitioners } = useFhirPractitioners();
   const { schedulesList, schedulesBundle, loading: schedulesLoading, error: schedulesError, loadSchedules } = useFhirSchedules();
   const { healthcareServicesList, healthcareServicesBundle, loading: servicesLoading, error: servicesError, loadHealthcareServices } = useFhirHealthcareServices();
@@ -116,8 +119,8 @@ export const useClinicianReadiness = () => {
   useEffect(() => onPractitionerRolesChanged(() => void loadPractitioners?.(true)), [loadPractitioners]);
 
   const seatHolders = useMemo(
-    () => practitionersList.filter((entry) => seatRole(entry) !== undefined),
-    [practitionersList],
+    () => practitionersList.filter((entry) => seatRole(entry, seatStanding) !== undefined),
+    [practitionersList, seatStanding],
   );
   // Only a whole catalogue proves a service outside it is gone; a partial one says nothing about what it left out.
   const catalogue = healthcareServicesBundle && isWhole(healthcareServicesBundle) ? healthcareServicesList : undefined;
@@ -145,7 +148,7 @@ export const useClinicianReadiness = () => {
     return seatHolders.map((entry) => {
       const id = entry.practitioner.id ?? "";
       const name = practitionerNameById.get(id) || "Unnamed clinician";
-      const role = seatRole(entry);
+      const role = seatRole(entry, seatStanding);
       const { combinations } = resolveScope(
         { kind: "practitioner", practitionerId: id },
         { schedules: schedulesList, ctx, practitionerNameById, locationNameById },
@@ -205,7 +208,7 @@ export const useClinicianReadiness = () => {
         hoursEnd: hoursEndingSoon(schedulesList, id, (schedule) => todayWhereScheduleRuns(schedule, locationsList, practiceZone)),
       };
     });
-  }, [seatHolders, schedulesList, ctx, healthcareServicesList, catalogue, locationsList, wpOrganization]);
+  }, [seatHolders, seatStanding, schedulesList, ctx, healthcareServicesList, catalogue, locationsList, wpOrganization]);
 
   // The telehealth verdict reads the practice's policy from currentOrganization. Until that is this
   // practice's organization, an absent policy would read as video switched off, so it is still checking.
@@ -215,6 +218,7 @@ export const useClinicianReadiness = () => {
   // A failure counts only while its list is still missing: these lists are shared, and another
   // reader's retry may already have loaded what this one failed to.
   const error = Boolean(
+    seatStanding?.standing === 'unknown' ||
     (practitionersError && !practitionersBundle) ||
       (schedulesError && !schedulesBundle) ||
       (servicesError && !healthcareServicesBundle) ||
@@ -226,7 +230,7 @@ export const useClinicianReadiness = () => {
   // still loading too.
   const loading =
     !error &&
-    (organizationPending || practitionersLoading || schedulesLoading || servicesLoading || locationsLoading ||
+    (organizationPending || !seatStanding || practitionersLoading || schedulesLoading || servicesLoading || locationsLoading ||
       !practitionersBundle || !schedulesBundle || !healthcareServicesBundle || !locationsBundle);
   // Every list again, forced: the failed one is not named, and a partial answer would be a guess.
   const retry = () => {

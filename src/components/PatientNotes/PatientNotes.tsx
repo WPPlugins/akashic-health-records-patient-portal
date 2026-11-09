@@ -110,7 +110,8 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
         expandCategoriesToRoleCodes,
         getVisibilityCategoriesForNote,
     } = useOrgNoteServiceContext();
-    const { currentUser, currentOrganization } = useAuthServiceContext();
+    const { currentUser, currentOrganization, canWriteClinicalImpression } = useAuthServiceContext();
+    const mayAddNote = canWriteClinicalImpression !== false;
     const { practitionersList } = useFhirPractitioners();
 
     // - AN ORG-LESS AUTHOR HAS NO VISIBILITY CONTROL AT ALL, and that is stronger than
@@ -317,7 +318,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
     // Deriving `canSaveNewNote` from the list rather than restating it is what keeps the two from
     // drifting - a second copy of the rule is how the message and the button start disagreeing.
     const newNoteMissing = newNoteRequirements(newBody, newVisibility, hasOrg);
-    const canSaveNewNote = newNoteMissing.length === 0;
+    const canSaveNewNote = mayAddNote && newNoteMissing.length === 0;
 
     const newRevision = JSON.stringify([newBody, newVisibility]);
     const currentRevision = useRef({ value: newRevision, generation: 0 });
@@ -683,7 +684,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                     Internal use only — not viewable by the patient or other organizations.
                 </p>
             )}
-            {variant === "meeting" ? (
+            {mayAddNote && (variant === "meeting" ? (
                 // Board 12: in a call the composer opens from a plain disclosure, not a field-like toggle.
                 <button
                     type="button"
@@ -704,7 +705,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                     Add note
                     <ChevronDown className="ak-chev" aria-hidden="true" />
                 </button>
-            )}
+            ))}
             {desk && !composerOpen && savedIds.length > 0 && (
                 <p className="ahr-patient-notes__saved ak-notice ak-notice--success" role="status">Note saved</p>
             )}
@@ -717,7 +718,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                     {recovery.outcome?.state === 'committed' && !recovery.outcome.evidencePending && <button type="button" disabled={creating} onClick={acknowledgeNewIntent}>I reviewed the saved note; start a distinct new note</button>}
                 </>}
             </div>}
-            {composerOpen && (
+            {mayAddNote && composerOpen && (
             <div className="ahr-patient-notes__add">
                 {desk && saveFailed && !recovery.ref && (
                     <div className="ahr-patient-notes__alert ak-notice ak-notice--error" role="alert">

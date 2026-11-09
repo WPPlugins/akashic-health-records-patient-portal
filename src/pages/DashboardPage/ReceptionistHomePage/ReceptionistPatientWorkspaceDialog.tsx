@@ -40,6 +40,7 @@ import RecordAuthorizationDialog from "../../../components/RecordAuthorizationDi
 import { ORG_AGREEMENT_ORDER } from "../../../components/OrgAgreements/orgAgreements";
 import type { StaffPermissionSection } from "../../../utils/staffAccess";
 import { RecordGuardianDialog } from "../RelatedPersonsPage/RecordGuardianDialog";
+import { DeskRecordedGuardians } from "./DeskRecordedGuardians.tsx";
 import { isMinorPatient } from "../../../utils/adolescentFeatureGate";
 import { useAgreementReread } from "../../../hooks/useAgreementReread";
 import { useRecordAccessStanding } from "../../../hooks/useRecordAccessStanding";
@@ -175,6 +176,7 @@ export default function ReceptionistPatientWorkspaceDialog({
     null,
   );
   const [activeTab, setActiveTab] = useState("profile");
+  const [guardiansRecorded, setGuardiansRecorded] = useState(0);
   useEffect(() => {
     setSelectedTask(null);
     setAssignmentKind(null);
@@ -318,12 +320,13 @@ export default function ReceptionistPatientWorkspaceDialog({
                 )}
                 {/* The in-person declaration, from the desk's own patient view rather than the clinical chart. */}
                 {patient.id && isMinorPatient(patient) && (
-                  <div className="mb-2 flex justify-end">
+                  <div className="mb-2 flex items-start justify-between gap-2">
+                    <DeskRecordedGuardians patientId={patient.id} reread={guardiansRecorded} />
                     <RecordGuardianDialog
                       key={patient.id}
                       childPatientId={patient.id}
                       childName={[patient.name?.[0]?.given?.[0], patient.name?.[0]?.family].filter(Boolean).join(" ") || "this patient"}
-                      onRecorded={() => undefined}
+                      onRecorded={() => setGuardiansRecorded((count) => count + 1)}
                     />
                   </div>
                 )}

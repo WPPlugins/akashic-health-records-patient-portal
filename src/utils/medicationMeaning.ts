@@ -1,4 +1,5 @@
 import type { MedicationRequest, MedicationStatement } from "fhir/r4";
+import { hasPersonalRecordSource } from "./personalRecordSource";
 
 // What a medication record says, from its own status, intent and negation only, for every list and summary. A prescription
 // is a recorded order, not proof it is taken; a statement is reported use; anything else stays visible in its own words.
@@ -33,12 +34,22 @@ const STATEMENT_STATUS: Record<string, string> = {
 const said = (table: Record<string, string>, value: string | undefined, absent: string): string =>
     value ? table[value] ?? `Recorded as ${value}` : absent;
 
-export const requestMeaning = (request: Pick<MedicationRequest, "status" | "intent" | "doNotPerform">): MedicationMeaning => {
+/** What an imported request is called: what the other system recorded, never a prescription written here. */
+export const IMPORTED_REQUEST = "Imported medication request";
+/** What a request naming no medicine is called; an imported one is never called a prescription. */
+export const unnamedRequest = (request: Pick<MedicationRequest, "extension">): string =>
+    hasPersonalRecordSource(request) ? "Medicine not named" : "Prescription";
+
+export const requestMeaning = (request: Pick<MedicationRequest, "status" | "intent" | "doNotPerform" | "extension">): MedicationMeaning => {
     const { status, intent } = request;
+    const imported = hasPersonalRecordSource(request);
+    // Every label an imported request gets says it was imported, whatever its status.
+    const mark = (label: string) => imported ? [IMPORTED_REQUEST, label].filter(Boolean).join(" · ") : label;
     if (status === "entered-in-error" || status === "draft") return { group: "hidden" };
-    if (status === "stopped" || status === "completed" || status === "cancelled") return { group: "past", label: said(REQUEST_STATUS, status, "") };
+    if (status === "stopped" || status === "completed" || status === "cancelled") return { group: "past", label: mark(said(REQUEST_STATUS, status, "")) };
     // An order not to give a medicine is never a claim that it is prescribed.
-    if (request.doNotPerform === true) return { group: "other", label: "Recorded instruction not to take this" };
+    if (request.doNotPerform === true) return { group: "other", label: mark("Recorded instruction not to take this") };
+    if (imported) return { group: "other", label: mark(status === "active" ? "" : said(REQUEST_STATUS, status, "Status not recorded")) };
     const formal = Boolean(intent && FORMAL_ORDER.has(intent));
     if (status === "active" && formal) return { group: "current", kind: "prescription" };
     const label = [

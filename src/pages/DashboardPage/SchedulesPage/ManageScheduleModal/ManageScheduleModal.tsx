@@ -60,7 +60,7 @@ import { buildScheduleLocationActors, scheduleOffersVideo } from '../../../../ut
 // answer questions about a block's locations that the actor order alone gets wrong.
 import { getScheduleLocationIds, seedScheduleLocationId } from '../../../../utils/scheduleLocations';
 import { findOccurrenceOverlap } from '../../../../utils/scheduleZoneAlign';
-import { resolveBookingTimeZone } from '../../../../utils/practiceTimezone';
+import { resolveBookingTimeZone, siteClockLabelFor } from '../../../../utils/practiceTimezone';
 import { Video } from 'lucide-react';
 import { Checkbox } from '../../../../components/ui/checkbox.tsx';
 import { Label } from '../../../../components/ui/label.tsx';
@@ -134,7 +134,8 @@ const formatTimeStr = (t?: string): string => {
     return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${period}`;
 };
 
-const getAvailabilitySummary = (role?: PractitionerRole): string => {
+/** `siteClock` names the site's clock when the viewer is on another one; these hours are the site's wall time. */
+export const getAvailabilitySummary = (role?: PractitionerRole, siteClock?: string | null): string => {
     const available = (role?.availableTime ?? []).filter(
         (t) => t.allDay || (t.availableStartTime && t.availableEndTime),
     );
@@ -148,7 +149,7 @@ const getAvailabilitySummary = (role?: PractitionerRole): string => {
     for (const t of available) {
         const timeRange = t.allDay
             ? 'All day'
-            : `${formatTimeStr(t.availableStartTime)}–${formatTimeStr(t.availableEndTime)}`;
+            : `${formatTimeStr(t.availableStartTime)}–${formatTimeStr(t.availableEndTime)}${siteClock ? ' ' + siteClock : ''}`;
         for (const day of t.daysOfWeek ?? []) {
             parts.push(`${dayMap[day] ?? day} ${timeRange}`);
         }
@@ -371,7 +372,12 @@ export const PeriodBlock = ({
     const summaryAvailableTime = scheduleAvailability.availableTime.length
         ? scheduleAvailability.availableTime
         : (role?.availableTime ?? []);
-    const availSummary = isNew ? '' : getAvailabilitySummary({ availableTime: summaryAvailableTime } as PractitionerRole);
+    const siteId = getScheduleLocationReference(schedule)?.reference?.replace(/^Location\//, '');
+    const siteClock = siteClockLabelFor(resolveBookingTimeZone({
+        site: siteId ? locations.find((location) => location.id === siteId) : undefined,
+        organization: wpOrganization.current ?? undefined,
+    }), { start: horizonStart, end: horizonEnd });
+    const availSummary = isNew ? '' : getAvailabilitySummary({ availableTime: summaryAvailableTime } as PractitionerRole, siteClock);
     const headerLocationLabel =
         getScheduleLocationReference(schedule)?.display?.trim() ||
         role?.location?.[0]?.display?.trim() ||

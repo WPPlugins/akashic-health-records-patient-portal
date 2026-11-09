@@ -5,6 +5,7 @@ import { usePatientServiceContext, useMedicationRequestServiceContext } from '..
 
 import { describeFetchFailure, isRefusedRead } from '../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../utils/cacheOwner';
+import { useChartWriteRefresh } from './useChartWriteRefresh';
 
 interface UseFhirMedicationRequestsOptions {
     /** The record standing to answer to; the open chart's when not given. */
@@ -72,7 +73,7 @@ export const useFhirMedicationRequests = (options: UseFhirMedicationRequestsOpti
     // The latest patient asked for; a slower read for an earlier patient must not write over it.
     const askingFor = useRef<string | undefined>(undefined);
 
-    const loadMedicationRequests = useCallback(async () => {
+    const loadMedicationRequests = useCallback(async (fresh = false) => {
         if (!patientState) {
             return;
         }
@@ -83,7 +84,7 @@ export const useFhirMedicationRequests = (options: UseFhirMedicationRequestsOpti
         askingFor.current = patientState.id;
 
         try {
-            await fetchMedicationRequestsWithPolling(patientState);
+            await fetchMedicationRequestsWithPolling(patientState, fresh);
         } catch (err) {
             if (askingFor.current !== patientState.id) return;
             console.error('Failed to load medication requests:', err);
@@ -94,6 +95,7 @@ export const useFhirMedicationRequests = (options: UseFhirMedicationRequestsOpti
             if (askingFor.current === patientState.id) setLoading(false);
         }
     }, [patientState, fetchMedicationRequestsWithPolling, errorMessage]);
+    useChartWriteRefresh('MedicationRequest', Boolean(autoLoad && patientState && medicationRequestsBundle && cachedForPatientId === patientState.id), () => loadMedicationRequests(true));
 
     const clearError = useCallback(() => {
         setError(undefined);

@@ -5,6 +5,7 @@ import { Text } from '../ui/text';
 import { Spacer } from '../ui/spacer';
 import { Controller, useFormContext, useWatch } from 'react-hook-form';
 import { useAuthServiceContext } from '../../services/AuthService.tsx';
+import { useActiveWorkspaceIfProvided } from '../../services/StaffPermissionService.tsx';
 import {
     useValueSetServiceContext,
 } from '../../services/ValueSetService.tsx';
@@ -25,6 +26,8 @@ import { useServiceCategories } from '../../config/serviceCategories';
 import FhirCodeableConcept from '../FhirCodeableConcept/FhirCodeableConcept';
 import { describeCoupledRemoval, type CoupledRemovalDescription } from '../../utils/coupledRemoval';
 import CoupledRemovalConfirmDialog from '../CoupledRemovalConfirmDialog/CoupledRemovalConfirmDialog';
+
+const ADMINISTRATOR_ROLE_CODE = 'healthcare-administrator';
 
 interface StaffRoleAssignmentFieldsProps {
     disabled?: boolean;
@@ -77,7 +80,10 @@ const StaffRoleAssignmentFields = ({
         getValues,
         setValue,
     } = useFormContext();
-    const { wpOrganization } = useAuthServiceContext();
+    const { wpOrganization, USER_ROLES } = useAuthServiceContext();
+    const activeWorkspace = useActiveWorkspaceIfProvided();
+    // The server refuses anyone else who adds or removes this role, so nobody else is offered either.
+    const callerIsAdmin = Boolean(activeWorkspace) && activeWorkspace === USER_ROLES?.ADMIN;
 
     // Sort discipline groups so the org's configured practice type(s) surface first. The disciplines come from
     // the server taxonomy (fetched), so re-sort when it loads.
@@ -95,7 +101,12 @@ const StaffRoleAssignmentFields = ({
     // removing it removes the workspace (reconciled on save), so the "a permission-floor coding never
     // exists without its authorizing workspace" invariant is upheld by the coupling rather than by
     // locking the chip against removal. Each carries a note naming the workspace it will bring with it.
-    const selectableRoleGroups = sortedRoleGroups;
+    const selectableRoleGroups = useMemo(() => (callerIsAdmin
+        ? sortedRoleGroups
+        : sortedRoleGroups.map((group) => ({
+            ...group,
+            items: group.items.filter((item) => item.code !== ADMINISTRATOR_ROLE_CODE),
+        }))), [callerIsAdmin, sortedRoleGroups]);
     const { fetchValueSet, valueSetUrls } = useValueSetServiceContext();
     const [specialtyOptions, setSpecialtyOptions] = useState<IValueSet[]>([]);
     const [loadingSpecialties, setLoadingSpecialties] = useState(false);
@@ -321,7 +332,15 @@ const StaffRoleAssignmentFields = ({
                 disabled={disabled}
                 getSecondaryText={(option) => getOrgRoleCouplingNote(option.code)}
                 onBeforeRemove={handleBeforeRoleRemove}
+                protectedCodes={callerIsAdmin ? undefined : [ADMINISTRATOR_ROLE_CODE]}
+                protectedReason="only an Administrator can change this role"
             />
+
+            {!callerIsAdmin && selectedRoleCodes.has(ADMINISTRATOR_ROLE_CODE) && (
+                <Text variant="muted" size="small">
+                    Only an Administrator can change the Healthcare Administrator role.
+                </Text>
+            )}
 
             <CoupledRemovalConfirmDialog
                 description={pendingRoleRemoval?.description}

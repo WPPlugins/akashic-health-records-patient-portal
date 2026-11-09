@@ -13,10 +13,12 @@ import { Button } from "../../../../components/ui/button.tsx";
 import { ChevronRight, Cpu, Edit, Plus, Radio } from "lucide-react";
 import { Skeleton } from "../../../../components/ui/skeleton.tsx";
 import { Sheet, SheetContent } from "../../../../components/ui/sheet.tsx";
+import { holdsClinicianSeat } from "../../../../utils/clinicianEnabled";
+import { CLINICIAN_SEAT_REQUIRED_REASON } from "../../../../utils/recordEditability";
 
 const Devices = () => {
   const navigate = useNavigate();
-  const { userRole, USER_ROLES } = useAuthServiceContext();
+  const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
   const { loading, error, devicesList } = useFhirDevices();
   const [selectedDevice, setSelectedDevice] = useState<Device | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
@@ -49,9 +51,12 @@ const Devices = () => {
   };
 
   const proxyCannotAdd = useProxyCannotAddToRecord();
+  // The token carries Device write for staff only on a seated practitioner, so an unseated one is refused at save.
+  const practitionerNeedsSeat =
+    userRole === USER_ROLES.PRACTITIONER && !holdsClinicianSeat(practitionerRoles);
   const isAuthorizedToEdit = () => {
     return (
-      !proxyCannotAdd && userRole &&
+      !proxyCannotAdd && userRole && !practitionerNeedsSeat &&
       [
         USER_ROLES.PATIENT,
         USER_ROLES.RELATED_PERSON,
@@ -76,6 +81,9 @@ const Devices = () => {
               <Plus />
               Add
             </Button>
+          )}
+          {practitionerNeedsSeat && (
+            <p className="text-sm text-muted-foreground max-w-xs">{CLINICIAN_SEAT_REQUIRED_REASON}</p>
           )}
         </div>
       </div>{" "}

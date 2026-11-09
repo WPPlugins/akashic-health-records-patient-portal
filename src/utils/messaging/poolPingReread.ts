@@ -1,7 +1,7 @@
 // A pool ping arrives before the new message is searchable: the thread search trails a write by tens of
 // seconds, so a refetch on the ping alone reads the thread as it was. The ping carries no thread id to
 // read by, so the desk reads again across that window; a newer ping restarts the schedule.
-export const POOL_PING_REREAD_MS = [5_000, 10_000, 15_000, 20_000, 25_000, 30_000, 45_000, 60_000];
+export const POOL_PING_REREAD_MS = [5_000, 10_000, 15_000, 20_000];
 
 export interface PoolPingReread {
     ping: () => void;

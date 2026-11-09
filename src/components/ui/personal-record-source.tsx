@@ -1,9 +1,8 @@
 import './personal-record-source.css';
-const SOURCE = 'https://akashichealthrecords.com/fhir/StructureDefinition/personal-external-source';
+import { personalSourceMarkers as markers } from '../../utils/personalRecordSource';
+export { hasPersonalRecordSource } from '../../utils/personalRecordSource';
 const object = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const entries = (value: unknown) => Array.isArray(value) ? value : [];
-const markers = (resource: unknown) => entries(object(resource)?.extension).filter(value => object(value)?.url === SOURCE);
-export const hasPersonalRecordSource = (resource: unknown) => markers(resource).length > 0;
 const text = (value: unknown) => typeof value === 'string' && value.trim() ? value : undefined;
 const source = (resource: unknown) => {
     const found = markers(resource);

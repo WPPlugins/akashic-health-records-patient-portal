@@ -4,6 +4,7 @@ import { usePatientServiceContext, useProcedureServiceContext } from '../service
 
 import { describeFetchFailure } from '../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../utils/cacheOwner';
+import { useChartWriteRefresh } from './useChartWriteRefresh';
 
 interface UseFhirProceduresOptions {
     autoLoad?: boolean;
@@ -50,7 +51,7 @@ export const useFhirProcedures = (options: UseFhirProceduresOptions = {}): UseFh
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
 
-    const loadProcedures = useCallback(async () => {
+    const loadProcedures = useCallback(async (fresh = false) => {
         if (!patientState) {
             return;
         }
@@ -59,7 +60,7 @@ export const useFhirProcedures = (options: UseFhirProceduresOptions = {}): UseFh
         setError(undefined);
 
         try {
-            await fetchProceduresWithPolling(patientState);
+            await fetchProceduresWithPolling(patientState, fresh);
         } catch (err) {
             console.error('Failed to load procedures:', err);
             setError(describeFetchFailure(err, errorMessage));
@@ -67,6 +68,7 @@ export const useFhirProcedures = (options: UseFhirProceduresOptions = {}): UseFh
             setLoading(false);
         }
     }, [patientState, fetchProceduresWithPolling, errorMessage]);
+    useChartWriteRefresh('Procedure', Boolean(autoLoad && patientState && proceduresBundle && cachedForPatientId === patientState.id), () => loadProcedures(true));
 
     const clearError = useCallback(() => {
         setError(undefined);

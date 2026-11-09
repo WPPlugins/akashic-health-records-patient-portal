@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import {
     useAuthServiceContext,
     useScheduleServiceContext,
@@ -12,6 +12,8 @@ interface UseFhirSchedulesOptions {
     autoLoad?: boolean;
     errorMessage?: string;
     forceReload?: boolean;
+    /** The mount's read skips the held list, for a screen that books against the blocks as they are now. */
+    refreshOnMount?: boolean;
 }
 
 interface UseFhirSchedulesReturn {
@@ -49,7 +51,8 @@ export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhir
     const {
         autoLoad = true,
         errorMessage = "Failed to load schedules",
-        forceReload = false
+        forceReload = false,
+        refreshOnMount = false
     } = options;
 
     // `USER_ROLES` is deliberately gone from here: the fetch no longer branches on WHO IS LOOKING.
@@ -70,7 +73,7 @@ export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhir
         schedulesList
     } = useScheduleServiceContext();
 
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(autoLoad && refreshOnMount);
     const [error, setError] = useState<string | undefined>();
 
     const loadSchedules = useCallback(async (force = false) => {
@@ -120,14 +123,17 @@ export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhir
         setError(undefined);
     }, []);
 
+    const askedOnMount = useRef(false);
     useEffect(() => {
         if (!autoLoad) return;
         if (!userRole) return;
 
-        if (!schedulesBundle || forceReload) {
-            loadSchedules();
+        const mountAsk = refreshOnMount && !askedOnMount.current;
+        if (!schedulesBundle || forceReload || mountAsk) {
+            askedOnMount.current = true;
+            loadSchedules(mountAsk);
         }
-    }, [autoLoad, userRole, schedulesBundle, forceReload, loadSchedules]);
+    }, [autoLoad, userRole, schedulesBundle, forceReload, refreshOnMount, loadSchedules]);
 
     return {
         loading,

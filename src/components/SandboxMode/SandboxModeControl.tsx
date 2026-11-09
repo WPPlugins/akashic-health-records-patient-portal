@@ -6,6 +6,7 @@ import { leaveSandboxMode, reloadPage } from '../../environments/sandboxMode';
 import { getAkashicPortalContainer } from '../../lib/getAkashicPortalContainer';
 import { Z_POPOVER_CLASS } from '../../lib/stackingLayers';
 import SandboxEntryDialog from './SandboxEntryDialog';
+import { StaffPracticeLinks, type StaffPractice } from '../StaffPractices/StaffPracticeLinks';
 
 export { canEnterSandbox } from './useSandboxEntry';
 
@@ -13,7 +14,9 @@ type Mode = 'live' | 'sandbox';
 
 // The workspace-mode menu on the header's practice name. Whoever renders it has already asked
 // `sandboxOffered()`; the brand it wraps is passed as children so the header keeps drawing it.
-export const SandboxModeControl = ({ practiceName, children }: { practiceName: string; children: ReactNode }) => {
+export const SandboxModeControl = ({ practiceName, children, showModes = true, otherPractices = [] }: {
+    practiceName: string; children: ReactNode; showModes?: boolean; otherPractices?: StaffPractice[];
+}) => {
     const [explaining, setExplaining] = useState(false);
     const explainOnClose = useRef(false);
     const current: Mode = environment.inSandboxMode ? 'sandbox' : 'live';
@@ -31,7 +34,9 @@ export const SandboxModeControl = ({ practiceName, children }: { practiceName: s
                     <button
                         type="button"
                         className="flex min-w-0 items-center gap-2.5 rounded-md hover:opacity-90"
-                        aria-label={practiceName ? practiceName + ', workspace mode' : 'Workspace mode'}
+                        aria-label={showModes
+                            ? (practiceName ? practiceName + ', workspace mode' : 'Workspace mode')
+                            : (practiceName ? practiceName + ', your practices' : 'Your practices')}
                         data-testid="portal-frame-mode-menu"
                     >
                         {children}
@@ -51,6 +56,7 @@ export const SandboxModeControl = ({ practiceName, children }: { practiceName: s
                         }}
                         className={'ak-menu w-72 ' + Z_POPOVER_CLASS}
                     >
+                        {showModes && <>
                         <div className="px-2.5 pt-1">
                             <DropdownMenuPrimitive.Label className="ak-caption">Workspace mode</DropdownMenuPrimitive.Label>
                         </div>
@@ -80,6 +86,9 @@ export const SandboxModeControl = ({ practiceName, children }: { practiceName: s
                                 </DropdownMenuPrimitive.ItemIndicator>
                             </DropdownMenuPrimitive.RadioItem>
                         </DropdownMenuPrimitive.RadioGroup>
+                        </>}
+                        <StaffPracticeLinks practices={otherPractices}
+                            item={(child, key) => <DropdownMenuPrimitive.Item key={key} asChild>{child}</DropdownMenuPrimitive.Item>} />
                     </DropdownMenuPrimitive.Content>
                 </DropdownMenuPrimitive.Portal>
             </DropdownMenuPrimitive.Root>

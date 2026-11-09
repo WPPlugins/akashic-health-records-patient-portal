@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from "../../../components/ui/spinner";
 import type { CustomSelectOption } from "../../../components/ui/custom-select-control";
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { scheduleDrillFrom } from './scheduleDrill';
+import { linkedPractitionerFrom, scheduleDrillFrom } from './scheduleDrill';
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import { Heading } from '../../../components/ui/heading';
 import { Text } from '../../../components/ui/text';
@@ -51,7 +51,7 @@ import {
     schedulesScopeCopy,
 } from '../../../utils/schedulesScopeCopy';
 import ManageScheduleModal from './ManageScheduleModal/ManageScheduleModal.tsx';
-import { buildStaffScheduleEvents, type StaffScheduleEventProps, type StaffScheduleStatus } from './staffScheduleEvents';
+import { buildStaffScheduleEvents, scheduleEventTimeText, type StaffScheduleEventProps, type StaffScheduleStatus } from './staffScheduleEvents';
 import { resolveBookingTimeZone } from '../../../utils/practiceTimezone';
 import { resolveScheduleManageTarget } from './scheduleManageTarget';
 import { rolesForOrganization } from '../../../utils/practitionerRoleOrgScope';
@@ -242,6 +242,15 @@ const SchedulesPage = () => {
         setSelectedScheduleId(deepLinkedScheduleId);
         setSelectedPractitionerId(record.practitioner?.practitioner.id ?? null);
     }, [deepLinkedScheduleId, staffScheduleRecords]);
+
+    // A staff member's "Set up schedule" names them; selected once, when the staff list has arrived.
+    const linkedPractitionerId = linkedPractitionerFrom(location.state);
+    const appliedPersonLink = useRef(false);
+    useEffect(() => {
+        if (appliedPersonLink.current || !linkedPractitionerId || practitionersList.length === 0) return;
+        appliedPersonLink.current = true;
+        if (practitionersList.some((item) => item.practitioner.id === linkedPractitionerId)) setSelectedPractitionerId(linkedPractitionerId);
+    }, [linkedPractitionerId, practitionersList]);
 
     // A report row names the staff member by role; selected once, when the staff list has arrived.
     const appliedDrill = useRef(false);
@@ -645,11 +654,13 @@ const SchedulesPage = () => {
     const renderEventContent = (eventInfo: EventContentArg) => {
         const eventProps = eventInfo.event.extendedProps as StaffScheduleEventProps;
         const isListView = eventInfo.view.type.startsWith('list');
+        // The calendar's own time text has no clock label, so it is off and this one is drawn in every view.
+        const timeText = scheduleEventTimeText(eventInfo.event.start, eventInfo.event.end, eventInfo.event.allDay, eventProps.siteZone);
 
         return (
             <div className={`ahr-staff-schedules-event${isListView ? ' ahr-staff-schedules-event--list' : ''}`}>
-                {!isListView && eventInfo.timeText && (
-                    <span className="ahr-staff-schedules-event__time">{eventInfo.timeText}</span>
+                {timeText && (
+                    <span className="ahr-staff-schedules-event__time">{timeText}</span>
                 )}
                 {/* At own scope the reader is the selection: a row leads with where, not with their name. */}
                 <div className="ahr-staff-schedules-event__primary-row">
@@ -948,10 +959,7 @@ const SchedulesPage = () => {
                         stickyHeaderDates
                         eventOrder="start,title"
                         noEventsContent={schedulesFailed ? 'Schedules could not be loaded for this period.' : emptyDay ?? scopeCopy.noEvents}
-                        eventTimeFormat={{
-                            hour: 'numeric',
-                            minute: '2-digit',
-                        }}
+                        displayEventTime={false}
                         defaultRangeSeparator="–"
                     />
             </div>

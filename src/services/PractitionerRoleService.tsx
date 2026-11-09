@@ -44,6 +44,32 @@ import { isClinicianEnabled } from '../utils/clinicianEnabled';
 
 const API_URL = environment.fhirIdentityApi;
 
+// An authority edit is admitted as a new role: 202 while unfinished, so the same PUT is sent again.
+const ROLE_EDIT_SENDS = 3;
+
+/** The edited role is still being admitted; saving again re-sends the same edit and picks up where it stopped. */
+export class RoleEditInProgressError extends Error {
+    constructor(message?: string) {
+        super(message || 'The new role is still being set up. Save again to continue.');
+        this.name = 'RoleEditInProgressError';
+    }
+}
+
+type RoleEditAnswer = { standing: 'replaced'; roleId: string } | { standing: 'in-progress'; message?: string };
+
+/** Null for an ordinary role answer; a role-authority-edit answer it cannot read is refused rather than guessed. */
+const readRoleEditAnswer = (value: unknown): RoleEditAnswer | null => {
+    const answer = value as { protocol?: unknown; standing?: unknown; roleId?: unknown; message?: unknown } | null;
+    if (!answer || typeof answer !== 'object' || answer.protocol !== 'role-authority-edit-v1') return null;
+    if (answer.standing === 'in-progress') {
+        return { standing: 'in-progress', message: typeof answer.message === 'string' ? answer.message : undefined };
+    }
+    if (answer.standing === 'replaced' && typeof answer.roleId === 'string' && /^[A-Za-z0-9.-]{1,64}$/.test(answer.roleId)) {
+        return { standing: 'replaced', roleId: answer.roleId };
+    }
+    throw new ClinicianSeatResultUnconfirmed();
+};
+
 // Auto-derived clinical specialties: roles carrying a snomedSpecialty (and NOT generic/specialtyRequired)
 // contribute a SNOMED specialty coding automatically. These helpers let both directions avoid (a) duplicating
 // them into user-entered specialties on save and (b) surfacing them in the editable field on load.
@@ -173,6 +199,16 @@ export const usePractitionerRoleService = () => {
     const readPractitionerRole = useCallback(async (id: string): Promise<PractitionerRole> =>
         get<PractitionerRole>(`${API_URL}/PractitionerRole/${id}`), [get]);
 
+    // The new role the server admitted for an authority edit. It may not be readable yet, so the sent role stands in under its id.
+    const readReplacementRole = useCallback(async (roleId: string, sent: PractitionerRole): Promise<PractitionerRole> => {
+        try {
+            const role = await get<PractitionerRole>(`${API_URL}/PractitionerRole/${roleId}`);
+            if (role?.resourceType === 'PractitionerRole' && role.id === roleId) return role;
+        } catch { /* not readable yet */ }
+        const { meta: _meta, ...rest } = sent;
+        return { ...rest, id: roleId, active: true };
+    }, [get]);
+
     /** `expectIncludedSeat`: the screen showed this seat as the free included one; the server refuses if it no longer is. */
     const updatePractitionerRole = useCallback(async (
         practitionerRole: PractitionerRole,
@@ -182,9 +218,17 @@ export const usePractitionerRoleService = () => {
         if (options.expectedVersion !== undefined && !/^[A-Za-z0-9.-]{1,64}$/.test(options.expectedVersion)) throw new ClinicianSeatResultUnconfirmed();
         const query = options.expectIncludedSeat ? '?expectSeat=included' : '';
         const url = `${API_URL}/PractitionerRole/${practitionerRole.id}${query}`;
-        if (!options.expectedVersion) return put<PractitionerRole>(url, practitionerRole, {
-            ...options.transport, ...(options.organizationId ? { organizationId: options.organizationId } : {}),
-        });
+        if (!options.expectedVersion) {
+            for (let sent = 1; ; sent++) {
+                const value = await put<unknown>(url, practitionerRole, {
+                    ...options.transport, ...(options.organizationId ? { organizationId: options.organizationId } : {}),
+                });
+                const edit = readRoleEditAnswer(value);
+                if (!edit) return value as PractitionerRole;
+                if (edit.standing === 'replaced') return readReplacementRole(edit.roleId, practitionerRole);
+                if (sent >= ROLE_EDIT_SENDS) throw new RoleEditInProgressError(edit.message);
+            }
+        }
         const body = JSON.parse(JSON.stringify(practitionerRole)) as PractitionerRole;
         const practitionerId = /^Practitioner\/([A-Za-z0-9.-]{1,64})$/.exec(body.practitioner?.reference ?? '')?.[1];
         const organizationId = options.organizationId;
@@ -193,19 +237,29 @@ export const usePractitionerRoleService = () => {
             || body.organization?.reference !== `Organization/${organizationId}`) throw new ClinicianSeatResultUnconfirmed();
         const standing = isClinicianEnabled(body) && body.active !== false ? 'enabled' : 'disabled';
         const started = startWrite();
-        const response = await fetchWithAuth(url, { ...transport, organizationId, method: 'PUT', body: JSON.stringify(body),
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'If-Match': `W/"${options.expectedVersion}"` } });
-        try { await handleSeatErrorResponse(response, transport); }
-        catch (error) { transport.admit(); throw error; }
         let value: unknown;
-        try { value = await response.json(); }
-        catch { transport.admit(); throw new ClinicianSeatResultUnconfirmed(); }
-        transport.admit();
+        for (let sent = 1; ; sent++) {
+            const response = await fetchWithAuth(url, { ...transport, organizationId, method: 'PUT', body: JSON.stringify(body),
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'If-Match': `W/"${options.expectedVersion}"` } });
+            try { await handleSeatErrorResponse(response, transport); }
+            catch (error) { transport.admit(); throw error; }
+            try { value = await response.json(); }
+            catch { transport.admit(); throw new ClinicianSeatResultUnconfirmed(); }
+            transport.admit();
+            const edit = readRoleEditAnswer(value);
+            if (!edit) break;
+            if (edit.standing === 'replaced') {
+                const replacement = await readReplacementRole(edit.roleId, body);
+                transport.admit(); holdWrite(replacement, Date.now(), started);
+                return replacement;
+            }
+            if (sent >= ROLE_EDIT_SENDS) throw new RoleEditInProgressError(edit.message);
+        }
         const result = clinicianSeatCheckResult({ standing, role: value }, { roleId: body.id, organizationId, practitionerId });
         if (!result.role) throw new ClinicianSeatResultUnconfirmed();
         transport.admit(); holdWrite(result.role, Date.now(), started);
         return result.role;
-    }, [put, fetchWithAuth, handleSeatErrorResponse]);
+    }, [put, fetchWithAuth, handleSeatErrorResponse, readReplacementRole]);
 
     const deletePractitionerRole = useCallback(async (practitionerRole: PractitionerRole): Promise<PractitionerRole> => {
         return del<PractitionerRole>(`${API_URL}/PractitionerRole/${practitionerRole.id}`);

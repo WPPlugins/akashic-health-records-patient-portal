@@ -27,6 +27,7 @@ export const useFlagService = () => {
         transformToCodeableConcept,
         transformFromCodeableConcept,
         createReferenceObject,
+        extractReferenceId,
         unpackBundle,
         addFhirPeriodIfApplicable,
         addPeriodControlsIfApplicable
@@ -134,8 +135,12 @@ export const useFlagService = () => {
     }, [get]);
 
     const createFlag = useCallback(async (flag: Flag): Promise<Flag> => {
-        return post<Flag>(`${API_URL}/Flag`, flag);
-    }, [post]);
+        const params = new URLSearchParams();
+
+        params.append('subject', extractReferenceId(flag.subject) as string);
+
+        return post<Flag>(`${API_URL}/Flag?${params.toString()}`, flag);
+    }, [post, extractReferenceId]);
 
     const updateFlag = useCallback(async (flag: Flag): Promise<Flag> => {
         return put<Flag>(`${API_URL}/Flag/${flag.id}`, flag);

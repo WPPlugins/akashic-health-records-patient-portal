@@ -19,7 +19,7 @@ import RecordEventRow from "./RecordEventRow";
 import ConditionHeader from "./ConditionHeader";
 import HealthSummary from "./HealthSummary";
 import RecordFilterSheet from "./RecordFilterSheet";
-import RecordDetailOverlay, { useRecordDetailOpen, useTwoPanes } from "./RecordDetailOverlay";
+import RecordDetailOverlay, { opensInPane, useRecordDetailOpen, useTwoPanes } from "./RecordDetailOverlay";
 import PatientRecordNav from "../PatientRecordNav";
 import { RecordPracticeNote, useGovernedPage, useRecordPractice, useRetireOnPracticeChange, viewForPractice } from "../../../../../contexts/RecordPracticeContext";
 import "./RecordStream.css";
@@ -132,7 +132,8 @@ export const RecordStream = () => {
      * the top row open beside the list, and an empty second pane would be a column of nothing. Replaced
      * rather than pushed, so Back does not step through a page the patient never chose.
      */
-    const firstOpenable = months.flatMap((month) => month.events).find((event) => event.to)?.to;
+    // Only a row that opens in the pane: a page of its own would carry the reader away from the record unasked.
+    const firstOpenable = months.flatMap((month) => month.events).find((event) => event.to && opensInPane(event.to))?.to;
     useEffect(() => {
         if (!twoPanes || lens !== "history" || detailOpen || loading || !firstOpenable) return;
         if (searchParams.has("lens")) return;

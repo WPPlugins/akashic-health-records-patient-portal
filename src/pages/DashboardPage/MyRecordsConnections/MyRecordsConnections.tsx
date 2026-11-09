@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useAuthServiceContext } from "../../../services";
 import { usePatientConnectionsService } from "../../../services/PatientConnectionsService.tsx";
 import { isOrglessPatientsHost } from "../../../utils/hostedMount";
@@ -10,15 +11,19 @@ import ConnectionsScreen from "../RecordsPage/ConnectionsScreen.tsx";
 const MyRecordsConnections = () => {
   const { currentUser, currentOrganization } = useAuthServiceContext();
   const personal = isOrglessPatientsHost();
-  const { listOwnConnections, listPatientIssuers, startPatientConnection, switchOffOwnConnection, confirmPatientLink, personalAttempt, personalConnectionsPage } = usePatientConnectionsService({ personal });
+  const { listOwnConnections, listPatientIssuers, startPatientConnection, searchPatientCatalogue, switchOffOwnConnection, confirmPatientLink, personalAttempt, personalConnectionsPage } = usePatientConnectionsService({ personal });
   const isPatient = currentUser?.fhir?.resourceType === "Patient" && Boolean(currentUser?.fhir?.id);
   const practice = currentOrganization?.name?.trim() || "your practice";
   const practiceName = currentOrganization?.name?.trim() || "Your practice";
+  const [connectionsChanged, setConnectionsChanged] = useState(0);
+  const [importableChanged, setImportableChanged] = useState(0);
   return (
     <>
     <ConnectionsScreen audience={{
       me: isPatient ? "Patient/" + currentUser!.fhir!.id : undefined,
       personal,
+      searchIssuers: personal,
+      ...(personal ? { searchCatalogue: searchPatientCatalogue } : {}),
       ...(personal ? { checkAttempt: personalAttempt, connectionPage: personalConnectionsPage } : { confirmLink: confirmPatientLink }),
       mayWork: isPatient && (personal || Boolean(currentOrganization?.id)),
       refusal: !isPatient
@@ -35,9 +40,13 @@ const MyRecordsConnections = () => {
       listIssuers: listPatientIssuers,
       startConnection: startPatientConnection,
       returnPath: "/dashboard/my-records/connections/return",
-      disconnectConnection: switchOffOwnConnection,
+      // A switched-off connection leaves the read picker as soon as the switch-off answers.
+      disconnectConnection: async (...args: Parameters<typeof switchOffOwnConnection>) => {
+        try { return await switchOffOwnConnection(...args); } finally { setImportableChanged(count => count + 1); }
+      },
+      changed: connectionsChanged,
     }} />
-    {personal && isPatient && <PersonalImports />}
+    {personal && isPatient && <PersonalImports onConnectionChanged={() => setConnectionsChanged(count => count + 1)} connectionsChanged={importableChanged} />}
     </>
   );
 };

@@ -79,7 +79,7 @@ const Section = ({
   return (
     <div className={`ahr-fd-section ahr-fd-section--${tone}`}>
       <div className="ahr-fd-section-head">
-        <h2 className={`ak-section-title ahr-fd-section-heading ahr-fd-section-heading--${tone}`}>{label}</h2>
+        <h2 className={`ak-section-title ahr-fd-section-heading${tone === 'attention' && empty ? '' : ` ahr-fd-section-heading--${tone}`}`}>{label}</h2>
         {/* No count while the read is in flight: a zero before the data lands states something nobody
             checked. Rows on screen are already evidence the read happened. */}
         {(countsRead || !empty) && (

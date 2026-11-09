@@ -92,8 +92,8 @@ const dayIn = (instant: Date, timeZone: string): string | undefined => {
 };
 
 /**
- * An arrival opens the check-in and starts care, so it belongs to the visit day, read on the visit's clock.
- * Mirrors the server's refusal; an unknown start or zone offers it, as the server allows.
+ * An arrival belongs to the visit day; completion of a booked visit cannot precede that day.
+ * Read on the visit's clock and mirror the server's refusal. An unknown start or zone allows.
  */
 export const arrivalDayUnavailableReason = (
   appointment: Appointment,
@@ -101,14 +101,27 @@ export const arrivalDayUnavailableReason = (
   timeZone: string | null | undefined,
   now: Date = new Date(),
 ): string | undefined => {
-  if (!ARRIVAL_OPTIONS.has(option)) return undefined;
+  if (!ARRIVAL_OPTIONS.has(option) && option !== "fulfilled") return undefined;
   if (appointment.status === "arrived" || appointment.status === "checked-in") return undefined;
   if (!appointment.start || !timeZone) return undefined;
   const start = new Date(appointment.start);
   if (!Number.isFinite(start.getTime())) return undefined;
   const visitDay = dayIn(start, timeZone);
   const today = dayIn(now, timeZone);
-  return visitDay && today && visitDay !== today ? "only on the day of the appointment" : undefined;
+  if (!visitDay || !today || visitDay === today) return undefined;
+  if (option === "fulfilled") {
+    return start.getTime() > now.getTime() ? "not until the appointment day" : undefined;
+  }
+  return "only on the day of the appointment";
+};
+
+/** The server rejects this before changing the Appointment or opening an Encounter. */
+export const visitHistoryUnreadIsUnsaved = (error: unknown): boolean => {
+  if (!error || typeof error !== "object") return false;
+  const response = error as { status?: unknown; body?: unknown; awsErrorType?: unknown };
+  if (response.status !== 503 || response.awsErrorType) return false;
+  return Boolean(response.body && typeof response.body === "object" &&
+    (response.body as { error?: unknown }).error === "VISIT_HISTORY_UNREAD");
 };
 
 export const getAppointmentArrivalTimeliness = (

@@ -77,11 +77,12 @@ export const buildSetupSteps = (facts: SetupFacts): SetupStep[] => {
       { id: "routing", state: stateOf(Boolean(facts.routingChosen)) },
     ];
   }
+  // The agreements state the practice's address and phone, so the steps that supply those come first.
   const steps: SetupStep[] = [
-    ...msaStep(facts),
-    { id: "baa", state: stateOf(facts.baaActive) },
     { id: "location", state: stateOf(facts.primaryLocationReady) },
     { id: "contact", state: stateOf(facts.contactReady) },
+    ...msaStep(facts),
+    { id: "baa", state: stateOf(facts.baaActive) },
     { id: "services", state: stateOf(facts.servicesReviewed) },
     { id: "clinician", state: stateOf(facts.clinicianReady) },
   ];
@@ -184,12 +185,13 @@ export type PracticeStatusRead = "checking" | "ready" | "failed" | "denied" | "n
 // state: retrying will not help, and nothing billing-derived may read as working.
 export const practiceStatusRead = (reads: {
   listError: boolean;
+  listRefused?: boolean;
   listsLoaded: boolean;
   billingChecked: boolean;
   billingUnavailable: EntitlementsUnavailable;
 }): PracticeStatusRead => {
   if (reads.billingUnavailable === "noPractice") return "noPractice";
-  if (reads.billingUnavailable === "denied") return "denied";
+  if (reads.billingUnavailable === "denied" || reads.listRefused) return "denied";
   if (reads.listError || reads.billingUnavailable === "failed") return "failed";
   return reads.listsLoaded && reads.billingChecked ? "ready" : "checking";
 };

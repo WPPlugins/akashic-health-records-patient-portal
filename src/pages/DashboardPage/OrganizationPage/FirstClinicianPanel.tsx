@@ -26,7 +26,8 @@ import { notifyPractitionerRolesChanged } from "../../../utils/practitionerRoles
 import { HttpError } from "../../../services/HttpService";
 import { CLINICAL_ROLE_GROUPS, clinicalRoleTemplate } from "../../../utils/clinicalRoleChoice";
 import ClinicianReadinessPage from "./ClinicianReadinessPage";
-import FirstClinicianSeat from "./FirstClinicianSeat";
+import FirstClinicianSeat, { SEAT_NEEDS_THE_GRANT } from "./FirstClinicianSeat";
+import { useOptionalStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
 import FirstClinicianAppointments from "./FirstClinicianAppointments";
 import "./FirstClinicianPanel.css";
 import { HeldInvitationHelp } from "../../../components/SetupHelpWidget/HeldInvitationHelp";
@@ -65,6 +66,7 @@ export const FirstClinicianPanel = ({
   signedInName?: string | null;
 }) => {
   const service = useClinicianInvitationService();
+  const mayAssignSeat = useOptionalStaffPermissionServiceContext()?.canManage("clinicians") === true;
   const inviteFormId = useId();
   const selfFormId = useId();
   const [read, setRead] = useState<Read>("checking");
@@ -582,7 +584,8 @@ export const FirstClinicianPanel = ({
                       Send a new link
                     </button>
                   )}
-                  {state.action === "assign-seat" && invitation.practitionerId && invitation.practitionerRoleId && (
+                  {state.action === "assign-seat" && !mayAssignSeat && <p className="first-clinician__detail">{SEAT_NEEDS_THE_GRANT}</p>}
+                  {state.action === "assign-seat" && mayAssignSeat && invitation.practitionerId && invitation.practitionerRoleId && (
                     <button
                       type="button"
                       className="btn btn-blue"
@@ -610,6 +613,12 @@ export const FirstClinicianPanel = ({
             );
           })}
         </div>
+      )}
+
+      {!composing && invitations.length > 0 && (
+        <button type="button" className="btn btn-blue-ghost" onClick={() => void load()}>
+          Check invitation status
+        </button>
       )}
 
       {Array.isArray(read) && invitations.length > 0 && !showForm && mode === "invite" && (
@@ -709,14 +718,14 @@ export const FirstClinicianPanel = ({
       {selfRole && (
         <div className="first-clinician__seat-note">
           <b>Your practitioner role is confirmed.</b>
-          <span>{selfRole.seatKnown ? "No seat is assigned yet. You can assign the included seat now." : "We could not check whether you already hold a clinician seat."}</span>
-          <button
+          <span>{!mayAssignSeat ? SEAT_NEEDS_THE_GRANT : selfRole.seatKnown ? "No seat is assigned yet. You can assign the included seat now." : "We could not check whether you already hold a clinician seat."}</span>
+          {mayAssignSeat && <button
             type="button"
             className="btn btn-blue"
             disabled={busyId !== null} onClick={() => void openSeatOrSetup({ practitionerId: selfRole.practitionerId, practitionerRoleId: selfRole.practitionerRoleId, name: "You", eligibility: SELF_ELIGIBLE })}
           >
             {selfRole.seatKnown ? "Assign a clinician seat" : "Try again"}
-          </button>
+          </button>}
         </div>
       )}
 

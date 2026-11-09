@@ -8,8 +8,9 @@
 // refusal is waited out, bounded; the read spends the mark. Anybody else is refused at once, as before.
 
 export const JUST_JOINED_WINDOW_MS = 2 * 60 * 1000;
-// Spans the measured lag with room, and gives up well inside a minute: 2+3+4+5+6+7+8 = 35 s of waiting.
-const RETRY_DELAYS_MS = [2000, 3000, 4000, 5000, 6000, 7000, 8000];
+// The gateways' proof reads the role's first edition from history, measured readable only 45-165 s after the write;
+// 35 s + 10 x 10 s + 2 x 15 s = 165 s of waiting.
+const RETRY_DELAYS_MS = [2000, 3000, 4000, 5000, 6000, 7000, 8000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 15000, 15000];
 
 let joined: { organizationId: string; practitionerId: string; at: number } | undefined;
 

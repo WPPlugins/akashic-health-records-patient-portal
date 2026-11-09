@@ -7,6 +7,7 @@ import {
     getPractitionerRoleOrganizationCodings,
     getPractitionerRoleWorkspaces,
 } from './staffRoleCatalog.ts';
+import { heldPractitionerRoles } from './heldPractitionerRoles';
 
 /**
  *. Is this coding eligible for a BUILT-IN permission floor?
@@ -532,8 +533,9 @@ export const getBuiltInPermissionLevel = (
 ): StaffPermissionLevel | undefined => {
     switch (workspace) {
         case 'Admin':
-            // The two Records grants are explicit for administrators too, as the server enforces them.
-            return section === 'records' || section === 'records-release' ? 'none' : 'manage';
+            // The two Records grants and the clinician seat are explicit for administrators too, as the server
+            // enforces them: an Administrator is a clinician only when given that role, so the saved profile decides.
+            return section === 'records' || section === 'records-release' || section === 'clinicians' ? 'none' : 'manage';
         case 'Practitioner':
             return 'none';
         case 'Receptionist':
@@ -552,6 +554,23 @@ export const getRoleDefaultPermissionLevel = (
 ): StaffPermissionLevel => (isBuiltInRoleCoding(roleCoding)
     ? DEFAULT_ROLE_PERMISSION_PROFILES[roleCoding.code ?? '']?.[section] || 'none'
     : 'none');
+
+const COGNITO_GROUP_TAG_SYSTEM = 'https://akashichealthrecords.com/fhir/tags/cognitoGroup';
+const AGENCY_PROVIDED_TAG_SYSTEM = 'https://akashichealthrecords.com/fhir/tags/agencyProvidedBy';
+const ADMINISTRATOR_ROLE_CODING: Coding = { system: STAFF_ORGANIZATION_ROLE_SYSTEM, code: 'healthcare-administrator' };
+
+// Mirrors the api's adminClinicianSeatLevel, from what the client can see: own stored profile, else the stored
+// administrator profile, else nothing stored. A contractor's hat is told by its tag; the server alone can read a proof.
+const adminClinicianSeatLevel = (organization: Organization | null | undefined, roles: PractitionerRole[]): StaffPermissionLevel => {
+    const hats = heldPractitionerRoles(roles).filter((role) => (!role.organization?.reference || role.organization.reference === `Organization/${organization?.id}`)
+        && !role.meta?.tag?.some((tag) => tag.system === AGENCY_PROVIDED_TAG_SYSTEM)
+        && getPractitionerRoleWorkspaces(role, role.meta?.tag?.find((tag) => tag.system === COGNITO_GROUP_TAG_SYSTEM)?.code).includes(STAFF_WORKSPACES.ADMIN));
+    if (hats.length === 0) return 'none';
+    const own = hats.flatMap((role) => getPractitionerRoleOrganizationCodings(role));
+    if (own.some((coding) => getOrganizationRolePermissionProfile(organization, coding) !== undefined)) return 'none';
+    const administrator = getOrganizationRolePermissionProfile(organization, ADMINISTRATOR_ROLE_CODING);
+    return administrator ? administrator.permissions.clinicians ?? 'none' : 'manage';
+};
 
 export const resolveStaffPermissionLevel = ({
     workspace,
@@ -660,7 +679,11 @@ export const resolveStaffPermissionLevel = ({
         ? getHigherPermissionLevel(builtInLevel, configuredLevel)
         : configuredLevel;
 
-    return getHigherPermissionLevel(resolved, baselineLevel);
+    const seatLevel: StaffPermissionLevel = workspace === STAFF_WORKSPACES.ADMIN && section === 'clinicians'
+        ? adminClinicianSeatLevel(organization, rolesToEvaluate)
+        : 'none';
+
+    return getHigherPermissionLevel(getHigherPermissionLevel(resolved, baselineLevel), seatLevel);
 };
 
 export const hasStaffPermission = (

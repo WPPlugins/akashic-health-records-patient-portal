@@ -92,7 +92,7 @@ export const purchaseIsReflected = (
     && (subscription?.monthlyTotalCents ?? 0) >= previousTotalCents + (priceCents ?? 1);
 
 const BillingLimitModal: React.FC = () => {
-    const { billingLimitError, setBillingLimitError, refreshBilling, addOnPricing, subscription } = useBillingContext();
+    const { billingLimitError, setBillingLimitError, refreshBilling, addOnPricing, subscription, clinicianCount } = useBillingContext();
     const { userRole, USER_ROLES, currentOrganization } = useAuthServiceContext();
     const { post } = useHttpService();
     const [isUpgrading, setIsUpgrading] = useState(false);
@@ -137,12 +137,16 @@ const BillingLimitModal: React.FC = () => {
     const priceForTarget = billingLimitError
         ? (addOnPricing?.unitPriceCents as Record<string, number | undefined> | undefined)?.[billingLimitError.upgradeTarget]
         : undefined;
+    const seatTotalCents = billingLimitError?.upgradeTarget === 'clinicianSeats'
+        && clinicianCount !== undefined && priceForTarget !== undefined
+        ? clinicianCount * priceForTarget : undefined;
+    const reflectedPriceCents = billingLimitError?.upgradeTarget === 'clinicianSeats' ? seatTotalCents : priceForTarget;
     useEffect(() => {
         if (!paymentComplete || settlement === 'confirmed') return;
-        if (!purchaseIsReflected(subscription, previousTotalRef.current, priceForTarget)) return;
+        if (!purchaseIsReflected(subscription, previousTotalRef.current, reflectedPriceCents)) return;
         setSettlement('confirmed');
         setCheckoutError(null);
-    }, [paymentComplete, settlement, subscription, priceForTarget]);
+    }, [paymentComplete, settlement, subscription, reflectedPriceCents]);
 
     // Reads again until the bill shows the purchase. A failed read is not a failed payment, so it is
     // retried; after two minutes it stops and says the details will follow, never that it failed.
@@ -170,8 +174,10 @@ const BillingLimitModal: React.FC = () => {
     }
 
     const isAdmin = userRole === USER_ROLES.ADMIN;
-    const purchasedItem = PURCHASED_ITEM[billingLimitError.upgradeTarget] ?? billingLimitError.upgradeTarget;
-    const purchasedPriceCents = priceForTarget;
+    const purchasedItem = billingLimitError.upgradeTarget === 'clinicianSeats' && (clinicianCount ?? 0) > 1
+        ? `${clinicianCount} clinician seats`
+        : PURCHASED_ITEM[billingLimitError.upgradeTarget] ?? billingLimitError.upgradeTarget;
+    const purchasedPriceCents = billingLimitError.upgradeTarget === 'clinicianSeats' ? seatTotalCents : priceForTarget;
     const upgradeLabel = UPGRADE_TARGET_LABEL[billingLimitError.upgradeTarget] ?? billingLimitError.upgradeTarget;
     const title = billingLimitError.limitType.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase());
 
@@ -201,6 +207,7 @@ const BillingLimitModal: React.FC = () => {
                 pinnedPost,
                 billingLimitError.upgradeTarget,
                 addOnPricing?.unitPriceCents,
+                billingLimitError.upgradeTarget === 'clinicianSeats' ? clinicianCount : undefined,
             );
             if (generation !== requestGeneration.current) return;
             if (result.clientSecret) {
@@ -281,7 +288,7 @@ const BillingLimitModal: React.FC = () => {
         <Dialog open onOpenChange={handleOpenChange}>
             <DialogContent {...(paymentComplete ? { 'aria-describedby': undefined } : {})}>
                 <DialogHeader>
-                    <DialogTitle>{title}</DialogTitle>
+                    <DialogTitle>{paymentComplete ? 'Purchase status' : title}</DialogTitle>
                     {!paymentComplete && <DialogDescription>{billingLimitError.diagnostics}</DialogDescription>}
                 </DialogHeader>
 
@@ -310,6 +317,8 @@ const BillingLimitModal: React.FC = () => {
                 ) : isAdmin ? (
                     <p className="text-muted-foreground text-sm">
                         Add: <strong>{upgradeLabel}</strong>
+                        {billingLimitError.upgradeTarget === 'clinicianSeats' && seatTotalCents !== undefined &&
+                            <>. Checkout will bill {clinicianCount} clinician seat{clinicianCount === 1 ? '' : 's'} at {formatMoney(priceForTarget!)} each, <strong>{formatMoney(seatTotalCents)}/month total</strong>.</>}
                     </p>
                 ) : (
                     <p className="text-muted-foreground text-sm">

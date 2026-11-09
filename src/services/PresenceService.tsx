@@ -77,19 +77,25 @@ export const PresenceServiceProvider: React.FC<{ children: ReactNode }> = ({ chi
         }
     }, []);
 
-    // Seed on mount + self-heal poll (catches hard-crashes whose offline delta never fired).
-    // Gated on a session in a practice so it (re)starts on login or a practice change, and never fires on /login.
+    // Seed on mount, gated on a session in a practice so it (re)starts on login or a practice change, never on /login.
     useEffect(() => {
         nextGeneration();
         if (!scope) {
             return;
         }
         void refresh();
+    }, [refresh, nextGeneration, scope]);
+
+    // Poll only while the socket is down: a connected socket carries every presence change.
+    useEffect(() => {
+        if (!scope || isConnected) {
+            return;
+        }
         const interval = window.setInterval(() => {
             void refresh();
         }, PRESENCE_STALE_SECONDS * 1000);
         return () => window.clearInterval(interval);
-    }, [refresh, nextGeneration, scope]);
+    }, [refresh, scope, isConnected]);
 
     // And once a just-joined member's Check again confirms their access: a refusal while it settled is asked again.
     const rereadAfterJoin = useCallback(() => {

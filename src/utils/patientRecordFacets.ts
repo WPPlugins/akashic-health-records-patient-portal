@@ -119,6 +119,7 @@ const KIND_LABELS: Record<RecordEventKind, string> = {
     care: "Courses of care",
     results: "Results",
     prescription: "Prescriptions",
+    "imported-medication": "Imported medication requests",
     imaging: "Imaging",
 };
 

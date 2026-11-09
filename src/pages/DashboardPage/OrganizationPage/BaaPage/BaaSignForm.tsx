@@ -44,6 +44,8 @@ interface BaaSignFormProps {
     /** `proof` says whether this attempt's own answer is known, or only what the agreement now shows. */
     onSigned: (record: BaaRecord, proof?: SignProof) => void;
     onDirtyChange?: (dirty: boolean) => void;
+    /** The title this person signed the accepted MSA with: a suggestion for an empty title, never an overwrite. */
+    suggestedTitle?: string;
     // The Sign Akashic BAA modal and the setup guide's BAA panel frame the same form differently.
     children: (parts: BaaSignFormParts) => React.ReactNode;
 }
@@ -110,7 +112,7 @@ const signedNote = (observation: Extract<BaaObservation, { kind: 'signed' }>): s
     return `This practice's agreement is signed${edition}${name ? ` by ${name}${title ? `, ${title}` : ''}` : ''}.`;
 };
 
-const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onDirtyChange, children }: BaaSignFormProps) => {
+const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onDirtyChange, suggestedTitle, children }: BaaSignFormProps) => {
     const { wpOrganization, currentUser } = useAuthServiceContext();
     const { signBaa, getBaa } = useBAAService();
     const viewer = currentUser?.fhir?.id ? `${currentUser.fhir.resourceType}/${currentUser.fhir.id}` : undefined;
@@ -164,7 +166,7 @@ const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onD
 
     const orgPhone = formatPhoneNumber(wpOrganization.current?.telecom?.find((t) => t.system === 'phone')?.value ?? '');
 
-    const [initialForm] = useState<SignBaaRequest>(() => ({
+    const [initialForm, setInitialForm] = useState<SignBaaRequest>(() => ({
         // The person signing is usually the one signed in; the field stays editable.
         signerName: currentUser?.fhir?.name?.[0] ? formatFhirHumanName(currentUser.fhir.name[0]) : '',
         signerTitle: '',
@@ -173,6 +175,29 @@ const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onD
         orgPhone,
     }));
     const [form, setForm] = useState<SignBaaRequest>(initialForm);
+    // The suggestion fills a title nobody has typed, outside a held attempt, and becomes the baseline so it is not
+    // an unsaved change. Once the person types, a later suggestion is ignored.
+    const titleTyped = useRef(false);
+    // Another person or practice is another signer: the last signer's title, suggested or typed, is cleared and
+    // the new signer starts again, so only their own suggestion or their own typing fills it.
+    const titleScope = useRef(scopeKey);
+    useEffect(() => {
+        if (titleScope.current === scopeKey) return;
+        titleScope.current = scopeKey;
+        titleTyped.current = false;
+        const clear = (prev: SignBaaRequest) => (prev.signerTitle ? { ...prev, signerTitle: '' } : prev);
+        setForm(clear);
+        setInitialForm(clear);
+    }, [scopeKey]);
+    useEffect(() => {
+        const title = suggestedTitle?.trim();
+        const heldNow = heldIn(scopeOf());
+        if (!title || titleTyped.current || heldNow.unreadable || heldNow.held.length > 0) return;
+        const fill = (prev: SignBaaRequest) => (prev.signerTitle ? prev : { ...prev, signerTitle: title });
+        setForm(fill);
+        setInitialForm(fill);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- the held read is for the scope being shown.
+    }, [suggestedTitle, isHeld, scopeKey]);
     // The sheet focuses its first field with the text selected; on that first focus the caret goes to the
     // end, so a keystroke does not replace the prefilled signer. Later selections are the person's own.
     const signerFirstFocus = useRef(true);
@@ -318,8 +343,10 @@ const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onD
         setCheckNote(CHECK_UNAVAILABLE);
     };
 
-    const set = (field: keyof SignBaaRequest) => (value: string) =>
+    const set = (field: keyof SignBaaRequest) => (value: string) => {
+        if (field === 'signerTitle') titleTyped.current = true;
         setForm((prev) => ({ ...prev, [field]: value }));
+    };
 
     // Display-only; the authoritative signedAt is stamped server-side on submit.
     // Same format the server writes into the PDF's date field.

@@ -12,3 +12,12 @@ export const scheduleDrillFrom = (params: URLSearchParams): ScheduleDrill | null
     const roleId = params.get('role');
     return { ...(roleId ? { roleId } : {}), from, range };
 };
+
+// A staff member's own "Set up schedule": Schedules opens with that person chosen.
+export const scheduleLinkFor = (practitionerId: string | undefined) =>
+    ['/dashboard/schedules', { state: practitionerId ? { openPractitionerId: practitionerId } : undefined }] as const;
+
+export const linkedPractitionerFrom = (state: unknown): string | undefined => {
+    const id = (state as { openPractitionerId?: unknown } | null | undefined)?.openPractitionerId;
+    return typeof id === 'string' && id ? id : undefined;
+};

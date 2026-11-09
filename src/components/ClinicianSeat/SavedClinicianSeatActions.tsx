@@ -117,7 +117,7 @@ const SavedSeatAction = (props: SavedClinicianSeatActionsProps & { billing: Bill
                     owned(owner);
                     if (money !== moneyNow()) throw new Error('The billing details changed. Confirm the current price again.');
                     return post<T>(url, data, { ...transport, organizationId: owner.clientScope.organizationId });
-                }, 'clinicianSeats', props.billing.addOnPricing?.unitPriceCents), true);
+                }, 'clinicianSeats', props.billing.addOnPricing?.unitPriceCents, props.billing.clinicianCount), true);
                 owned(owner);
                 if (result.clientSecret) { setCheckout({ owner, secret: result.clientSecret }); setCheckoutVisible(true); }
                 else if (result.updated) setMessage('The subscription change was accepted. Check the saved role and enable it separately.');

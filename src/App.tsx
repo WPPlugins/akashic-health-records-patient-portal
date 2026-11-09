@@ -1,5 +1,6 @@
 ﻿import React, { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Spinner } from "./components/ui/spinner";
+import { notifyPractitionerRolesChanged } from "./utils/practitionerRolesChanged";
 import { JoinAccessNotice, SettingUpAccess } from "./components/JoiningPractice/JoiningPractice";
 import { sessionGateFor } from "./utils/sessionGate";
 import { SandboxDisabledRoute } from "./components/SandboxMode/SandboxDisabled";
@@ -174,6 +175,7 @@ import { DeskChartGate } from "./pages/DashboardPage/PatientsPage/PatientPage/De
 import SectionUnavailable from "./components/SectionUnavailable/SectionUnavailable.tsx";
 import StaffOnlySection from "./components/SectionUnavailable/StaffOnlySection.tsx";
 import DiagnosticsNotSetUp from "./components/SectionUnavailable/DiagnosticsNotSetUp.tsx";
+import RecordsNotSetUp from "./components/SectionUnavailable/RecordsNotSetUp.tsx";
 import { workspaceWorksTheDiagnosticQueue } from "./utils/diagnosticOrderQueue";
 import NotInThisWorkspace, {
   CHART_WORKSPACES,
@@ -283,6 +285,7 @@ import { frontDeskActionGrants } from "./components/PortalFrameHeader/frontDeskH
 import { useClosedToStaff } from "./services/PracticeClosureService";
 import { BookAppointmentDialogProvider } from "./components/BookAppointmentDialog/BookAppointmentDialogProvider.tsx";
 import { PracticeSwitcherProvider } from "./components/PracticeSwitcher/PracticeSwitcherProvider.tsx";
+import { StaffPracticesProvider } from "./components/StaffPractices/StaffPracticesProvider";
 import { PatientInboxProvider } from "./components/PatientInbox/PatientInboxProvider.tsx";
 import SetupHelpWidgetMount from "./components/SetupHelpWidget/SetupHelpWidgetMount";
 import { SandboxModeEscape } from "./components/SandboxMode/SandboxModeEscape.tsx";
@@ -370,7 +373,7 @@ import "./App.css";
 import { environment } from "./environments/environment.ts";
 import { Toaster } from "sonner";
 import type { StaffPermissionSection } from "./utils/staffAccess.ts";
-import type { StaffWorkspace } from "./utils/staffRoleCatalog.ts";
+import { STAFF_WORKSPACES, type StaffWorkspace } from "./utils/staffRoleCatalog.ts";
 import { getMountContext, isPatientExperience, isStaffExperience, isWpAdminMount } from "./utils/mountContext.ts";
 import { defaultDashboardPathFor } from "./utils/staffLanding.ts";
 import { billingGateDecision } from "./utils/billingGateDecision.ts";
@@ -431,8 +434,12 @@ const BillingWebSocketHandler: React.FC = () => {
     useEffect(() => {
         if (!currentUser) return;
 
-        const handleBillingEvent = () => {
+        const handleBillingEvent = (event: string, data: unknown) => {
             refreshBilling();
+            if (event.includes('.practitionerrole.') && data && typeof data === 'object'
+                && (data as { resourceType?: string }).resourceType === 'PractitionerRole') {
+                notifyPractitionerRolesChanged(data as import('fhir/r4').PractitionerRole);
+            }
         };
 
         // A CLINICIAN SEAT LIVES ON A PractitionerRole, NOT ON THE ORGANIZATION.
@@ -453,10 +460,14 @@ const BillingWebSocketHandler: React.FC = () => {
             'com.akashichealthrecords.fhir.practitionerrole.deleted',
         ];
 
-        BILLING_EVENTS.forEach((event) => subscribe(event, handleBillingEvent));
+        const handlers = BILLING_EVENTS.map((event) => {
+            const callback = (data: unknown) => handleBillingEvent(event, data);
+            subscribe(event, callback);
+            return { event, callback };
+        });
 
         return () => {
-            BILLING_EVENTS.forEach((event) => unsubscribe(event, handleBillingEvent));
+            handlers.forEach(({ event, callback }) => unsubscribe(event, callback));
         };
     }, [currentUser, subscribe, unsubscribe, refreshBilling]);
 
@@ -1220,7 +1231,9 @@ const RequireAuth = () => {
       </PatientInboxProvider>
     </OverlayViewerContext.Provider>
   ) : (
-    <OverlayViewerContext.Provider value="staff">{frame}</OverlayViewerContext.Provider>
+    <OverlayViewerContext.Provider value="staff">
+      <StaffPracticesProvider>{frame}</StaffPracticesProvider>
+    </OverlayViewerContext.Provider>
   );
 };
 
@@ -1385,6 +1398,11 @@ const RequireStaffPermission = ({
   // A tech whose role has no Lab and imaging work is told what is missing, not only that it is refused.
   if (!authorized && section === "diagnostics" && !canView(section) && workspaceWorksTheDiagnosticQueue(activeWorkspace)) {
     return <DiagnosticsNotSetUp workspace={activeWorkspace as StaffWorkspace} />;
+  }
+
+  // The same for the Records hat: no role holds Records requests until the practice gives it.
+  if (!authorized && section === "records" && !canView(section) && activeWorkspace === STAFF_WORKSPACES.RECORDS) {
+    return <RecordsNotSetUp />;
   }
 
   // Said where they are, never a silent jump to Profile: a typed address, or access withdrawn while open.

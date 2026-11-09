@@ -34,6 +34,16 @@ export const usePracticeServiceCategories = () => {
     return { categories, scopedCategories, loading, error };
 };
 
+// Every word of a term search must match, and SNOMED names visits as consultations or examinations, so "new patient
+// visit" finds nothing. A search that finds nothing is asked again without these words.
+const VISIT_WORDS = new Set(['visit', 'visits', 'appointment', 'appointments', 'appt']);
+
+export const withoutVisitWords = (query: string): string => {
+    const words = query.trim().split(' ').filter(Boolean);
+    const kept = words.filter((word) => !VISIT_WORDS.has(word.toLowerCase()));
+    return kept.length > 0 && kept.length < words.length ? kept.join(' ') : query.trim();
+};
+
 /**
  * Debounced SNOMED search within a category's ECL scope. Paused, or with no category or too short a query, it offers
  * nothing. A monotonically increasing id guards against a slow earlier request overwriting a newer one.
@@ -55,7 +65,12 @@ export const useScopedServiceTypeSearch = (category: ServiceCategory | undefined
         const currentId = ++searchIdRef.current;
         setSearching(true);
         const timer = setTimeout(async () => {
-            const found = await searchSnomed(ecl, query.trim());
+            const typed = query.trim();
+            let found = await searchSnomed(ecl, typed);
+            const shorter = withoutVisitWords(typed);
+            if (found.length === 0 && shorter !== typed && shorter.length >= MIN_SNOMED_SEARCH_CHARS) {
+                found = await searchSnomed(ecl, shorter);
+            }
             if (currentId === searchIdRef.current) {
                 setResults(found);
                 setSearching(false);

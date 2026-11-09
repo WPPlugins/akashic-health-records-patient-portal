@@ -3,6 +3,7 @@ import { resolveScheduleSelfBookableServices, resolveScheduleWithheldServices } 
 import { resolveServiceTelehealthEligible } from '../../config/serviceTelehealthEligible';
 import { detectWideners } from './bookabilityWideners';
 import { isClinicianEnabled } from '../clinicianEnabled';
+import { practitionerIdOfRole, seatCapacityAdmits, type SeatStanding } from '../seatStanding';
 import type { AvailabilityEventLike } from './scheduleYieldsTimes';
 import type { ExamGate } from './matchSchedules';
 import type { BookabilityContext, ServiceBasisFacts } from './resolveBookability';
@@ -27,6 +28,8 @@ export const ANY_LOCATION = '__all__';
 
 export interface StaffBookabilityInput {
   healthcareServicesList: HealthcareService[];
+  /** The server-reported seat capacity, under the current practice owner. Unknown must not read as ready. */
+  seatStanding: SeatStanding | null;
   /** The list is this practice's whole catalogue, so a block naming a service outside it offers nothing. */
   catalogueComplete?: boolean;
   /** The catalogue's basis, when the caller has one: readiness says which basis it stands on. */
@@ -105,11 +108,13 @@ export function buildStaffBookabilityContext(input: StaffBookabilityInput): Book
         };
       },
       roleActive: (s) => input.roleForSchedule(s)?.active,
-      // The SAME predicate the two booking funnels apply, read from the SAME role link - so a surface
-      // that mirrors bookability from this resolver can no longer disagree with the picker about who
-      // can be booked. `isClinicianEnabled` reads `=== true`, so a schedule with no resolvable role
-      // fails closed here, which is the direction the seat is meant to fail in.
-      roleHoldsClinicianSeat: (s) => isClinicianEnabled(input.roleForSchedule(s)),
+      // The server also limits a lapsed practice to its selected free-seat clinician. A configured
+      // flag alone can therefore be true while Appointment POST refuses NO_CLINICIAN_SEAT.
+      roleHoldsClinicianSeat: (s) => {
+        const role = input.roleForSchedule(s);
+        return input.seatStanding !== null && isClinicianEnabled(role)
+          && seatCapacityAdmits(practitionerIdOfRole(role), input.seatStanding);
+      },
       availabilityEvents: (s) => input.availabilityEvents(s),
       wideners: (s) =>
         detectWideners({

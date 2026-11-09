@@ -10,6 +10,7 @@ import { dpopHeaderFor } from '../utils/dpopRequestHeader';
 import { revokeRefreshToken } from '../utils/revokeRefreshToken';
 import { HttpError } from './HttpService';
 import type { AcceptOutcome, InvitationPreview } from './ClinicianInvitationService';
+import { heldJoinAction } from '../utils/staff/heldJoinAction';
 import { akashicFetch } from '../config/clientManifest';
 
 /**
@@ -146,6 +147,13 @@ export const invitationCallsFor = (session: InvitationSession, organizationId: s
             session, '/clinician-invitations/accept', code ? { token, code, organizationId } : { token, organizationId }, signal,
         );
         if (answer.ok) {
+            if (answer.body.status === 'pending') {
+                const invitationId = text(answer.body.invitationId);
+                const reason = text(answer.body.reason);
+                if (!invitationId || !reason) throw new Error('The invitation pending answer is unreadable.');
+                const detail = text(answer.body.detail);
+                return { kind: 'pending', invitationId, reason, ...(detail ? { detail } : {}) };
+            }
             const secret = text((answer.body.signIn as { secret?: unknown } | null | undefined)?.secret);
             return {
                 kind: 'accepted',
@@ -161,7 +169,9 @@ export const invitationCallsFor = (session: InvitationSession, organizationId: s
         }
         if (reason) {
             const detail = text(answer.body.detail);
-            return { kind: 'refused', reason, message: text(answer.body.message) ?? 'This invitation could not be accepted.', ...(detail ? { detail } : {}) };
+            const action = heldJoinAction(answer.body.action);
+            return { kind: 'refused', reason, message: text(answer.body.message) ?? 'This invitation could not be accepted.',
+                ...(detail ? { detail } : {}), ...(action ? { action } : {}) };
         }
         throw refusal(answer, 'That could not be completed. Please try again.');
     },

@@ -9,7 +9,7 @@ import { useBAAService, type BaaRecord } from "../../../services/BAAService";
 import { useOrganizationOwnerService, type OwnerState } from "../../../services/OrganizationOwnerService";
 import { useOrganizationContractorsService, type OrganizationContractorRow } from "../../../services/OrganizationContractorsService";
 import OrganizationOwnerNotice from "../../../components/OrganizationOwnerNotice/OrganizationOwnerNotice";
-import { ownerCandidatesOf } from "../../../components/OrganizationOwnerNotice/ownerCandidates";
+import { useOwnerCandidates } from "../../../components/OrganizationOwnerNotice/useOwnerCandidates";
 import { referencesPractitioner } from "../../../components/OrganizationOwnerNotice/ownerReference";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../../../components/ui/sheet";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName";
@@ -206,6 +206,7 @@ const PracticeAccountPage = () => {
   const ownerNeedsAttention = Boolean(
     ownerState && (ownerState.needsOwner || isViewer(ownerState.pendingTransferToPractitionerId)),
   );
+  const ownerPicker = useOwnerCandidates(practitionersList, undefined, canManage("staff") && (ownerNeedsAttention || panel === "owner"));
 
   const nameOf = (reference: string | undefined) => {
     const id = reference?.split("/").pop();
@@ -299,7 +300,7 @@ const PracticeAccountPage = () => {
         <OrganizationOwnerNotice
           organizationId={currentOrganization?.id}
           canNominate={canManageOrganization}
-          candidates={ownerCandidatesOf(practitionersList)}
+          candidates={ownerPicker.candidates}
           onOwnerStateChange={onOwnerStateChange}
         />
       ) : viewerIsOwner ? (
@@ -402,7 +403,7 @@ const PracticeAccountPage = () => {
             <OrganizationOwnerNotice
               organizationId={currentOrganization?.id}
               canNominate={canManageOrganization}
-              candidates={ownerCandidatesOf(practitionersList)}
+              candidates={ownerPicker.candidates}
               onOwnerStateChange={onOwnerStateChange}
             />
           )}

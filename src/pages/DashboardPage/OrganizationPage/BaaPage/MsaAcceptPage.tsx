@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle } from 'lucide-react';
 import { Skeleton } from '../../../../components/ui/skeleton';
+import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
 import { useAuthServiceContext } from '../../../../services/AuthService';
 import { useBAAService } from '../../../../services/BAAService.tsx';
 import { formatDayMonthYear } from '../../../../utils/dateUtils';
@@ -23,6 +24,7 @@ const FreshMsaAcceptPage = () => {
     const summary = read?.key === key ? read.summary : undefined;
     const failed = read?.key === key && read.failed;
     const [opening, setOpening] = useState(0);
+    const [reviewNotice, setReviewNotice] = useState<{ organizationId: string; text: string } | null>(null);
 
     const load = useCallback(() => {
         setRead(undefined);
@@ -52,6 +54,9 @@ const FreshMsaAcceptPage = () => {
                 <p className="ak-page-title__sub">Accepted by the practice owner. It is separate from your Business Associate Agreement.</p>
             </div>
             <div className="ak-page-body space-y-4">
+                {reviewNotice && reviewNotice.organizationId === organizationId && (
+                    <DismissibleAlert status="error" onDismiss={() => setReviewNotice(null)}>{reviewNotice.text}</DismissibleAlert>
+                )}
                 {!summary && !failed ? (
                     <div className="space-y-2">
                         <Skeleton className="h-4 w-1/3" />
@@ -79,7 +84,12 @@ const FreshMsaAcceptPage = () => {
                                     ? 'Updated agreement acceptance required. Your Business Associate Agreement is unchanged.'
                                     : 'Accept the Master Subscription Agreement before your practice signs its first Business Associate Agreement.'}
                         </p>
-                        <MsaAcceptForm key={summary.preview.version + summary.preview.factsDigest} preview={summary.preview} onAccepted={load} onRefresh={load}>
+                        <MsaAcceptForm
+                            key={summary.preview.version + summary.preview.factsDigest}
+                            preview={summary.preview}
+                            onAccepted={() => { setReviewNotice(null); load(); }}
+                            onRefresh={(notice) => { if (notice && organizationId) setReviewNotice({ organizationId, text: notice }); load(); }}
+                        >
                             {({ body, actions }) => (
                                 <div className="space-y-4">
                                     {body}

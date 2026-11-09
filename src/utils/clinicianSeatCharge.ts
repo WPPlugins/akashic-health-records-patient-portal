@@ -222,12 +222,15 @@ export function describeClinicianSeatCharge({
             ? 'If this clinician is a paid seat, enabling them starts your subscription'
             : 'Your first clinician is free and this one is not, so enabling them starts your subscription';
 
+        const foundingQuantity = enabledClinicians === undefined ? undefined : enabledClinicians;
+        const foundingTotal = foundingQuantity === undefined || seatPriceCents === undefined
+            ? undefined : foundingQuantity * seatPriceCents;
         return {
             chargeCents: seatPriceCents,
-            // NOT a seat-line total. There is no seat line yet, and quoting one would be the same
-            // invented figure the price branch below refuses to print.
-            newSeatTotalCents: undefined,
-            headline: `${chargeable}${seatPriceCents === undefined ? '' : ` at ${formatMoney(seatPriceCents)} per month`}. `
+            newSeatTotalCents: foundingTotal,
+            headline: `${chargeable}${seatPriceCents === undefined ? '' : foundingTotal === undefined
+                ? ` at ${formatMoney(seatPriceCents)} per month; the full charge cannot be confirmed yet`
+                : `. Checkout will bill ${foundingQuantity} clinician seat${foundingQuantity === 1 ? '' : 's'} at ${formatMoney(seatPriceCents)} each, ${formatMoney(foundingTotal)} per month total`}. `
                 + 'You will be asked for a card, and nothing is charged until you have entered one.',
             startsSubscription: true,
         };

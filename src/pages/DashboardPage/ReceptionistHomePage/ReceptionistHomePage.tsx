@@ -2,7 +2,9 @@ import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import { Spinner } from "../../../components/ui/spinner";
 import { isSearchTruncated } from '../../../utils/fetchAllPagesAsBundle';
 import { noteCheckIn } from '../../../utils/recentCheckIns';
-import { calendarDateInZone, fhirCalendarDate, viewerTimeZone } from '../../../utils/practiceTimezone';
+import { calendarDateInZone, dayOfWeekOf, fhirCalendarDate, intervalEndDate, resolveBookingTimeZone, viewerTimeZone, zonedWallClockToInstant } from '../../../utils/practiceTimezone';
+import { scheduleEventTimeText } from '../SchedulesPage/staffScheduleEvents';
+import { onlyVirtual } from '../../../utils/roomLocation';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Appointment as FhirAppointment, Communication, CommunicationRequest, Patient, Practitioner, PractitionerRole, Schedule } from "fhir/r4";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -36,6 +38,7 @@ import {
   STATUS_CHANGE_SUPERSEDED,
   noShowUnavailableReason,
   settleStatusChange,
+  visitHistoryUnreadIsUnsaved,
   type StatusChangeOutcome,
 } from "./receptionistAppointmentStatus.ts";
 import { HttpError } from "../../../services/HttpService.tsx";
@@ -80,7 +83,7 @@ import {
   useSurfaceExpectedPatient,
   useWebSocketServiceContext,
 } from "../../../services";
-import { useCommunicationManager, useFhirPractitionerRoleBroadcast, useFhirPractitioners, useFhirScheduleBroadcast, useFhirSchedules, useNeedsReply } from "../../../hooks";
+import { useCommunicationManager, useFhirLocations, useFhirPractitionerRoleBroadcast, useFhirPractitioners, useFhirScheduleBroadcast, useFhirSchedules, useNeedsReply } from "../../../hooks";
 import type { PractitionerWithRoles } from "../../../services";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName.tsx";
 import { awaitsCheckout, withCheckoutDone } from "../../../utils/appointmentCheckout";
@@ -501,8 +504,6 @@ export type WorkScheduleItem = {
 
 const dayCodes = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
-const getTodayDayCode = () => dayCodes[new Date().getDay()];
-
 const referenceIdFromString = (reference?: string) => {
   if (!reference) return undefined;
 
@@ -564,20 +565,6 @@ const findPractitionerRoleById = (
     .find((role) => role.id === roleId);
 };
 
-const formatScheduleTime = (time?: string) => {
-  if (!time) return "";
-
-  const [hours = 0, minutes = 0] = time.split(":").map(Number);
-  const date = new Date();
-  date.setHours(hours, minutes, 0, 0);
-
-  return date.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
-};
-
 const getRoleLabel = (role?: PractitionerRole) => {
   const label =
     role?.code?.[0]?.text ||
@@ -607,9 +594,8 @@ const parseTimeOffDate = (value?: string): Date | undefined => {
 const buildWorkScheduleItems = (
   schedulesList: Schedule[],
   practitionersList: PractitionerWithRoles[],
+  zoneOf: (schedule: Schedule) => string | null = () => null,
 ): WorkScheduleItem[] => {
-  const todayDayCode = getTodayDayCode();
-
   return schedulesList
     .filter(isScheduleInTodayWindow)
     .flatMap((schedule): WorkScheduleItem[] => {
@@ -620,6 +606,11 @@ const buildWorkScheduleItems = (
       if (!role || role.active === false) {
         return [];
       }
+
+      // Weekly hours are the site's wall clock; today and the hours are read there, then shown on the viewer's.
+      const zone = zoneOf(schedule) ?? viewerTimeZone();
+      const siteToday = calendarDateInZone(new Date(), zone);
+      const todayDayCode = dayCodes[dayOfWeekOf(siteToday)];
 
       // Availability + location now live on the Schedule; fall back to the role for schedules saved before the move.
       const scheduleAvailability = getScheduleAvailability(schedule);
@@ -669,9 +660,14 @@ const buildWorkScheduleItems = (
         "Unknown Staff";
 
       return availableToday.map((availableTime, index) => {
-        const timeLabel = availableTime.allDay
-          ? "All day"
-          : `${formatScheduleTime(availableTime.availableStartTime)} - ${formatScheduleTime(availableTime.availableEndTime)}`;
+        const startClock = (availableTime.availableStartTime || "00:00").slice(0, 5);
+        const endClock = availableTime.availableEndTime?.slice(0, 5);
+        const timeLabel = scheduleEventTimeText(
+          zonedWallClockToInstant(siteToday, startClock, zone),
+          endClock ? zonedWallClockToInstant(intervalEndDate(siteToday, startClock, endClock), endClock, zone) : null,
+          Boolean(availableTime.allDay),
+          zone,
+        );
         const locationLabel =
           getScheduleLocationReference(schedule)?.display?.trim() || getRoleLocationLabel(role);
 
@@ -897,10 +893,20 @@ export default function ReceptionistHomePage() {
   useFhirScheduleBroadcast();
   useFhirPractitionerRoleBroadcast();
 
-  const workSchedule = useMemo(
-    () => buildWorkScheduleItems(schedulesList, practitionersList),
-    [schedulesList, practitionersList],
-  );
+  const { locationsList } = useFhirLocations();
+  // Each schedule on its own site's clock (the practice's when the site has none), as the Schedules page reads it.
+  const workSchedule = useMemo(() => {
+    const virtualLocationId = onlyVirtual(locationsList ?? [])[0]?.id;
+    return buildWorkScheduleItems(schedulesList, practitionersList, (schedule) => {
+      const siteIds = (schedule.actor ?? [])
+        .map((actor) => actor.reference)
+        .filter((reference): reference is string => Boolean(reference?.startsWith("Location/")))
+        .map((reference) => reference.slice("Location/".length));
+      const site = (locationsList ?? []).find((location) => location.id && siteIds.includes(location.id)
+        && location.id !== virtualLocationId);
+      return resolveBookingTimeZone({ site, organization: currentOrganization });
+    });
+  }, [schedulesList, practitionersList, locationsList, currentOrganization]);
 
   // THE OPTIONS COME FROM TODAY'S ROTA, and are counted over the UNFILTERED list - otherwise choosing
   // a role rewrites the menu you chose it from, and every other role reads as zero.
@@ -1663,7 +1669,7 @@ export default function ReceptionistHomePage() {
           return recovery.step(() => fetchAppointment(appointmentId, true, recovery.transport));
         },
         // A server error may still have saved; only a refusal is definite.
-        isDefinite: (error) => (error instanceof HttpError && error.status < 500) || isSaveRetired(error),
+        isDefinite: (error) => (error instanceof HttpError && error.status < 500) || visitHistoryUnreadIsUnsaved(error) || isSaveRetired(error),
         refusal: (error) => treatmentAgreementRefusal(error) ?? (isRecordChanged(error) ? APPOINTMENT_CHANGED_REFUSAL : undefined),
         changed: isRecordChanged,
         basedOn,

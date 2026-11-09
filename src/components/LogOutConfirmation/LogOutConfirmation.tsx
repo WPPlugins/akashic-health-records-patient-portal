@@ -56,7 +56,7 @@ export const LogOutConfirmation = ({
         <DialogHeader className="text-start">
           <DialogTitle>Do you want to log out?</DialogTitle>
           <DialogDescription>
-            You&rsquo;ll be signed out from your account.
+            You&rsquo;ll be signed out on this site. Any other Akashic site you are signed in to stays signed in.
           </DialogDescription>
         </DialogHeader>
 

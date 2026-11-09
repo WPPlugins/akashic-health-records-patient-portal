@@ -18,6 +18,8 @@ import { mayEditRecord } from '../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { medicationNameOf } from '../../../../utils/medicationName';
+import { IMPORTED_REQUEST } from '../../../../utils/medicationMeaning';
+import { hasPersonalRecordSource } from '../../../../utils/personalRecordSource';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const MedicationRequests = () => {
@@ -25,7 +27,14 @@ const MedicationRequests = () => {
   const navigate = useNavigate();
   const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
   const seatStanding = useSeatStanding();
-  const { loading, error, medicationRequestsList, freshness: recordFreshness } = useFhirMedicationRequests();
+  const { loading, error, medicationRequestsList: allRequests, freshness: recordFreshness } = useFhirMedicationRequests();
+  // WHOSE SCREEN THIS IS. The same component is the patient's "Prescriptions" and the clinician's
+  // "Medication Requests" - two audiences, and the patient-terminology ruling covers only one of them.
+  const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
+  // An imported request is what another system recorded, never a prescription, so the patient's Prescriptions leave it
+  // to Medications, which lists it as imported.
+  const medicationRequestsList = isPatientOrProxy ? allRequests.filter((request) => !hasPersonalRecordSource(request)) : allRequests;
+  const importedElsewhere = allRequests.length !== medicationRequestsList.length;
   const [selectedMedicationRequest, setSelectedMedicationRequest] =
     useState<MedicationRequest | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
@@ -84,10 +93,6 @@ const MedicationRequests = () => {
 
   const isAuthorizedToEdit = () => roleAllowsEdit() && seat.mayEdit;
 
-  // WHOSE SCREEN THIS IS. The same component is the patient's "Prescriptions" and the clinician's
-  // "Medication Requests" - two audiences, and the patient-terminology ruling covers only one of them.
-  const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
-
   return (
     <div className="p-2 space-y-3">
       <div className="flex justify-between items-center">
@@ -96,9 +101,17 @@ const MedicationRequests = () => {
             {isPatientOrProxy ? "Prescriptions" : "Medication Requests"}
           </h2>
           <p className="text-sm">
-            {isPatientOrProxy
-              ? "Medicines a clinician has prescribed for you."
-              : "Prescriptions and medication orders for patient treatment plans."}
+            {isPatientOrProxy ? (
+              <>
+                Medicines a clinician has prescribed for you.
+                {importedElsewhere && (
+                  <>
+                    {" Medication requests imported from your other records are listed under "}
+                    <button type="button" className="ak-link" onClick={() => navigate("/dashboard/patient/medications")}>Medications</button>.
+                  </>
+                )}
+              </>
+            ) : "Prescriptions and medication orders for patient treatment plans."}
           </p>
         </div>
         <div className="flex justify-end text-end">
@@ -206,8 +219,9 @@ const MedicationRequests = () => {
                             </span>
                           </p>
                           <p className="text-sm text-secondary capitalize">
-                            {medicationRequest.intent &&
-                              medicationRequest.intent}
+                            {hasPersonalRecordSource(medicationRequest)
+                              ? IMPORTED_REQUEST
+                              : medicationRequest.intent}
                           </p>{" "}
                           <p className="text-sm text-secondary"><SourcePractice resource={medicationRequest} /></p>
                         </div>

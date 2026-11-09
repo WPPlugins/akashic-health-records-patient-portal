@@ -488,6 +488,7 @@ const AddLocationForm = ({
           label={nameLabel}
           help={nameHelp}
           placeholder="Riverside Annex"
+          className="ahr-location-name-input"
           value={draft.name}
           onChange={(name) => update({ name })}
           aria-invalid={Boolean(errors.name)}

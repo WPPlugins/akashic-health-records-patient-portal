@@ -19,6 +19,10 @@ import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
 import { mayEditRecord } from '../../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../../utils/seatStanding';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
+import { hasPersonalRecordSource } from '../../../../../utils/personalRecordSource';
+import { medicationNameOf } from '../../../../../utils/medicationName';
+import { unnamedRequest } from '../../../../../utils/medicationMeaning';
+import { PersonalRecordSource } from '../../../../../components/ui/personal-record-source';
 
 const EditMedicationRequestPage: React.FC = () => {
     const { medicationRequestId } = useParams<{ medicationRequestId: string }>();
@@ -175,7 +179,8 @@ const EditMedicationRequestPage: React.FC = () => {
                 <FormProvider {...methods}>
 
                     <form onSubmit={handleSubmit(onSubmit)}>
-                        <AppHeader showBackButton={true}>
+                        {/* A reader is told which medicine this is; the address only holds its id. */}
+                        <AppHeader showBackButton={true} title={!mayWrite && medicationRequest ? medicationNameOf(medicationRequest) ?? unnamedRequest(medicationRequest) : undefined}>
 
                             {!isNew && (
                                 <button
@@ -251,6 +256,8 @@ const EditMedicationRequestPage: React.FC = () => {
                                     could not select or copy their own record. */}
                                 {!mayWrite && medicationRequest ? (
                                     <PrintableRegion>
+                                        {/* An imported request names where it came from: its source, edition and the retained original. */}
+                                        {hasPersonalRecordSource(medicationRequest) && <PersonalRecordSource resource={medicationRequest} />}
                                         <FhirMedicationRequestDisplay medicationRequest={medicationRequest}
                                                                    isOpen={true}
                                                                    onClose={() => undefined}/>

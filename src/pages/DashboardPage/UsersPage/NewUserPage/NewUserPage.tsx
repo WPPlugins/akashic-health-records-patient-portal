@@ -44,6 +44,9 @@ import {
 } from '../../../../utils/staffRoleCatalog.ts';
 import { describeWriteFailure } from '../../../../utils/fetchFailureMessage';
 import { codingsMayOpenPractitionerWorkspace, codingsReachDiagnostics } from '../../../../utils/staffAccess';
+import { recordsInvitationNeedsAccess } from '../../../../utils/staff/recordsInvitationAccess';
+import { practitionerInvitationNeedsGrant } from '../../../../utils/staff/practitionerInvitationAccess';
+import RecordsInvitationAccess from './RecordsInvitationAccess';
 
 // Thin adapter over the shared reconciler: converts the create form's shapes (FHIR codings +
 // workspace FORM keys) to canonical and back. All coupling logic lives in
@@ -249,7 +252,10 @@ const NewUserPage = () => {
     const presetWorkspaceFormKey = state?.presetWorkspaceFormKey;
     const presetPrimaryRoleCode = state?.presetPrimaryRoleCode;
     const presetRole = presetPrimaryRoleCode ? getOrgRoleByCode(presetPrimaryRoleCode) : undefined;
-    const { USER_ROLES, wpOrganization } = useAuthServiceContext();
+    const { USER_ROLES, wpOrganization, setWpOrganization } = useAuthServiceContext();
+    const [, showConfirmedPermissions] = useState(0);
+    const recordsPermissionPending = useRef(false);
+    const [recordsPermissionUnsettled, setRecordsPermissionUnsettled] = useState(false);
     const { activeWorkspace, canManage } = useStaffPermissionServiceContext();
     const {
         findExistingByNpi,
@@ -597,6 +603,18 @@ const NewUserPage = () => {
         // so the guardrail above cannot be bypassed by reconciliation).
         const { codings: reconciledCode, workspaceFormKeys: reconciledWorkspaces } =
             reconcileRolesAndWorkspaces(withoutUser.code ?? [], safeWorkspaces);
+
+        if (recordsInvitationNeedsAccess(wpOrganization.current, reconciledCode, reconciledWorkspaces, recordsPermissionPending.current)) {
+            inFlight.current = false;
+            reportRefusal('Save Records access before sending this invitation, or choose another workspace this person can use.');
+            return;
+        }
+
+        if (practitionerInvitationNeedsGrant(wpOrganization.current, reconciledCode, reconciledWorkspaces)) {
+            inFlight.current = false;
+            reportRefusal('This practice does not give this organization role the Practitioner workspace, so this person would have no workspace to open. Turn on Practitioner workspace for their role under Role Permissions, or choose another workspace this person can use.');
+            return;
+        }
 
         // An invitation, not a staff member: nothing joins the practice, and nobody gets access, until
         // the person accepts. The server re-checks the role it will bind.
@@ -1119,6 +1137,24 @@ const NewUserPage = () => {
                                     practitionerWorkspaceGranted={practitionerWorkspaceGranted}
                                     diagnosticsGranted={diagnosticsGranted}
                                 />
+
+                                {(recordsPermissionUnsettled || (watchedWorkspaces ?? []).includes(getWorkspaceFormValue(STAFF_WORKSPACES.RECORDS))) && (
+                                    <RecordsInvitationAccess
+                                        key={wpOrganization.current?.id ?? ''}
+                                        organization={wpOrganization.current}
+                                        codings={Array.isArray(watchedOrgRoleCodes) ? watchedOrgRoleCodes : []}
+                                        isAdmin={isAdminActor}
+                                        disabled={submitting || checking || Boolean(unresolved)}
+                                        onPending={pending => {
+                                            recordsPermissionPending.current = pending;
+                                            setRecordsPermissionUnsettled(pending);
+                                        }}
+                                        onConfirmed={organization => {
+                                            setWpOrganization(organization);
+                                            showConfirmedPermissions(value => value + 1);
+                                        }}
+                                    />
+                                )}
 
                                 {practitionerWorkspaceSelected && (
                                     <DismissibleAlert status="info">

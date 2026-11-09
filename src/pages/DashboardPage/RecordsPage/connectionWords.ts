@@ -1,4 +1,4 @@
-import { OBSERVATION_CATEGORY_SYSTEM, unsupportedScopes, type RecordsConnection, type ReplacementOutcome } from "../../../services/RecordsConnectionsService.tsx";
+import { categorySystemOf, unsupportedScopes, type RecordsConnection, type ReplacementOutcome } from "../../../services/RecordsConnectionsService.tsx";
 import { categoryWords } from "./retrievalWords.ts";
 
 /** Renewal state comes from the server, never from the browser's clock. */
@@ -48,10 +48,11 @@ export const readableTypes = (scopes: readonly string[]): string[] => {
       if (!types.includes(type)) types.push(type);
       continue;
     }
-    const category = /^(?:patient|user)\/(Observation)\.(?:read|r|rs|\*)\?category=(.+)$/.exec(scope);
+    const category = /^(?:patient|user)\/(Observation|Condition)\.(?:read|r|rs|\*)\?category=(.+)$/.exec(scope);
     const code = category ? safeDecode(category[2]) : undefined;
-    if (category && code?.startsWith(OBSERVATION_CATEGORY_SYSTEM + "|")) {
-      limited.set(category[1], (limited.get(category[1]) ?? new Set()).add(code.slice(OBSERVATION_CATEGORY_SYSTEM.length + 1)));
+    const system = category ? categorySystemOf(category[1]) : undefined;
+    if (category && system && code?.startsWith(system + "|")) {
+      limited.set(category[1], (limited.get(category[1]) ?? new Set()).add(code.slice(system.length + 1)));
     }
   }
   for (const [type, codes] of limited) {

@@ -106,6 +106,10 @@ export const StaffPermissionServiceProvider = ({ children }: {
 /** The same context, or undefined outside its provider - for a component that only reads it. */
 export const useOptionalStaffPermissionServiceContext = () => useContext(StaffPermissionServiceContext) ?? undefined;
 
+// The active workspace where a provider is mounted, and nothing where none is: for a form field also mounted outside one.
+export const useActiveWorkspaceIfProvided = (): string | undefined =>
+    useContext(StaffPermissionServiceContext)?.activeWorkspace;
+
 export const useStaffPermissionServiceContext = () => {
     const context = useContext(StaffPermissionServiceContext);
 

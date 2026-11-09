@@ -46,6 +46,8 @@ interface FhirCodeableConceptProps {
   maxSuggestions?: number;
   protectedCodes?: string[];
   onProtectedRemoveAttempt?: () => void;
+  // Why a protected chip cannot be removed, read out on its button. Absent => the workspace wording.
+  protectedReason?: string;
   // Optional veto hook. Called just before a chip is removed; return false to cancel the immediate
   // removal (the caller then owns applying it, e.g. after a confirmation). Absent => unchanged behaviour.
   onBeforeRemove?: (code: string) => boolean;
@@ -70,6 +72,7 @@ const FhirCodeableConcept = ({
   maxSuggestions = 500,
   protectedCodes,
   onProtectedRemoveAttempt,
+  protectedReason = "required by an assigned workspace",
   onBeforeRemove,
   getSecondaryText,
 }: FhirCodeableConceptProps) => {
@@ -343,7 +346,7 @@ const FhirCodeableConcept = ({
                                 : "text-gray-500 hover:text-gray-700 focus:outline-none"
                               }
                               aria-label={isProtected
-                                ? `Cannot remove ${item.display}: required by an assigned workspace`
+                                ? `Cannot remove ${item.display}: ${protectedReason}`
                                 : `Remove ${item.display}`
                               }
                             >

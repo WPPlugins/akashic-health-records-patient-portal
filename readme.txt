@@ -3,7 +3,7 @@ Contributors: codemonkeys
 Tags: patient portal, appointment booking, ehr, telehealth, hipaa
 Requires at least: 6.6
 Tested up to: 7.1.4
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -140,12 +140,16 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 
 == Changelog ==
 
+= 1.1.2 =
+* Onboarding: new practices get their first clinician seat; staff stay signed in after joining.
+* Messages, presence and billing fixes; faster message delivery.
+* Patient record import from Epic and Athena runs to the end.
+
 = 1.1.1 =
 * The staff portal opens after ownership is confirmed.
 * Practice setup explains that administrators create their own personal sign-in.
 * Clearer ownership confirmation guidance for practice representatives and contractors.
 * Closed patient portals show available public practice contact details.
-* Staff invitations finish automatically when a newly saved role takes time to become available.
 
 = 1.1 =
 * Medical records request, fax OCR, and import-review workspaces, with staff review before filing suggested data.
@@ -166,7 +170,7 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 == Upgrade Notice ==
 
 = 1.1.1 =
-Update to receive the practice setup, agreement and staff-invitation fixes. Your existing settings are preserved.
+Back up your website, then replace the 1.1 plugin using WordPress's upload-and-replace flow.
 
 = 1.1 =
 Back up your website, then replace the 1.0 plugin using WordPress's upload-and-replace flow.

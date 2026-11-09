@@ -4,11 +4,15 @@ import { Card } from '../../../../../components/ui/card';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
 import { Spacer } from '../../../../../components/ui/spacer';
 import { formatFhirHumanName } from '../../../../../utils/fhirHumanName.tsx';
+import { notifyPractitionerRolesChanged } from '../../../../../utils/practitionerRolesChanged';
 // Radix primitives - no new WordPress (see the standing WP->Radix rule).
 import { describeWorkspaceSaveOutcome } from '../../../../../utils/staff/workspaceSaveOutcome';
+import { NO_OPEN_WORKSPACE_REASON, newlyOpensNothing, workspaceStandingOf } from '../../../../../utils/staff/practitionerInvitationAccess';
+import { hasRecordsInvitationAccess } from '../../../../../utils/staff/recordsInvitationAccess';
 import { isClinicianEnabled, setClinicianEnabled } from '../../../../../utils/clinicianEnabled';
 import { codingsReachDiagnostics, roleMayOpenPractitionerWorkspace } from '../../../../../utils/staffAccess';
 import { activeStaffRoles } from '../../../../../utils/activeStaffRoles';
+import { replaceSavedRoles, replacedSourceRoles } from '../../../../../utils/replacedRoles';
 import {
     describeClinicianSeatCharge,
     isSeatPriceChanged,
@@ -39,6 +43,7 @@ import {
     STAFF_WORKSPACES,
     type StaffWorkspace,
     WORKSPACE_COUPLED_ORG_ROLE_CODES,
+    getWorkspacesAllowedByOrgRoles,
     getOrgRoleByCode,
     getPractitionerRoleDefaultWorkspace,
     getPractitionerRoleOrganizationCodings,
@@ -73,6 +78,7 @@ const sameSeatSaveTarget = (a: SeatSaveTarget, b: SeatSaveTarget): boolean =>
 const SEAT_SETTLE_MS = 130_000;
 const SEAT_SETTLE_POLL_MS = 5_000;
 
+// NOT what the save uses any more: a Workspaces save changes workspaces only. Kept with its test until removed on purpose.
 // Thin adapter over the shared reconciler for the Workspaces-tab save path: diffs the submitted
 // (canonical) workspaces against the set the form was seeded with, so an unchecked workspace is an
 // explicit removal rather than just "absent" - the additive coupling alone cannot tell the two
@@ -147,6 +153,7 @@ const StaffWorkspacesPage = () => {
         currentOrganization,
         getCognitoGroup,
         upsertCurrentUserPractitionerRole,
+        removeCurrentUserPractitionerRole,
     } = useAuthServiceContext();
     const {
         practitionerState,
@@ -191,6 +198,10 @@ const StaffWorkspacesPage = () => {
         () => codingsReachDiagnostics(currentOrganization, roles.flatMap((role) => getPractitionerRoleOrganizationCodings(role))),
         [currentOrganization, roles],
     );
+    const recordsGranted = useMemo(
+        () => hasRecordsInvitationAccess(currentOrganization, roles.flatMap((role) => getPractitionerRoleOrganizationCodings(role))),
+        [currentOrganization, roles],
+    );
 
     const assignedWorkspaces = useMemo(
         () => sortStaffWorkspaces(Array.from(new Set(
@@ -200,6 +211,19 @@ const StaffWorkspacesPage = () => {
             )),
         ))),
         [getCognitoGroup, roles],
+    );
+
+    // The tab offers what this person's roles allow, across every role they hold here, and always what they
+    // already hold, so nobody loses sight of a workspace they could not then take off.
+    const allowedWorkspaces = useMemo(
+        () => getWorkspacesAllowedByOrgRoles(roles.flatMap((role) => getPractitionerRoleOrganizationCodings(role))
+            .map((coding) => coding.code)
+            .filter((code): code is string => Boolean(code))),
+        [roles],
+    );
+    const offeredWorkspaceKeys = useMemo(
+        () => getWorkspaceFormValues(Array.from(new Set([...allowedWorkspaces, ...assignedWorkspaces]))),
+        [allowedWorkspaces, assignedWorkspaces],
     );
 
     // The staff member's currently-saved Admin state - a non-admin actor may not change it.
@@ -229,7 +253,7 @@ const StaffWorkspacesPage = () => {
         // launcher) is unioned into the assigned workspaces and used as the default only
         // when the staff member doesn't already have one. Absent nav state, this is a no-op.
         const baseWorkspaceFormKeys = getWorkspaceFormValues(assignedWorkspaces);
-        const preselectFormKey = state?.preselectWorkspace
+        const preselectFormKey = state?.preselectWorkspace && (allowedWorkspaces as string[]).includes(state.preselectWorkspace)
             ? getWorkspaceFormValue(state.preselectWorkspace)
             : '';
         const workspaceFormKeys = preselectFormKey && !baseWorkspaceFormKeys.includes(preselectFormKey)
@@ -241,7 +265,7 @@ const StaffWorkspacesPage = () => {
             workspaces: workspaceFormKeys,
             defaultWorkspace: defaultWorkspaceFormKey,
         };
-    }, [assignedWorkspaces, getCognitoGroup, roles, state?.preselectWorkspace]);
+    }, [allowedWorkspaces, assignedWorkspaces, getCognitoGroup, roles, state?.preselectWorkspace]);
 
     const methods = useForm<WorkspaceFormValues>({
         defaultValues: initialWorkspaceValues,
@@ -358,26 +382,17 @@ const StaffWorkspacesPage = () => {
             return;
         }
 
+        const standing = workspaceStandingOf(currentOrganization, roles);
+        if (newlyOpensNothing(standing, { ...standing, workspaces })) {
+            setError(NO_OPEN_WORKSPACE_REASON);
+            return;
+        }
+
         setSaving(true);
         setSuccess(undefined);
         setError(undefined);
 
         try {
-            // The current org-role codes come from the staff member's existing roles - read live rather
-            // than from form state, since org roles aren't edited on this page (they live on the Roles &
-            // Specialties tab).
-            const currentOrgRoleCodes = Array.from(new Set(
-                roles
-                    .flatMap((role) => role.code ?? [])
-                    .flatMap((concept) => concept.coding ?? [])
-                    .filter((coding) => coding.system === STAFF_ORGANIZATION_ROLE_SYSTEM)
-                    .map((coding) => coding.code)
-                    .filter((code): code is string => Boolean(code)),
-            ));
-
-            const { orgRoleCodes: requiredOrgRoleCodes, workspaces: reconciledWorkspaces } =
-                reconcileWorkspacesTabSave(currentOrgRoleCodes, assignedWorkspaces, workspaces);
-
             // allSettled, NOT all - AND THE DIFFERENCE IS A BILLING FACT.
             //
             // `Promise.all` rejects on the FIRST failure while every other write is already in flight, so
@@ -395,21 +410,13 @@ const StaffWorkspacesPage = () => {
             // says which roles are wrong instead of inviting a blind retry.
             const settled = await Promise.allSettled(
                 roles.map((role) => {
+                    // Workspaces are hats, never access: this writes workspaces and leaves the role's
+                    // codings exactly as stored, for every role. Org roles change on the Roles tab.
                     let updatedRole = setPractitionerRoleWorkspaceAssignments(
                         role,
-                        reconciledWorkspaces,
+                        workspaces,
                         defaultWorkspace,
                     );
-
-                    // Coupled org-role codings are bound to their workspace - see applyCoupledOrgRoleCodes.
-                    const nextCode = applyCoupledOrgRoleCodes(
-                        updatedRole.code ?? [],
-                        requiredOrgRoleCodes,
-                    );
-                    updatedRole = {
-                        ...updatedRole,
-                        code: nextCode.length > 0 ? nextCode : undefined,
-                    };
 
                     // - only send the flag when this actor may change it. An actor without the
                     // permission must leave it exactly as stored: the server would refuse the change
@@ -424,8 +431,8 @@ const StaffWorkspacesPage = () => {
                     // is what made a receptionist bookable for a Consultation - the product was
                     // honouring a grant somebody made from this screen.
                     //
-                    // Read off the RECONCILED workspaces rather than the raw form values, so ticking
-                    // the seat and then unticking Practitioner in the same save cannot slip through.
+                    // Read off the submitted workspaces, so ticking the seat and then unticking
+                    // Practitioner in the same save cannot slip through.
                     //
                     // IT NOW GOES BOTH WAYS. This used to pin an existing seat to its stored value and
                     // never revoke, because taking one away has to deal with that clinician's booked
@@ -435,7 +442,7 @@ const StaffWorkspacesPage = () => {
                     // here is set together - clearing one while another still carries the flag would
                     // report success on screen and leave them seated, billed and bookable.
                     if (canManageClinicianSeats) {
-                        const isPractitioner = reconciledWorkspaces.includes(STAFF_WORKSPACES.PRACTITIONER);
+                        const isPractitioner = workspaces.includes(STAFF_WORKSPACES.PRACTITIONER);
                         updatedRole = setClinicianEnabled(updatedRole, clinicianSeatOn && isPractitioner);
                     }
 
@@ -456,30 +463,27 @@ const StaffWorkspacesPage = () => {
                 .map((role) => role.id)
                 .filter((id): id is string => Boolean(id));
 
-            const updatedRoleById = new Map(
-                updatedRoles.map((role) => [role.id, role]),
-            );
+            // Keyed by the role each was saved from: an authority edit can come back as a new role.
+            const updatedRoleById = new Map<string, PractitionerRole>();
+            settled.forEach((outcome, index) => {
+                const sourceId = roles[index]?.id;
+                if (outcome.status === 'fulfilled' && sourceId) updatedRoleById.set(sourceId, outcome.value);
+            });
 
             setPractitionerState((current) => current
-                ? {
-                    ...current,
-                    roles: current.roles.map((role) =>
-                        updatedRoleById.get(role.id) || role,
-                    ),
-                }
+                ? { ...current, roles: replaceSavedRoles(current.roles, updatedRoleById) }
                 : current,
             );
             setPractitionersList((current) => current.map((item) =>
                 item.practitioner.id === practitionerState?.practitioner.id
-                    ? {
-                        ...item,
-                        roles: item.roles.map((role) =>
-                            updatedRoleById.get(role.id) || role,
-                        ),
-                    }
+                    ? { ...item, roles: replaceSavedRoles(item.roles, updatedRoleById) }
                     : item,
             ));
-            updatedRoles.forEach(upsertCurrentUserPractitionerRole);
+            replacedSourceRoles(roles, updatedRoleById).forEach((role) => removeCurrentUserPractitionerRole(role));
+            updatedRoles.forEach((role) => {
+                upsertCurrentUserPractitionerRole(role);
+                notifyPractitionerRolesChanged(role);
+            });
 
             // WAS SET UNCONDITIONALLY, AND `handleSeatRemovalConfirmed` READS IT to decide whether the
             // removal dialog may close. A save where every write was refused therefore closed the dialog
@@ -802,14 +806,20 @@ const StaffWorkspacesPage = () => {
                                 seated={savedClinicianEnabled} mayChoose={canManageClinicianSeats} />
                             <ClinicianSeatIncludes seated={savedClinicianEnabled} entitlements={entitlements} />
 
+                            <p className="ak-status-line">
+                                Access comes from roles. To change access, or to offer another workspace, use the Roles &amp; Specialties tab.
+                            </p>
                             <StaffWorkspaceAssignment
                                 headingLevel={3}
                                 disabled={saving}
+                                rolesFollowWorkspaces={false}
+                                offeredWorkspaceKeys={offeredWorkspaceKeys}
                                 lockedWorkspaceKeys={isAdminActor
                                     ? []
                                     : [getWorkspaceFormValue(STAFF_WORKSPACES.ADMIN)]}
                                 practitionerWorkspaceGranted={practitionerWorkspaceGranted}
                                 diagnosticsGranted={diagnosticsGranted}
+                                recordsGranted={recordsGranted}
                             />
                     </Card>
                 )}

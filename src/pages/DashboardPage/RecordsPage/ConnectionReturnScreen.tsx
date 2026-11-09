@@ -19,7 +19,7 @@ import {
 import { REPLACEMENT_WORDS, connectionRecoveryWords, systemName } from "./connectionWords.ts";
 import "./RecordsPage.css";
 
-type Outcome = { kind: "connected"; connection: RecordsConnection; replacement?: ReplacementOutcome } | { kind: "refused"; message: string } | { kind: "unknown" };
+type Outcome = { kind: "connected"; connection: RecordsConnection; replacement?: ReplacementOutcome } | { kind: "refused"; message: string; settled?: true } | { kind: "unknown" };
 
 const REFUSED = "This connection attempt is no longer valid. Start again.";
 const UNMATCHED = "This connection could not be matched to one started in this tab, so it was not finished. Start again from Connections.";
@@ -88,7 +88,9 @@ const handOver = (claim: string, owner: string, send: (operation: SaveOperation)
       : { kind: "refused", message: connectionRecoveryWords(connection) ?? NOT_IN_USE[connection.status] ?? REFUSED }))
     .catch((failure): Outcome | undefined => {
       if (isSaveRetired(failure)) return undefined;
-      if (personal && failure instanceof HttpError) return { kind: "unknown" };
+      // The other system's refusal ends the attempt on the server, so it is a denial; any other answer stays recoverable.
+      if (personal && failure instanceof HttpError) return (failure.body as { code?: unknown } | undefined)?.code === "vendor-refused"
+        ? { kind: "refused", message: relayServerFailure(failure, REFUSED), settled: true } : { kind: "unknown" };
       if (failure instanceof HttpError) return { kind: "refused", message: relayServerFailure(failure, REFUSED) };
       console.error("Records connection could not be completed:", failure instanceof Error ? failure.name : typeof failure);
       return { kind: "unknown" };
@@ -141,6 +143,9 @@ const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
         if (audience.personal && captured?.start?.schema === 2 && result.kind === 'connected'
           && result.connection.owner === captured.start.actor && result.connection.localPatient === captured.start.scope.patientId
           && result.connection.audience === 'patient' && typeof result.connection.connectionId === 'string' && result.connection.connectionId) {
+          retirePersonalConnectionAttempt(captured.start); setAttemptSettled(true);
+        }
+        if (audience.personal && captured?.start?.schema === 2 && result.kind === 'refused' && result.settled) {
           retirePersonalConnectionAttempt(captured.start); setAttemptSettled(true);
         }
         setOutcome({ operation: mine.operation, outcome: result });

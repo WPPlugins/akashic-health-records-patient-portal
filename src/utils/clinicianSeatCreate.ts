@@ -28,8 +28,12 @@ export interface ClinicianSeatClientScope {
 export const hasProtectedAdminIntent = (role: PractitionerRole, group: string): boolean =>
     getPractitionerRoleWorkspaces(role, group).includes(STAFF_WORKSPACES.ADMIN);
 
+const PRACTICE_STAFF_GROUPS: readonly string[] = ['Practitioners', 'Receptionists', 'Admins', 'PlatformManagers', 'Staff'];
+
+// Every practice staff role is created keyed, so the server writes the direct proof its authorizer counts.
+// The server's protectedRoleCapability.ts names the same groups.
 export const isProtectedNonclinicalRole = (role: PractitionerRole, group: string): boolean =>
-    group === 'PlatformManagers' || group === 'Admins' || hasProtectedAdminIntent(role, group);
+    PRACTICE_STAFF_GROUPS.includes(group) || hasProtectedAdminIntent(role, group);
 
 const canonicalCommand = (value: unknown): string => {
     if (Array.isArray(value)) return `[${value.map(canonicalCommand).join(',')}]`;
@@ -143,6 +147,17 @@ export interface ClinicianSeatCreateReference {
     operationId: string;
     roleId?: string;
     created?: true;
+}
+
+/**
+ * The server refused this exact operation after reading that none stood under its key. Only that retires a held key: no
+ * status code, or refusal of the issuer today, says what an earlier send of the original did. It claims that read and no
+ * more: another holder of the key could still admit it, a known limit the owner can end by ending the extra role.
+ */
+export function clinicianSeatRefusedAsRead(error: unknown, operationId: string): boolean {
+    const refusal = error as { status?: unknown; awsErrorType?: unknown; body?: { disposition?: unknown; operationId?: unknown } } | null | undefined;
+    return typeof refusal?.status === 'number' && refusal.status >= 400 && refusal.status < 500 && !refusal.awsErrorType
+        && refusal.body?.disposition === 'refused-as-read' && refusal.body.operationId === operationId;
 }
 
 export class ClinicianSeatReferenceUnavailable extends Error {

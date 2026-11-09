@@ -20,6 +20,7 @@ import { useAuthServiceContext, useConditionServiceContext } from '../../../../s
 import { mayEditRecord } from '../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { formatFhirDateTimeForDisplay } from '../../../../utils/fhirDateTimeDisplay';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const Conditions = () => {
@@ -113,9 +114,9 @@ const Conditions = () => {
 
     const getConditionDateInfo = (condition: Condition): string => {
         if (condition.onsetDateTime) {
-            return `Onset: ${new Date(condition.onsetDateTime).toLocaleDateString()}`;
+            return `Onset: ${formatFhirDateTimeForDisplay(condition.onsetDateTime)}`;
         } else if (condition.recordedDate) {
-            return `Recorded: ${new Date(condition.recordedDate).toLocaleDateString()}`;
+            return `Recorded: ${formatFhirDateTimeForDisplay(condition.recordedDate)}`;
         }
         return '';
     };

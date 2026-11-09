@@ -16,7 +16,7 @@ import {
 import { onlySites } from "../../../utils/roomLocation";
 import EditLocationPage from "./LocationsPage/LocationPage/LocationPage";
 import LocationDetailsModal from "./LocationDetailsModal";
-import PracticeDashboardPage, { type ListCount } from "./PracticeDashboardPage";
+import PracticeDashboardPage, { refusedOr, type ListCount } from "./PracticeDashboardPage";
 import AddServiceModal from "./AddServiceModal";
 import ServicesListModal from "./ServicesListModal";
 import { getClinicianSeatHolders } from "./ClinicianSeatsCard.tsx";
@@ -168,7 +168,7 @@ const OrganizationPage = () => {
   // unloaded list and a practice with no clinicians are the same value, and the seat card cannot tell them
   // apart on its own. Without this it renders "0 active clinician seats - your first clinician is free"
   // before the staff have arrived, which is a promise about money made from data we do not have yet.
-  const { practitionersList, practitionersBundle, error: practitionersError, loadPractitioners } = useFhirPractitioners({
+  const { practitionersList, practitionersBundle, error: practitionersError, errorIsPermissionDenial, loadPractitioners } = useFhirPractitioners({
     autoLoad: isOverviewRoute && canViewOrganization,
   });
   const [displayOrg, setDisplayOrg] = useState<Organization | null>(
@@ -234,8 +234,11 @@ const OrganizationPage = () => {
   const operability = owner && owner !== "checking" ? owner.operability : undefined;
   const shut = operability?.operable === false && operability.message ? { ...operability, message: operability.message } : undefined;
 
+  // The owner gate refuses every read until an owner is set; that refusal is explained by `shut`, not the role.
+  const practitionersRefused = Boolean(practitionersError) && errorIsPermissionDenial && !shut;
   const statusRead = practiceStatusRead({
-    listError: Boolean(locationsError || servicesError || practitionersError),
+    listError: Boolean(locationsError || servicesError || (practitionersError && !practitionersRefused)),
+    listRefused: practitionersRefused,
     listsLoaded: Boolean(locationsBundle && healthcareServicesBundle && practitionersBundle),
     billingChecked: billing.billingChecked,
     billingUnavailable: billing.entitlementsUnavailable,
@@ -298,11 +301,11 @@ const OrganizationPage = () => {
         organization={displayOrg}
         locationsCount={listCount(locationsError, locationsBundle, siteLocationsList.length)}
         servicesCount={listCount(servicesError, healthcareServicesBundle, healthcareServicesList.length)}
-        peopleCount={listCount(practitionersError, practitionersBundle, practitionersList.length)}
+        peopleCount={refusedOr(practitionersRefused, listCount(practitionersError, practitionersBundle, practitionersList.length))}
         pendingInvitations={pendingInvitationsLine(staffInvitations.invitations, staffInvitations.unreadable)}
         pendingInvitee={latestPendingInvitee(staffInvitations.invitations)}
         joinedInvitee={latestJoinedInvitee(staffInvitations.invitations)}
-        clinicianSeatCount={listCount(practitionersError, practitionersBundle, getClinicianSeatHolders(practitionersList).length)}
+        clinicianSeatCount={refusedOr(practitionersRefused, listCount(practitionersError, practitionersBundle, getClinicianSeatHolders(practitionersList).length))}
         baaRecord={baaRecord}
         baaReadable={canManageBaa}
         setupFacts={setupFacts}
@@ -318,6 +321,7 @@ const OrganizationPage = () => {
         primaryLocation={primaryLocation}
         canManageOrganization={canManageOrganization}
         canViewStaff={!isStaffContext || canView("staff")}
+        canManageStaff={isStaffContext && canManage("staff")}
         viewerIsOwner={viewerIsOwner}
         shut={shut}
         onSandboxRestored={reloadRestoredSetup}

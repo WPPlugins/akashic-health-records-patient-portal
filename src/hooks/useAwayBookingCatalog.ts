@@ -27,6 +27,8 @@ export interface AwayBookingCatalog {
     refreshAppointments: () => Promise<Appointment[]>;
     /** Reads only the services again; appointments are left as they are. */
     retryServices: () => Promise<void>;
+    /** Refresh held clinician roles after a seat move without reopening the picker. */
+    refreshClinicians: () => Promise<void>;
 }
 
 type ServicesRead = { bundle?: Bundle<HealthcareService>; failed: boolean };
@@ -51,11 +53,12 @@ export const useAwayBookingCatalog = (organization: Organization | undefined, pa
     const { fetchAppointments } = useAppointmentServiceContext();
     const organizationId = organization?.id;
     const patientId = patient?.id;
-    const [catalog, setCatalog] = useState<Omit<AwayBookingCatalog, "refreshAppointments" | "retryServices" | "servicesBasis"> & { organizationId?: string; services: ServicesRead }>();
+    const [catalog, setCatalog] = useState<Omit<AwayBookingCatalog, "refreshAppointments" | "retryServices" | "refreshClinicians" | "servicesBasis"> & { organizationId?: string; services: ServicesRead }>();
     // Each opening (practice and patient) and each services read in it is its own identity: a retired one, even for
     // the same practice reopened, publishes and settles nothing.
     const opening = useRef<object>({});
     const attempt = useRef<object>({});
+    const clinicianAttempt = useRef<object>({});
     const [, setTick] = useState(0);
     useEffect(() => onEvidenceChange(() => setTick((n) => n + 1)), []);
 
@@ -65,6 +68,21 @@ export const useAwayBookingCatalog = (organization: Organization | undefined, pa
         setCatalog((current) => (current?.organizationId === organizationId ? { ...current, appointments } : current));
         return appointments;
     }, [organizationId, patient, fetchAppointments]);
+
+    const refreshClinicians = useCallback(async (): Promise<void> => {
+        if (!organizationId) return;
+        const here = opening.current;
+        const mine = {};
+        clinicianAttempt.current = mine;
+        const viewer = viewerEpoch();
+        try {
+            const bundle = await fetchPractitioners(organizationId);
+            if (opening.current !== here || clinicianAttempt.current !== mine || viewerEpoch() !== viewer) return;
+            setCatalog((current) => current?.organizationId === organizationId
+                ? { ...current, practitioners: resourcesOf<PractitionerWithRoles>(bundle as Bundle<PractitionerWithRoles>, "") }
+                : current);
+        } catch { /* Keep the last list; the seat read fails closed separately. */ }
+    }, [organizationId, fetchPractitioners]);
 
     // One services read: stamped before the request, and a whole answer settles this practice's evidence it agrees with.
     const readServices = useCallback(async (practice: Organization, here: object, mine: object): Promise<ServicesRead | undefined> => {
@@ -91,6 +109,7 @@ export const useAwayBookingCatalog = (organization: Organization | undefined, pa
         }
         const here = {};
         const mine = {};
+        const clinicianAtOpen = clinicianAttempt.current;
         opening.current = here;
         attempt.current = mine;
         const viewer = viewerEpoch();
@@ -116,7 +135,9 @@ export const useAwayBookingCatalog = (organization: Organization | undefined, pa
                 return {
                     organizationId,
                     schedules: resourcesOf<Schedule>(schedules, "Schedule"),
-                    practitioners: resourcesOf<PractitionerWithRoles>(practitioners as Bundle<PractitionerWithRoles> | undefined, ""),
+                    practitioners: clinicianAttempt.current === clinicianAtOpen
+                        ? resourcesOf<PractitionerWithRoles>(practitioners as Bundle<PractitionerWithRoles> | undefined, "")
+                        : previous?.practitioners ?? NONE,
                     locations: resourcesOf<Location>(locations, "Location"),
                     healthcareServices: ownsServices ? resourcesOf<HealthcareService>(kept.bundle, "HealthcareService") : previous?.healthcareServices ?? NONE,
                     services: kept,
@@ -146,7 +167,7 @@ export const useAwayBookingCatalog = (organization: Organization | undefined, pa
     if (!organizationId || catalog?.organizationId !== organizationId) {
         return organizationId ? {
             schedules: NONE, practitioners: NONE, locations: NONE, healthcareServices: NONE, appointments: NONE, loading: true,
-            servicesBasis: { state: "checking", services: [], unconfirmed: [] }, refreshAppointments, retryServices,
+            servicesBasis: { state: "checking", services: [], unconfirmed: [] }, refreshAppointments, retryServices, refreshClinicians,
         } : undefined;
     }
     let evidence: ScopeEvidence | "unavailable";
@@ -155,5 +176,5 @@ export const useAwayBookingCatalog = (organization: Organization | undefined, pa
     const servicesBasis = serviceCatalogueBasis({
         practiceId: organizationId, services: rest.healthcareServices, bundle: services.bundle, failed: services.failed, evidence,
     });
-    return { ...rest, healthcareServices: servicesBasis.services, servicesBasis, refreshAppointments, retryServices };
+    return { ...rest, healthcareServices: servicesBasis.services, servicesBasis, refreshAppointments, retryServices, refreshClinicians };
 };

@@ -5,6 +5,7 @@ import { usePatientServiceContext, useMedicationStatementServiceContext } from '
 
 import { describeFetchFailure, isRefusedRead } from '../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../utils/cacheOwner';
+import { useChartWriteRefresh } from './useChartWriteRefresh';
 import { viewerEpoch } from '../utils/writeThroughHold';
 
 /** Whose read a state is: the patient opening, viewer epoch and read it belongs to. */
@@ -73,7 +74,7 @@ export const useFhirMedicationStatements = (options: UseFhirMedicationStatements
     const current = (owner: ReadOwner | undefined): owner is ReadOwner =>
         owner !== undefined && owner.opening === opening.current.n && owner.epoch === viewerEpoch();
 
-    const loadMedicationStatements = useCallback(async () => {
+    const loadMedicationStatements = useCallback(async (fresh = false) => {
         if (!patientState) {
             return;
         }
@@ -85,7 +86,7 @@ export const useFhirMedicationStatements = (options: UseFhirMedicationStatements
         setFailure(undefined);
 
         try {
-            await fetchMedicationStatementsWithPolling(patientState);
+            await fetchMedicationStatementsWithPolling(patientState, fresh);
         } catch (err) {
             if (!owns()) return;
             console.error('Failed to load medication statements:', err);
@@ -94,6 +95,7 @@ export const useFhirMedicationStatements = (options: UseFhirMedicationStatements
             setLoading((shown) => (shown === mine ? undefined : shown));
         }
     }, [patientState, fetchMedicationStatementsWithPolling, errorMessage]);
+    useChartWriteRefresh('MedicationStatement', Boolean(autoLoad && patientState && medicationStatementsBundle && cachedForPatientId === patientState.id), () => loadMedicationStatements(true));
 
     const clearError = useCallback(() => {
         setFailure(undefined);

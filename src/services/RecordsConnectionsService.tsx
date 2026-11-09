@@ -48,7 +48,14 @@ export interface RecordsIssuer {
     vendorDisplay: string;
     environmentLabel: string;
     issuerDisplay: string;
+    /** The catalogue edition a directory provider was offered from; a start names it back. */
+    editionId?: string;
 }
+
+/** Whether the offer has a provider catalogue: none here, searchable, or unreadable for now. */
+export type CatalogueOffer = 'none' | 'available' | 'unavailable';
+export type RecordsIssuerOffer = RecordsIssuer[] & { catalogue?: CatalogueOffer };
+export interface CataloguePage { providers: RecordsIssuer[]; cursor?: string }
 
 /** Only 'connected' is usable: 'pending' is an adoption not yet confirmed, 'adoption-failed' one that was not. */
 export type RecordsConnectionStatus = 'pending' | 'connected' | 'disconnected' | 'needs-reconnect' | 'adoption-failed';
@@ -95,12 +102,17 @@ export const RETRIEVABLE_TYPES = [
 ] as const;
 export type RetrievableType = (typeof RETRIEVABLE_TYPES)[number];
 
-/** The one scope parameter the server understands (infra smartRetrieval.ts): an Observation category in HL7's system. */
+/** The one scope parameter the server understands (infra smartScopes.ts): a category in HL7's system for its kind. */
 export const OBSERVATION_CATEGORY_SYSTEM = 'http://terminology.hl7.org/CodeSystem/observation-category';
+export const CONDITION_CATEGORY_SYSTEM = 'http://terminology.hl7.org/CodeSystem/condition-category';
+const CATEGORY_SYSTEMS: Readonly<Record<string, string>> = { Observation: OBSERVATION_CATEGORY_SYSTEM, Condition: CONDITION_CATEGORY_SYSTEM };
+/** The category system a kind's granted categories are named in, or undefined when it has none. */
+export const categorySystemOf = (kind: string): string | undefined =>
+    Object.prototype.hasOwnProperty.call(CATEGORY_SYSTEMS, kind) ? CATEGORY_SYSTEMS[kind] : undefined;
 
 interface ScopeGrant { kind: string; read: boolean; search: boolean; category?: string; unsupported?: boolean }
 
-/** One SMART scope as the server reads it: v2 letters, v1 read, *, and only an Observation category as a parameter. */
+/** One SMART scope as the server reads it: v2 letters, v1 read, *, and only an Observation or Condition category as a parameter. */
 function grantOfScope(scope: string): ScopeGrant | undefined {
     const match = /^(?:patient|user|system)\/([A-Za-z]+|\*)\.(read|write|\*|c?r?u?d?s?)(?:\?(.*))?$/.exec(scope);
     if (!match) return undefined;
@@ -118,7 +130,8 @@ function grantOfScope(scope: string): ScopeGrant | undefined {
     }
     const bar = decoded.lastIndexOf('|');
     const code = decoded.slice(bar + 1);
-    const category = kind === 'Observation' && bar > 0 && decoded.slice(0, bar) === OBSERVATION_CATEGORY_SYSTEM && /^[a-z][a-z0-9-]{0,63}$/.test(code) ? code : undefined;
+    const system = categorySystemOf(kind);
+    const category = system && bar > 0 && decoded.slice(0, bar) === system && /^[a-z][a-z0-9-]{0,63}$/.test(code) ? code : undefined;
     return category ? { kind, read, search, category } : { kind, read: false, search: false, unsupported: true };
 }
 

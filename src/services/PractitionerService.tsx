@@ -15,7 +15,7 @@ import { useFhirServiceContext } from './FhirService.tsx';
 import { useHttpService } from './HttpService.tsx';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { isRetryableFailure } from '../utils/fetchFailureMessage';
-import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
+import { fetchAllPagesAsBundle, isSearchTruncated } from '../utils/fetchAllPagesAsBundle';
 import { markSearchStarted, overlayHeldPage, startSearch, writtenSince } from '../utils/writeThroughHold';
 import { v4 as uuidv4 } from 'uuid';
 import { splitSystemOwnedIdentifiers } from '../utils/accountHomeIdentifier';
@@ -95,32 +95,6 @@ const overlayHeldStaff = (bundle: Bundle<PractitionerWithRoles>, started: number
     return { ...bundle, entry, ...(overlaid.total === undefined ? {} : { total: overlaid.total }) };
 };
 
-type CreatePractitionerUserInput = {
-    email: string;
-    firstname: string;
-    lastname: string;
-    role: string;
-    prefix?: string[];
-    suffix?: string[];
-    telecom?: ContactPoint[];
-    // - sent together, stored APART by the server, and that separation is the feature.
-    // `npi` lands on the Practitioner (a professional identifier, publicly listed in NPPES).
-    // `personalMobile` lands on the account's own home Patient and is never written to the
-    // Practitioner, never returned to a patient, and never shown to org admins.
-    npi?: string;
-    personalMobile?: string;
-};
-
-type CreatePractitionerInput = {
-    user: CreatePractitionerUserInput;
-    practitionerRole: PractitionerRole;
-};
-
-type CreatePractitionerResponse = {
-    practitioner: Practitioner;
-    practitionerRole: PractitionerRole;
-};
-
 const API_URL = environment.fhirIdentityApi;
 
 export const usePractitionerService = () => {
@@ -142,7 +116,7 @@ export const usePractitionerService = () => {
         formatDate,
         unpackBundle
     } = useFhirServiceContext();
-    const { get, post, put, delete: del } = useHttpService();
+    const { get, put, delete: del } = useHttpService();
 
     const [practitionerState, setPractitionerState] = useState<PractitionerWithRoles | undefined>()
 
@@ -290,6 +264,12 @@ export const usePractitionerService = () => {
         }
     }, [fetchPractitioners, unpackBundle, lastUpserted, shouldReload]);
 
+    // A read begun now that says whether it holds everyone, for a decision a retained list cannot certify.
+    const readCurrentPractitioners = useCallback(async (): Promise<{ list: PractitionerWithRoles[]; complete: boolean }> => {
+        const bundle = await fetchPractitionersWithPolling(true);
+        return { list: unpackBundle(bundle), complete: !isSearchTruncated(bundle) };
+    }, [fetchPractitionersWithPolling, unpackBundle]);
+
     const fetchPractitioner = useCallback(async (id: string): Promise<PractitionerWithRoles> => {
         const cachedPractitioner = practitionersList.find(practitioner => practitioner.practitioner.id === id);
         if (cachedPractitioner) {
@@ -298,13 +278,6 @@ export const usePractitionerService = () => {
 
         return get<PractitionerWithRoles>(`${API_URL}/Practitioner/${id}`);
     }, [get, practitionersList]);
-
-    const createPractitioner = useCallback(
-        (practitioner: CreatePractitionerInput): Promise<CreatePractitionerResponse> => {
-            return post<CreatePractitionerResponse>(`${API_URL}/Practitioner`, practitioner);
-        },
-        [post],
-    );
 
     const updatePractitioner = useCallback((practitioner: Practitioner): Promise<Practitioner> => {
         return put<Practitioner>(`${API_URL}/Practitioner/${practitioner.id}`, practitioner);
@@ -533,8 +506,8 @@ export const usePractitionerService = () => {
 
         fetchPractitioners,
         fetchPractitionersWithPolling,
+        readCurrentPractitioners,
         fetchPractitioner,
-        createPractitioner,
         updatePractitioner,
         deletePractitioner,
 

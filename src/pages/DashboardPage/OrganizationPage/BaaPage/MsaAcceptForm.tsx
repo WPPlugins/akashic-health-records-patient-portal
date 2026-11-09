@@ -21,7 +21,9 @@ interface MsaAcceptFormProps {
     /** Told once the acceptance is confirmed by the server, including one finished after a lost answer. */
     onAccepted: () => void;
     /** Re-reads what the owner reviews, after the server says the agreement or its details changed. */
-    onRefresh: () => void;
+    onRefresh: (notice?: string) => void;
+    /** Where the page has the steps that supply the practice's details: goes to the first one still owed. */
+    onAddDetails?: () => void;
     onDirtyChange?: (dirty: boolean) => void;
     children: (parts: BaaSignFormParts) => React.ReactNode;
 }
@@ -33,7 +35,7 @@ const reasonOf = (error: unknown): string | undefined => {
 
 const RECORDING = 'Your acceptance could not be confirmed yet. Press Accept again to finish the same acceptance.';
 
-const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, onDirtyChange, children }: MsaAcceptFormProps) => {
+const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, onAddDetails, onDirtyChange, children }: MsaAcceptFormProps) => {
     const { wpOrganization, currentUser, actingAsSessionRef } = useAuthServiceContext();
     const { acceptMsa } = useBAAService();
     const organizationId = wpOrganization.current?.id;
@@ -53,7 +55,11 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(held ? RECORDING : null);
     const [blocked, setBlocked] = useState(initial === 'unavailable');
-    useDirtyReport(Boolean(signerTitle.trim()) || checkedRead || checkedBind, onDirtyChange);
+    const missingDetails = [!preview.facts.orgName.trim() && 'name', !preview.facts.orgAddress.trim() && 'address', !preview.facts.orgPhone.trim() && 'phone']
+        .filter(Boolean) as string[];
+    const factsLoaded = missingDetails.length === 0;
+    // Nothing typed here can be accepted until the details are saved, so leaving to add them discards nothing of use.
+    useDirtyReport(factsLoaded && (Boolean(signerTitle.trim()) || checkedRead || checkedBind), onDirtyChange);
 
     const renew = () => {
         if (organizationId && actorId && !writeHeld(organizationId, actorId, undefined, operationId.current)) return false;
@@ -85,7 +91,7 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
     const missing = [!signerName.trim() && 'Who is accepting', !signerTitle.trim() && 'Your title or role'].filter(Boolean) as string[];
 
     const handleAccept = async () => {
-        if (!organizationId || !actorId || blocked || busy || missing.length > 0 || !checkedRead || !checkedBind) return;
+        if (!organizationId || !actorId || blocked || busy || !factsLoaded || missing.length > 0 || !checkedRead || !checkedBind) return;
         const { operation, admit, belongs, transport } = start();
         const practice = organizationId;
         const body = heldRef.current?.request ?? {
@@ -127,10 +133,11 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
                 if (!renew()) { operation.retire(); return; }
                 setCheckedRead(false);
                 setCheckedBind(false);
-                setError(reason === 'msa-stale-version'
+                const notice = reason === 'msa-stale-version'
                     ? 'A newer agreement was published while this was open. Read the current version, then accept again.'
-                    : 'Your organization details or the date changed while this was open. Check them below, then accept again.');
-                onRefresh();
+                    : 'Your organization details or the date changed while this was open. Check them below, then accept again.';
+                setError(notice);
+                onRefresh(notice);
             } else if (reason === 'operation-mismatch') {
                 setBlocked(true);
                 setError('This acceptance reference holds other details. Contact Akashic support; its original reference has been kept.');
@@ -149,7 +156,7 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
     if (held && !busy) return <MsaHeldForm held={held} onAccepted={onAccepted}>{children}</MsaHeldForm>;
     if (initial === 'unavailable') return <>{children({
         body: <p role="status">Your previous acceptance could not be read safely. Contact Akashic support before starting another.</p>,
-        actions: <button type="button" className="btn btn-blue-ghost" onClick={onRefresh}>Check again</button>, wide: true,
+        actions: <button type="button" className="btn btn-blue-ghost" onClick={() => onRefresh()}>Check again</button>, wide: true,
     })}</>;
 
     const actions = (
@@ -164,7 +171,7 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
                     type="button"
                     className={'btn btn-green' + (busy ? ' btn-busy' : '')}
                     onClick={handleAccept}
-                    disabled={blocked || busy || missing.length > 0 || !checkedRead || !checkedBind}
+                    disabled={blocked || busy || !factsLoaded || missing.length > 0 || !checkedRead || !checkedBind}
                 >
                     Accept agreement
                 </button>
@@ -185,6 +192,19 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
             </div>
             <div className="flex flex-col gap-2">
                 <p className="block text-sm font-medium">{preview.title}</p>
+                {!factsLoaded && (
+                    <div role="status" className="text-sm">
+                        This agreement needs your practice's {missingDetails.join(missingDetails.length > 2 ? ', ' : ' and ')} before you can accept it.{' '}
+                        {onAddDetails && (
+                            <button type="button" className="btn btn-blue" onClick={onAddDetails} disabled={busy}>
+                                Add practice details
+                            </button>
+                        )}{' '}
+                        <button type="button" className="btn btn-blue-ghost" onClick={() => onRefresh()} disabled={busy}>
+                            Check practice details again
+                        </button>
+                    </div>
+                )}
                 <div className="baa-published max-h-[50vh] space-y-3 overflow-y-auto rounded border border-border bg-muted p-4 text-sm text-foreground">
                     <AgreementBlocks blocks={blocks} />
                     <div className="space-y-1 border-t border-border pt-3">

@@ -9,10 +9,12 @@ interface BaaSignModalProps {
     published?: PublishedBaaDocument | null;
     onClose: () => void;
     onSigned: (record: BaaRecord) => void;
+    suggestedTitle?: string;
 }
 
-const BaaSignModal: React.FC<BaaSignModalProps> = ({ pdfTemplateUrl, htmlTemplateUrl, published, onClose, onSigned }) => (
-    <BaaSignForm pdfTemplateUrl={pdfTemplateUrl} htmlTemplateUrl={htmlTemplateUrl} published={published} onSigned={onSigned}>
+const BaaSignModal: React.FC<BaaSignModalProps> = ({ pdfTemplateUrl, htmlTemplateUrl, published, onClose, onSigned, suggestedTitle }) => (
+    <BaaSignForm pdfTemplateUrl={pdfTemplateUrl} htmlTemplateUrl={htmlTemplateUrl} published={published} onSigned={onSigned}
+        suggestedTitle={suggestedTitle}>
         {({ body, actions, wide }) => (
             <Modal
                 title="Sign Akashic BAA"

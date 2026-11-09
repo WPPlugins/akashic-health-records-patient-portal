@@ -10,6 +10,8 @@ import { initialsOf } from "../ui/org-badge";
 import { assetUrl } from "../../utils/assetUrl";
 import { SandboxModeControl } from "../SandboxMode/SandboxModeControl.tsx";
 import { sandboxOffered } from "../SandboxMode/useSandboxEntry";
+import { otherStaffPractices } from "../StaffPractices/StaffPracticeLinks";
+import { useStaffPractices } from "../StaffPractices/StaffPracticesProvider";
 
 /**
  * The portal's own minimal header -, design-direction §1b/§1c items 1, 4, 5, 6, 10, 11.
@@ -76,10 +78,11 @@ const BrandLockup = ({
   children: React.ReactNode;
 }) => {
   const { canSwitch, openPracticeSwitcher } = usePracticeSwitcher();
+  const otherPractices = otherStaffPractices(useStaffPractices());
 
-  // Staff who can reach the sandbox choose the mode here, from the practice name.
-  if (!canSwitch && sandboxOffered()) {
-    return <SandboxModeControl practiceName={practiceName}>{children}</SandboxModeControl>;
+  // Staff choose the mode here, from the practice name, and find the other practices they work at.
+  if (!canSwitch && (sandboxOffered() || otherPractices.length > 0)) {
+    return <SandboxModeControl practiceName={practiceName} showModes={sandboxOffered()} otherPractices={otherPractices}>{children}</SandboxModeControl>;
   }
 
   if (!canSwitch) {

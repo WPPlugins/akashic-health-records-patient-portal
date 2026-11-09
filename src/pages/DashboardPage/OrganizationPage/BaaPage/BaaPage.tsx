@@ -81,6 +81,7 @@ const BaaPage: React.FC = () => {
     const [openAttempt, setOpenAttempt] = useState<OpenAttempt | null>(null);
     const [attemptBusy, setAttemptBusy] = useState(false);
     const [note, setNote] = useState<string | null>(null);
+    const [msaReviewNotice, setMsaReviewNotice] = useState<{ organizationId: string; text: string } | null>(null);
     const [baaRecord, setBaaRecord] = useState<BaaRecord | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -314,6 +315,9 @@ const BaaPage: React.FC = () => {
                     </DismissibleAlert>
                 </div>
             )}
+            {msaReviewNotice && msaReviewNotice.organizationId === wpOrganization.current?.id && (
+                <div className="mb-4"><DismissibleAlert status="error" onDismiss={() => setMsaReviewNotice(null)}>{msaReviewNotice.text}</DismissibleAlert></div>
+            )}
             {status === null && !awaitingFirst && !isLoading && !error && msaFirst && baaRecord?.msa?.preview && (
                 // The first BAA, standard or custom, follows the owner's MSA acceptance; an executed BAA never waits on it.
                 <div className="mb-8 space-y-4">
@@ -321,8 +325,8 @@ const BaaPage: React.FC = () => {
                     <MsaAcceptForm
                         key={baaRecord.msa.preview.version + baaRecord.msa.preview.factsDigest}
                         preview={baaRecord.msa.preview}
-                        onAccepted={reloadStatus}
-                        onRefresh={reloadStatus}
+                        onAccepted={() => { setMsaReviewNotice(null); reloadStatus(); }}
+                        onRefresh={(notice) => { if (notice && wpOrganization.current?.id) setMsaReviewNotice({ organizationId: wpOrganization.current.id, text: notice }); reloadStatus(); }}
                     >
                         {({ body, actions }) => (
                             <div className="space-y-4">
@@ -677,6 +681,7 @@ const BaaPage: React.FC = () => {
 
             {showSignModal && (
                 <BaaSignModal
+                    suggestedTitle={baaRecord?.msa?.selected?.signerTitle}
                     pdfTemplateUrl={baaRecord?.pdfTemplateUrl}
                     htmlTemplateUrl={baaRecord?.htmlTemplateUrl}
                     published={baaRecord?.document}

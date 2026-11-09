@@ -76,7 +76,7 @@ import PracticeAddressPanel, { type View as AddressView } from "../../../compone
 import OrganizationOwnerNotice from "../../../components/OrganizationOwnerNotice/OrganizationOwnerNotice";
 import ConfirmPracticeOwner from "./ConfirmPracticeOwner";
 import { getStaffCreationBlockers } from "../../../utils/organizationSetup";
-import { ownerCandidatesOf } from "../../../components/OrganizationOwnerNotice/ownerCandidates";
+import { useOwnerCandidates } from "../../../components/OrganizationOwnerNotice/useOwnerCandidates";
 import { useAuthServiceContext } from "../../../services/AuthService";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName";
 import { useFhirPractitioners } from "../../../hooks";
@@ -155,6 +155,8 @@ type PracticeDashboardPageProps = {
   canManageOrganization: boolean;
   /** staff: view; a door to the staff directory is offered only to someone who may read it. */
   canViewStaff?: boolean;
+  /** staff: manage; only then can the owner picker read who holds a proved Admin role. */
+  canManageStaff?: boolean;
   onSandboxRestored?: () => void;
   /** The practice chose to operate here; the page shows the full setup from the stored scope. */
   /** The practice as stored after it switched to operating. */
@@ -182,12 +184,16 @@ const PAPER_OVERLAYS = new Set<Overlay>(["clinician-readiness", "portal-pages"])
 type OverlayCopy = { title: string; step?: SetupStepId; subtitle?: string; unsaved?: string };
 
 // A list that failed or was refused is not loaded, which is not the same as an empty practice.
-export type ListCount = number | "checking" | "failed";
+export type ListCount = number | "checking" | "failed" | "refused";
+// A list the server refused to this role: retrying will not change it.
+export const refusedOr = (refused: boolean, count: ListCount): ListCount => refused ? "refused" : count;
 // An ownerless practice's reads are refused by the owner gate; "Couldn't load" would send the admin to retry.
 const WAITING_FOR_OWNER = "Waiting for an owner";
 const WAITING_FOR_AGENCY = "Waiting for the contractor to sign its agreement";
 const countLine = (count: ListCount, what: string, one: string, many: string, blocked?: string) =>
-  count === "failed"
+  count === "refused"
+    ? blocked ?? "Your role cannot see " + what
+    : count === "failed"
     ? blocked ?? "Couldn't load " + what
     : count === "checking" ? "Checking " + what : count + " " + (count === 1 ? one : many);
 
@@ -315,6 +321,7 @@ const PracticeDashboardPage = ({
   primaryLocation,
   canManageOrganization,
   canViewStaff = true,
+  canManageStaff = false,
   onSandboxRestored,
   onOperatingScopeChanged,
 }: PracticeDashboardPageProps) => {
@@ -500,10 +507,20 @@ const PracticeDashboardPage = ({
     setStepPosition({ number: setupSteps.findIndex((s) => s.id === id) + 1, total: setupSteps.length });
     openOverlay(`setup-${id}`);
   };
+  // The agreement was read with this page. Details saved in the steps since then reach it only by reading it again.
+  const msaFacts = baaRecord?.msa?.preview?.facts;
+  useEffect(() => {
+    if (activeOverlay === "setup-msa" && msaFacts && !(msaFacts.orgName.trim() && msaFacts.orgAddress.trim() && msaFacts.orgPhone.trim())) onMsaAccepted?.();
+    // Once for each opening: an answer that still lacks them is the sheet's to say, not a reason to read again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeOverlay]);
   // The permanent address comes before the five setup steps (hostname ruling, 2026-09-18).
   const address = canManageOrganization ? addressGate(addressClaimed) : "claimed";
   const needsAddress = address === "choose";
   const confirmOwner = canManageOrganization && address === "claimed" && needsFounderOwnerConfirmation(setupFacts);
+  const ownerPicker = useOwnerCandidates(practitionersList, selfCandidate, canManageStaff && (confirmOwner || activeOverlay === "setup-owner"));
+  // While standing is read nobody is ruled out yet, so the card does not ask for a new staff member.
+  const canNameSomeoneElse = ownerPicker.settling || ownerPicker.candidates.some((candidate) => candidate.id !== selfCandidate?.id);
   // A count still loading or unread is not a missing location; only a read zero is.
   const staffBlockers = getStaffCreationBlockers(organization, typeof locationsCount === "number" ? locationsCount : 1);
 
@@ -663,7 +680,7 @@ const PracticeDashboardPage = ({
       title: "Clinician appointment readiness",
       detail: `${countLine(clinicianSeatCount, "clinician seats", "active seat", "active seats", blocked)} · services & availability`,
       retry: retryIf(clinicianSeatCount, "clinician seats"),
-      onOpen: () => openOverlay("clinician-readiness"),
+      onOpen: clinicianSeatCount === "refused" ? undefined : () => openOverlay("clinician-readiness"),
     },
     {
       id: "identity",
@@ -746,7 +763,7 @@ const PracticeDashboardPage = ({
     ...capabilities.filter((c) => c.status === "needs-setup" || c.status === "needs-attention"),
     ...capabilities.filter((c) => c.status === "working" || c.status === "role-limited"),
   ];
-  const statusUnavailable = setup === "complete" && (statusRead === "failed" || statusRead === "denied");
+  const statusUnavailable = setup === "complete" && statusRead === "failed";
   const verdict = setup === "complete" && statusRead === "ready"
     ? needingAttention > 0 ? `${needingAttention} need attention` : "All working"
     : undefined;
@@ -888,14 +905,14 @@ const PracticeDashboardPage = ({
         <ConfirmPracticeOwner
           organizationId={organization.id}
           onConfirmed={onOwnerChanged}
-          canNameSomeoneElse={ownerCandidatesOf(practitionersList, selfCandidate).some((candidate) => candidate.id !== selfCandidate?.id)}
+          canNameSomeoneElse={canNameSomeoneElse}
           onAddStaff={() => navigate("/dashboard/staff/new")}
           staffBlockers={staffBlockers}
           nominatePath={
             <OrganizationOwnerNotice
               organizationId={organization.id}
               canNominate={canManageOrganization}
-              candidates={ownerCandidatesOf(practitionersList, selfCandidate)}
+              candidates={ownerPicker.candidates}
               onOwnerAssignedChange={(assigned) => {
                 if (assigned) onOwnerChanged();
               }}
@@ -984,7 +1001,7 @@ const PracticeDashboardPage = ({
               <section className="ak-card ak-card--panel ak-card--rule practice-setup" aria-label="Practice status">
                 <div className="ak-card__title">Practice status is not available to you</div>
                 <div className="practice-setup__next">
-                  Your account cannot read this practice's billing, so its status is not shown. An administrator can see it.
+                  Your role cannot read everything this status is built from, so it is not shown. An administrator can see it.
                 </div>
               </section>
             ) : statusRead === "failed" ? (
@@ -1125,14 +1142,14 @@ const PracticeDashboardPage = ({
             <ConfirmPracticeOwner
               organizationId={organization.id}
               onConfirmed={onOwnerChanged}
-              canNameSomeoneElse={ownerCandidatesOf(practitionersList, selfCandidate).some((candidate) => candidate.id !== selfCandidate?.id)}
+              canNameSomeoneElse={canNameSomeoneElse}
               onAddStaff={() => navigate("/dashboard/staff/new")}
               staffBlockers={staffBlockers}
               nominatePath={
                 <OrganizationOwnerNotice
                   organizationId={organization.id}
                   canNominate={canManageOrganization}
-                  candidates={ownerCandidatesOf(practitionersList, selfCandidate)}
+                  candidates={ownerPicker.candidates}
                   onOwnerAssignedChange={(assigned) => {
                     if (assigned) onOwnerChanged();
                   }}
@@ -1147,6 +1164,7 @@ const PracticeDashboardPage = ({
                 preview={baaRecord.msa.preview}
                 onDirtyChange={overlayDirty.report}
                 onRefresh={() => onMsaAccepted?.()}
+                onAddDetails={() => openSetupStep(setupSteps.find((step) => step.id === "location" && step.state !== "done")?.id ?? "contact")}
                 onAccepted={() => {
                   onMsaAccepted?.();
                   closeOverlay();
@@ -1193,6 +1211,7 @@ const PracticeDashboardPage = ({
               </div>
             ) : (
               <BaaSignForm
+                suggestedTitle={baaRecord?.msa?.selected?.signerTitle}
                 pdfTemplateUrl={baaRecord?.pdfTemplateUrl}
                 htmlTemplateUrl={baaRecord?.htmlTemplateUrl}
                 published={baaRecord?.document}

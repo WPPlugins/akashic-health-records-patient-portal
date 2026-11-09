@@ -32,6 +32,7 @@ interface UseFhirPractitionersReturn {
  */
     errorIsPermissionDenial: boolean;
     loadPractitioners: (force?: boolean) => Promise<void>;
+    readCurrentPractitioners: ReturnType<typeof usePractitionerServiceContext>['readCurrentPractitioners'];
     clearError: () => void;
     practitionersBundle: ReturnType<typeof usePractitionerServiceContext>['practitionersBundle'];
     practitionersList: ReturnType<typeof usePractitionerServiceContext>['practitionersList'];
@@ -45,7 +46,7 @@ export const useFhirPractitioners = (options: UseFhirPractitionersOptions = {}):
         refreshOnMount = false
     } = options;
 
-    const { fetchPractitionersWithPolling, practitionersBundle, practitionersList } = usePractitionerServiceContext();
+    const { fetchPractitionersWithPolling, readCurrentPractitioners, practitionersBundle, practitionersList } = usePractitionerServiceContext();
 
     // Loading from the first render, so nothing decides on the held list before the fresh one arrives.
     const [loading, setLoading] = useState(autoLoad && refreshOnMount);
@@ -98,6 +99,7 @@ export const useFhirPractitioners = (options: UseFhirPractitionersOptions = {}):
         error,
         errorIsPermissionDenial,
         loadPractitioners,
+        readCurrentPractitioners,
         clearError,
         practitionersBundle,
         practitionersList

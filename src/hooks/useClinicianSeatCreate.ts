@@ -6,7 +6,7 @@ import { environment } from '../environments/environment';
 import { viewerEpoch } from '../utils/writeThroughHold';
 import { isClinicianEnabled } from '../utils/clinicianEnabled';
 import { SaveRetiredError, useSaveScope, type SaveOperation } from '../utils/saveOperation';
-import { isProtectedNonclinicalRole, clinicianSeatReferences, clinicianSeatScopeDigest, clinicianSeatIntentDigest, ClinicianSeatReferenceUnavailable,
+import { clinicianSeatRefusedAsRead, isProtectedNonclinicalRole, clinicianSeatReferences, clinicianSeatScopeDigest, clinicianSeatIntentDigest, ClinicianSeatReferenceUnavailable,
     type ClinicianSeatCreateReference, type ClinicianSeatClientScope, type ClinicianSeatCreateResult,
     type KeyedClinicianSeatCreateResult } from '../utils/clinicianSeatCreate';
 
@@ -120,10 +120,20 @@ export const useClinicianSeatCreate = (options: Options) => {
         owner.admit();
         payload.current = { key: JSON.stringify(owner.clientScope), operationId: reference.operationId, body };
         setShown({ key: ownerKey, reference });
-        const result = await services.createClinicianPractitionerRole(body, { operationId: reference.operationId,
-            organizationId: owner.clientScope.organizationId, practitionerId: owner.clientScope.practitionerId,
-            purpose: flagged ? 'clinical' : 'nonclinical',
-            ...(reference.roleId ? { roleId: reference.roleId } : {}), mode, transport: owner.transport });
+        let result: Awaited<ReturnType<typeof services.createClinicianPractitionerRole>>;
+        try {
+            result = await services.createClinicianPractitionerRole(body, { operationId: reference.operationId,
+                organizationId: owner.clientScope.organizationId, practitionerId: owner.clientScope.practitionerId,
+                purpose: flagged ? 'clinical' : 'nonclinical',
+                ...(reference.roleId ? { roleId: reference.roleId } : {}), mode, transport: owner.transport });
+        } catch (error) {
+            owner.admit();
+            if (clinicianSeatRefusedAsRead(error, reference.operationId)) {
+                records.settle(reference); payload.current = undefined;
+                setShown({ key: ownerKey });
+            }
+            throw error;
+        }
         owner.admit();
         reference = records.bindRole(reference, result.roleId, Boolean(result.role));
         if (result.standing === 'enabled' || result.standing === 'created') { records.settle(reference); payload.current = undefined; reference = undefined; }

@@ -7,6 +7,7 @@ import {
   createContext,
   useContext,
   useRef,
+  useSyncExternalStore,
 } from "react";
 import {
   CognitoIdentityProviderClient,
@@ -62,6 +63,8 @@ import { chooseSignInWorkspace } from "../utils/signInWorkspace.ts";
 import { isStaffExperience, isPatientExperience } from "../utils/mountContext.ts";
 import { crossPortalHolding } from "../utils/crossPortalConflict.ts";
 import { agencyGrantFor, tokenNamesPractice, tokenRolesAtPractice } from "../utils/agencyGrant.ts";
+import { accessTokenHasScope } from "../utils/accessTokenScope";
+import { isClinicianEnabled } from "../utils/clinicianEnabled";
 import { resolvePortalIdentity, type PortalIdentityKind } from "../utils/portalIdentity.ts";
 import { recoverSignedInAs } from "../utils/recoverSignedInAs.ts";
 import { toE164 } from "../utils/phoneNumber";
@@ -81,7 +84,7 @@ import { noteSessionEndingHere } from './sessionEndedElsewhere';
 import { settleAdminGrant, type AdminGrantOutcome } from '../utils/settleAdminGrant';
 import { admittedWithin, isJustJoined, JOIN_PROBES, JoinNotReady, joinProbesFor, readWhileJoining } from "../utils/justJoinedHandoff";
 import { onPractitionerRolesChanged } from "../utils/practitionerRolesChanged";
-import { adoptOwnNewRole } from "../utils/adoptOwnNewRole";
+import { adoptOwnNewRole, createLatestRoleClaim, roleMayReplace } from "../utils/adoptOwnNewRole";
 import { clearAllDirectThreadCaches } from "../utils/directThreadCacheStorage.ts";
 import { clearPortalSession } from '../environments/portalStorageKey';
 import { portalSendRecovery } from '../utils/messaging/portalSendRecovery';
@@ -174,6 +177,8 @@ const committedTuple = () => {
   const view = credentials().current();
   return view.state === "signed-in" ? view.session.tuple : undefined;
 };
+const subscribeToToken = (wake: () => void) => credentials().onChange(wake);
+const committedAccessToken = () => committedTuple()?.accessToken ?? null;
 const unexpiredToken = (epoch: string | null): string | undefined => {
   const view = credentials().current();
   if (view.state !== "signed-in" || view.session.epoch !== epoch) return undefined;
@@ -291,6 +296,7 @@ const USER_ROLES = {
 */
 
 export const useAuthService = () => {
+  const accessToken = useSyncExternalStore(subscribeToToken, committedAccessToken, () => null);
   const [currentUser, setCurrentUser] = useState<IUser | null>(null);
   const [userRole, setUserRole] = useState<string | undefined>();
   const [practitionerRoles, setPractitionerRoles] = useState<
@@ -487,9 +493,8 @@ export const useAuthService = () => {
       }
 
       setPractitionerRoles((currentRoles) => {
-        const existingRole = currentRoles.some(
-          (role) => role.id === practitionerRole.id,
-        );
+        const existingRole = currentRoles.find((role) => role.id === practitionerRole.id);
+        if (!roleMayReplace(practitionerRole, existingRole)) return currentRoles;
 
         return existingRole
           ? currentRoles.map((role) =>
@@ -499,7 +504,8 @@ export const useAuthService = () => {
       });
 
       setSelectedPractitionerRole((currentRole) =>
-        currentRole?.id === practitionerRole.id ? practitionerRole : currentRole,
+        currentRole?.id === practitionerRole.id && roleMayReplace(practitionerRole, currentRole)
+          ? practitionerRole : currentRole,
       );
     },
     [isCurrentUserPractitionerRole],
@@ -1101,14 +1107,21 @@ export const useAuthService = () => {
   // Adding a role to yourself leaves this session's workspaces and token scopes as they were at sign-in.
   useEffect(() => {
     let active = true;
+    const claimLatest = createLatestRoleClaim();
     const stop = onPractitionerRolesChanged((role) => {
       if (!role) return;
+      if (!isCurrentUserPractitionerRole(role)) return;
+      const isLatest = claimLatest(role);
+      if (!isLatest) return;
       const organizationId = wpOrganization.current?.id;
       void adoptOwnNewRole(role, {
         isMine: isCurrentUserPractitionerRole,
         reMint: remintAccessToken,
+        tokenReady: (token) => !isClinicianEnabled(role) || accessTokenHasScope(token, 'user/ClinicalImpression.write'),
+        maxAttempts: 19,
+        waitBeforeRetry: () => new Promise((resolve) => setTimeout(resolve, 10_000)),
         adopt: upsertCurrentUserPractitionerRole,
-        stillCurrent: () => active && wpOrganization.current?.id === organizationId,
+        stillCurrent: () => active && wpOrganization.current?.id === organizationId && isLatest(),
         onRefreshFailed: () =>
           toast.warning("Your clinical role is saved. Sign out and back in to open its workspace."),
       });
@@ -1432,7 +1445,7 @@ export const useAuthService = () => {
         console.error("The join wait ran out before this member's own record could be read:", error);
         return false;
       }
-      // Refused, and the token itself no longer names this practice: they were removed from its staff.
+      // Refused, and the token does not name this practice: removed from its staff, or never on it.
       // Signing in again cannot change that, so the note says so instead of blaming us.
       if ((error as { status?: number })?.status === 403
         && tokenNamesPractice(await getValidToken().catch(() => null), wpOrganization.current?.id) === false) {
@@ -1966,6 +1979,7 @@ export const useAuthService = () => {
   );
 
   return {
+    canWriteClinicalImpression: accessTokenHasScope(accessToken, 'user/ClinicalImpression.write'),
     currentUser,
     setCurrentUser,
     takeUpAdminGrant,

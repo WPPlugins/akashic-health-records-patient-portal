@@ -6,6 +6,7 @@ import { Condition, Bundle } from 'fhir/r4';
 
 import { describeFetchFailure, isRefusedRead } from '../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../utils/cacheOwner';
+import { useChartWriteRefresh } from './useChartWriteRefresh';
 
 interface UseFhirConditionsOptions {
     /** The record standing to answer to; the open chart's when not given. */
@@ -81,7 +82,7 @@ export const useFhirConditions = (options: UseFhirConditionsOptions = {}): UseFh
     const [tempConditionsBundle, setTempConditionsBundle] = useState<Bundle<Condition> | null>(null);
     const [tempConditionsList, setTempConditionsList] = useState<Condition[]>([]);
 
-    const loadConditions = useCallback(async () => {
+    const loadConditions = useCallback(async (fresh = false) => {
         if (!patientState) {
             return;
         }
@@ -92,7 +93,7 @@ export const useFhirConditions = (options: UseFhirConditionsOptions = {}): UseFh
         askingFor.current = patientState.id;
 
         try {
-            await fetchConditionsWithPolling(patientState);
+            await fetchConditionsWithPolling(patientState, fresh);
         } catch (err) {
             if (askingFor.current !== patientState.id) return;
             console.error('Failed to load conditions:', err);
@@ -103,6 +104,7 @@ export const useFhirConditions = (options: UseFhirConditionsOptions = {}): UseFh
             if (askingFor.current === patientState.id) setLoading(false);
         }
     }, [patientState, fetchConditionsWithPolling, errorMessage]);
+    useChartWriteRefresh('Condition', Boolean(autoLoad && patientState && conditionsBundle && cachedForPatientId === patientState.id), () => loadConditions(true));
 
     const loadTempConditions = useCallback(async () => {
         if (!tempPatientState) {

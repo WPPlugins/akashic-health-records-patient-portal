@@ -3,6 +3,8 @@ import { createdAtOrganization } from "./createdAtOrganization";
 import { readReportText } from "./reportText";
 import { WITHDRAWN_RESULT_TEXT, withheldText } from "./returnedPublication";
 import { medicationNameOf } from "./medicationName";
+import { unnamedRequest } from "./medicationMeaning";
+import { hasPersonalRecordSource } from "./personalRecordSource";
 
 /**
  * ONE MERGED STREAM ACROSS EVERY PRACTICE - the spine of the approved record.
@@ -27,7 +29,7 @@ import { medicationNameOf } from "./medicationName";
  * A patient never sees the word. `EPISODE` is a resource type; a patient calls it *"a course of
  * care"* `_CLAUDE/2026-08-26-ruling-patient-facing-surfaces-use-patient-words.md`.
  */
-export type RecordEventKind = "visit" | "care" | "results" | "prescription" | "imaging";
+export type RecordEventKind = "visit" | "care" | "results" | "prescription" | "imported-medication" | "imaging";
 
 export interface RecordEvent {
     /** Stable within a stream. `<resourceType>/<id>`, so two kinds can never collide. */
@@ -475,9 +477,10 @@ export const resultsEvent = (
  */
 export const prescriptionEvent = (request: MedicationRequest): RecordEvent => ({
     id: `MedicationRequest/${request.id}`,
-    kind: "prescription",
+    // An imported request is what the other system recorded, so it is never a prescription, in its row or its filter.
+    kind: hasPersonalRecordSource(request) ? "imported-medication" : "prescription",
     when: request.authoredOn,
-    title: medicationNameOf(request) ?? "Prescription",
+    title: medicationNameOf(request) ?? unnamedRequest(request),
     detail: request.dosageInstruction?.[0]?.text?.trim(),
     ...practiceOf(request, request.requester),
     ...clinicianOf(request.requester),
@@ -485,7 +488,8 @@ export const prescriptionEvent = (request: MedicationRequest): RecordEvent => ({
         request.reasonReference ?? [],
         (request.reasonCode ?? []).map((reason) => reason.text),
     ),
-    to: undefined,
+    // An imported request opens on its own page, which names where it came from.
+    to: hasPersonalRecordSource(request) && request.id ? `/dashboard/patient/medications/medication-requests/${request.id}` : undefined,
 });
 
 /**

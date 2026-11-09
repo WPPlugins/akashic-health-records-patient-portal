@@ -10,6 +10,7 @@ import {
     addCalendarDays,
     calendarDateInZone,
     dayOfWeekOf,
+    viewerDiffersFromPractice,
     viewerTimeZone,
     zonedWallClockToInstant,
 } from '../../../utils/practiceTimezone';
@@ -31,6 +32,30 @@ export type StaffScheduleEventProps = {
     status: StaffScheduleStatus;
     statusLabel: string;
     description?: string;
+    /** The site clock the hours were set on; the list shows them on the viewer's clock and says so. */
+    siteZone?: string;
+};
+
+/**
+ * An entry's hours as the list shows them: on the viewer's clock, labelled with that clock whenever it
+ * differs from the site's, since an unlabelled converted time reads as the site's own hours.
+ */
+export const scheduleEventTimeText = (
+    start: Date | null, end: Date | null, allDay: boolean, siteZone: string | undefined,
+    viewerZone: string = viewerTimeZone(),
+): string => {
+    if (allDay) return 'All day';
+    if (!start) return '';
+    const format = (instant: Date, withZone: boolean) => new Intl.DateTimeFormat('en-US', {
+        timeZone: viewerZone, hour: 'numeric', minute: '2-digit', hour12: true, ...(withZone ? { timeZoneName: 'short' as const } : {}),
+    }).format(instant);
+    // Either end can fall on another clock; a shift across the viewer's own clock change names both ends' clocks.
+    const labelled = Boolean(siteZone && (viewerDiffersFromPractice(start, siteZone, viewerZone)
+        || (end && viewerDiffersFromPractice(end, siteZone, viewerZone))));
+    if (!end) return format(start, labelled);
+    const zoneAt = (instant: Date) => new Intl.DateTimeFormat('en-US', { timeZone: viewerZone, timeZoneName: 'short' })
+        .formatToParts(instant).find((part) => part.type === 'timeZoneName')?.value;
+    return format(start, labelled && zoneAt(start) !== zoneAt(end)) + '\u2013' + format(end, labelled);
 };
 
 const DAY_CODES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -83,7 +108,7 @@ export const buildStaffScheduleEvents = (
         }
 
         const zone = zoneOf(record) ?? viewerTimeZone();
-        const props = { scheduleId, staffName, roleLabel, locationLabel, servicesLabel };
+        const props = { scheduleId, staffName, roleLabel, locationLabel, servicesLabel, siteZone: zone };
 
         let firstDate = calendarDateInZone(visibleRange.start, zone);
         let lastDate = calendarDateInZone(new Date(visibleRange.end.getTime() - 1), zone);

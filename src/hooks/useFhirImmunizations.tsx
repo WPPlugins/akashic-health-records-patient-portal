@@ -5,6 +5,7 @@ import { usePatientServiceContext, useImmunizationServiceContext } from '../serv
 
 import { describeFetchFailure } from '../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../utils/cacheOwner';
+import { useChartWriteRefresh } from './useChartWriteRefresh';
 
 interface UseFhirImmunizationsOptions {
     /** The record standing to answer to; the open chart's when not given. */
@@ -63,7 +64,7 @@ export const useFhirImmunizations = (options: UseFhirImmunizationsOptions = {}):
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
 
-    const loadImmunizations = useCallback(async () => {
+    const loadImmunizations = useCallback(async (fresh = false) => {
         if (!patientState) {
             return;
         }
@@ -72,7 +73,7 @@ export const useFhirImmunizations = (options: UseFhirImmunizationsOptions = {}):
         setError(undefined);
 
         try {
-            await fetchImmunizationsWithPolling(patientState);
+            await fetchImmunizationsWithPolling(patientState, fresh);
         } catch (err) {
             console.error('Failed to load immunizations:', err);
             setError(describeFetchFailure(err, errorMessage));
@@ -80,6 +81,7 @@ export const useFhirImmunizations = (options: UseFhirImmunizationsOptions = {}):
             setLoading(false);
         }
     }, [patientState, fetchImmunizationsWithPolling, errorMessage]);
+    useChartWriteRefresh('Immunization', Boolean(autoLoad && patientState && immunizationsBundle && cachedForPatientId === patientState.id), () => loadImmunizations(true));
 
     const clearError = useCallback(() => {
         setError(undefined);

@@ -5,6 +5,7 @@ import { Observation, Bundle } from 'fhir/r4';
 
 import { describeFetchFailure, isRefusedRead } from '../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../utils/cacheOwner';
+import { useChartWriteRefresh } from './useChartWriteRefresh';
 
 interface UseFhirObservationsOptions {
     autoLoad?: boolean;
@@ -93,6 +94,7 @@ export const useFhirObservations = (options: UseFhirObservationsOptions = {}): U
     }, [patientState, fetchObservationsWithPolling, errorMessage]);
     const loadObservations = useCallback(() => read(false), [read]);
     const refreshObservations = useCallback(() => read(true), [read]);
+    useChartWriteRefresh('Observation', Boolean(autoLoad && patientState && observationsBundle && cachedForPatientId === patientState.id), refreshObservations);
 
     const loadTempObservations = useCallback(async () => {
         if (!tempPatientState) {

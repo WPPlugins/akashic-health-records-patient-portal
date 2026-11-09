@@ -3,7 +3,8 @@ import { formatDate, formatMonthYear, formatShortDate } from "../../../../utils/
 import { createdAtOrganization } from "../../../../utils/createdAtOrganization";
 import { fhirCalendarDate } from "../../../../utils/practiceTimezone";
 import { medicationNameOf } from "../../../../utils/medicationName";
-import { requestMeaning, statementMeaning, statementSource, type MedicationMeaning } from "../../../../utils/medicationMeaning";
+import { hasPersonalRecordSource } from "../../../../utils/personalRecordSource";
+import { requestMeaning, statementMeaning, statementSource, unnamedRequest, type MedicationMeaning } from "../../../../utils/medicationMeaning";
 
 /**
  * One line on the patient's medication list.
@@ -43,6 +44,8 @@ export type MedicationRow = {
    * about how much medicine is left, so it is never shown as days left.
    */
   validUntil?: string;
+  /** An imported request, kept so its row can name where it came from. */
+  imported?: MedicationRequest;
 };
 
 export type MedicationLists = {
@@ -82,7 +85,7 @@ const requestRow = (request: MedicationRequest, index: number): MedicationRow | 
   return {
     id: request.id ? `MedicationRequest/${request.id}` : `MedicationRequest#unidentified-${index}`,
     path: request.id ? `medication-requests/${request.id}` : undefined,
-    name: medicationNameOf(request) ?? "Prescription",
+    name: medicationNameOf(request) ?? unnamedRequest(request),
     schedule: pastTense(request.dosageInstruction?.[0]?.text?.trim(), past),
     provenance,
     organization: createdAtOrganization(request).name,
@@ -91,6 +94,7 @@ const requestRow = (request: MedicationRequest, index: number): MedicationRow | 
     group: groupOf(meaning),
     ...(meaning.group === "current" ? { kind: meaning.kind } : {}),
     validUntil: request.dispenseRequest?.validityPeriod?.end,
+    ...(hasPersonalRecordSource(request) ? { imported: request } : {}),
   };
 };
 

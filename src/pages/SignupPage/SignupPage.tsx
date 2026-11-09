@@ -13,6 +13,7 @@ import { Controller, FormProvider, useForm } from 'react-hook-form';
 import { environment } from '../../environments/environment.ts';
 import { Organization } from 'fhir/r4';
 import { describeAuthError } from '../../utils/authErrorMessages';
+import { describeFoundingRefusal } from '../../utils/foundingSignupRefusal';
 import { isPatientExperience } from '../../utils/mountContext';
 import { toE164 } from '../../utils/phoneNumber';
 import { rememberSignupDetails } from '../../utils/signupDetailsHandoff';
@@ -98,7 +99,7 @@ const SignupPage = () => {
         setSecondsUntilResend(Math.ceil(RESEND_COOLDOWN_MS / 1000));
     };
 
-    const checkUserCount = async (maxAttempts = 20): Promise<boolean> => {
+    const checkUserCount = async (maxAttempts = 8): Promise<boolean> => {
         let attempts = 0;
         let consecutiveSuccesses = 0;
         const requiredConsecutiveSuccesses = 3;
@@ -127,7 +128,7 @@ const SignupPage = () => {
                             return;
                         }
 
-                        setTimeout(attemptCheck, 3000);
+                        setTimeout(attemptCheck, 1000);
                     } catch (error) {
                         console.error('Error checking user count:', error);
 
@@ -138,7 +139,7 @@ const SignupPage = () => {
                             return;
                         }
 
-                        setTimeout(attemptCheck, 3000);
+                        setTimeout(attemptCheck, 1000);
                     }
                 };
 
@@ -304,7 +305,7 @@ const SignupPage = () => {
                 resumeVerification(String(email).trim());
                 return;
             }
-            setError(describeAuthError(error).message);
+            setError(context === 'admin' ? describeFoundingRefusal(error) ?? describeAuthError(error).message : describeAuthError(error).message);
         } finally {
             setIsLoading(false);
         }

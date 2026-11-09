@@ -1,7 +1,7 @@
 {
   "name": "akashic-health-records-patient-portal",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "type": "module",
   "engines": {
     "npm": ">=11"
@@ -29,7 +29,6 @@
     "catalogue:check": "node scripts/record-field-catalogue.mjs --check",
     "reusables": "node scripts/reusables-index.mjs",
     "reusables:check": "node scripts/reusables-index.mjs --check",
-    "reusables:described": "vitest run _TESTS/__tests__/theReusableIndexCannotGoStale.test.ts",
     "reusables:gaps": "node scripts/reusables-index.mjs --gaps",
     "comments:ratchet": "node scripts/comment-decoration-ratchet.js",
     "inert-colour:ratchet": "node scripts/inert-text-colour-ratchet.js",
@@ -39,8 +38,7 @@
     "bang:ratchet": "node scripts/bang-override-ratchet.js",
     "ink:ratchet": "node scripts/pure-black-ratchet.js",
     "bang:ratchet:update": "node scripts/bang-override-ratchet.js --update",
-    "guards": "node scripts/guards.mjs",
-    "ratchets": "npm run typecheck:ratchet && npm run a11y:ratchet && npm run reusables:check && npm run reusables:described && npm run catalogue:check && npm run agreements:check && npm run bang:ratchet && npm run ink:ratchet && npm run comments:ratchet && npm run inert-colour:ratchet && npm run hardcoded-colour:ratchet && npm run console:ratchet",
+    "ratchets": "npm run typecheck:ratchet && npm run a11y:ratchet && npm run reusables:check && npm run catalogue:check && npm run agreements:check && npm run bang:ratchet && npm run ink:ratchet && npm run comments:ratchet && npm run inert-colour:ratchet && npm run hardcoded-colour:ratchet && npm run console:ratchet",
     "ratchets:fast": "npm run a11y:ratchet && npm run reusables:check && npm run catalogue:check && npm run agreements:check && npm run bang:ratchet && npm run ink:ratchet && npm run comments:ratchet && npm run inert-colour:ratchet && npm run hardcoded-colour:ratchet && npm run console:ratchet",
     "test": "vitest run",
     "preview": "vite preview",

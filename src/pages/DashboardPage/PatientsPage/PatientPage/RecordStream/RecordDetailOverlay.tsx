@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
+import { matchPath, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
 
 /**
  * ONE VISIT OR RESULT, OPENED BESIDE A LIST THAT NEVER GOES AWAY.
@@ -42,6 +42,10 @@ export const useTwoPanes = (): boolean => {
 };
 
 /** Whether a visit or a result is open, read from the address rather than from state. */
+/** Whether a row's page opens in the pane beside the list; any other page leaves the stream. */
+export const opensInPane = (to: string): boolean =>
+    Boolean(matchPath("/dashboard/patient/visit/:visitId", to) || matchPath("/dashboard/patient/result/:resultId", to));
+
 export const useRecordDetailOpen = (): boolean => {
     const visit = useMatch("/dashboard/patient/visit/:visitId");
     const result = useMatch("/dashboard/patient/result/:resultId");

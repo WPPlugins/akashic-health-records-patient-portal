@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { replaceSavedRoles, replacedSourceRoles } from '../../../../../../utils/replacedRoles';
 import { DismissibleAlert } from '../../../../../../components/ui/dismissible-alert';
 import { Flex, FlexItem } from '../../../../../../components/ui/flex';
 import { Text } from '../../../../../../components/ui/text';
@@ -45,6 +46,8 @@ import { useClinicianSeatCreate } from '../../../../../../hooks/useClinicianSeat
 import { SavedClinicianSeatActions } from '../../../../../../components/ClinicianSeat/SavedClinicianSeatActions';
 import { isSaveRetired } from '../../../../../../utils/saveOperation';
 import { activeStaffRoles } from '../../../../../../utils/activeStaffRoles';
+import { heldPractitionerRoles } from '../../../../../../utils/heldPractitionerRoles';
+import { NO_OPEN_WORKSPACE_REASON, newlyOpensNothing, workspaceStandingOf } from '../../../../../../utils/staff/practitionerInvitationAccess';
 import { SandboxRoleNote } from '../../../../../../components/SandboxMode/SandboxRoleNote';
 
 // Thin adapter over the shared reconciler for the Roles & Specialties edit save path: diffs the
@@ -188,6 +191,9 @@ export const stripCoupledAssignmentsFromRole = (
         code: retainedCode.length > 0 ? retainedCode : undefined,
     };
 };
+
+export const describeRoleDeleteFailure = (error: unknown): string =>
+    describeWriteFailure(error, 'Failed to delete staff role');
 
 const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
     // Rendered both as a route (`/roles/:practitionerRoleId`) and inline in the Roles tab (roleId prop = the
@@ -488,6 +494,23 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                     return;
                 }
 
+                // The union across their roles as this save will leave them: the others after the coupled strip the
+                // cascade below writes, and this one as submitted: Active from the form, its period as stored.
+                const others = workspaceStandingOf(organization, existingRoles
+                    .filter((role) => role.id !== practitionerRole?.id)
+                    .map((role) => (removedCoupledOrgRoleCodes.length > 0
+                        ? stripCoupledAssignmentsFromRole(role, removedCoupledOrgRoleCodes, removedWorkspaces, getCognitoGroup(role))
+                        : undefined) ?? role));
+                const editedCounts = heldPractitionerRoles([{ ...(practitionerRole as PractitionerRole), active: roleFormData.active !== false }]).length > 0;
+                if (newlyOpensNothing(workspaceStandingOf(organization, existingRoles), {
+                    organization,
+                    codings: [...others.codings, ...(editedCounts ? reconciledCode : [])],
+                    workspaces: [...others.workspaces, ...(editedCounts ? reconciledWorkspaceFormKeys : [])],
+                })) {
+                    setError(NO_OPEN_WORKSPACE_REASON);
+                    return;
+                }
+
                 if (!practitionerRole?.meta?.versionId
                     || practitionerRole.practitioner?.reference !== `Practitioner/${owner.clientScope.practitionerId}`
                     || practitionerRole.organization?.reference !== `Organization/${owner.clientScope.organizationId}`) {
@@ -511,7 +534,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                 // Cascade the removal across the staff member's OTHER roles. The permission floor
                 // resolves from ANY role's coding and the Workspaces tab reads the union of every role's
                 // workspaces, so a strip confined to this role would leave both standing.
-                const cascadedRoles: PractitionerRole[] = [];
+                const cascadedRoles: Array<[PractitionerRole, PractitionerRole]> = [];
                 if (removedCoupledOrgRoleCodes.length > 0) {
                     for (const existingRole of existingRoles) {
                         owner.admit();
@@ -524,33 +547,39 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                             transport: owner.transport, organizationId: owner.clientScope.organizationId,
                             expectedVersion: existingRole.meta?.versionId,
                         }), true);
-                        owner.admit(); cascadedRoles.push(saved);
+                        owner.admit(); cascadedRoles.push([existingRole, saved]);
                     }
                 }
 
-                const savedRoles = [result, ...cascadedRoles];
-                const savedRoleById = new Map(
-                    savedRoles
-                        .filter((role): role is PractitionerRole & { id: string } => Boolean(role.id))
-                        .map((role) => [role.id, role]),
-                );
+                // Keyed by the role each was saved from: an authority edit can come back as a new role.
+                const sources: Array<[PractitionerRole, PractitionerRole]> = [[practitionerRole, result], ...cascadedRoles];
+                const savedRoles = sources.map(([, saved]) => saved);
+                const savedRoleById = new Map(sources
+                    .filter(([source]) => Boolean(source.id))
+                    .map(([source, saved]) => [source.id as string, saved]));
 
                 setPractitionerState((prev) =>
                     owner.isCurrentScope() && prev?.practitioner.id === owner.clientScope.practitionerId ? {
                         practitioner: prev.practitioner,
-                        roles: prev.roles.map(p => (p.id ? savedRoleById.get(p.id) : undefined) ?? p)
+                        roles: replaceSavedRoles(prev.roles, savedRoleById)
                     } : prev
                 );
 
                 setPractitionersList(prev =>
                     owner.isCurrentScope() ? prev.map(item =>
                         item.practitioner.id === owner.clientScope.practitionerId
-                            ? { ...item, roles: item.roles.map(p => (p.id ? savedRoleById.get(p.id) : undefined) ?? p) }
+                            ? { ...item, roles: replaceSavedRoles(item.roles, savedRoleById) }
                             : item
                     ) : prev
                 );
 
+                replacedSourceRoles(sources.map(([source]) => source), savedRoleById)
+                    .forEach(source => { owner.admit(); removeCurrentUserPractitionerRole(source); });
                 savedRoles.forEach(role => { owner.admit(); upsertCurrentUserPractitionerRole(role); });
+                // The editor follows a replaced role to its new id; inline, the Roles tab passes the id it shows.
+                if (!roleId && result.id && result.id !== practitionerRole.id) {
+                    owner.admit(); navigate(`../${result.id}`, { relative: 'path' });
+                }
             }
 
             owner.admit(); setSuccess(`Staff role ${isNew ? 'created' : 'updated'} successfully.`);
@@ -572,6 +601,14 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
 
     const handleDeletePractitionerRole = async () => {
         if (!practitionerRole) return;
+
+        const held = activeStaffRoles(practitionerState?.roles);
+        if (newlyOpensNothing(workspaceStandingOf(wpOrganization.current, held),
+            workspaceStandingOf(wpOrganization.current, held.filter((role) => role.id !== practitionerRole.id)))) {
+            setShowDeleteModal(false);
+            setError(NO_OPEN_WORKSPACE_REASON);
+            return;
+        }
 
         try {
             await deletePractitionerRole(practitionerRole);
@@ -595,7 +632,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
             navigate('..', { relative: 'path' });
         } catch (error) {
             console.error('Failed to delete staff role:', error);
-            setError('Failed to delete staff role. Please try again.');
+            setError(describeRoleDeleteFailure(error));
         } finally {
             setShowDeleteModal(false);
         }

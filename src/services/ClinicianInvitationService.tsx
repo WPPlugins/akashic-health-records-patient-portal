@@ -4,6 +4,7 @@ import type { PractitionerRole } from 'fhir/r4';
 import { HttpError, useHttpService } from './HttpService.tsx';
 import type { SaveTransport } from '../utils/saveOperation';
 import { newInvitationOperationId } from '../utils/staff/invitationOutcome';
+import { heldJoinAction, type HeldJoinAction } from '../utils/staff/heldJoinAction';
 
 /**
  * INVITE-FIRST CLINICIANS (akashic-docs identity/invite-first-clinician-contract.md).
@@ -164,12 +165,14 @@ export type AcceptOutcome =
     // signIn: the one-time staff sign-in secret an accept returns, so the invite page reaches the workspace
     // without a second emailed code. Null or absent: the page sends them to the staff sign-in.
     | { kind: 'accepted'; organizationId: string; practitionerId?: string; practitionerRoleId?: string; signIn?: { secret: string } | null }
+    | { kind: 'pending'; invitationId: string; reason: string; detail?: string }
     | { kind: 'code-required'; invitedEmail: string }
-    | { kind: 'refused'; reason: string; message: string; detail?: string };
+    // action: who can clear a held join. 'try-later' is ours, so the link is kept; 'ask-practice' needs a new invitation.
+    | { kind: 'refused'; reason: string; message: string; detail?: string; action?: HeldJoinAction };
 
-const reasonOf = (error: unknown): { reason?: string; message?: string; invitedEmail?: string; detail?: string } =>
+const reasonOf = (error: unknown): { reason?: string; message?: string; invitedEmail?: string; detail?: string; action?: unknown } =>
     error instanceof HttpError && error.body && typeof error.body === 'object'
-        ? error.body as { reason?: string; message?: string; invitedEmail?: string; detail?: string }
+        ? error.body as { reason?: string; message?: string; invitedEmail?: string; detail?: string; action?: unknown }
         : {};
 
 export const useClinicianInvitationService = () => {
@@ -238,11 +241,16 @@ export const useClinicianInvitationService = () => {
     /** The server's refusals are part of the flow (a code to enter, an expired link), so they are returned. */
     const acceptInvitation = useCallback(async (token: string, code?: string, signal?: AbortSignal): Promise<AcceptOutcome> => {
         try {
-            const response = await post<{ organizationId: string; practitionerId?: string; practitionerRoleId?: string }>(
+            const response = await post<{ status?: string; invitationId?: string; reason?: string; detail?: string; organizationId: string; practitionerId?: string; practitionerRoleId?: string }>(
                 `${API_URL}/clinician-invitations/accept`,
                 code ? { token, code } : { token },
                 signal ? { signal } : undefined,
             );
+            if (response.status === 'pending') {
+                if (!response.invitationId || !response.reason) throw new Error('The invitation pending answer is unreadable.');
+                return { kind: 'pending', invitationId: response.invitationId, reason: response.reason,
+                    ...(response.detail && { detail: response.detail }) };
+            }
             return { kind: 'accepted', ...response };
         } catch (error) {
             const body = reasonOf(error);
@@ -253,6 +261,7 @@ export const useClinicianInvitationService = () => {
                 return {
                     kind: 'refused', reason: body.reason, message: body.message ?? 'This invitation could not be accepted.',
                     ...(typeof body.detail === 'string' && body.detail ? { detail: body.detail } : {}),
+                    ...(heldJoinAction(body.action) ? { action: heldJoinAction(body.action) } : {}),
                 };
             }
             throw error;

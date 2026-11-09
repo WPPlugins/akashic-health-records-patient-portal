@@ -10,6 +10,7 @@ import { useStaffPermissionServiceContext } from '../../../../../services/StaffP
 import { formatFhirHumanName } from '../../../../../utils/fhirHumanName';
 import { resolveProviderSetupChain } from '../../../../../utils/booking/providerSetupChain';
 import BookabilityPanel from '../../../../../components/booking/BookabilityPanel';
+import { scheduleLinkFor } from '../../../SchedulesPage/scheduleDrill';
 
 // "What can patients actually book with this provider, and if not - why?"
 //
@@ -129,7 +130,7 @@ const StaffPatientBookingPage = () => {
                                 )}
                                 {!link.done && link.id === 'scheduleWithHours' && canManage('schedules') && (
                                     <button type="button" className="btn btn-blue-ghost-sm mt-2"
-                                            onClick={() => navigate('/dashboard/schedules')}>
+                                            onClick={() => navigate(...scheduleLinkFor(practitionerId))}>
                                         Set up schedule
                                     </button>
                                 )}

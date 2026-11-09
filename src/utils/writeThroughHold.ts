@@ -241,6 +241,23 @@ const lostAnswers = new Map<string, number>();
 const lostAnswerListeners = new Set<() => void>();
 const lostAnswersChanged = (): void => { lostAnswerListeners.forEach((listener) => listener()); };
 const changedAt = new Map<string, number>();
+const writeListeners = new Set<(resourceType: string) => void>();
+let writeChannel: BroadcastChannel | undefined;
+const CHART_WRITE_CHANNEL = 'akashic:chart-write';
+const changedWrite = (resourceType: string, now: number): void => {
+    changedAt.set(resourceType, now);
+    bump(resourceType);
+    writeListeners.forEach((listener) => listener(resourceType));
+};
+const openWriteChannel = (): void => {
+    if (writeChannel || typeof BroadcastChannel === 'undefined') return;
+    try {
+        writeChannel = new BroadcastChannel(CHART_WRITE_CHANNEL);
+        writeChannel.onmessage = (event: MessageEvent<unknown>) => {
+            if (typeof event.data === 'string') changedWrite(event.data, Date.now());
+        };
+    } catch { /* A blocked channel leaves this tab's own refresh working. */ }
+};
 // Counts every change to what the hold would show for a type, so a cache can tell it is stale without a clock.
 const generations = new Map<string, number>();
 // When each search bundle started, so its answer is ordered against the writes and searches around it.
@@ -321,8 +338,20 @@ export const onViewerChange = (listener: () => void): (() => void) => {
     return () => { viewerListeners.delete(listener); };
 };
 
+/** Tell open lists that a write of this type settled, including lists in another tab. No record data is sent. */
+export const onWriteChange = (listener: (resourceType: string) => void): (() => void) => {
+    writeListeners.add(listener);
+    openWriteChannel();
+    return () => { writeListeners.delete(listener); };
+};
+/** Whether this tab has seen a write since its viewer state was cleared. */
+export const hasNotedWrite = (resourceType: string): boolean => changedAt.has(resourceType);
 // A list cached before a write of its type is stale even when the write answered with no resource to hold.
-export const noteWrite = (resourceType: string, now = Date.now()): void => { changedAt.set(resourceType, now); bump(resourceType); };
+export const noteWrite = (resourceType: string, now = Date.now()): void => {
+    changedWrite(resourceType, now);
+    openWriteChannel();
+    try { writeChannel?.postMessage(resourceType); } catch { /* The local list still refreshes. */ }
+};
 
 /** Changes whenever what the hold would show for this type may have: a write, a settle, an expiry or a viewer change. */
 export const holdGeneration = (resourceType: string, now = Date.now()): number => {

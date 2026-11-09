@@ -307,7 +307,7 @@ const getFullCalendarView = (
 
 const AppointmentsPage = () => {
     const navigate = useNavigate();
-    const { USER_ROLES, wpOrganization, currentUser, userRole } = useAuthServiceContext();
+    const { USER_ROLES, currentOrganization, currentUser, userRole } = useAuthServiceContext();
     const location = useLocation();
     // The front desk's view of this page, as the receptionist deck draws it.
     const isDesk = userRole === USER_ROLES.RECEPTIONIST;
@@ -328,8 +328,8 @@ const AppointmentsPage = () => {
  * Hidden entirely when the clocks match, which is the ordinary in-practice case.
  */
     const viewerZoneLabel = useMemo(
-        () => viewerZoneLabelFor(new Date(), practiceTimeZoneOf(wpOrganization.current ?? undefined)),
-        [wpOrganization],
+        () => viewerZoneLabelFor(new Date(), practiceTimeZoneOf(currentOrganization)),
+        [currentOrganization],
     );
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
     // - the calendar was the ONE availability caller still reading a block in the

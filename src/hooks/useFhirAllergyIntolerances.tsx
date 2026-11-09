@@ -5,6 +5,7 @@ import { usePatientServiceContext, useAllergyIntoleranceServiceContext } from '.
 
 import { describeFetchFailure, isRefusedRead } from '../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../utils/cacheOwner';
+import { useChartWriteRefresh } from './useChartWriteRefresh';
 
 interface UseFhirAllergyIntolerancesOptions {
     /** The record standing to answer to; the open chart's when not given. */
@@ -66,7 +67,7 @@ export const useFhirAllergyIntolerances = (options: UseFhirAllergyIntolerancesOp
     const [error, setError] = useState<string | undefined>();
     const [refused, setRefused] = useState(false);
 
-    const loadAllergyIntolerances = useCallback(async () => {
+    const loadAllergyIntolerances = useCallback(async (fresh = false) => {
         if (!patientState) {
             return;
         }
@@ -76,7 +77,7 @@ export const useFhirAllergyIntolerances = (options: UseFhirAllergyIntolerancesOp
         setRefused(false);
 
         try {
-            await fetchAllergyIntolerancesWithPolling(patientState);
+            await fetchAllergyIntolerancesWithPolling(patientState, fresh);
         } catch (err) {
             console.error('Failed to load allergies and intolerances:', err);
             setError(describeFetchFailure(err, errorMessage));
@@ -85,6 +86,7 @@ export const useFhirAllergyIntolerances = (options: UseFhirAllergyIntolerancesOp
             setLoading(false);
         }
     }, [patientState, fetchAllergyIntolerancesWithPolling, errorMessage]);
+    useChartWriteRefresh('AllergyIntolerance', Boolean(autoLoad && patientState && allergyIntolerancesBundle && cachedForPatientId === patientState.id), () => loadAllergyIntolerances(true));
 
     const clearError = useCallback(() => {
         setError(undefined);

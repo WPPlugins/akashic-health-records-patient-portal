@@ -26,7 +26,8 @@ export type MsaPreview = {
 
 export type MsaSummary = {
   standing: MsaStanding;
-  selected: { version: string; acceptedAt: string; operationId: string } | null;
+  /** `signerTitle` is present only when the signed-in account is the one that accepted. */
+  selected: { version: string; acceptedAt: string; operationId: string; signerTitle?: string } | null;
   preview: MsaPreview | null;
 };
 
