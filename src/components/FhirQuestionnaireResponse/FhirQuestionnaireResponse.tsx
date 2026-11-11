@@ -183,7 +183,7 @@ export const FhirQuestionnaireResponse: React.FC<FhirQuestionnaireResponseProps>
                 )}
 
                 {/* subject */}
-                <FhirReference label="The subject of the questions"
+                <FhirReference label="Who the answers are about"
                                context="subject"
                                referenceType="Questionnaire"
                                referenceList={questionnaireList}
@@ -211,14 +211,14 @@ export const FhirQuestionnaireResponse: React.FC<FhirQuestionnaireResponseProps>
                             render={({ field }) => (
                                 <InputControl
                                               {...field}
-                                              label="Date the answers were gathered"
+                                              label="Date answered"
                                               type="datetime-local"/>
                             )}/>
 
                 <Spacer margin={spacerMargin}/>
 
                 {/* encounter */}
-                <FhirReference label="Encounter created as part of"
+                <FhirReference label="Visit"
                                context="encounter"
                                referenceType="Encounter"
                                referenceList={encountersList}
@@ -232,8 +232,8 @@ export const FhirQuestionnaireResponse: React.FC<FhirQuestionnaireResponseProps>
             <CardBody>
                 <TabPanel initialTabName="basedOn"
                           tabs={[
-                              { name: 'basedOn', title: 'Based On' },
-                              { name: 'partOf', title: 'Part Of' }
+                              { name: 'basedOn', title: 'Care plan' },
+                              { name: 'partOf', title: 'Part of' }
                           ]}>
                     {(tab) => {
                         // basedOn
@@ -244,7 +244,7 @@ export const FhirQuestionnaireResponse: React.FC<FhirQuestionnaireResponseProps>
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* basedOn */}
-                                        <FhirReferenceCollection label="Request fulfilled by this QuestionnaireResponse"
+                                        <FhirReferenceCollection label="Care plan these answers are for"
                                                                  references={basedOnFieldArray}
                                                                  context="basedOn"
                                                                  referenceTypes={[
@@ -277,7 +277,7 @@ export const FhirQuestionnaireResponse: React.FC<FhirQuestionnaireResponseProps>
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* partOf */}
-                                        <FhirReferenceCollection label="Part of this action"
+                                        <FhirReferenceCollection label="Observation or procedure these answers belong to"
                                                                  references={partOfFieldArray}
                                                                  context="partOf"
                                                                  referenceTypes={[

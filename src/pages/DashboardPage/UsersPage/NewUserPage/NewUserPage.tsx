@@ -154,7 +154,7 @@ export const submitBlockReason = (state: {
     }
 
     if (!state.hasOrganization) {
-        return 'Organization information is missing. Please try again.';
+        return 'We could not find your practice. Try again.';
     }
 
     if (state.match?.signsInWithThisEmail && state.match.alreadyInYourOrganization) {
@@ -658,7 +658,7 @@ const NewUserPage = () => {
         }
         if (pending && pending.digest !== digest) {
             inFlight.current = false;
-            reportRefusal('This invitation has changed since the invitation whose result is not known. Check that one first, or put its details back to send it again exactly as it was.');
+            reportRefusal('You changed the details after an invitation we could not check. Check that invitation first, or put its details back to send it again.');
             return;
         }
         if (!pending && held === 'unreadable') {
@@ -669,7 +669,7 @@ const NewUserPage = () => {
         if (!pending && typeof held === 'object') {
             inFlight.current = false;
             setUnresolved(held.operationId);
-            reportRefusal('An earlier invitation from this tab was not confirmed. Check the earlier invitation first, or start a new invitation instead.');
+            reportRefusal('We could not check your last invitation. Check it first, or start a new one.');
             return;
         }
         const operationId = pending?.operationId ?? newInvitationOperationId();
@@ -713,7 +713,7 @@ const NewUserPage = () => {
             if (refusal?.reason === 'invitation-claim-held' && typeof refusal.recovery?.reference === 'string') {
                 setHeldHelp({ reference: refusal.recovery.reference, opening: operationId });
             }
-            reportRefusal(describeWriteFailure(error, `Failed to create staff member`));
+            reportRefusal(describeWriteFailure(error, `We could not add this staff member`));
         } finally {
             inFlight.current = false;
             if (save.belongs()) setSubmitting(false);
@@ -751,7 +751,7 @@ const NewUserPage = () => {
             if (outcome.receipt.save === 'saved') {
                 settle(invitationOperationHolder('create'), operationId, outcome, '');
             } else {
-                reportRefusal('Still not confirmed. The invitation may yet have been saved, so check again in a moment or look for it in the staff list.');
+                reportRefusal('We still cannot tell if the invitation was saved. Check again in a moment, or look for it in the staff list.');
             }
         } catch (error) {
             if (isSaveRetired(error) || !save.belongs()) return;

@@ -83,7 +83,7 @@ export const TeamMembersSection = ({ team, memberAction, onChanged, footer, view
       await onChanged();
       setPendingRemoval(null);
     } catch {
-      setError("Failed to remove this member. Please try again.");
+      setError("We could not remove this member. Try again.");
       setPendingRemoval(null);
     } finally {
       setBusy(false);

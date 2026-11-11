@@ -24,7 +24,7 @@ import { AKASHIC_SUPPORT_ADDRESS } from '../../config/support';
 type AuthMode = 'signin' | 'signin-otp' | 'patient-selection';
 const RESEND_COOLDOWN_MS = 30_000;
 const CODE_REFUSED = 'We couldn’t sign you in with that code. Start again with your email address. '
-    + 'If you expected access to this practice, contact the practice administrator.';
+    + 'If you expected access to this practice, contact your practice.';
 
 // Failures any address can meet. An unknown or already-confirmed address fails differently, and
 // showing that would say whether it has an account, so those read as a send.
@@ -189,7 +189,7 @@ const LoginPage = () => {
         // resolution) produces no EMAIL_OTP challenge. Pre-auth we can't read the Patient to
         // prove it was a *merge* specifically, so the copy is merge-aware but not asserting.
         const mergedOrDisabledMessage =
-            'This email is no longer active. If you recently linked accounts, sign in with your other email address. Contact support if you need help.';
+            'This email is no longer active. If you recently linked accounts, sign in with your other email address. Contact Akashic support if you need help.';
 
         try {
             /*
@@ -459,7 +459,7 @@ const LoginPage = () => {
             case 'signin-otp':
                 return 'Check your email';
             case 'patient-selection':
-                return 'Select Patient';
+                return 'Choose a patient';
             default:
                 return 'Sign in';
         }
@@ -790,15 +790,7 @@ const LoginPage = () => {
             );
         }
 
-        return (
-            <button
-                type="button"
-                className="btn btn-stripped ahr-login__alt w-full justify-center"
-                onClick={() => navigate('/signup')}
-            >
-                Need an account? Sign Up
-            </button>
-        );
+        return null;
     };
 
     // One full screen, so the card centres in the viewport and the page ground reaches its foot.
@@ -817,6 +809,16 @@ const LoginPage = () => {
             <Heading level={2}>
                 {renderTitle()}
             </Heading>
+
+            {isPatientExperience() && authMode === 'signin' && (
+                <button
+                    type="button"
+                    className="btn btn-blue-ghost w-full justify-center mt-3"
+                    onClick={() => navigate('/signup')}
+                >
+                    Sign Up for free
+                </button>
+            )}
 
             {/* CARD 288, CONDITION 3 — NEVER SILENT. Landing on a login screen with no
                 explanation reads as a bug and gets reported as one, correctly: the user did
@@ -839,7 +841,7 @@ const LoginPage = () => {
             )}
 
             {handoffOnArrival.verified && verifiedEmailOnArrival && authMode === 'signin' && !error && (
-                <DismissibleAlert status="success">Your account is verified. Sign in to continue.</DismissibleAlert>
+                <DismissibleAlert status="success">Your account is ready. Sign in to continue.</DismissibleAlert>
             )}
 
             {error && (

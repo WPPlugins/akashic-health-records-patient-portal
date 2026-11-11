@@ -52,7 +52,7 @@ export const MedicationDispenseModal: React.FC<MedicationDispenseModalProps> = (
     // It now decides which of the two renders below the reader gets, so a narrow
     // predicate would put a proxy into the edit form rather than the record.
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Medication Dispense`;
+    const modalTitle = title || `${isNew ? 'Record a medicine dispensed' : 'Edit medicine dispensed'}`;
 
     const methods = useForm({
         defaultValues: {
@@ -114,7 +114,7 @@ export const MedicationDispenseModal: React.FC<MedicationDispenseModalProps> = (
         if (isPatient) return;
 
         if (!patientState) {
-            const errorMsg = 'Patient information is missing. Please try again.';
+            const errorMsg = 'We could not find this patient. Close this and open the patient again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
@@ -136,7 +136,7 @@ export const MedicationDispenseModal: React.FC<MedicationDispenseModalProps> = (
                 });
             }
 
-            const successMsg = `Medication dispense ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Medicine dispensed ${isNew ? 'added' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -146,7 +146,7 @@ export const MedicationDispenseModal: React.FC<MedicationDispenseModalProps> = (
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} medication dispense:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} medication dispense`);
+            const errorMsg = describeWriteFailure(err, 'We could not save this record');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

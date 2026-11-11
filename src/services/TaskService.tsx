@@ -381,6 +381,10 @@ export const DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT = 'your next appointment \u2014
  */
 export const DUE_BY_NEXT_APPOINTMENT = 'your next appointment';
 
+/** The due line as staff read it: the visit is the patient's, not the reader's. */
+export const dueLineForStaff = (line: string): string =>
+    line.replace(DUE_BY_NEXT_APPOINTMENT, 'the patient\u2019s next appointment');
+
 
 /**
  * An open task owed by the next visit that no visit this reader can see answers yet. A task with no due
@@ -991,7 +995,7 @@ export const useTaskService = () => {
 
         const createdTask = await post<Task>(`${API_URL}/Task?${params.toString()}`, task, { ...transport });
         // Not shown for an action retired while it was answered.
-        transport?.admit();
+        transport?.admit('answer');
 
         setTasksList(prev => [
             createdTask,

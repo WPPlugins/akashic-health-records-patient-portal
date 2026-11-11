@@ -13,6 +13,8 @@ import { isClinicianEnabled, setClinicianEnabled } from '../../../../../utils/cl
 import { codingsReachDiagnostics, roleMayOpenPractitionerWorkspace } from '../../../../../utils/staffAccess';
 import { activeStaffRoles } from '../../../../../utils/activeStaffRoles';
 import { replaceSavedRoles, replacedSourceRoles } from '../../../../../utils/replacedRoles';
+import { OwnerClinicianRoleNotice } from '../../../../../components/ClinicianSeat/OwnerClinicianRoleNotice';
+import { workspacesForRole } from '../../../../../utils/staff/ownerClinicianRole';
 import {
     describeClinicianSeatCharge,
     isSeatPriceChanged,
@@ -412,10 +414,12 @@ const StaffWorkspacesPage = () => {
                 roles.map((role) => {
                     // Workspaces are hats, never access: this writes workspaces and leaves the role's
                     // codings exactly as stored, for every role. Org roles change on the Roles tab.
+                    // The owner's Admin role cannot carry Practitioner once their clinician role does; writing it there is refused.
+                    const roleWorkspaces = workspacesForRole(role, roles, workspaces);
                     let updatedRole = setPractitionerRoleWorkspaceAssignments(
                         role,
-                        workspaces,
-                        defaultWorkspace,
+                        roleWorkspaces,
+                        roleWorkspaces.includes(defaultWorkspace) ? defaultWorkspace : roleWorkspaces[0],
                     );
 
                     // - only send the flag when this actor may change it. An actor without the
@@ -442,7 +446,7 @@ const StaffWorkspacesPage = () => {
                     // here is set together - clearing one while another still carries the flag would
                     // report success on screen and leave them seated, billed and bookable.
                     if (canManageClinicianSeats) {
-                        const isPractitioner = workspaces.includes(STAFF_WORKSPACES.PRACTITIONER);
+                        const isPractitioner = roleWorkspaces.includes(STAFF_WORKSPACES.PRACTITIONER);
                         updatedRole = setClinicianEnabled(updatedRole, clinicianSeatOn && isPractitioner);
                     }
 
@@ -549,11 +553,11 @@ const StaffWorkspacesPage = () => {
                 return;
             }
 
-            setSuccess('Workspace assignments updated successfully.');
+            setSuccess('Workspaces saved.');
             window.setTimeout(() => setSuccess(undefined), 3_000);
         } catch (saveError) {
             console.error('Failed to update workspace assignments:', saveError);
-            setError('Failed to update workspace assignments. Please try again.');
+            setError('We could not save the workspaces. Try again.');
         } finally {
             setSaving(false);
         }
@@ -746,6 +750,11 @@ const StaffWorkspacesPage = () => {
                         <Spacer margin="4" />
                     </>
                 )}
+
+                <OwnerClinicianRoleNotice practitionerId={practitionerState?.practitioner?.id} roles={roles} onAdded={(role) => {
+                    setPractitionerState((previous) => previous ? { ...previous, roles: [...previous.roles.filter((item) => item.id !== role.id), role] } : previous);
+                    upsertCurrentUserPractitionerRole(role);
+                }} />
 
                 {seatSettling && (
                     <>

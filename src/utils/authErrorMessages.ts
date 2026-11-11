@@ -60,7 +60,7 @@ export interface AuthErrorCopy {
 }
 
 const EXPIRED_SESSION =
-    'That login code has expired. Request a new one and we’ll email it to you.'
+    'That code has expired. Send a new code.'
 
 /*
  * NAMES THE COMMONEST CAUSE, WHICH THE OLD WORDING POINTED AWAY FROM.
@@ -74,7 +74,7 @@ const EXPIRED_SESSION =
  * beneath it.
  */
 const INVALID_CODE =
-    'That code did not match. It may have expired, or a newer code may have replaced it. Sending a new one is the quickest fix.'
+    'That code did not work. Send a new code and use the newest one.'
 
 const TOO_MANY_ATTEMPTS =
     'Too many attempts. Please wait a few minutes before trying again.'
@@ -124,7 +124,7 @@ export const PASSWORD_NOT_SET =
 // Pre-existing, deliberate copy - a merged/disabled account. Kept word for word so this refactor
 // does not quietly rewrite a message that was written on purpose (duplicate-resolution flow).
 const ACCOUNT_INACTIVE =
-    'This email is no longer active. If you recently linked your accounts, please sign in with your other email address. Need help? Contact support.'
+    'This email is no longer active. If you recently linked your accounts, please sign in with your other email address. Need help? Contact Akashic support.'
 
 /**
  * - THE ONE FAILURE WHERE "try again" IS GUARANTEED NOT TO WORK.
@@ -152,7 +152,7 @@ const NOT_HERE =
     'This account can’t sign in here. If a practice invited you, use the sign-in address they gave you.'
 
 const GENERIC =
-    'We could not sign you in. Try again, or contact support if this continues.'
+    'We could not sign you in. Try again. If it keeps happening, contact Akashic support.'
 
 /** The complete set of sentences a patient can ever see from these flows. */
 export const AUTH_ERROR_SENTENCES: readonly string[] = [

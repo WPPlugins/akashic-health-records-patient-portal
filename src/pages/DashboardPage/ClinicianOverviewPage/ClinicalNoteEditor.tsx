@@ -31,7 +31,7 @@ const SAVE_LABEL: Record<NoteSaveStatus, React.ReactNode> = {
   unsaved: <span className="inline-flex items-center gap-1 text-ink-muted"><PencilLine className="w-3 h-3" />Draft · not in the patient's record</span>,
   error: <span className="inline-flex items-center gap-1 text-destructive"><TriangleAlert className="w-3 h-3" />The note was not saved to the patient's record. Your text is still here.</span>,
   // Neither is offered again: the saved note is reviewed first, and the text and its draft stay as they are.
-  conflict: <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />The note in the record changed elsewhere, so your text was not saved. Your text is still here.</span>,
+  conflict: <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />The saved note was changed in another window or by someone else. Your text was not saved, but it is still here.</span>,
   unconfirmed: <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />Whether the note reached the record could not be confirmed. Your text is still here; review the saved note before saving again.</span>,
   // An untouched note is still a draft, and the deck says so before anything is typed.
   idle: <span className="inline-flex items-center gap-1 text-ink-muted"><PencilLine className="w-3 h-3" />Draft · not in the patient's record</span>,
@@ -51,7 +51,7 @@ const SAVE_LABEL: Record<NoteSaveStatus, React.ReactNode> = {
 const DRAFT_LABEL: Record<NoteDraftStatus, React.ReactNode> = {
   'draft-saving': <span className="inline-flex items-center gap-1 text-faint"><Loader2 className="w-3 h-3 animate-spin" />Saving draft…</span>,
   'draft-saved': <span className="inline-flex items-center gap-1 text-ink-muted"><Check className="w-3 h-3" />Draft saved · not in the patient's record</span>,
-  'draft-failed': <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />Draft NOT saved — this text only exists in this browser. Copy it or use Save to record before leaving.</span>,
+  'draft-failed': <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />Draft not saved. Your text is only on this computer. Copy it or use Save to record before you leave.</span>,
   // Says "another window", never "someone else". Since the draft is keyed per author this can only be
   // the same practitioner in two places, and blaming a colleague would send them chasing a person who is
   // not there.
@@ -342,8 +342,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
       {scribe && heldDraft && (
         <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-ink-muted">
           <span className="flex-1">
-            This recording's draft was not added again: the note was saved after it was made and may already include it.
-            Its removal is unconfirmed.
+            This recording's draft may already be in your saved note, so we did not add it again.
           </span>
           <button type="button" className="btn btn-blue-ghost" onClick={addHeldDraft}>Add it to the note</button>
         </div>
@@ -353,8 +352,8 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
           <span className="flex-1">
             {owedCleanup.why === 'already-saved'
               ? 'This recorded draft is already in the saved note.'
-              : 'The note is saved. Its recorded draft was not confirmed removed.'}
-            {owedCleanup.attempts >= DRAFT_CLEANUP_ATTEMPTS && ' It is kept until its retention period ends.'}
+              : 'The note is saved. The recording’s draft may still be stored.'}
+            {owedCleanup.attempts >= DRAFT_CLEANUP_ATTEMPTS && ' It is deleted automatically later.'}
           </span>
           {owedCleanup.attempts < DRAFT_CLEANUP_ATTEMPTS && (
             <button
@@ -370,14 +369,14 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
       {loadFailed && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-red-soft px-3 py-2 text-sm text-destructive">
           <TriangleAlert className="w-4 h-4" />
-          <span className="flex-1">This visit's saved note could not be loaded, so it cannot be edited or saved yet.</span>
+          <span className="flex-1">We could not load this visit's note, so you can't edit it yet.</span>
           <button type="button" className="btn btn-blue-ghost" onClick={retryLoad}>Try again</button>
         </div>
       )}
       {(status === 'conflict' || status === 'unconfirmed') && reviewSaved && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-red-soft px-3 py-2 text-sm text-destructive">
           <TriangleAlert className="w-4 h-4" />
-          <span className="flex-1">Review the note as it is saved now. Your text stays here, and saving after the review replaces the saved note with it.</span>
+          <span className="flex-1">See the note as it is saved now. Your text stays here. If you save after that, your text replaces the saved note.</span>
           <button type="button" className="btn btn-blue-ghost" onClick={() => void reviewSaved()} disabled={reviewing}>
             {reviewing ? 'Reading…' : 'Review the saved note'}
           </button>
@@ -485,7 +484,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
       {recordProposals.reading && recordProposals.origin === 'save' && (
         <div className="rounded-lg border border-border bg-blue-soft px-3 py-2 text-sm text-ink" role="status">
           <p>Checking the saved note for suggested record items…</p>
-          <p className="text-ink-muted">Your note is already saved. No other items have been filed.</p>
+          <p className="text-ink-muted">Your note is saved. Nothing else was added to the record.</p>
         </div>
       )}
 

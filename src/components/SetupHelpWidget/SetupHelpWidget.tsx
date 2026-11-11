@@ -11,6 +11,7 @@ import {
 import { useIsNarrow } from "./useIsNarrow.ts";
 import { getAkashicPortalContainer, hasAkashicPortalHost } from "../../lib/getAkashicPortalContainer";
 import { useOptionalVideoServiceContext } from "../../services/VideoService";
+import { Tooltip } from "../ui/tooltip";
 import "./SetupHelpWidget.css";
 
 /*
@@ -107,12 +108,48 @@ const AssistantHeader = ({
   </div>
 );
 
+const ASSISTANT_TIP = "Need help? Ask the assistant.";
+const INTRO_KEY = "ahr-assistant-introduced";
+
+// The icon has no word beside it and a phone has no hover, so the first visit in a browser shows the tip
+// unasked for a few seconds.
+const useAssistantIntro = () => {
+  const [intro, setIntro] = useState(() => {
+    try { return !window.localStorage.getItem(INTRO_KEY); } catch { return false; }
+  });
+  useEffect(() => {
+    if (!intro) return;
+    try { window.localStorage.setItem(INTRO_KEY, "1"); } catch { /* shown again next visit */ }
+    const timer = window.setTimeout(() => setIntro(false), 8000);
+    return () => window.clearTimeout(timer);
+  }, [intro]);
+  return [intro, () => setIntro(false)] as const;
+};
+
+const AssistantTip = ({ intro, endIntro, children }: { intro: boolean; endIntro: () => void; children: React.ReactNode }) => {
+  const [hovered, setHovered] = useState(false);
+  return (
+    <Tooltip
+      text={ASSISTANT_TIP}
+      delay={300}
+      open={intro || hovered}
+      onOpenChange={(next) => {
+        setHovered(next);
+        if (!next) endIntro();
+      }}
+    >
+      {children}
+    </Tooltip>
+  );
+};
+
 export const SetupHelpWidget = ({
   children,
   openRequests = 0,
   onOpenRefused,
 }: SetupHelpWidgetProps) => {
   const narrow = useIsNarrow();
+  const [intro, endIntro] = useAssistantIntro();
   const [open, setOpen] = useState(false);
   const video = useOptionalVideoServiceContext();
   const callLive = video != null && video.call.phase !== "idle";
@@ -342,8 +379,7 @@ export const SetupHelpWidget = ({
     const phoneTrigger = (
       <button
         type="button"
-        aria-label="Assistant"
-        title="Assistant"
+        aria-label="Open the assistant"
         className={
           crumbSlot
             ? "relative grid min-h-[34px] min-w-[34px] shrink-0 place-items-center rounded-[7px] hover:bg-accent"
@@ -368,13 +404,13 @@ export const SetupHelpWidget = ({
     return (
       <>
         {crumbSlot ? (
-          createPortal(phoneTrigger, crumbSlot)
+          createPortal(<AssistantTip intro={intro && !open} endIntro={endIntro}>{phoneTrigger}</AssistantTip>, crumbSlot)
         ) : (
           <div
             data-testid="setup-help-widget"
             className="absolute right-4 top-full z-30 flex flex-col items-end"
           >
-            {phoneTrigger}
+            <AssistantTip intro={intro && !open} endIntro={endIntro}>{phoneTrigger}</AssistantTip>
           </div>
         )}
 
@@ -418,10 +454,8 @@ export const SetupHelpWidget = ({
       ref={trigger}
       type="button"
       aria-expanded={open}
-      // On the crumb row it is the icon alone, so the name and the tooltip carry the word. The decks
-      // name it "Assistant", the same word as the panel it opens.
-      aria-label="Assistant"
-      title="Assistant"
+      // On the crumb row it is the icon alone, so the name and the tooltip carry the words.
+      aria-label="Open the assistant"
       onClick={() => setOpen((wasOpen) => !wasOpen)}
       className={
         crumbSlot
@@ -533,9 +567,11 @@ export const SetupHelpWidget = ({
  */
   const slideOut = !open ? null : hasAkashicPortalHost() ? createPortal(panel, getAkashicPortalContainer()) : panel;
 
+  const tippedTab = <AssistantTip intro={intro && !open} endIntro={endIntro}>{supportTab}</AssistantTip>;
+
   const crumbAssistant = (
     <>
-      {supportTab}
+      {tippedTab}
       {slideOut}
     </>
   );
@@ -573,7 +609,7 @@ export const SetupHelpWidget = ({
       className="pointer-events-none absolute right-4 top-full z-30 flex w-[min(22rem,calc(100vw-2rem))] flex-col items-end gap-2"
     >
       {/* Unconditional: the assistant is for everybody, not only during setup. No navigate() here. */}
-      {supportTab}
+      {tippedTab}
 
       {/* The panel is NOT conditioned on anything but `open`. It once rendered only during
           onboarding, because the only thing it could hold was the checklist — so a viewer in the help

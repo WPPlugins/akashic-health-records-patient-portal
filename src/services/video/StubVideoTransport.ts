@@ -93,7 +93,7 @@ export function createStubVideoTransport(): VideoTransport {
             // - the real broker 400s without a teamId rather than choosing a team. A stub that
             // accepted a missing one could not express that distinction, and a stub that cannot express
             // a distinction cannot protect it (see this file's header on `endSession`).
-            if (!teamId) throw new Error('A collaboration team id is required');
+            if (!teamId) throw new Error('Choose a collaboration team.');
             // No roster to fan out to in-memory - report the honest zero rather than faking reach.
             return { sessionId, reached: 0, missed: [] };
         },

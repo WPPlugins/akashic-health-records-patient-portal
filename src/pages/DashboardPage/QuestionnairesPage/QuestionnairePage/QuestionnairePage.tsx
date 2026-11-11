@@ -443,13 +443,13 @@ const QuestionnaireEditor = () => {
         setError(undefined);
 
         if (segment === 'items' && !data.title) {
-            setError(`Questionnaire title is required.`);
+            setError('Add a title before you save the form.');
             setSegment('details');
             return;
         }
 
         if (segment === 'items' && !data.status) {
-            setError(`Questionnaire status is required.`);
+            setError('Choose a status before you save the form.');
             setSegment('details');
             return;
         }
@@ -506,7 +506,7 @@ const QuestionnaireEditor = () => {
             }, 3_000);
         } catch (error: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} questionnaire:`, error);
-            setError(describeWriteFailure(error, `Failed to ${isNew ? 'create' : 'update'} questionnaire`));
+            setError(describeWriteFailure(error, 'We could not save this form'));
         } finally {
             setSubmitting(false);
         }
@@ -1343,8 +1343,7 @@ const QuestionnaireEditor = () => {
                         </DialogHeader>
 
                         <p>
-                            Score is the numeric value of a single answer option. In FHIR it is the
-                            standard <strong>ordinalValue</strong> extension.
+                            Score is the number given to one answer option.
                         </p>
 
                         <p>
@@ -1365,15 +1364,14 @@ const QuestionnaireEditor = () => {
                         </p>
 
                         <p>
-                            <strong>Akashic does not calculate scores today.</strong> We store what you enter and
-                            hand it back exactly as FHIR expects.
+                            <strong>Akashic does not add up scores yet.</strong> We save the scores you enter with
+                            the form.
                         </p>
 
                         <p>
-                            It is still worth filling in: because ordinalValue is standard FHIR, a system you
-                            export to or integrate with can score the response even though we do not. And
-                            questionnaires imported from LOINC arrive with their official scores already set
-                            &mdash; leaving those intact keeps the instrument valid for whoever receives it.
+                            It is still worth filling in. Other systems that receive the answers can add up the
+                            score. Questionnaires imported from LOINC come with their official scores set. Keep
+                            them, so the instrument stays valid for whoever receives it.
                         </p>
 
                         <p>
@@ -1595,7 +1593,7 @@ const QuestionnaireEditor = () => {
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* subjectType */}
-                                                        <FhirCode label="Subject Type"
+                                                        <FhirCode label="Who the form is about"
                                                                   context="subjectType"
                                                                   options={resourceTypes}
                                                                   multiple={true}/>
@@ -1719,7 +1717,7 @@ const QuestionnaireEditor = () => {
                                                                     control={control}
                                                                     render={({ field }) => (
                                                                         <ToggleControl 
-                                                                                       label="Experimental"
+                                                                                       label="Test form only"
                                                                                        checked={field.value}
                                                                                        onChange={field.onChange}
                                                                                        disabled={submitting}/>
@@ -2212,7 +2210,7 @@ const QuestionnaireEditor = () => {
                                                         <Spacer margin={spacerMargin}/>
                                                     </>
                                                 )}
-                                                <p className="ak-field-help">Validation follows the selected answer type. No regex to write.</p>
+                                                <p className="ak-field-help">Validation follows the answer type you choose.</p>
                                             </>
                                         )}
                                     </div>
@@ -2514,7 +2512,7 @@ const QuestionnaireEditor = () => {
                                                         <InputControl
                                                                       value={field.value}
                                                                       onChange={field.onChange}
-                                                                      label="Prefix"
+                                                                      label="Question number"
                                                                       disabled={submitting}/>
                                                     )}/>
 
@@ -2711,7 +2709,7 @@ const QuestionnaireEditor = () => {
                                                     onAdd={(field) => {
                                                         addItem(field.type === 'group' || field.type === 'display' ? field.type : 'question', addFieldTarget.group, field);
                                                         setAddFieldTarget(null);
-                                                        setSuccess('Field added. Unsaved changes: preview, then save your form when ready.');
+                                                        setSuccess('Field added. Preview it, then save the form to keep it.');
                                                     }}
                                                     onImport={(selection, intoDestination) => {
                                                         addItem(selection.type, intoDestination ? addFieldTarget.group : undefined, selection.item);

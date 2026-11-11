@@ -241,7 +241,7 @@ export const deriveOwedWork = (
             // result, which is a clinical decision with a record behind it - the same distinction the
             // messages row draws, for the same reason.
             label: sources.resultsPartial
-                ? 'Results to review (list incomplete)'
+                ? 'Results to review (some may not show)'
                 : results === 1 ? 'Result to review' : 'Results to review',
         });
     }

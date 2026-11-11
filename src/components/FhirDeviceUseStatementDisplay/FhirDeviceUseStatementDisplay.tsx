@@ -62,7 +62,7 @@ export const FhirDeviceUseStatementDisplay: React.FC<
           <SheetHeader className="ak-overlay__header flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2">
               <span className="text-secondary">
-                {title || "Device Use Statement Details"}
+                {title || "Device in use details"}
               </span>
               <RecordEditedMarker resource={deviceUseStatement} />
             </div>
@@ -99,7 +99,7 @@ export const FhirDeviceUseStatementDisplay: React.FC<
                     path="status"
                   />
                   <Field
-                    label="Target Body Site"
+                    label="Body site"
                     value={
                       <FhirCodeableConceptDisplay
                         code={deviceUseStatement.bodySite}
@@ -108,7 +108,7 @@ export const FhirDeviceUseStatementDisplay: React.FC<
                     path="bodySite.coding[0].display"
                   />
                   <Field
-                    label="When Recorded"
+                    label="When this was recorded"
                     value={
                       deviceUseStatement.recordedOn
                         ? formatDateForDisplay(deviceUseStatement.recordedOn)
@@ -118,7 +118,7 @@ export const FhirDeviceUseStatementDisplay: React.FC<
                   />
                   <Field label="Timing" value={renderTimingValue()} />
                   <Field
-                    label="Subject"
+                    label="Patient"
                     value={
                       <FhirReferenceDisplay
                         references={deviceUseStatement.subject}
@@ -126,7 +126,7 @@ export const FhirDeviceUseStatementDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Source"
+                    label="Who told us"
                     value={
                       <FhirReferenceDisplay
                         references={deviceUseStatement.source}
@@ -149,7 +149,7 @@ export const FhirDeviceUseStatementDisplay: React.FC<
               >
                 <FieldGroup>
                   <Field
-                    label="Why Device Was Used"
+                    label="Why it was used"
                     value={
                       <FhirCodeableConceptDisplay
                         code={deviceUseStatement.reasonCode}
@@ -158,7 +158,7 @@ export const FhirDeviceUseStatementDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Reason Reference"
+                    label="Records that explain the reason"
                     value={
                       <FhirReferenceDisplay
                         references={deviceUseStatement.reasonReference}
@@ -166,7 +166,7 @@ export const FhirDeviceUseStatementDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Derived From"
+                    label="Supporting records"
                     value={
                       <FhirReferenceDisplay
                         references={deviceUseStatement.derivedFrom}
@@ -174,7 +174,7 @@ export const FhirDeviceUseStatementDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Based On"
+                    label="Based on"
                     value={
                       <FhirReferenceDisplay
                         references={deviceUseStatement.basedOn}

@@ -69,8 +69,8 @@ export const SignupDetailsCompletion = () => {
                     return;
                 }
                 toast.error(saving
-                    ? 'We could not confirm your phone number was saved.'
-                    : 'Your details could not be loaded just now.', {
+                    ? 'We are not sure your phone number was saved. Try again.'
+                    : 'We could not load your details. Try again.', {
                     id: RECOVERY_TOAST,
                     duration: Infinity,
                     action: { label: 'Try again', onClick: () => { void complete(); } },

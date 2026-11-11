@@ -120,8 +120,8 @@ export const StaffRecordNow = ({ onAbout, onOpen }: StaffRecordNowProps) => {
                         {read?.incomplete && !read?.error && (
                             <p className="ak-notice ak-notice--sm" role="status" data-testid={`staff-now-incomplete-${section.key}`}>
                                 {section.rows.length === 0
-                                    ? "This section could not be read in full, so what it holds is not known."
-                                    : "This section could not be read in full, so it may be incomplete."}
+                                    ? "We could not load this section, so we cannot show what is in it."
+                                    : "We could not load all of this section, so some items may be missing."}
                             </p>
                         )}
                         {read?.notCurrent && !read?.error && (

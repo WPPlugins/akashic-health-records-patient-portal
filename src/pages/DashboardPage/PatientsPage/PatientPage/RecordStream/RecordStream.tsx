@@ -296,10 +296,16 @@ export const RecordStream = () => {
                     />
                     </>
                 ) : (
+                    // History lists events only, so conditions and allergies (including brought-in ones) may exist under Now.
                     <EmptyState
                         icon={FileClock}
-                        title="Nothing in your record yet"
-                        description="Visits, results and prescriptions appear here as they happen, from every practice you see."
+                        title="No visits or results yet"
+                        description="Visits, results and prescriptions appear here as they happen, from every practice you see. Your conditions, allergies and medicines are under Now."
+                        action={
+                            <button type="button" onClick={() => setLens("now")} className="btn btn-blue-ghost-sm">
+                                Show Now
+                            </button>
+                        }
                     />
                 )
             ) : (

@@ -5,6 +5,7 @@ import { noteCheckIn } from '../../../utils/recentCheckIns';
 import { calendarDateInZone, dayOfWeekOf, fhirCalendarDate, intervalEndDate, resolveBookingTimeZone, viewerTimeZone, zonedWallClockToInstant } from '../../../utils/practiceTimezone';
 import { scheduleEventTimeText } from '../SchedulesPage/staffScheduleEvents';
 import { onlyVirtual } from '../../../utils/roomLocation';
+import { sharedZoneSite } from '../../../utils/booking/physicalSite';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Appointment as FhirAppointment, Communication, CommunicationRequest, Patient, Practitioner, PractitionerRole, Schedule } from "fhir/r4";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -726,7 +727,7 @@ export default function ReceptionistHomePage() {
     getUnreadCountForRequest,
     participantNameRead,
   } = useCommunicationManager({
-    errorMessage: "Failed to load messages",
+    errorMessage: "We could not load messages. Try again.",
   });
 
   const [loadingAppointments, setLoadingAppointments] = useState(false);
@@ -903,7 +904,7 @@ export default function ReceptionistHomePage() {
         .filter((reference): reference is string => Boolean(reference?.startsWith("Location/")))
         .map((reference) => reference.slice("Location/".length));
       const site = (locationsList ?? []).find((location) => location.id && siteIds.includes(location.id)
-        && location.id !== virtualLocationId);
+        && location.id !== virtualLocationId) ?? sharedZoneSite(locationsList);
       return resolveBookingTimeZone({ site, organization: currentOrganization });
     });
   }, [schedulesList, practitionersList, locationsList, currentOrganization]);
@@ -1350,7 +1351,7 @@ export default function ReceptionistHomePage() {
     } catch (error) {
       if (!admitted()) return;
       console.error("Failed to load receptionist overview appointments:", error);
-      setAppointmentsError("Failed to load upcoming appointments.");
+      setAppointmentsError("We could not load upcoming appointments. Try again.");
       // The error banner already speaks for itself, but the all-clear must not be able to appear
       // underneath it - an outright failure is the strongest form of "not fully read" there is.
       setBoardIncomplete(true);
@@ -1606,10 +1607,10 @@ export default function ReceptionistHomePage() {
       return;
     }
     if (outcome.state === "unsaved") {
-      patchStatusFlow(appointmentId, { error: "Unable to update the appointment status. Please try again." });
+      patchStatusFlow(appointmentId, { error: "We could not change the appointment. Try again." });
       // The open details already say so; the toast is for a visit whose details are not on screen.
       if (openDetailsIdRef.current !== appointmentId) {
-        toast.error("Unable to update the appointment status.", { position: "top-right" });
+        toast.error("We could not change the appointment.", { position: "top-right" });
       }
       return;
     }
@@ -1853,7 +1854,7 @@ export default function ReceptionistHomePage() {
       setPatientState(patient);
       setQuickViewPatient(patient);
     } catch {
-      if (quickViewRequestRef.current === patientId) setQuickViewPatientError("Failed to load the patient's invoices.");
+      if (quickViewRequestRef.current === patientId) setQuickViewPatientError("We could not open this patient. Try again.");
     } finally {
       if (quickViewRequestRef.current === patientId) setLoadingQuickViewPatient(false);
     }
@@ -2186,7 +2187,7 @@ export default function ReceptionistHomePage() {
           selectedPatientId
             ? readinessErrorsByPatientId[selectedPatientId]
             : selectedAppointment
-              ? "The appointment does not include a patient reference."
+              ? "This appointment has no patient."
               : undefined
         }
         patientAppointments={selectedPatientAppointments}
@@ -2247,7 +2248,7 @@ export default function ReceptionistHomePage() {
                     {isAppointmentPlacement(selectedAppointment) ? 'Place Appointment' : 'Edit Appointment'}
                 </DialogTitle>
             <DialogDescription className="sr-only">
-              Update the patient, practitioner, appointment type, date, time, status, and optional tasks.
+              Change the patient, clinician, visit type, date, time, status or tasks.
             </DialogDescription>
             <ReceptionistBookAppointment
               appointment={selectedAppointment}
@@ -2327,7 +2328,7 @@ export default function ReceptionistHomePage() {
         <DialogContent className="ahr-desk-booking-dialog">
           <DialogTitle className="sr-only">Book Appointment</DialogTitle>
           <DialogDescription className="sr-only">
-            Search for a patient, select the visit details, and optionally assign patient tasks.
+            Find the patient, choose the visit, and add tasks if needed.
           </DialogDescription>
           <ReceptionistBookAppointment
             key={followUpPatient?.id ?? "new"}

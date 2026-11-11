@@ -104,7 +104,7 @@ export const PracticeRoomingSwitch = ({ organization, locations, canManage }: Pr
       // Only this practice's own complete record, with a version a later save can be written over, settles anything or
       // replaces the record on screen; any other answer is a failed check that leaves both alone.
       if (record?.resourceType !== "Organization" || record.id !== organization.id || !record.meta?.versionId) {
-        setNotice("What is saved could not be read just now. Try again in a minute.");
+        setNotice("We could not load this setting. Try again in a minute.");
         return;
       }
       const moved = Boolean(based) && Boolean(record.meta?.versionId) && record.meta?.versionId !== based;
@@ -116,7 +116,7 @@ export const PracticeRoomingSwitch = ({ organization, locations, canManage }: Pr
       setWpOrganization(record);
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
-      setNotice(relayServerFailure(err, "What is saved could not be read just now. Try again in a minute."));
+      setNotice(relayServerFailure(err, "We could not load this setting. Try again in a minute."));
     } finally {
       if (operation.belongs()) setSaving(false);
       operation.retire();

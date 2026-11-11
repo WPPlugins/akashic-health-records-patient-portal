@@ -266,14 +266,14 @@ export const useDeviceUseStatementService = () => {
 
     const getDeviceUseStatementDisplay = (deviceUseStatement: DeviceUseStatement): string => {
         if (!deviceUseStatement) {
-            return 'Unknown Device Use Statement';
+            return 'Device in use';
         }
 
         let deviceName = 'Unknown Device';
         if (deviceUseStatement.device) {
             deviceName = deviceUseStatement.device.display ||
                 deviceUseStatement.device.reference?.split('/').pop() ||
-                'Device Reference';
+                'Device';
         }
 
         // - the human label, never the code. `statusLabel` returns `undefined` for a code we

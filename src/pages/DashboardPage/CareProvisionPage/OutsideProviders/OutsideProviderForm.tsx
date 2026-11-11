@@ -51,7 +51,7 @@ const OutsideProviderForm = ({ entry, saving, onSave, onDone }: OutsideProviderF
             } else if (message.includes('403') || /forbidden|not authorized/i.test(message)) {
                 setFormError("Your account can't save this yet — please contact support.");
             } else {
-                setFormError('Failed to save. Please try again.');
+                setFormError('We could not save your changes. Try again.');
             }
         }
     };

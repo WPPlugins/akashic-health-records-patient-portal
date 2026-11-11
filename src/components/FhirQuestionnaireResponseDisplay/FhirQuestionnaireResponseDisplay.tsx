@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { FhirCodeDisplay } from '../../utils/fhirCode';
 import { FhirReferenceDisplay } from '../../utils/fhirReference';
 import { formatDateTime } from '../../utils/dateUtils';
 import { renderField } from '../../utils/renderField';
@@ -13,6 +12,7 @@ import { FieldGroup, Section } from '../FieldHistory/FieldLayout';
 import { useQuestionnaireServiceContext } from '../../services';
 import { QuestionnaireAnswers } from '../QuestionnaireAnswers/QuestionnaireAnswers';
 import { changedAnswerCount, previousSentVersion } from '../../utils/changedAnswers';
+import { statusLabel } from '../../utils/fhirStatusVocabulary';
 
 interface FhirQuestionnaireResponseDisplayProps {
     questionnaireResponse: QuestionnaireResponse;
@@ -29,11 +29,13 @@ const QuestionnaireResponseDialog: React.FC<FhirQuestionnaireResponseDisplayProp
     questionnaireResponse,
     isOpen,
     onClose,
-    title = "Questionnaire Response Details"
+    title = "Form answers"
 }) => {
     const { fetchQuestionnaireResponseHistory } = useQuestionnaireServiceContext();
     const [previous, setPrevious] = useState<QuestionnaireResponse | undefined>();
     const [historyFailed, setHistoryFailed] = useState(false);
+    const [historyPending, setHistoryPending] = useState(false);
+    const [historyAttempt, setHistoryAttempt] = useState(0);
     const responseId = questionnaireResponse?.id;
     const versionId = questionnaireResponse?.meta?.versionId;
 
@@ -41,6 +43,7 @@ const QuestionnaireResponseDialog: React.FC<FhirQuestionnaireResponseDisplayProp
     useEffect(() => {
         setPrevious(undefined);
         setHistoryFailed(false);
+        setHistoryPending(false);
 
         if (!responseId) return;
 
@@ -48,18 +51,25 @@ const QuestionnaireResponseDialog: React.FC<FhirQuestionnaireResponseDisplayProp
 
         fetchQuestionnaireResponseHistory(responseId, 20)
             .then((history) => {
+                if (cancelled) return;
                 const versions = (history.entry ?? [])
                     .map((entry) => entry.resource)
                     .filter((resource): resource is QuestionnaireResponse => Boolean(resource));
 
-                if (!cancelled) setPrevious(previousSentVersion(versions, versionId));
+                setPrevious(previousSentVersion(versions, versionId));
             })
-            .catch(() => {
-                if (!cancelled) setHistoryFailed(true);
+            .catch((error: unknown) => {
+                if (cancelled) return;
+                const failure = error as { status?: unknown; body?: { code?: unknown } } | null | undefined;
+                if (failure?.status === 503 && failure.body?.code === 'ANSWER_HISTORY_PENDING') {
+                    setHistoryPending(true);
+                } else {
+                    setHistoryFailed(true);
+                }
             });
 
         return () => { cancelled = true; };
-    }, [responseId, versionId, fetchQuestionnaireResponseHistory]);
+    }, [responseId, versionId, historyAttempt, fetchQuestionnaireResponseHistory]);
 
     const changedCount = changedAnswerCount(questionnaireResponse, previous);
 
@@ -76,19 +86,19 @@ const QuestionnaireResponseDialog: React.FC<FhirQuestionnaireResponseDisplayProp
                         <DialogHeader className="flex-row items-center justify-between gap-4 text-left sm:text-left">
                             <div className="flex items-center gap-2">
                                 <DialogTitle>{title}</DialogTitle>
-                                <RecordEditedMarker resource={questionnaireResponse} />
+                                {changedCount > 0 && <RecordEditedMarker resource={questionnaireResponse} />}
                             </div>
                             <ShowFieldHistoryToggle />
             <PrintRecord/>
                         </DialogHeader>
 
                         <FieldGroup>
-                            {renderField('The subject of the questions', <FhirReferenceDisplay references={questionnaireResponse.subject} />)}
-                            {renderField('Status', <FhirCodeDisplay code={questionnaireResponse.status} />, 'status')}
-                            {renderField('Date the answers were gathered', formatDateTime(questionnaireResponse.authored), 'authored')}
-                            {renderField('Encounter created as part of', <FhirReferenceDisplay references={questionnaireResponse.encounter} />)}
-                            {renderField('Person who received and recorded the answers', <FhirReferenceDisplay references={questionnaireResponse.author} />)}
-                            {renderField('The person who answered the questions', <FhirReferenceDisplay references={questionnaireResponse.source} />)}
+                            {renderField('Who the answers are about', <FhirReferenceDisplay references={questionnaireResponse.subject} />)}
+                            {renderField('Status', statusLabel(questionnaireResponse.status) ?? 'Unknown', 'status')}
+                            {renderField('Date answered', formatDateTime(questionnaireResponse.authored), 'authored')}
+                            {renderField('Visit', <FhirReferenceDisplay references={questionnaireResponse.encounter} />)}
+                            {renderField('Recorded by', <FhirReferenceDisplay references={questionnaireResponse.author} />)}
+                            {renderField('Answered by', <FhirReferenceDisplay references={questionnaireResponse.source} />)}
                         </FieldGroup>
 
                         <Section title="Answers">
@@ -99,8 +109,16 @@ const QuestionnaireResponseDialog: React.FC<FhirQuestionnaireResponseDisplayProp
                             )}
                             {historyFailed && (
                                 <p className="mb-2 text-sm" data-testid="answers-history-failed">
-                                    Earlier versions of these answers could not be loaded, so any changes are not shown.
+                                    We could not load earlier versions of these answers, so changes are not shown.
                                 </p>
+                            )}
+                            {historyPending && (
+                                <div className="mb-2 text-sm" data-testid="answers-history-pending">
+                                    <p>Earlier versions are not ready yet.</p>
+                                    <button type="button" className="btn btn-blue-ghost" onClick={() => setHistoryAttempt(attempt => attempt + 1)}>
+                                        Try again
+                                    </button>
+                                </div>
                             )}
                             <QuestionnaireAnswers
                                 response={questionnaireResponse}
@@ -111,15 +129,15 @@ const QuestionnaireResponseDialog: React.FC<FhirQuestionnaireResponseDisplayProp
                             />
                         </Section>
 
-                        <Section title="Based On">
+                        <Section title="Care plan">
                             <FieldGroup>
-                                {renderField('Request fulfilled by this QuestionnaireResponse', <FhirReferenceDisplay references={questionnaireResponse.basedOn} />)}
+                                {renderField('Care plan these answers are for', <FhirReferenceDisplay references={questionnaireResponse.basedOn} />)}
                             </FieldGroup>
                         </Section>
 
-                        <Section title="Part Of">
+                        <Section title="Part of">
                             <FieldGroup>
-                                {renderField('Part of this action', <FhirReferenceDisplay references={questionnaireResponse.partOf} />)}
+                                {renderField('Observation or procedure these answers belong to', <FhirReferenceDisplay references={questionnaireResponse.partOf} />)}
                             </FieldGroup>
                         </Section>
                     </FieldHistoryScope>

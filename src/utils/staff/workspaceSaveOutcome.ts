@@ -46,8 +46,9 @@ export const describeWorkspaceSaveOutcome = (params: {
     if (failedRoles >= totalRoles) {
         return {
             saved: false,
+            // Our refusals already say nothing was saved; say it once.
             error: relayed
-                ? `Nothing was saved. ${relayed}`
+                ? (/nothing was saved/i.test(relayed) ? relayed : `Nothing was saved. ${relayed}`)
                 : 'Nothing was saved — none of this person\'s roles could be written. '
                     + 'Their workspaces and clinician seat are unchanged.',
         };

@@ -177,7 +177,7 @@ export default function ReceptionistPatientSearchDialog({
               </p>
             ) : (
               <div className="ahr-psearch__hint ahr-psearch__hint--failed" role="alert">
-                <span>The search did not finish, so we cannot say who matches.</span>
+                <span>The search did not finish.</span>
                 <button
                   type="button"
                   className="btn btn-blue-ghost-sm"

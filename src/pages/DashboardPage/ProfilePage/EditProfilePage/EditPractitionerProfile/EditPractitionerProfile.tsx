@@ -359,7 +359,11 @@ const EditPractitionerProfile: React.FC<EditPractitionerProfileProps> = ({ pract
     };
 
     return (
-        <HistoryNavigator<Practitioner> resourceType="Practitioner" resourceId={practitioner.id || ''}>
+        <HistoryNavigator<Practitioner>
+            resourceType="Practitioner"
+            resourceId={practitioner.id || ''}
+            note="Changes to working hours are not listed here. To see them, go to Services Offered and choose Set up bookable schedule (or go to Schedules and choose Manage Schedule). Then choose Show changes on a period."
+        >
             {(showHistory) => (
                 <FormProvider {...methods}>
 

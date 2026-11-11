@@ -194,7 +194,7 @@ const EditMediaPage: React.FC = () => {
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not tell which patient this is. Open it from the patient’s chart and try again.');
             return;
         }
 
@@ -299,7 +299,7 @@ const EditMediaPage: React.FC = () => {
         } catch (deleteError) {
             console.error('Failed to delete media:', deleteError);
             setShowDeleteModal(false);
-            setError(mediaRefusalCopy(deleteError) ?? 'The media could not be removed. Reload it to see whether it is still there.');
+            setError(mediaRefusalCopy(deleteError) ?? 'We could not remove the media. Reload it to see if it is still there.');
             return;
         }
         setShouldReload(true);
@@ -429,7 +429,7 @@ const EditMediaPage: React.FC = () => {
                                                                 <InputControl
                                                                               {...field}
                                                                               label="Content URL"
-                                                                              placeholder="URL to the media content"/>
+                                                                              placeholder="Web address"/>
                                                             )}/>
 
                                                 <Spacer margin={spacerMargin}/>
@@ -441,7 +441,7 @@ const EditMediaPage: React.FC = () => {
                                                                 <InputControl
                                                                               {...field}
                                                                               label="Content Type"
-                                                                              placeholder="MIME type (e.g., image/jpeg)"/>
+                                                                              placeholder="File type, for example image/jpeg"/>
                                                             )}/>
 
                                                 <Spacer margin={spacerMargin}/>
@@ -453,7 +453,7 @@ const EditMediaPage: React.FC = () => {
                                                                 <InputControl
                                                                               {...field}
                                                                               label="Title"
-                                                                              placeholder="Title for the media content"/>
+                                                                              placeholder="Title"/>
                                                             )}/>
 
                                                 <Spacer margin={spacerMargin}/>
@@ -661,7 +661,7 @@ const EditMediaPage: React.FC = () => {
                                                                 <InputControl
                                                                               {...field}
                                                                               label="Device Name"
-                                                                              placeholder="Name of the device that created the media"/>
+                                                                              placeholder="Device that made it"/>
                                                             )}/>
 
                                                 <Spacer margin={spacerMargin}/>
@@ -786,7 +786,7 @@ const EditMediaPage: React.FC = () => {
                                                         <Spacer margin="8"/>
 
                                                         <DismissibleAlert status="info">
-                                                            No based on references added yet.
+                                                            Nothing added yet.
                                                         </DismissibleAlert>
 
                                                         <Spacer margin={spacerMargin}/>
@@ -855,7 +855,7 @@ const EditMediaPage: React.FC = () => {
                                                         <Spacer margin="8"/>
 
                                                         <DismissibleAlert status="info">
-                                                            No part of references added yet.
+                                                            Nothing added yet.
                                                         </DismissibleAlert>
 
                                                         <Spacer margin={spacerMargin}/>
@@ -933,7 +933,7 @@ const EditMediaPage: React.FC = () => {
                     <Modal title="Delete Media"
                            onRequestClose={() => setShowDeleteModal(false)}>
                         <Text>
-                            Are you sure you want to delete this media item?
+                            Delete this media item?
                         </Text>
 
                         <Flex justify="end" style={{ marginTop: 32 }}>

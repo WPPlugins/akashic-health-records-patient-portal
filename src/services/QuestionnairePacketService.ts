@@ -99,7 +99,7 @@ export interface PacketList {
 /** Another author saved first; `current` is the packet as it is now, when the server could read it. */
 export class PacketChangedError extends Error {
     constructor(public current?: QuestionnairePacket) {
-        super('This packet changed since you opened it.');
+        super('Someone changed this packet after you opened it. Refresh the page to see the latest version.');
         this.name = 'PacketChangedError';
     }
 }

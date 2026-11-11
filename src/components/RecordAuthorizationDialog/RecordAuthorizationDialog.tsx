@@ -705,17 +705,11 @@ const RecordAuthorizationDialog = ({
                         {formatDateForDisplay(answeredAt)}
                     </span>
                 )}
-                {/* THE WORDING THE ANSWER WAS GIVEN AGAINST, and only where an answer exists. A
-                    `proposed` row has nobody's agreement behind it, so its pinned version is what the
-                    question presumes rather than what anybody read, and printing it would state as
-                    agreed something nobody has answered.
-
-                    An absence stays silent: the server returns no version rather than substituting the
-                    one in force now, and a dash in its place would read as a version that is missing
-                    rather than one that could not be read. */}
-                {agreedVersion !== undefined && status !== 'proposed' && status !== 'none' && (
+                {/* Which wording was agreed is kept in the record; the desk only needs to know when it
+                    was Akashic's default rather than the practice's own. Version numbers stay internal. */}
+                {agreedVersion !== undefined && agreedVersion < 0 && status !== 'proposed' && status !== 'none' && (
                     <span className="shrink-0 text-xs text-secondary" data-testid="org-authorization-agreed-version">
-                        {agreedVersion < 0 ? `Akashic wording v${-agreedVersion}` : `v${agreedVersion}`}
+                        Akashic wording
                     </span>
                 )}
             </div>

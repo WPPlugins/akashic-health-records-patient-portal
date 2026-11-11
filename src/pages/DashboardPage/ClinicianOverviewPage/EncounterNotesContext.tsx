@@ -19,7 +19,7 @@ export type NoteRefusal = 'conflict' | 'unconfirmed';
 /** Nothing more is sent from a note whose last save was refused or unconfirmed until the saved note is reviewed. */
 export class NoteNeedsReviewError extends Error {
   constructor(public readonly reason: NoteRefusal) {
-    super('The saved note has to be reviewed before this note is saved again.');
+    super('Check the saved note before you save this note again.');
     this.name = 'NoteNeedsReviewError';
   }
 }
@@ -325,7 +325,7 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
   const commit = useCallback(async (patientId: string, encounterId: string, transport?: SaveTransport): Promise<CommitResult> => {
     const entry = entriesRef.current[encounterId];
     if (!entry) return 'noop';
-    if (entry.loadFailed) throw new Error('The saved note could not be loaded, so nothing was written over it.');
+    if (entry.loadFailed) throw new Error('We could not load the saved note, so we did not save over it.');
     if (entry.refused) throw new NoteNeedsReviewError(entry.refused);
     const value = entry.draft;
     // The write belongs to this entry (another person or practice gets new entries) and to the save that sent it (its

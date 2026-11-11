@@ -193,7 +193,7 @@ const TestEditor = ({ target, kinds, onClose, addTest, saveTest, latestRow }: Pr
         void readLatest((latest, before) => {
             if (!latest?.versionId) {
                 setPhase(before);
-                setError("This test could not be read at a version to edit. Try again.");
+                setError("We could not open this test for editing. Try again.");
                 return;
             }
             if (typed.current !== asked) {

@@ -34,7 +34,7 @@ export const NeutralSignupPage = () => {
         return (
             <div className="p-8 max-w-lg mx-auto space-y-3">
                 <DismissibleAlert status="success">
-                    Check your email. If that address can be used, we have sent what you need to sign in.
+                    Check your email. If this address can be used, we sent you a message to sign in.
                 </DismissibleAlert>
                 <Link to="/login">Sign in</Link>
             </div>
@@ -44,7 +44,7 @@ export const NeutralSignupPage = () => {
     return (
         <form onSubmit={onSubmit} noValidate className="p-8 max-w-lg mx-auto space-y-3">
             <Heading level={2}>Create your Akashic account</Heading>
-            <p>Your record belongs to you, not to a practice. You can add your practices later.</p>
+            <p>Your account is free. Your record belongs to you, and you can add practices later. To sign in, we’ll email you a one-time code.</p>
             {outcome?.outcome === 'refused' && <DismissibleAlert status="error">{outcome.message}</DismissibleAlert>}
             {outcome?.outcome === 'unreachable' && (
                 <DismissibleAlert status="error">We could not reach Akashic. Check your connection and try again.</DismissibleAlert>
@@ -53,6 +53,7 @@ export const NeutralSignupPage = () => {
             <InputControl label="First name" autoComplete="given-name" value={firstname} onChange={(value) => setFirstname(value ?? '')} />
             <InputControl label="Last name" autoComplete="family-name" value={lastname} onChange={(value) => setLastname(value ?? '')} />
             <InputControl label="Date of birth" type="date" autoComplete="bday" value={birthdate} onChange={(value) => setBirthdate(value ?? '')} />
+            <p className="text-sm text-muted-foreground">We use your date of birth to help match your records and show features meant for your age.</p>
             {birthdateInFuture && <p className="text-sm text-destructive">Date of birth cannot be in the future.</p>}
             <div className="flex items-center justify-between">
                 <Link to="/login">I already have an account</Link>

@@ -256,7 +256,7 @@ export const useImmunizationRecommendationService = () => {
 
     const getImmunizationRecommendationDisplay = (immunizationRecommendation: ImmunizationRecommendation): string => {
         if (!immunizationRecommendation) {
-            return 'Unknown Immunization Recommendation';
+            return 'Vaccine due';
         }
 
         const firstRecommendation = immunizationRecommendation.recommendation &&

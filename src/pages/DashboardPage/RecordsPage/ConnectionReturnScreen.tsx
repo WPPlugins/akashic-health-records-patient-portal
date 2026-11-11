@@ -16,16 +16,16 @@ import { environment } from "../../../environments/environment";
 import {
   capturedConnectionReturn, forgetConnectionReturn, consumePersonalConnectionClaim, retirePersonalConnectionAttempt, sessionOriginOf, type CapturedReturn,
 } from "../../../utils/connectionReturn";
-import { REPLACEMENT_WORDS, connectionRecoveryWords, systemName } from "./connectionWords.ts";
+import { REPLACEMENT_WORDS, attemptWords, connectionRecoveryWords, systemName } from "./connectionWords.ts";
 import "./RecordsPage.css";
 
 type Outcome = { kind: "connected"; connection: RecordsConnection; replacement?: ReplacementOutcome } | { kind: "refused"; message: string; settled?: true } | { kind: "unknown" };
 
-const REFUSED = "This connection attempt is no longer valid. Start again.";
-const UNMATCHED = "This connection could not be matched to one started in this tab, so it was not finished. Start again from Connections.";
-const EXPIRED = "This connection attempt expired before it came back, so it was not finished. Start again from Connections.";
-const OTHER_SIGN_IN = "This connection was started under a sign-in that has since ended, so it cannot finish here. Start again from Connections.";
-const OTHER_OWNER = "This connection was started by someone else, or for another practice, so it cannot finish here.";
+const REFUSED = "This sign-in link has expired. Start again.";
+const UNMATCHED = "We could not finish this connection in this tab. Start again from Connections.";
+const EXPIRED = "This sign-in took too long and timed out. Start again from Connections.";
+const OTHER_SIGN_IN = "Your sign-in ended after you started this connection. Start again from Connections.";
+const OTHER_OWNER = "Someone else started this connection, or it is for another practice. It cannot finish here.";
 
 /**
  * Whether a captured return may be finished by this session: only the one it started under, by the same person,
@@ -47,7 +47,7 @@ const refusalOf = (captured: CapturedReturn | undefined, epoch: string | null, o
     if (!origin || start.sessionOrigin !== origin || !tuple || tuple.expiresAt <= Date.now()) return OTHER_SIGN_IN;
   } else if (start.actor + "|" + start.practice !== owner) return OTHER_OWNER;
   if (statusOnly) return undefined;
-  if (start.schema === 2 && captured.claimLost) return "This return is no longer in memory. Check the attempt; its claim will not be sent again.";
+  if (start.schema === 2 && captured.claimLost) return "We lost track of this step. Check the connection to see if it finished.";
   if (!captured.claim) return EXPIRED;
   return undefined;
 };
@@ -68,10 +68,10 @@ export interface ReturnAudience {
 
 // The server can answer a completion with a connection that is not usable; only 'connected' is read as connected.
 const NOT_IN_USE: Record<Exclude<RecordsConnection["status"], "connected">, string> = {
-  "needs-reconnect": "The connection was made but needs connecting again before it can be used.",
-  pending: "The connection was made but is not confirmed yet, so it is not used. Check Connections.",
-  "adoption-failed": "The connection could not be saved, so it is not used. Start again.",
-  disconnected: "The connection was switched off, so it is not used.",
+  "needs-reconnect": "Connect again before reading records.",
+  pending: "The connection is not ready yet. Check Connections.",
+  "adoption-failed": "We could not save the connection. Start again.",
+  disconnected: "The connection was switched off.",
 };
 
 // A claim is spent the first time it is handed over, so it is handed over once per page load: a second mount (React's
@@ -128,7 +128,7 @@ const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
       const organizationId = audience.personal ? "" : currentOrganization?.id;
       // Handed over once: forgotten before it is sent, so a reload or a later sign-in can never send it again.
       if (audience.personal && !consumePersonalConnectionClaim(attemptId, claim)) {
-        setClaimUnavailable(true); setAttemptNote('This browser could not retain the attempt identity. Completion was not sent. Check the attempt before starting again.'); return;
+        setClaimUnavailable(true); setAttemptNote('Your browser blocked saving this step, so the connection did not finish. Check it before starting again.'); return;
       }
       if (!audience.personal) forgetConnectionReturn();
       handOver(claim, owner, (operation) =>
@@ -182,12 +182,12 @@ const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
     try {
       const answer = await life.step(() => audience.checkAttempt!(attemptId, { admit: life.admit, signal: life.transport.signal, organizationId: '' }));
       if (captured?.start?.schema === 2 && answer.connection && (answer.connection.owner !== captured.start.actor
-          || answer.connection.localPatient !== captured.start.scope.patientId)) throw new Error('The attempt answer belongs to another patient');
+          || answer.connection.localPatient !== captured.start.scope.patientId)) throw new Error('This connection belongs to someone else.');
       if (captured?.start?.schema === 2 && answer.attemptId === attemptId && ['connected', 'refused', 'expired', 'disconnected', 'needs-reconnect', 'adoption-failed'].includes(answer.status)) {
         retirePersonalConnectionAttempt(captured.start); setAttemptSettled(true);
       }
-      setAttemptNote('Connection attempt: ' + answer.status + '. This check does not repeat completion or contact the other system.');
-    } catch (error) { if (!isSaveRetired(error)) setAttemptNote(relayServerFailure(error, 'The attempt is still unconfirmed. Check your connections.')); }
+      setAttemptNote(attemptWords(answer.status));
+    } catch (error) { if (!isSaveRetired(error)) setAttemptNote(relayServerFailure(error, 'We could not check this connection yet. Check your connections.')); }
   };
   return (
     <div>
@@ -204,7 +204,7 @@ const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
             <AlertDescription>{refusal}</AlertDescription>
           </Alert>
         )}
-        {elsewhere && <p className="records-note">This was started under another sign-in, so its answer is not shown here.</p>}
+        {elsewhere && <p className="records-note">You started this under another sign-in, so the result is not shown here.</p>}
         {claim && !claimUnavailable && !elsewhere && !shown && (
           <p className="records-loading"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Connecting…</p>
         )}
@@ -220,7 +220,7 @@ const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
             <AlertDescription>{shown.kind === "refused" ? shown.message : audience.notKnown}</AlertDescription>
           </Alert>
         )}
-        {mayCheck && attemptId && audience.checkAttempt && <Button type="button" variant="outline" onClick={() => void checkAttempt()}>Check connection attempt</Button>}
+        {mayCheck && attemptId && audience.checkAttempt && <Button type="button" variant="outline" onClick={() => void checkAttempt()}>Check this connection</Button>}
         {attemptNote && <p role="status">{attemptNote}</p>}
         <p><Link to={audience.backTo}>{audience.backLabel}</Link></p>
       </div>

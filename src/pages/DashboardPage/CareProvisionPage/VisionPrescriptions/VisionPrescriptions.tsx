@@ -100,7 +100,7 @@ const VisionPrescriptions = () => {
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
           <h2 className="font-bold text-xl">
-            {isPatientOrProxy ? "Glasses & contacts" : "Vision Prescriptions"}
+            {isPatientOrProxy ? "Glasses & contacts" : "Vision prescriptions"}
           </h2>
           <p className="text-sm">
             Manage vision prescriptions, lens specifications, and corrective
@@ -128,7 +128,7 @@ const VisionPrescriptions = () => {
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />{" "}
           <div>
             <h3 className="text-lg font-semibold mb-3">
-              Could not load Vision Prescriptions
+              We could not load vision prescriptions.
             </h3>
             <p className="text-muted-foreground">Try again later.</p>
           </div>
@@ -143,7 +143,7 @@ const VisionPrescriptions = () => {
         <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
           <p className="text-lg font-bold">
-            No Vision Prescriptions found
+            No vision prescriptions found.
           </p>
           <p>
             You have no active vision prescriptions.

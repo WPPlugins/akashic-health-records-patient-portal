@@ -846,7 +846,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
             onSaved(saved);
         } catch (saveError) {
             console.error('Failed to save invoice draft:', saveError);
-            setError('Failed to save the invoice. Please try again.');
+            setError('We could not save the invoice. Try again.');
         } finally {
             setSubmitting(null);
         }
@@ -862,7 +862,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
             onSaved(issued);
         } catch (issueError) {
             console.error('Failed to issue invoice:', issueError);
-            setError('Failed to issue the invoice. Please try again.');
+            setError('We could not issue the invoice. Try again.');
         } finally {
             setSubmitting(null);
         }

@@ -65,7 +65,7 @@ const InvoiceTermsSettingsSection = () => {
             setSaveSuccess(true);
         } else if (result.outcome !== 'unconfirmed' && result.outcome !== 'held') {
             console.error('Error saving invoice terms settings:', result.error);
-            setSaveError(relayServerFailure(result.error, 'Failed to save payment terms. Please try again.'));
+            setSaveError(relayServerFailure(result.error, 'We could not save the payment terms. Try again.'));
         }
     };
 

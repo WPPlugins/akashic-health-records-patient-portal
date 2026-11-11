@@ -136,11 +136,11 @@ interface ReferenceBodyProps {
 // The sentence under an empty problem list, from the same standing as its heading: never a claim about the patient's
 // current state unless the read was current and fresh.
 const emptyExplanation = (standing: RecordAccessStanding, freshness: RecordFreshness): string => {
-    const tail = 'This does not mean the patient has no conditions.';
+    const tail = 'The patient may still have conditions not shown here.';
     switch (standing.kind) {
         case 'current':
-            if (freshness === 'updating') return `Conditions are being read again after reauthorization. ${tail}`;
-            if (freshness === 'not-updated') return `Conditions could not be read again after reauthorization. ${tail}`;
+            if (freshness === 'updating') return `Conditions are loading again. ${tail}`;
+            if (freshness === 'not-updated') return `We could not load conditions again. ${tail}`;
             return `No current conditions are recorded. ${tail}`;
         case 'withdrawn':
             return standing.at
@@ -152,7 +152,7 @@ const emptyExplanation = (standing: RecordAccessStanding, freshness: RecordFresh
         case 'loading':
             return `Checking record access. ${tail}`;
         case 'unknown':
-            return `Record access could not be checked. ${tail}`;
+            return `We could not check record access. ${tail}`;
     }
 };
 
@@ -223,8 +223,8 @@ const ReferenceBody = ({ captionLine, problems, events, showPractice, streamErro
     const incompleteNote = conditionsIncomplete && (
         <p role="status" className="enc-ref-copy" data-testid="encounter-reference-incomplete">
             {problems.length === 0
-                ? 'Conditions could not be read in full, so what this list holds is not known.'
-                : 'Conditions could not be read in full, so this list may be incomplete.'}
+                ? 'We could not load all conditions, so we can’t tell what is missing.'
+                : 'We could not load all conditions, so some may be missing.'}
         </p>
     );
 
@@ -322,7 +322,7 @@ export const EncounterChartPanel = ({ caption }: { caption?: ReactNode } = {}) =
             <div className="ak-card ak-card--panel enc-ref-card" role="alert" data-testid="encounter-reference-refused">
                 {captionLine}
                 <h3 className="ak-section-title enc-ref-title"><TriangleAlert aria-hidden="true" className="enc-ref-warn" />Record access unavailable</h3>
-                <p className="enc-ref-copy">Your current access does not allow this record to be displayed. This is not an empty chart.</p>
+                <p className="enc-ref-copy">You don’t have access to see this record right now.</p>
             </div>
         );
     }
@@ -332,7 +332,7 @@ export const EncounterChartPanel = ({ caption }: { caption?: ReactNode } = {}) =
             <div className="ak-card ak-card--panel enc-ref-card" role="alert" data-testid="encounter-reference-failed">
                 {captionLine}
                 <h3 className="ak-section-title enc-ref-title"><TriangleAlert aria-hidden="true" className="enc-ref-warn" />Patient reference unavailable</h3>
-                <p className="enc-ref-copy">We couldn’t load this patient’s reference. No clinical conclusions can be drawn from this state.</p>
+                <p className="enc-ref-copy">We couldn’t load this patient’s reference.</p>
                 <button type="button" className="enc-ref-retry" onClick={() => void loadConditions()}>Try again</button>
             </div>
         );
@@ -404,7 +404,7 @@ export const FinishedVisitReference = ({ results, running, encounterId, patientI
         return (
             <div className="ak-card ak-card--panel enc-ref-card" role="alert" data-testid="encounter-reference-failed">
                 <h3 className="ak-section-title enc-ref-title"><TriangleAlert aria-hidden="true" className="enc-ref-warn" />Patient reference unavailable</h3>
-                <p className="enc-ref-copy">We couldn’t load this patient’s reference. No clinical conclusions can be drawn from this state.</p>
+                <p className="enc-ref-copy">We couldn’t load this patient’s reference.</p>
             </div>
         );
     }

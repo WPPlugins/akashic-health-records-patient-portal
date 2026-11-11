@@ -51,7 +51,7 @@ export const DetectedIssueModal: React.FC<DetectedIssueModalProps> = ({
     // It now decides which of the two renders below the reader gets, so a narrow
     // predicate would put a proxy into the edit form rather than the record.
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Detected Issue`;
+    const modalTitle = title || `${isNew ? 'New' : 'Edit'} clinical alert`;
 
     const methods = useForm({
         defaultValues: {
@@ -120,7 +120,7 @@ export const DetectedIssueModal: React.FC<DetectedIssueModalProps> = ({
                 });
             }
 
-            const successMsg = `Detected issue ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Clinical alert ${isNew ? 'created' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -130,7 +130,7 @@ export const DetectedIssueModal: React.FC<DetectedIssueModalProps> = ({
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} detected issue:`, err);
-            const errorMsg = `Failed to ${isNew ? 'create' : 'update'} detected issue. Please try again.`;
+            const errorMsg = 'We could not save this clinical alert. Try again.';
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

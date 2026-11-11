@@ -127,7 +127,7 @@ const QuestionnaireResponsesPage = () => {
         // No questionnaire recorded at all is a different fact from a failed load, and it is not an
         // error - there is simply nothing to render the answers against.
         if (!questionnaireResponse.questionnaire) {
-            setViewError('These answers are not linked to a questionnaire, so they cannot be displayed.');
+            setViewError('We cannot show these answers because their form is missing.');
             return;
         }
 
@@ -180,8 +180,8 @@ const QuestionnaireResponsesPage = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel={formsReader ? "forms" : "questionnaire responses"}
-                emptyMessage={formsReader ? "No forms found." : "No questionnaire responses found."}
+                resourceLabel={formsReader ? "forms" : "form answers"}
+                emptyMessage={formsReader ? "No forms found." : "No form answers found."}
                 onDismissError={clearError}
             />
 
@@ -189,7 +189,7 @@ const QuestionnaireResponsesPage = () => {
             {answersNotReadBack > 0 && (
                 <DismissibleAlert status="warning" className="mb-4">
                     <span data-testid="answers-not-read-back">
-                        {answersNotReadBack === 1 ? 'A form attached to this patient could not be loaded yet.' : answersNotReadBack + ' forms attached to this patient could not be loaded yet.'}
+                        {answersNotReadBack === 1 ? 'We could not load one form for this patient.' : 'We could not load ' + answersNotReadBack + ' forms for this patient.'}
                     </span>
                     <Button variant="outline" size="sm" className="ml-2" disabled={loading} onClick={() => { void retryAnswersNotReadBack(); }}>Try again</Button>
                 </DismissibleAlert>

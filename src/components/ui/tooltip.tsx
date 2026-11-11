@@ -36,14 +36,17 @@ export interface TooltipProps {
   delay?: number
   children: React.ReactNode
   className?: string
+  /** Controlled open state, for a tooltip shown without a hover. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }
 
-function Tooltip({ text, delay = 700, children, className }: TooltipProps) {
+function Tooltip({ text, delay = 700, children, className, open, onOpenChange }: TooltipProps) {
   if (!text) return <>{children}</>
 
   return (
     <TooltipPrimitive.Provider delayDuration={delay}>
-      <TooltipPrimitive.Root>
+      <TooltipPrimitive.Root open={open} onOpenChange={onOpenChange}>
         <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
         <TooltipPrimitive.Portal container={getAkashicPortalContainer()}>
           <TooltipPrimitive.Content

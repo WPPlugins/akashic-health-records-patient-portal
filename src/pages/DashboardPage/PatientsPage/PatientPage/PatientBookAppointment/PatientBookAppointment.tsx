@@ -140,7 +140,7 @@ import PractitionerRecommendationCallout from "./PractitionerRecommendationCallo
 import AnsweredLine from "./AnsweredLine";
 import {
   getPractitionerRolePrimaryCoding,
-  getPractitionerRolePrimaryDisplay,
+  getPractitionerRoleVisitDisplay,
 } from "../../../../../utils/staffRoleCatalog";
 import { isVirtualLocation, onlySites, onlyVirtual } from "../../../../../utils/roomLocation";
 import { resolveBookingLocationRef, withLocationDisplay } from "../../../../../utils/booking/bookingAppointmentLocation";
@@ -446,7 +446,7 @@ const PatientBookAppointment = ({
     const pending = appointment.status === "proposed" || appointment.status === "pending";
     onSuccess?.(pending
       ? "Your appointment has been submitted and is pending confirmation by the practice."
-      : "Appointment created successfully.", appointment);
+      : "Appointment booked.", appointment);
   });
   const awayAppointments = away?.appointments;
   const refreshAwayAppointments = away?.refreshAppointments;
@@ -988,7 +988,7 @@ const PatientBookAppointment = ({
     );
 
     if (!practitionerRoleRef?.reference) {
-      toast.error("Practitioner role not found.", { position: "top-right" });
+      toast.error("We could not find this practitioner at this practice.", { position: "top-right" });
       return;
     }
 
@@ -1001,7 +1001,7 @@ const PatientBookAppointment = ({
     );
 
     if (!practitionerWithRoles) {
-      toast.error("Practitioner role not found.", { position: "top-right" });
+      toast.error("We could not find this practitioner at this practice.", { position: "top-right" });
       return;
     }
 
@@ -1142,7 +1142,7 @@ const PatientBookAppointment = ({
 
         console.error("Failed to verify existing appointments:", error);
         toast.error(
-          "Unable to verify your existing appointments. They will be checked again before booking.",
+          "We could not check your other appointments yet. We will check again before you book.",
           { position: "top-right" },
         );
       })
@@ -1894,7 +1894,7 @@ const PatientBookAppointment = ({
           location: locationSiteOptions,
           practitioner: practitionerOptions.map((s) => ({
             id: s.id as string,
-            display: schedulePractitionerName(s, livePractitioners, "Unknown Practitioner", getScheduleRole(s)),
+            display: schedulePractitionerName(s, livePractitioners, "Name not listed", getScheduleRole(s)),
           })),
         },
         servicePinnedTo: pinnedConsultation
@@ -2216,7 +2216,7 @@ const PatientBookAppointment = ({
       return {
         practitionerRoleId: role?.id,
         // Same source the manual practitioner <Select> renders.
-        display: schedulePractitionerName(schedule, livePractitioners, "Unknown Practitioner", getScheduleRole(schedule)),
+        display: schedulePractitionerName(schedule, livePractitioners, "Name not listed", getScheduleRole(schedule)),
         specialty: role?.specialty,
         locationRefs: getScheduleLocationRefs(schedule, role),
       };
@@ -2565,7 +2565,7 @@ const PatientBookAppointment = ({
         actor: createReferenceObject(
           "PractitionerRole",
           resolvedPractitionerRoleId,
-          getPractitionerRolePrimaryDisplay(practitionerRole ?? undefined),
+          getPractitionerRoleVisitDisplay(practitionerRole ?? undefined),
         ),
         status: "accepted",
         required: "required",
@@ -2767,7 +2767,7 @@ const PatientBookAppointment = ({
       } catch (error) {
         console.error("Failed to verify existing appointments:", error);
         toast.error(
-          "Unable to verify your existing appointments. Please try again.",
+          "We could not check your other appointments. Try again.",
           { position: "top-right" },
         );
         return;
@@ -2800,7 +2800,7 @@ const PatientBookAppointment = ({
       !patientState
     ) {
       toast.error(
-        "Missing required information. Please go back and check your selections.",
+        "Some choices are missing. Go back and check them.",
         { position: "top-right" },
       );
       return;
@@ -2972,7 +2972,7 @@ const PatientBookAppointment = ({
           createdAppointment.status === "pending";
         const successMessage = needsConfirmation
           ? "Your appointment has been submitted and is pending confirmation by the practice."
-          : "Appointment created successfully.";
+          : "Appointment booked.";
 
         // Call success callback
         if (onSuccess) {
@@ -3032,7 +3032,7 @@ const PatientBookAppointment = ({
         // Provide more specific error message
         const errorMessage = getErrorMessage(
           appointmentError,
-          "Failed to create appointment",
+          "We could not book the appointment",
         );
 
         // BRANCH ON THE SERVER'S CODE, NOT ITS ENGLISH. The 409 body is an OperationOutcome carrying
@@ -3067,7 +3067,7 @@ const PatientBookAppointment = ({
         }
 
         if (guard?.code === "BOOKING_IN_PROGRESS") {
-          const inProgress = "Another booking request for this practitioner is already being processed. Please wait a moment and try again.";
+          const inProgress = "Another booking with this practitioner is still saving. Wait a moment, then try again.";
           toast.error(inProgress, { position: "top-right" });
           setStepOneRefusal(inProgress);
           setReviewStep(1);
@@ -3333,7 +3333,7 @@ const PatientBookAppointment = ({
                   This does NOT skip the reason step: once the gate clears, it renders as normal. */}
               {servicesUnverified ? (
                 <div className="ak-notice flex-wrap" role="status" data-testid="services-unverified">
-                  {servicesBasis.state === 'checking' ? 'Checking available services' : 'Available services could not be verified.'}
+                  {servicesBasis.state === 'checking' ? 'Checking which services you can book…' : 'We could not check which services you can book.'}
                   {servicesBasis.state === 'unavailable' && (
                     <button type="button" className="btn btn-blue ml-2" onClick={() => void retryServices()}>Retry</button>
                   )}
@@ -3345,7 +3345,7 @@ const PatientBookAppointment = ({
                 </div>
               ) : bookingSeatUnavailable ? (
                 <div role="status" className="ak-notice flex-wrap">
-                  We could not check this practice’s current clinician seats. Booking choices will refresh shortly.
+                  We could not check which practitioners are available. The choices will refresh shortly.
                 </div>
               ) : offersNothingOnline ? (
                 <div className="ak-notice flex-wrap" data-testid="nothing-to-offer">
@@ -3430,7 +3430,7 @@ const PatientBookAppointment = ({
                           : "Continue"}
                     </button>
                   </div>
-                  {!matchingAvailable && <p className="mt-2 text-sm text-secondary">Choose a service yourself in this demo; automated service matching is unavailable.</p>}
+                  {!matchingAvailable && <p className="mt-2 text-sm text-secondary">Choose a service from the list. We cannot suggest one right now.</p>}
                 </div>
               )}
               {/* Step 2: Service — "Find my service" is a REQUIRED step (the patient clicks it to advance)
@@ -3560,8 +3560,7 @@ const PatientBookAppointment = ({
                     // Escape hatch 1: the assist failed or found nothing - the only way out is the same
                     // manual list the success path offers, so a fail-open LLM can never dead-end the flow.
                     <div className="self-booking-note">
-                      Unable to find a matching service based on your reason for booking, please be more
-                      specific or{" "}
+                      We could not match a service to that reason. Add more detail, or{" "}
                       <button
                         type="button"
                         onClick={() => setShowAllServices(true)}
@@ -3653,7 +3652,7 @@ const PatientBookAppointment = ({
                         this practice. Please call to arrange it.
                       </>
                     ) : (
-                      "Those options just changed. Please reselect."
+                      "Those choices changed. Choose again."
                     )}
                   </p>
                 ) : (
@@ -3711,7 +3710,7 @@ const PatientBookAppointment = ({
 
                     <SelectContent className="bg-white text-sm text-start w-full">
                       <SelectGroup className="max-content">
-                        <SelectLabel>Available Practitioners</SelectLabel>
+                        <SelectLabel>Available practitioners</SelectLabel>
                         {practitionerOptions.length > 0 ? (
                           practitionerOptions.map((schedule) => {
                             const displayName = schedulePractitionerName(schedule, livePractitioners, undefined, getScheduleRole(schedule));
@@ -3819,10 +3818,10 @@ const PatientBookAppointment = ({
                               >
                                 {practitionerPhone}
                               </a>{" "}
-                              for assistance from the receptionist.
+                              for help.
                             </>
                           ) : (
-                            "Please contact the receptionist for assistance."
+                            "Contact the practice for help."
                           )}
                         </p>
                       </div>
@@ -3972,7 +3971,7 @@ const PatientBookAppointment = ({
                       <Skeleton className="h-12 w-full rounded" />
                     ) : busyRead.status === "failed" ? (
                       <div className="ak-notice ak-notice--error" role="alert" data-testid="booking-times-failed">
-                        <p>Available times could not be loaded for this date. Nothing is offered until the booked times are known.</p>
+                        <p>We could not load times for this date. Choose Try again.</p>
                         <button type="button" className="btn btn-blue-ghost" onClick={() => setBusyAttempt((attempt) => attempt + 1)}>
                           Try again
                         </button>

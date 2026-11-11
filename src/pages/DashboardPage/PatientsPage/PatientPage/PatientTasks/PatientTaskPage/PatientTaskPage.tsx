@@ -134,7 +134,7 @@ const PatientTaskPage = ({ taskId: propTaskId, onExit }: PatientTaskPageProps = 
         if (isPatient) return;
 
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not find this patient. Try again.');
             return;
         }
 

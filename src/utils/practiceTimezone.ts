@@ -307,6 +307,16 @@ export function siteClockLabelFor(siteZone: string | null | undefined, period: {
     return viewerDiffersFromPractice(new Date(until), siteZone, viewerZone) ? siteZone : null;
 }
 
+/** The viewer's zone label when the viewer is on none of these sites' clocks; the org zone only when no site has one. */
+export function siteZonesLabelFor(instant: Date, sites: Location[], organization: Organization | null | undefined,
+    viewerZone: string = viewerTimeZone()): string | null {
+    const siteZones = sites.map(validLocationTimeZoneOf).filter((zone): zone is string => Boolean(zone));
+    const zones = siteZones.length ? siteZones : [practiceTimeZoneOf(organization)].filter((zone): zone is string => Boolean(zone));
+    if (!zones.length || zones.some((zone) => !viewerDiffersFromPractice(instant, zone, viewerZone))) return null;
+    return new Intl.DateTimeFormat('en-US', { timeZone: viewerZone, timeZoneName: 'short' })
+        .formatToParts(instant).find((p) => p.type === 'timeZoneName')?.value ?? viewerZone;
+}
+
 export function viewerZoneLabelFor(instant: Date, practiceZone: string | null | undefined): string | null {
     if (!practiceZone) return null;
     if (!viewerDiffersFromPractice(instant, practiceZone)) return null;

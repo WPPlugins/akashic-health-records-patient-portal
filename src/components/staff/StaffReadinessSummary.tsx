@@ -137,7 +137,7 @@ export const StaffReadinessSummary = ({ readiness, name, scheduleHidden = false,
                 <p className="text-xs text-amber-ink dark:text-amber-400">
                     {name ? `${name} cannot be booked — ` : 'Cannot be booked — '}
                     {reasonCopy(booking.reason as never)}
-                    {booking.reason === 'NO_CLINICIAN_SEAT' && onGiveClinicianSeat && (
+                    {(booking.reason === 'NO_CLINICIAN_SEAT' || booking.reason === 'needs-practitioner-workspace') && onGiveClinicianSeat && (
                         <GiveClinicianSeatButton onGive={onGiveClinicianSeat} className="ml-2" />
                     )}
                 </p>

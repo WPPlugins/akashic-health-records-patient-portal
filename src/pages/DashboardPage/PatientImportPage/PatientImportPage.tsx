@@ -180,7 +180,7 @@ const PatientImportPage: React.FC = () => {
             setStep('mapping');
         } catch (uploadError) {
             if (!op.current()) return;
-            setError(uploadError instanceof Error ? uploadError.message : 'That file could not be read.');
+            setError(uploadError instanceof Error ? uploadError.message : 'We could not open that file.');
         } finally {
             if (op.current()) { working.current = false; setBusy(false); }
         }
@@ -205,7 +205,7 @@ const PatientImportPage: React.FC = () => {
             setStep('review');
         } catch (planError) {
             if (!op.current()) return;
-            setError(planError instanceof Error ? planError.message : 'That file could not be read.');
+            setError(planError instanceof Error ? planError.message : 'We could not open that file.');
         } finally {
             if (op.current()) { working.current = false; setBusy(false); }
         }
@@ -227,7 +227,7 @@ const PatientImportPage: React.FC = () => {
             setStep('status');
         } catch (statusError) {
             if (!op.current()) return;
-            setError(relayServerFailure(statusError, 'That import could not be read.'));
+            setError(relayServerFailure(statusError, 'We could not load that import.'));
         } finally {
             if (op.current()) { working.current = false; setBusy(false); }
         }
@@ -671,7 +671,7 @@ const ReviewStep: React.FC<{
                                 )}
                                 {!choices.readable && (
                                     <p className="mt-2 text-sm text-muted-foreground" data-testid="unreadable-match-notice">
-                                        The possible matches for this row could not be read. Leave it out, then check the file again.
+                                        We could not load possible matches for this row. Leave it out, then check the file again.
                                     </p>
                                 )}
                                 <div className="mt-2 flex flex-wrap gap-2">

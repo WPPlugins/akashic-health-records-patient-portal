@@ -86,6 +86,10 @@ export const retirePracticeLinkDecision = (key: string, operationId: string) => 
     if (decisionsNow()?.[key]?.operationId === operationId) keep(key, undefined);
 };
 
+// The server writes these refusals to the attempt, so they settle it rather than leave it unconfirmed.
+const issuerRefusal = (error: HttpError) => error.status === 502
+    && ['issuer-unreachable', 'issuer-unusable'].includes(String((error.body as { code?: unknown } | undefined)?.code));
+
 export const usePatientConnectionsService = ({ personal = false }: { personal?: boolean } = {}) => {
     const own = usePersonalRecordsService();
     const disconnects = useRef(new Map<string, string>());
@@ -113,7 +117,7 @@ export const usePatientConnectionsService = ({ personal = false }: { personal?: 
                     if (answer.attemptId !== attemptId) throw new Error('Personal attempt answer changed');
                     return answer;
                 } catch (error) {
-                    if (error instanceof HttpError && error.status < 500) throw error;
+                    if (error instanceof HttpError && (error.status < 500 || issuerRefusal(error))) throw error;
                     throw new PersonalConnectionUnconfirmed(attemptId);
                 }
             }

@@ -508,7 +508,7 @@ export const useMedicationStatementService = () => {
 
     const getMedicationStatementDisplay = (medicationStatement: MedicationStatement): string => {
         if (!medicationStatement) {
-            return 'Unknown Medication Statement';
+            return 'Medicine taken';
         }
 
         const medicationName = medicationNameOf(medicationStatement) ?? 'Unknown Medication';

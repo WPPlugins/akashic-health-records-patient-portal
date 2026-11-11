@@ -52,7 +52,7 @@ export default function DeskPatientQuickView({ patientId, onClose, onBack, backL
         </DialogHeader>
 
         {read.status === "failed" ? (
-          <div className="ahr-qv__state ahr-qv__state--failed">Failed to load the patient profile.</div>
+          <div className="ahr-qv__state ahr-qv__state--failed">We could not load this patient. Try again.</div>
         ) : !patient ? (
           <div className="ahr-qv__state">
             <LoaderCircle className="animate-spin" size={18} />

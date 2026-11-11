@@ -3,10 +3,14 @@
 // The infrastructure repo answers per person with the authorizer's own grant read (GET /R4/staff-role-standing,
 // handlers/StaffRoleStanding/get.ts); this module reads that answer strictly and turns it into the row's words.
 //
-// IT CLAIMS NOTHING IT DID NOT READ. A failed read, an unknown standing, or a held role the answer does not name is
-// "Sign-in not checked" - never "can" and never "cannot". The words are about the roles the person holds NOW
+// IT CLAIMS NOTHING IT DID NOT READ. A failed read, an unknown standing, or a held role the answer does not name says
+// nothing: "not checked" gave an admin nothing to act on, and history trails a role save, so it showed after every
+// edit. A refused role that adds nothing to the counted ones costs the person nothing, so it is not flagged either:
+// founded practices carry a leftover plain staff role beside the admin one. The words are about the roles held NOW
 // (heldPractitionerRoles); a role already ended is the period rule's to state, not this one's.
+import type { PractitionerRole } from 'fhir/r4';
 import type { RowStatusTone } from '../../components/ui/row-meta';
+import { getPractitionerRoleWorkspaces } from '../staffRoleCatalog';
 
 export type RoleStanding =
     | { roleId: string; standing: 'counted' }
@@ -38,23 +42,31 @@ export const parseRoleStanding = (body: unknown, practitionerId: string): RoleSt
     return { practitionerId, account: account as RoleStandingAnswer['account'], roles: kept };
 };
 
-const NOT_CHECKED = { text: 'Sign-in not checked', tone: 'plain' as RowStatusTone };
+const codesOf = (role: PractitionerRole): string[] =>
+    (role.code ?? []).flatMap(concept => concept.coding ?? []).map(coding => [coding.system, coding.code].join(' '));
 
-/** The row's words for the roles held now, or undefined while reading and when every held role counts. */
-export const signInWords = (read: RoleStandingRead | undefined, heldRoleIds: readonly string[]): { text: string; tone: RowStatusTone } | undefined => {
-    if (!read || read.state === 'loading') return undefined;
-    if (read.state === 'failed') return NOT_CHECKED;
+// Permissions key on role codes and workspaces open from the role, so a role with neither beyond the counted ones grants nothing.
+const addsNothing = (role: PractitionerRole, counted: readonly PractitionerRole[]): boolean => {
+    const codes = new Set(counted.flatMap(codesOf));
+    const workspaces = new Set(counted.flatMap(held => getPractitionerRoleWorkspaces(held)));
+    return codesOf(role).every(code => codes.has(code)) && getPractitionerRoleWorkspaces(role).every(name => workspaces.has(name));
+};
+
+/** The row's words for the roles held now, or undefined while reading, when unsettled, and when nothing is lost. */
+export const signInWords = (read: RoleStandingRead | undefined, heldRoles: readonly PractitionerRole[]): { text: string; tone: RowStatusTone } | undefined => {
+    if (read?.state !== 'read') return undefined;
     const { account, roles } = read.answer;
     if (account === 'none') return { text: 'No sign-in account', tone: 'attention' };
     if (account === 'disabled') return { text: 'Sign-in turned off', tone: 'attention' };
     const byId = new Map(roles.map(role => [role.roleId, role.standing]));
-    const held = heldRoleIds.map(id => byId.get(id));
-    if (account === 'unknown' || held.some(standing => standing === undefined || standing === 'unknown')) {
-        // A role refused while others are unread still says what is known.
-        return held.some(standing => standing === 'not-counted') && held.some(standing => standing === 'counted')
-            ? { text: 'A role is not in effect', tone: 'attention' } : NOT_CHECKED;
+    const standingOf = (role: PractitionerRole) => byId.get(role.id as string);
+    const counted = heldRoles.filter(role => standingOf(role) === 'counted');
+    const refused = heldRoles.filter(role => standingOf(role) === 'not-counted');
+    if (refused.length === 0) return undefined;
+    if (counted.length === 0) {
+        const unsettled = account === 'unknown' || heldRoles.some(role => standingOf(role) !== 'not-counted');
+        return unsettled ? undefined : { text: 'Can’t sign in here', tone: 'attention' };
     }
-    const refused = held.filter(standing => standing === 'not-counted').length;
-    if (refused === 0) return undefined;
-    return refused === held.length ? { text: 'Can’t sign in here', tone: 'attention' } : { text: 'A role is not in effect', tone: 'attention' };
+    if (refused.every(role => addsNothing(role, counted))) return undefined;
+    return { text: 'One role isn’t working · Contact Akashic support', tone: 'attention' };
 };

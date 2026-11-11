@@ -134,7 +134,7 @@ const QuestionnaireAssignmentModal: React.FC<QuestionnaireAssignmentModalProps> 
     if (!isOpen) return null;
 
     return (
-        <Modal title={`Assign Questionnaire: ${questionnaire.title || questionnaire.name}`}
+        <Modal title={`Assign questionnaire: ${questionnaire.title || questionnaire.name}`}
                onRequestClose={handleClose}
                shouldCloseOnClickOutside={false}
                size="large"
@@ -165,7 +165,7 @@ const QuestionnaireAssignmentModal: React.FC<QuestionnaireAssignmentModalProps> 
                             )}
 
                             <Heading level={4}>
-                                Select a patient to assign this questionnaire to:
+                                Choose the patient for this questionnaire.
                             </Heading>
                             <Spacer margin={spacerMargin}/>
 
@@ -199,7 +199,7 @@ const QuestionnaireAssignmentModal: React.FC<QuestionnaireAssignmentModalProps> 
                                         type="submit"
                                         disabled={submitting || !selectedPatient}
                                     >
-                                        Assign Questionnaire
+                                        Assign questionnaire
                                     </button>
                                 </FlexItem>
                             </Flex>

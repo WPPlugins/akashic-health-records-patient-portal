@@ -63,7 +63,7 @@ export const FhirImmunizationRecommendationDisplay: React.FC<FhirImmunizationRec
                 {dateCriteria.map((criterion, index) => (
                     <Card key={index} className="border-0 ak-card-flat">
                         <CardHeader>
-                            <h6 className="text-sm font-semibold">Date Criterion {index + 1}</h6>
+                            <h6 className="text-sm font-semibold">Date {index + 1}</h6>
                         </CardHeader>
                         <CardContent>
                             <div className="bg-surface">
@@ -100,9 +100,9 @@ export const FhirImmunizationRecommendationDisplay: React.FC<FhirImmunizationRec
                                 <FieldGroup>
                                     {renderField('Vaccine recommendation status', <FhirCodeableConceptDisplay code={recommendation.forecastStatus} />)}
                                     {renderField('Vaccine recommendation status reason', <FhirCodeableConceptDisplay code={recommendation.forecastReason} multiple={true} />)}
-                                    {renderField('Vaccine or vaccine group recommendation applies to', <FhirCodeableConceptDisplay code={recommendation.vaccineCode} multiple={true} />)}
-                                    {renderField('Disease to be immunized against', <FhirCodeableConceptDisplay code={recommendation.targetDisease} />)}
-                                    {renderField('Vaccine which is contraindicated to fulfill the recommendation', <FhirCodeableConceptDisplay code={recommendation.contraindicatedVaccineCode} multiple={true} />)}
+                                    {renderField('Vaccine or vaccine group', <FhirCodeableConceptDisplay code={recommendation.vaccineCode} multiple={true} />)}
+                                    {renderField('Disease it protects against', <FhirCodeableConceptDisplay code={recommendation.targetDisease} />)}
+                                    {renderField('Vaccine not to use', <FhirCodeableConceptDisplay code={recommendation.contraindicatedVaccineCode} multiple={true} />)}
                                     {renderField('Description', recommendation.description || '')}
                                     {renderField('Name of vaccination series', recommendation.series)}
                                     {renderField('Recommended dose number within series', renderDoseNumberValue(recommendation))}
@@ -113,7 +113,7 @@ export const FhirImmunizationRecommendationDisplay: React.FC<FhirImmunizationRec
                             </div>
 
                             <div>
-                                <h6 className="mb-3 text-sm font-semibold">Dates governing proposed immunization</h6>
+                                <h6 className="mb-3 text-sm font-semibold">Recommended dates</h6>
                                 {renderDateCriteria(recommendation.dateCriterion)}
                             </div>
                         </CardContent>
@@ -154,7 +154,7 @@ export const FhirImmunizationRecommendationDisplay: React.FC<FhirImmunizationRec
                         <FieldGroup>
                             {renderField('Date recommendation(s) created', formatDateTime(immunizationRecommendation.date), 'date')}
                             {renderField('Patient', <FhirReferenceDisplay references={immunizationRecommendation.patient} />)}
-                            {renderField('Authority', <FhirReferenceDisplay references={immunizationRecommendation.authority} />)}
+                            {renderField('Recommended by', <FhirReferenceDisplay references={immunizationRecommendation.authority} />)}
                         </FieldGroup>
 
                         <Section title="Recommendations">

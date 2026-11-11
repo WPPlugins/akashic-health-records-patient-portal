@@ -17,7 +17,7 @@ interface BooleanInitialControlProps {
 
 const BooleanInitialControl = ({ value, onChange, disabled }: BooleanInitialControlProps) => (
     <ToggleGroupControl
-        label="Initial Value"
+        label="Default answer"
         value={booleanInitialChoice(value)}
         onChange={(choice: string) => onChange(booleanInitialValue(choice))}
         isBlock

@@ -61,16 +61,38 @@ export interface PersonalConnectionStart {
     returnPath: string;
     opening: string;
     expiresAt: number;
+    issuer?: PersonalConnectionIssuer;
 }
+export interface PersonalConnectionIssuer {
+    issuerId: string;
+    vendorDisplay?: string;
+    environmentLabel?: string;
+    issuerDisplay?: string;
+    editionId?: string;
+}
+export const personalConnectionIssuer = (value: unknown): PersonalConnectionIssuer | undefined => {
+    if (!value || typeof value !== 'object') return undefined;
+    const issuer = value as PersonalConnectionIssuer;
+    if (typeof issuer.issuerId !== 'string' || !issuer.issuerId
+        || [issuer.vendorDisplay, issuer.environmentLabel, issuer.issuerDisplay, issuer.editionId].some(part => part !== undefined && typeof part !== 'string')) return undefined;
+    return { issuerId: issuer.issuerId,
+        ...(issuer.vendorDisplay !== undefined ? { vendorDisplay: issuer.vendorDisplay } : {}),
+        ...(issuer.environmentLabel !== undefined ? { environmentLabel: issuer.environmentLabel } : {}),
+        ...(issuer.issuerDisplay !== undefined ? { issuerDisplay: issuer.issuerDisplay } : {}),
+        ...(issuer.editionId !== undefined ? { editionId: issuer.editionId } : {}),
+    };
+};
 export type ConnectionStart = PracticeConnectionStart | PersonalConnectionStart;
 const sanitizedPersonalStart = (value: PersonalConnectionStart): PersonalConnectionStart | undefined => {
     if (value?.schema !== 2 || value.scope?.kind !== 'personal' || !value.scope.patientId || value.actor !== 'Patient/' + value.scope.patientId
         || !/^[A-Za-z0-9_-]{16,80}$/.test(value.attemptId) || !Number.isFinite(value.expiresAt)
         || [value.epoch, value.sessionOrigin, value.portal, value.clientId, value.returnOrigin, value.returnPath, value.opening].some(part => typeof part !== 'string' || !part)
         || !/^https:\/\//.test(value.returnOrigin)) return undefined;
+    const issuer = personalConnectionIssuer(value.issuer);
     return { schema: 2, scope: { kind: 'personal', patientId: value.scope.patientId }, actor: value.actor, attemptId: value.attemptId,
         epoch: value.epoch, sessionOrigin: value.sessionOrigin, portal: value.portal, clientId: value.clientId,
-        returnOrigin: value.returnOrigin, returnPath: value.returnPath, opening: value.opening, expiresAt: value.expiresAt };
+        returnOrigin: value.returnOrigin, returnPath: value.returnPath, opening: value.opening, expiresAt: value.expiresAt,
+        ...(issuer ? { issuer } : {}) };
 };
 
 

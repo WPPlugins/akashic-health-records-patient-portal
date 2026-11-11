@@ -101,7 +101,7 @@ export const PatientChartAllergies = () => {
   // Served as of a cutoff and not in full: what is missing is unknown, so it is never "none".
   const incomplete = isAsOfIncomplete(allergies.allergyIntolerancesBundle);
   if (incomplete && names.length === 0) {
-    return <span className="ak-pill ak-pill--warn chart-band-allergy" data-state="unknown" data-testid="patient-chart-allergies">Allergies could not be read in full</span>;
+    return <span className="ak-pill ak-pill--warn chart-band-allergy" data-state="unknown" data-testid="patient-chart-allergies">Not all allergies loaded</span>;
   }
   return names.length > 0 ? (
     <span className="ak-pill ak-pill--bad chart-band-allergy" data-testid="patient-chart-allergies">{names.join(" · ")}{incomplete ? " (list may be incomplete)" : ""}{freshnessNote(allergies.freshness)}</span>
@@ -126,7 +126,7 @@ export const PatientChartRecordStanding = () => {
   if (standing.kind === "unknown") {
     return (
       <span data-testid="patient-chart-record-standing" data-state="unknown" className="chart-band-note">
-        This patient&apos;s record authorization could not be checked, so whether this is their current record is not known.{" "}
+        We could not check this patient&apos;s {CONSENT_INSTRUMENT_DEFINITIONS['hipaa-authorization'].name}, so we cannot tell if this is their current record.{" "}
         <button type="button" className="ak-link" onClick={retry}>Try again</button>
       </span>
     );

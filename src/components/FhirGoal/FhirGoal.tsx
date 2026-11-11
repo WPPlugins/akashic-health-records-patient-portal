@@ -141,7 +141,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                     <Spacer margin={spacerMargin}/>
 
                     {/* expressedBy */}
-                    <FhirReferenceCollection label="Who's responsible for creating Goal?"
+                    <FhirReferenceCollection label="Set by"
                                              references={expressedByFieldArray}
                                              context="expressedBy"
                                              referenceTypes={[
@@ -187,7 +187,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                     <Spacer margin={spacerMargin}/>
 
                     {/* lifecycleStatus */}
-                    <FhirCode label="Lifecycle Status"
+                    <FhirCode label="Status"
                               context="lifecycleStatus"
                               options={goalStatus}
                               required={true}
@@ -197,7 +197,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                     <Spacer margin={spacerMargin}/>
 
                     {/* achievementStatus */}
-                    <FhirCodeableConcept label="Achievement Status"
+                    <FhirCodeableConcept label="Progress"
                                          context="achievementStatus"
                                          options={goalAchievement}
                                          loading={loading}
@@ -213,14 +213,14 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                 render={({ field }) => (
                                     <InputControl
                                                   {...field}
-                                                  label="When goal pursuit begins"
+                                                  label="Start"
                                                   type="date"/>
                                 )}/>
 
                     <Spacer margin={spacerMargin}/>
 
                     {/* start */}
-                    {/*<TypeSelector label="When goal pursuit begins"*/}
+                    {/*<TypeSelector label="Start"*/}
                     {/*              context="start"*/}
                     {/*              options={[*/}
                     {/*                  { name: 'Date', key: 'date' },*/}
@@ -240,7 +240,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                     {/*                    render={({ field }) => (*/}
                     {/*                        <InputControl*/}
                     {/*                                      {...field}*/}
-                    {/*                                      label="When goal pursuit begins"*/}
+                    {/*                                      label="Start"*/}
                     {/*                                      type="date"*/}
                     {/*                                      disabled={submitting}/>*/}
                     {/*                    )}/>*/}
@@ -252,7 +252,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                     {/*{watch('start') === 'codeableConcept' && (*/}
                     {/*    <>*/}
                     {/*        /!* startCodeableConcept *!/*/}
-                    {/*        <FhirCodeableConcept label="When goal pursuit begins"*/}
+                    {/*        <FhirCodeableConcept label="Start"*/}
                     {/*                             context="startCodeableConcept"*/}
                     {/*                             options={goalStartEvent}*/}
                     {/*                             disabled={submitting}/>*/}
@@ -269,8 +269,8 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                 render={({ field }) => (
                                     <InputControl
                                                   {...field}
-                                                  label="Status Date"
-                                                  help="When goal status took effect"
+                                                  label="Status changed"
+                                                  help="The date the current status started."
                                                   type="date"/>
                                 )}/>
 
@@ -283,14 +283,14 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                 disabled={disabled}
                                 render={({ field }) => (
                                     <TextareaControl
-                                                     label="Status Reason"
+                                                     label="Reason for status"
                                                      value={field.value}
                                                      onChange={field.onChange}
                                                      placeholder="Reason for current status"
                                                      rows={3}/>
                                 )}/>
 
-                    {/* "Who's responsible for creating Goal?" was rendered a SECOND time here, bound to the
+                    {/* "Set by" was rendered a SECOND time here, bound to the
                         same expressedBy field array as the one further up this card - so the question was
                         asked twice, both copies showed the same rows, and this one had lost the
                         readonly={isPatient} guard its twin carries. The first render is the one kept. */}
@@ -366,7 +366,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                                     </CardHeader>
                                                     <CardBody>
                                                         {/* target.measure */}
-                                                        <FhirValueSetSearch label="The parameter whose value is being tracked"
+                                                        <FhirValueSetSearch label="What is measured"
                                                                             context={`target.${index}.measure`}
                                                                             valueSetUrl={valueSetUrls.observationCodes}
                                                                             multiple={false}
@@ -413,7 +413,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                                                                                  label="Detail"
                                                                                                  value={field.value}
                                                                                                  onChange={field.onChange}
-                                                                                                 placeholder="The target value to be achieved"
+                                                                                                 placeholder="Target"
                                                                                                  rows={3}/>
                                                                             )}/>
                                                                 <Spacer margin={spacerMargin}/>
@@ -429,7 +429,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                                                             disabled={disabled}
                                                                             render={({ field }) => (
                                                                                 <ToggleControl
-                                                                                               label="The target value to be achieved"
+                                                                                               label="Target"
                                                                                                checked={field.value}
                                                                                                onChange={field.onChange}/>
                                                                             )}/>
@@ -448,7 +448,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                                                                 <InputControl
                                                                                               {...field}
                                                                                               label="Detail"
-                                                                                              help="The target value to be achieved"
+                                                                                              help="Target"
                                                                                               type="number"
                                                                                               step="1"/>
                                                                             )}/>
@@ -569,7 +569,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* reasonReference */}
-                                        <FhirReferenceCollection label="Issues addressed by this goal"
+                                        <FhirReferenceCollection label="Conditions this goal addresses"
                                                                  references={addressesFieldArray}
                                                                  context="addresses"
                                                                  referenceTypes={[
@@ -614,7 +614,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* outcomeCode */}
-                                        <FhirValueSetSearch label="What result was achieved regarding the goal?"
+                                        <FhirValueSetSearch label="Outcome"
                                                             context="outcomeCode"
                                                             valueSetUrl={valueSetUrls.clinicalFindings}
                                                             multiple={true}
@@ -626,7 +626,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* outcomeReference */}
-                                        <FhirReference label="Observation that resulted from goal"
+                                        <FhirReference label="Related results"
                                                        context="outcomeReference"
                                                        referenceType="Observation"
                                                        referenceList={observationsList}
@@ -649,7 +649,7 @@ export const FhirGoal: React.FC<FhirGoalProps> = ({ elevated = true, disabled = 
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* note */}
-                                        <FhirAnnotation label="Comments about the goal"
+                                        <FhirAnnotation label="Notes"
                                                         context={`note`}
                                                         disabled={disabled}
                                                         readonly={isPatient}/>

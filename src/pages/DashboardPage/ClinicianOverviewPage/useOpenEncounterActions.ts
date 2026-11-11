@@ -17,12 +17,12 @@ import {
 const noteNotFinishedMessage = (error: unknown): string => {
   const review = (error as { name?: unknown } | null)?.name === 'NoteNeedsReviewError' ? (error as NoteNeedsReviewError).reason : undefined;
   if (review === 'conflict' || isRecordChanged(error)) {
-    return 'The clinical note changed elsewhere, so it was not saved and the encounter was not finished. Review the saved note, then finish again.';
+    return 'The note was changed in another window or by someone else, so your note was not saved and the visit was not finished. Check the saved note, then finish again.';
   }
   if (review === 'unconfirmed' || noteOutcomeUnknown(error)) {
-    return 'Whether the clinical note was saved could not be confirmed, so the encounter was not finished. Review the saved note before finishing.';
+    return 'We could not check that your note was saved, so the visit was not finished. Check the saved note, then finish again.';
   }
-  return 'Could not save the clinical note — the encounter was not finished. Please retry.';
+  return 'We could not save your note, so the visit was not finished. Try again.';
 };
 
 /**

@@ -54,7 +54,7 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
           <SheetHeader className="ak-overlay__header flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2">
               <span className="text-secondary">
-                {title || "Device Details"}
+                {title || "Device details"}
               </span>
               <RecordEditedMarker resource={device} />
             </div>
@@ -96,7 +96,7 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                     path="status"
                   />
                   <Field
-                    label="Status Reason"
+                    label="Status reason"
                     value={
                       <FhirCodeableConceptDisplay
                         code={device.statusReason}
@@ -105,7 +105,7 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                     }
                   />
                   <Field
-                    label="The kind or type of device"
+                    label="Device type"
                     value={<FhirCodeableConceptDisplay code={device.type} />}
                     path="type.coding[0].display"
                   />
@@ -195,27 +195,27 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                       path="manufacturer"
                     />
                     <Field
-                      label="Model Number"
+                      label="Model number"
                       value={device.modelNumber}
                       path="modelNumber"
                     />
                     <Field
-                      label="Part Number"
+                      label="Part number"
                       value={device.partNumber}
                       path="partNumber"
                     />
                     <Field
-                      label="Serial Number"
+                      label="Serial number"
                       value={device.serialNumber}
                       path="serialNumber"
                     />
                     <Field
-                      label="Lot Number"
+                      label="Lot number"
                       value={device.lotNumber}
                       path="lotNumber"
                     />
                     <Field
-                      label="Distinct Identifier"
+                      label="Distinct ID"
                       value={device.distinctIdentifier}
                       path="distinctIdentifier"
                     />
@@ -227,7 +227,7 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                   </p>
                   <FieldGroup>
                     <Field
-                      label="Date when the device was made"
+                      label="Date made"
                       value={
                         device.manufactureDate
                           ? formatDateForDisplay(device.manufactureDate)
@@ -236,7 +236,7 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                       path="manufactureDate"
                     />
                     <Field
-                      label="Date and time of expiry of this device"
+                      label="Expiry date"
                       value={
                         device.expirationDate
                           ? formatDateForDisplay(device.expirationDate)
@@ -274,19 +274,19 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                           <AccordionContent className="p-3">
                             <FieldGroup>
                               <Field
-                                label="Device Identifier"
+                                label="Device ID (UDI)"
                                 value={udiCarrier.deviceIdentifier}
                               />
                               <Field
-                                label="Carrier HRF"
+                                label="Barcode text"
                                 value={udiCarrier.carrierHRF}
                               />
                               <Field
-                                label="Carrier AIDC"
+                                label="Barcode data"
                                 value={udiCarrier.carrierAIDC}
                               />
                               <Field
-                                label="UDI Entry Type"
+                                label="How the UDI was entered"
                                 value={
                                   udiCarrier.entryType ? (
                                     <span className="capitalize">
@@ -296,11 +296,11 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                                 }
                               />
                               <Field
-                                label="Issuer"
+                                label="UDI issuer"
                                 value={udiCarrier.issuer}
                               />
                               <Field
-                                label="Jurisdiction"
+                                label="Region"
                                 value={udiCarrier.jurisdiction}
                               />
                             </FieldGroup>
@@ -326,11 +326,11 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                       }
                     />
                     <Field
-                      label="Network Address (URL)"
+                      label="Network address (URL)"
                       value={device.url}
                     />
                     <Field
-                      label="Safety Characteristics"
+                      label="Safety features"
                       value={
                         <FhirCodeableConceptDisplay
                           code={device.safety}
@@ -339,13 +339,13 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                       }
                     />
                     <Field
-                      label="Reference to the definition for the device"
+                      label="Device definition"
                       value={
                         <FhirReferenceDisplay references={device.definition} />
                       }
                     />
                     <Field
-                      label="Parent Device"
+                      label="Parent device"
                       value={
                         <FhirReferenceDisplay references={device.parent} />
                       }
@@ -425,7 +425,7 @@ export const FhirDeviceDisplay: React.FC<FhirDeviceDisplayProps> = ({
                   <p className="text-sm font-bold">Notes</p>
                   <FieldGroup>
                     <Field
-                      label="Clinical Notes & Device Documentation"
+                      label="Notes"
                       value={
                         <FhirAnnotationDisplay
                           annotation={device.note}

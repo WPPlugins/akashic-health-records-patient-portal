@@ -1,8 +1,8 @@
 // The access group the token lists for a practice's administrators (pre-token organization_roles).
 const ADMINS_GROUP = 'Admins';
 
-/** Whether this access token lists the Admins group for the practice; undefined when it cannot be read. */
-export function tokenGrantsAdmin(accessToken: string | null | undefined, organizationId: string | undefined): boolean | undefined {
+/** Whether this access token lists the group for the practice; undefined when it cannot be read. */
+export function tokenGrantsAdmin(accessToken: string | null | undefined, organizationId: string | undefined, group = ADMINS_GROUP): boolean | undefined {
   if (!accessToken || !organizationId) return undefined;
   try {
     const payload = accessToken.split('.')[1];
@@ -12,7 +12,7 @@ export function tokenGrantsAdmin(accessToken: string | null | undefined, organiz
     if (raw === undefined || raw === null) return undefined;
     const roles = typeof raw === 'string' ? JSON.parse(raw) : raw;
     const named = roles?.[organizationId];
-    return Array.isArray(named) && named.includes(ADMINS_GROUP);
+    return Array.isArray(named) && named.includes(group);
   } catch {
     return undefined;
   }
@@ -28,6 +28,8 @@ export type AdminGrantOutcome =
 
 interface SettleDeps {
   organizationId: string;
+  /** The access group the renewed token must list; Admins unless named. */
+  group?: string;
   reMint: () => Promise<string | null>;
   /** Re-reads the signed-in person without ever ending the session; false when the read failed. */
   reloadProfile: () => Promise<boolean>;
@@ -43,7 +45,7 @@ export async function settleAdminGrant(deps: SettleDeps): Promise<AdminGrantOutc
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (attempt > 0) await deps.wait(deps.intervalMs ?? 1500);
     const token = await deps.reMint().catch(() => null);
-    if (tokenGrantsAdmin(token, deps.organizationId) === true) {
+    if (tokenGrantsAdmin(token, deps.organizationId, deps.group) === true) {
       const loaded = await deps.reloadProfile().catch(() => false);
       return loaded ? 'granted' : 'reload';
     }

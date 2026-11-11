@@ -232,6 +232,11 @@ export const useClinicianReadiness = () => {
     !error &&
     (organizationPending || !seatStanding || practitionersLoading || schedulesLoading || servicesLoading || locationsLoading ||
       !practitionersBundle || !schedulesBundle || !healthcareServicesBundle || !locationsBundle);
+  const evidence = useMemo(() => ({
+    practitionersBundle, schedulesBundle, healthcareServicesBundle, locationsBundle,
+    seatStanding, currentOrganization, organization: wpOrganization?.current,
+  }), [practitionersBundle, schedulesBundle, healthcareServicesBundle, locationsBundle,
+    seatStanding, currentOrganization, wpOrganization?.current]);
   // Every list again, forced: the failed one is not named, and a partial answer would be a guess.
   const retry = () => {
     void loadPractitioners?.(true);
@@ -239,7 +244,7 @@ export const useClinicianReadiness = () => {
     void loadHealthcareServices?.(true);
     void loadLocations?.(true);
   };
-  return { readiness, loading, error, retry };
+  return { readiness, loading, error, retry, evidence };
 };
 
 // admin-v2 "Clinician appointment readiness status" (2026-09-18 ruling). A loading or failed read

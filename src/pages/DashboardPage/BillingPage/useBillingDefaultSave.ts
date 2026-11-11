@@ -127,4 +127,4 @@ export const useBillingDefaultSave = (route: string, field: string, onRetired: (
 
 export const SAVE_UNCONFIRMED = 'The answer to a save here was lost, so it may have saved. Check what was saved before trying again.';
 export const SIBLING_UNCONFIRMED = 'Another billing setting here lost the answer to its save. Check what it saved before changing this.';
-export const READ_BACK_FAILED = 'What was saved could not be read. Try again.';
+export const READ_BACK_FAILED = 'We could not load the saved setting. Try again.';

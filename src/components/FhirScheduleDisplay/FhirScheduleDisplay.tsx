@@ -5,6 +5,8 @@ import { FhirPeriodDisplay } from '../../utils/fhirPeriod';
 import { FhirIdentifierDisplay } from '../../utils/fhirIdentifier';
 import { FhirReferenceDisplay } from '../../utils/fhirReference';
 import { renderField } from '../../utils/renderField';
+import { FhirOperationalHoursDisplay } from '../../utils/fhirOperationalHours';
+import { getScheduleAvailability } from '../../services/ScheduleService';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Card, CardHeader } from '../ui/card';
 import { FieldHistoryProvider, FieldHistoryScope } from '../FieldHistory/FieldHistoryProvider';
@@ -86,6 +88,11 @@ export const FhirScheduleDisplay: React.FC<FhirScheduleDisplayProps> = ({
                             <FieldGroup>
                                 {renderField('Period of time covered by schedule', <FhirPeriodDisplay period={schedule?.planningHorizon} />)}
                             </FieldGroup>
+                        </Section>
+
+                        {/* The hours are kept in the Schedule's extensions, so each saved version shows what they were then. */}
+                        <Section title="Working hours">
+                            <FhirOperationalHoursDisplay hours={getScheduleAvailability(schedule).availableTime} />
                         </Section>
 
                         <Section title="Services">

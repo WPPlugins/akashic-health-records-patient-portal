@@ -223,10 +223,10 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
         const owner = opening.current;
         const current = () => owner !== undefined && opening.current === owner
             && viewerEpoch() === openingViewer.current && readCurrent();
-        const admit = () => { if (!current()) throw new Error('This form opening has ended.'); };
+        const admit = () => { if (!current()) throw new Error('This form was closed. Open it again to continue.'); };
         const subjectPatientId = patientState?.id;
         if (packetAnswerId(form) && (!subjectPatientId || form.for?.reference !== `Patient/${subjectPatientId}`)) {
-            throw new Error('This form does not belong to the current patient.');
+            throw new Error('This form is for someone else. Switch to that person to open it.');
         }
         return continuePacketAnswer(form, {
             readResponse: id => fetchQuestionnaireResponse(id, { subjectPatientId: subjectPatientId!, admit }), readTask: id => fetchTask(id, { fresh: true }), writeTask: updateTask,
@@ -361,7 +361,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
             } catch (error) {
                 if (!current()) return;
                 console.error('Failed to load task:', error);
-                setError(relayServerFailure(error, 'Failed to load task.'));
+                setError(relayServerFailure(error, 'We could not open this form. Try again.'));
             } finally {
                 if (current()) setLoading(false);
             }
@@ -377,7 +377,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
         const run = ++readRun.current;
         const current = () => owner !== undefined && opening.current === owner
             && viewerEpoch() === openingViewer.current && run === readRun.current;
-        const admit = () => { if (!current()) throw new Error('This form opening has ended.'); };
+        const admit = () => { if (!current()) throw new Error('This form was closed. Open it again to continue.'); };
         if (heldUnsentDraft.current && questionnaire) heldUnsentDraft.current = getValues();
         readable.current = false;
         setReadState('pending');
@@ -389,7 +389,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
             const questionnaireId = extractReferenceId(task.focus);
 
             if (questionnaireId) {
-                if (packetAnswerId(task) && (!patientState?.id || task.for?.reference !== `Patient/${patientState.id}`)) throw new Error('This form does not belong to the current patient.');
+                if (packetAnswerId(task) && (!patientState?.id || task.for?.reference !== `Patient/${patientState.id}`)) throw new Error('This form is for someone else. Switch to that person to open it.');
                 // The answers are read before the form and on their own, so a deleted form cannot hide them.
                 const responseId = extractReferenceId(task.output?.[0]?.valueReference);
                 const recovered = !responseId ? await recoverPacketAnswer(task, current) : undefined;
@@ -420,7 +420,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
                     ? await fetchQuestionnaireEdition(pin, { organizationId: practice!, admit })
                     : await fetchQuestionnaire(questionnaireId as string);
                 admit();
-                if (!loadedQuestionnaire || loadedQuestionnaire.resourceType !== 'Questionnaire' || (loadedQuestionnaire.item !== undefined && !Array.isArray(loadedQuestionnaire.item))) throw new Error('The questionnaire could not be read.');
+                if (!loadedQuestionnaire || loadedQuestionnaire.resourceType !== 'Questionnaire' || (loadedQuestionnaire.item !== undefined && !Array.isArray(loadedQuestionnaire.item))) throw new Error('We could not open this form. Try again.');
                 if (pin && !isPinnedEdition(loadedQuestionnaire, pin)) throw new Error(PIN_UNREADABLE);
                 const transformedQuestionnaire = transformFromFhirQuestionnaire(loadedQuestionnaire, questionnaireResponse);
 
@@ -433,12 +433,12 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
                 setQuestionnaire(loadedQuestionnaire);
                 readable.current = true;
                 setReadState('ready');
-            } else { throw new Error('The questionnaire reference could not be read.'); }
+            } else { throw new Error('We could not open this form. Try again.'); }
         } catch (error) {
             if (!current()) return;
             setReadState('failed');
             console.error('Failed to load questionnaire:', error);
-            setError(relayServerFailure(error, 'The saved answers could not be checked. Reload this form before continuing.'));
+            setError(relayServerFailure(error, 'We could not load your saved answers. Choose Retry below.'));
         } finally {
             if (current()) setQuestionnaireLoading(false);
         }
@@ -482,12 +482,12 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
 
     const saveQuestionnaireResponse = async (data: FieldValues, isCompleted: boolean, owner: object | undefined, observedRecovery: number) => {
         const checkOpening = () => {
-            if (!readable.current || viewerEpoch() !== openingViewer.current) throw new Error('This form is not ready to save. Retry reading it first.');
-            if (task && packetAnswerId(task) && (owner === undefined || opening.current !== owner)) throw new Error('This form opening has ended. Reopen it to continue.');
-            if (observedRecovery !== recoveryEpoch.current) throw new Error('Previously saved answers were recovered. Review them before continuing.');
+            if (!readable.current || viewerEpoch() !== openingViewer.current) throw new Error('This form is still loading. Try again in a moment.');
+            if (task && packetAnswerId(task) && (owner === undefined || opening.current !== owner)) throw new Error('This form was closed. Open it again to continue.');
+            if (observedRecovery !== recoveryEpoch.current) throw new Error('We found answers you saved earlier. Check them before you continue.');
         };
         checkOpening();
-        if (savedStanding.current) throw new Error('Reload the saved answers before continuing.');
+        if (savedStanding.current) throw new Error('Choose Reload saved answers before you continue.');
         if (!task) {
             return;
         }
@@ -575,7 +575,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
                     setExistingQuestionnaireResponse(recovered.response);
                     setTask(recovered.task);
                     reset(transformFromFhirQuestionnaire(questionnaire as Questionnaire, recovered.response));
-                    throw new Error('Previously saved answers were recovered. Review them before continuing.');
+                    throw new Error('We found answers you saved earlier. Check them before you continue.');
                 }
                 checkOpening();
                 questionnaireResponse = await createQuestionnaireResponse(fhirQuestionnaireResponse, task.id, { admit: checkOpening });
@@ -599,7 +599,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
                 ]
             } as Task;
 
-            if (packetAnswerId(task) && !taskToLink.meta?.versionId) throw new Error('Reload this form to read its current version.');
+            if (packetAnswerId(task) && !taskToLink.meta?.versionId) throw new Error('This form changed. Copy any answers you need, then reload the page.');
             checkOpening();
             const savedTask = await updateTask(updatedTask, packetAnswerId(task)
                 ? { headers: { 'If-Match': `W/"${taskToLink.meta?.versionId}"` }, admit: checkOpening } : undefined);
@@ -624,7 +624,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
  */
             if (isCompleted) {
                 setAmending(false);
-                setSuccess(`Questionnaire response saved.`);
+                setSuccess('Your answers were saved.');
                 setTimeout(() => setSuccess(undefined), 3_000);
                 setTimeout(() => leave(), 3_000);
             }
@@ -697,7 +697,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
             autosaveTimer.current = undefined;
         }
         if (heldUnsentDraft.current && !readable.current) {
-            setError('Your draft is still here. Retry reading the saved answers before closing.');
+            setError('Your draft is still here. Choose Retry below before you close this form.');
             return;
         }
         if (!isDirtyRef.current || !questionnaire || proxyCannotComplete) {
@@ -1086,7 +1086,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
 
                 <form onSubmit={handleSubmitClick}>
                     {readState === 'failed' && <div role="status" className="mb-4">
-                        <p>The form or saved answers could not be checked. Retry before continuing.</p>
+                        <p>We could not load this form or your saved answers. Try again before you continue.</p>
                         <button type="button" className="btn btn-blue-ghost" onClick={() => { void loadQuestionnaire(task); }}>Retry</button>
                     </div>}
                     {embedded ? (

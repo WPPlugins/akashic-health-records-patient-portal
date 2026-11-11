@@ -55,7 +55,7 @@ const PATIENT_SECTIONS = [
   { value: "insurance", label: "Insurance" },
   { value: "invoices", label: "Invoices" },
   { value: "notes", label: "Internal Notes" },
-  { value: "questionnaire-responses", label: "Questionnaire Answers" },
+  { value: "questionnaire-responses", label: "Form answers" },
 ] as const;
 
 /** The server reads invoices for an Admin with billing view and refuses everyone else, the front desk included. */
@@ -418,7 +418,7 @@ export default function ReceptionistPatientWorkspaceDialog({
           </Tabs>
         ) : (
           <div className="ahr-qv__state ahr-qv__state--failed">
-            Patient profile is unavailable.
+            We could not load this patient profile.
           </div>
         )}
 

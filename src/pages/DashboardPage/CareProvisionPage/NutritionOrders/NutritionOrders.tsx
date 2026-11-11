@@ -108,7 +108,7 @@ const NutritionOrders = () => {
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
           <h2 className="font-bold text-xl">
-            {isPatientOrProxy ? "Diet & nutrition" : "Nutrition Orders"}
+            {isPatientOrProxy ? "Diet & nutrition" : "Diet orders"}
           </h2>
           <p className="text-sm">
             {viewerIsPatient
@@ -137,7 +137,7 @@ const NutritionOrders = () => {
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />{" "}
           <div>
             <h3 className="text-lg font-semibold mb-3">
-              Could not load Nutrition Orders
+              We could not load diet orders.
             </h3>
             <p className="text-muted-foreground">Try again later.</p>
           </div>
@@ -152,12 +152,12 @@ const NutritionOrders = () => {
         <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
           <p className="text-lg font-bold">
-            No Nutrition Orders found
+            No diet orders found.
           </p>
           <p>
             {viewerIsPatient
               ? 'You have no active nutrition orders.'
-              : 'No nutrition orders yet. Add an order for this patient.'}
+              : 'No diet orders yet. Add an order for this patient.'}
           </p>
         </div>
       ) : loading ? (
@@ -401,7 +401,7 @@ export default NutritionOrders;
 // {!loading && nutritionOrdersList.length === 0 && (
 // <>
 // <Notice status="info" isDismissible={false}>
-// No nutrition orders found.
+// No diet orders found.
 // </Notice>
 
 // <Spacer margin={spacerMargin}/>

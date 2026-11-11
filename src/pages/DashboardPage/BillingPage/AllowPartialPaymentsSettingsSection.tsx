@@ -51,7 +51,7 @@ const AllowPartialPaymentsSettingsSection = () => {
             setSaveSuccess(true);
         } else if (result.outcome !== 'unconfirmed' && result.outcome !== 'held') {
             console.error('Error saving partial payments setting:', result.error);
-            setSaveError(relayServerFailure(result.error, 'Failed to save partial payments setting. Please try again.'));
+            setSaveError(relayServerFailure(result.error, 'We could not save the partial payments setting. Try again.'));
         }
     };
 

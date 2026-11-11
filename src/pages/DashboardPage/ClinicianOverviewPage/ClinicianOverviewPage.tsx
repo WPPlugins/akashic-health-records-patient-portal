@@ -527,7 +527,7 @@ const ClinicianOverviewPage: React.FC = () => {
 
         {rooming.failed && (
           <div className="ak-notice ak-notice--error mb-4 flex items-center justify-between gap-3" role="alert">
-            <span>We couldn't read your practice's rooms, so this page assumes you room patients.</span>
+            <span>We couldn't load your practice's room settings.</span>
             <button type="button" className="btn btn-blue" onClick={rooming.retry}>Retry</button>
           </div>
         )}

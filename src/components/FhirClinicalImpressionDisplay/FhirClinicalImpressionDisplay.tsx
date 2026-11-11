@@ -88,8 +88,8 @@ export const FhirClinicalImpressionDisplay: React.FC<FhirClinicalImpressionDispl
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('Investigation Code', <FhirCodeableConceptDisplay code={investigation.code} />)}
-                                    {renderField('Investigation Items', <FhirReferenceDisplay references={investigation.item} />)}
+                                    {renderField('Investigation', <FhirCodeableConceptDisplay code={investigation.code} />)}
+                                    {renderField('Investigation records', <FhirReferenceDisplay references={investigation.item} />)}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -129,22 +129,22 @@ export const FhirClinicalImpressionDisplay: React.FC<FhirClinicalImpressionDispl
 
                         <FieldGroup>
                             {renderField('Status', <FhirCodeDisplay code={clinicalImpression.status} />, 'status')}
-                            {renderField('Clinician performing assessment', <FhirReferenceDisplay references={clinicalImpression.assessor} />)}
-                            {renderField('Why/how assessment was performed', clinicalImpression.description, 'description')}
-                            {renderField('When assessment was documented', formatDateTime(clinicalImpression.date), 'date')}
+                            {renderField('Assessor', <FhirReferenceDisplay references={clinicalImpression.assessor} />)}
+                            {renderField('Description', clinicalImpression.description, 'description')}
+                            {renderField('Date documented', formatDateTime(clinicalImpression.date), 'date')}
                             {renderField(
-                                'Time of assessment',
+                                'Assessed',
                                 renderEffectiveValue(),
                                 clinicalImpression.effectiveDateTime ? 'effectiveDateTime' : undefined,
                             )}
                             {renderField('Summary', clinicalImpression.summary, 'summary')}
-                            {renderField('Encounter', <FhirReferenceDisplay references={clinicalImpression.encounter} />)}
+                            {renderField('Visit', <FhirReferenceDisplay references={clinicalImpression.encounter} />)}
                             {renderField('Previous assessment', <FhirReferenceDisplay references={clinicalImpression.previous} />)}
                         </FieldGroup>
 
                         <Section title="Problems">
                             <FieldGroup>
-                                {renderField('Relevant impressions of patient state', <FhirReferenceDisplay references={clinicalImpression.problem} />)}
+                                {renderField('Problems considered', <FhirReferenceDisplay references={clinicalImpression.problem} />)}
                             </FieldGroup>
                         </Section>
 
@@ -158,14 +158,14 @@ export const FhirClinicalImpressionDisplay: React.FC<FhirClinicalImpressionDispl
 
                         <Section title="Prognosis">
                             <FieldGroup>
-                                {renderField('Estimate of likely outcome', <FhirCodeableConceptDisplay code={clinicalImpression.prognosisCodeableConcept} multiple={true} />)}
-                                {renderField('RiskAssessment expressing likely outcome', <FhirReferenceDisplay references={clinicalImpression.prognosisReference} />)}
+                                {renderField('Prognosis', <FhirCodeableConceptDisplay code={clinicalImpression.prognosisCodeableConcept} multiple={true} />)}
+                                {renderField('Risk assessment for the prognosis', <FhirReferenceDisplay references={clinicalImpression.prognosisReference} />)}
                             </FieldGroup>
                         </Section>
 
                         <Section title="Notes">
                             <FieldGroup>
-                                {renderField('Comments about the Clinical Impression', <FhirAnnotationDisplay annotation={clinicalImpression.note} multiple={true} />)}
+                                {renderField('Notes', <FhirAnnotationDisplay annotation={clinicalImpression.note} multiple={true} />)}
                             </FieldGroup>
                         </Section>
                     </FieldHistoryScope>

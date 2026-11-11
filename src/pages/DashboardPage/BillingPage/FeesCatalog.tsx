@@ -128,7 +128,7 @@ const FeesCatalog = () => {
             setModal(undefined);
         } catch (err) {
             console.error('Failed to save fee:', err);
-            setFormError('Failed to save this fee. Please try again.');
+            setFormError('We could not save this fee. Try again.');
         } finally {
             setSaving(false);
         }
@@ -146,7 +146,7 @@ const FeesCatalog = () => {
             setDeletingCid(undefined);
         } catch (err) {
             console.error('Failed to delete fee:', err);
-            setDeleteError('Failed to delete this fee. Please try again.');
+            setDeleteError('We could not delete this fee. Try again.');
         } finally {
             setDeleting(false);
         }

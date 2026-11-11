@@ -176,7 +176,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     )}
 
                     {/* priorPrescription */}
-                    <FhirReference label="An order/prescription that is being replaced"
+                    <FhirReference label="Prescription this replaces"
                                    context="priorPrescription"
                                    referenceType="MedicationRequest"
                                    referenceList={medicationRequestsList}
@@ -216,7 +216,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <Spacer margin={spacerMargin}/>
 
                     {/* category */}
-                    <FhirCodeableConcept label="Type of medication usage"
+                    <FhirCodeableConcept label="Medication category"
                                          context="category"
                                          options={medicationrequestCategory}
                                          disabled={disabled}
@@ -236,7 +236,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <Spacer margin={spacerMargin}/>
 
                     {/* courseOfTherapyType */}
-                    <FhirCodeableConcept label="Overall pattern of medication administration"
+                    <FhirCodeableConcept label="Course of treatment"
                                          context="courseOfTherapyType"
                                          options={medicationrequestCourseOfTherapy}
                                          loading={loading}
@@ -254,7 +254,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                     <>
                                         <InputControl
                                                       {...field}
-                                                      label="When request was initially authored *"
+                                                      label="Date written *"
                                                       type="datetime-local"/>
 
                                         {fieldState.error && (
@@ -268,13 +268,13 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <Spacer margin={spacerMargin}/>
 
                     {/* requester */}
-                    <FhirReferenceCollection label="Who/What requested the Request"
+                    <FhirReferenceCollection label="Who ordered it"
                                              references={requesterFieldArray}
                                              context="requester"
                                              referenceTypes={[
                                                  { name: 'Practitioner', key: 'Practitioner' },
                                                  { name: 'Patient', key: 'Patient' },
-                                                 { name: 'RelatedPerson', key: 'RelatedPerson' },
+                                                 { name: 'Family member or caregiver', key: 'RelatedPerson' },
                                                  { name: 'Device', key: 'Device' }
                                              ]}
                                              getReferenceList={(referenceType: string): FhirResource[] => {
@@ -316,7 +316,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                 disabled={disabled}
                                 render={({ field }) => (
                                     <ToggleControl 
-                                                   label="Do Not Perform"
+                                                   label="Do not give"
                                                    checked={field.value}
                                                    onChange={field.onChange}/>
                                 )}/>
@@ -330,7 +330,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                 disabled={disabled}
                                 render={({ field }) => (
                                     <ToggleControl 
-                                                   label="Reported (Not Recorded Directly)"
+                                                   label="Reported, not recorded first-hand"
                                                    checked={field.value}
                                                    onChange={field.onChange}/>
                                 )}/>
@@ -350,7 +350,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <Spacer margin={spacerMargin}/>
 
                     {/* encounter */}
-                    <FhirReference label="Encounter created as part of encounter/admission/stay"
+                    <FhirReference label="Visit"
                                    context="encounter"
                                    referenceType="Encounter"
                                    referenceList={encountersList}
@@ -370,7 +370,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                               { name: 'dosage', title: 'Dosage Instructions' },
                               { name: 'dispense', title: 'Dispense Request' },
                               { name: 'basedOn', title: 'Based On' },
-                              { name: 'performer', title: 'Performer' },
+                              { name: 'performer', title: 'Who should give it' },
                               { name: 'notes', title: 'Notes' }
                           ]}>
                     {(tab) => {
@@ -392,7 +392,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* reasonReference */}
-                                        <FhirReferenceCollection label="Condition or observation that supports why the prescription is being written"
+                                        <FhirReferenceCollection label="Records that explain the reason"
                                                                  references={reasonReferenceFieldArray}
                                                                  context="reasonReference"
                                                                  referenceTypes={[
@@ -547,7 +547,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* validityPeriod */}
-                                        <FhirPeriod label="Time period supply is authorized for"
+                                        <FhirPeriod label="Dates the prescription is valid"
                                                     context="dispenseRequest.validityPeriod"
                                                     disabled={disabled}
                                                     readonly={isPatient}/>
@@ -581,13 +581,13 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* basedOn */}
-                                        <FhirReferenceCollection label="What request fulfills"
+                                        <FhirReferenceCollection label="Based on"
                                                                  references={basedOnFieldArray}
                                                                  context="basedOn"
                                                                  referenceTypes={[
-                                                                     { name: 'CarePlan', key: 'CarePlan' },
-                                                                     { name: 'MedicationRequest', key: 'MedicationRequest' },
-                                                                     { name: 'ImmunizationRecommendation', key: 'ImmunizationRecommendation' }
+                                                                     { name: 'Care plan', key: 'CarePlan' },
+                                                                     { name: 'Prescription', key: 'MedicationRequest' },
+                                                                     { name: 'Vaccine due', key: 'ImmunizationRecommendation' }
                                                                  ]}
                                                                  getReferenceList={(referenceType: string): FhirResource[] => {
                                                                      switch (referenceType) {
@@ -620,7 +620,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* performerType */}
-                                        <FhirValueSetSearch label="Desired kind of performer of the medication administration"
+                                        <FhirValueSetSearch label="Type of person who should give it"
                                                             context="performerType"
                                                             valueSetUrl={valueSetUrls.performerRole}
                                                             multiple={false}
@@ -631,14 +631,14 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* performer */}
-                                        <FhirReferenceCollection label="Intended performer of administration"
+                                        <FhirReferenceCollection label="Who should give it"
                                                                  references={performerFieldArray}
                                                                  context="performer"
                                                                  referenceTypes={[
                                                                      { name: 'Practitioner', key: 'Practitioner' },
                                                                      { name: 'Patient', key: 'Patient' },
                                                                      { name: 'Device', key: 'Device' },
-                                                                     { name: 'RelatedPerson', key: 'RelatedPerson' },
+                                                                     { name: 'Family member or caregiver', key: 'RelatedPerson' },
                                                                      { name: 'CareTeam', key: 'CareTeam' }
                                                                  ]}
                                                                  getReferenceList={(referenceType: string): FhirResource[] => {

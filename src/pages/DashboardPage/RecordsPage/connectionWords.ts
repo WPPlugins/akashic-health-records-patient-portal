@@ -5,29 +5,29 @@ import { categoryWords } from "./retrievalWords.ts";
 export const connectionStateLabel = (connection: RecordsConnection, now = Date.now()): string => {
   if (connection.status === "disconnected") return connection.replacedBy ? "Replaced" : "Switched off";
   if (connection.status === "needs-reconnect") return "Needs connecting again";
-  if (connection.status === "pending") return "Not confirmed yet, so not in use";
-  if (connection.status === "adoption-failed") return "Could not be saved, so not in use";
+  if (connection.status === "pending") return "Not ready yet";
+  if (connection.status === "adoption-failed") return "Not saved. Connect again.";
   if (connection.renewing) return "Renewing access";
-  if (connection.standing === "unknown") return "Not known just now";
+  if (connection.standing === "unknown") return "Status not known yet";
   if (connection.expiresAt && Date.parse(connection.expiresAt) <= now) return "Expired";
   return "Connected";
 };
 
 export const connectionRecoveryWords = (connection: RecordsConnection): string | undefined => {
   if (connection.status === "connected" && connection.standing === "unknown")
-    return "Whether this connection can still be used could not be checked just now. Look again shortly.";
+    return "We could not check this connection. Try again in a few minutes.";
   if (connection.status !== "needs-reconnect") return undefined;
   if (connection.reconnectReason === "renewal-stopped")
-    return "The renewal stopped. Connect to this system again before reading records.";
+    return "Access ran out. Connect again before reading records.";
   if (connection.reconnectReason === "renewal-unknown")
-    return "The renewal could not be confirmed. Connect to this system again before reading records.";
+    return "We could not renew access. Connect again before reading records.";
   if (connection.reconnectReason === "credentials-unusable")
-    return "Its stored access can no longer be used. Connect to this system again before reading records.";
+    return "Access to this health system ended. Connect again before reading records.";
   if (connection.reconnectReason === "registration-changed")
-    return "How Akashic is registered with this system changed since it was connected, so its access is not used. Connect again before reading records.";
+    return "The setup between Akashic and this health system changed. Connect again before reading records.";
   if (connection.reconnectReason === "client-config-unavailable")
-    return "Akashic is not set up to renew access to this system just now, so nothing was sent. Connect again before reading records.";
-  return "The connection was made but needs connecting again before it can be used.";
+    return "Akashic cannot renew access to this health system right now. Connect again before reading records.";
+  return "Connect again before reading records.";
 };
 
 export const systemName = (named: { vendorDisplay: string; environmentLabel: string }): string =>
@@ -44,7 +44,7 @@ export const readableTypes = (scopes: readonly string[]): string[] => {
     if (unsupportedScopes([scope]).length) continue;
     const found = /^(?:patient|user)\/([A-Za-z*]+)\.(?:read|r|rs|\*)$/.exec(scope);
     if (found) {
-      const type = found[1] === "*" ? "Everything granted" : found[1];
+      const type = found[1] === "*" ? "Everything shared" : kindWords(found[1]);
       if (!types.includes(type)) types.push(type);
       continue;
     }
@@ -56,7 +56,7 @@ export const readableTypes = (scopes: readonly string[]): string[] => {
     }
   }
   for (const [type, codes] of limited) {
-    if (!types.includes(type)) types.push(type + " (" + categoryWords([...codes].sort()) + ")");
+    if (!types.includes(kindWords(type))) types.push(kindWords(type) + " (" + categoryWords([...codes].sort()) + ")");
   }
   return types;
 };
@@ -72,21 +72,24 @@ const safeDecode = (value: string): string | undefined => {
 /** Access granted in a form Akashic cannot use yet, named so its absence is not mistaken for a refusal. */
 export const unusableGrantLine = (scopes: readonly string[]): string | undefined => {
   const kinds = unsupportedScopes(scopes);
-  return kinds.length ? "Granted in a form Akashic cannot use yet, so not used: " + kinds.join(", ") : undefined;
+  if (!kinds.length) return undefined;
+  return kinds.every((kind) => kind in KIND_WORDS)
+    ? "Shared in a way Akashic cannot read yet: " + kinds.map(kindWords).join(", ")
+    : "Some shared records use a format Akashic cannot read yet.";
 };
 
 export const REVOCATION_WORDS: Record<NonNullable<RecordsConnection["revocation"]>, string> = {
-  pending: "Switched off here. Whether the other system ended access is not known yet.",
-  revoked: "Switched off. The other system ended access.",
-  "not-supported": "Switched off here. That system offers no way to end the grant from here.",
-  "could-not-confirm": "Switched off here. The other system did not confirm it ended access.",
+  pending: "Switched off. We do not know yet if the other health system ended access.",
+  revoked: "Switched off. The other health system ended access.",
+  "not-supported": "Switched off. To end access there too, use that health system’s own portal.",
+  "could-not-confirm": "Switched off. The other health system did not say it ended access.",
 };
 
-export const TOKENS_NOT_DELETED = "Akashic could not delete its stored access. It is not used.";
-export const TOKENS_DELETED = "Akashic deleted its stored access.";
+export const TOKENS_NOT_DELETED = "Akashic could not delete its saved access, but will not use it.";
+export const TOKENS_DELETED = "Akashic deleted its saved access.";
 
 /** Said of a switch-off whose result the server could not store: the list it reads next says what was kept. */
-export const SWITCH_OFF_UNCONFIRMED = "Switched off here. What came of it after that could not be saved, so this is not a record of it. Check again to see what was kept.";
+export const SWITCH_OFF_UNCONFIRMED = "Switched off. We could not save the final result. Check again.";
 
 /**
  * Off with its stored access not known deleted: switching off again carries the cleanup on and turns nothing back on.
@@ -101,12 +104,34 @@ export const replacedInUse = (connection: RecordsConnection, listed: readonly Re
 
 export const REPLACED_IN_USE = "A new connection to this system is in use. Switch this one off to finish replacing it.";
 
-export const REPLACES_EARLIER = "Made in place of an earlier connection to this system.";
+export const REPLACES_EARLIER = "Replaces an earlier connection to this health system.";
 
 /** What a completed Connect again says of the connection it replaces. */
 export const REPLACEMENT_WORDS: Record<ReplacementOutcome, string> = {
-  retired: "The connection it replaces was switched off. It stays listed as history.",
-  pending: "The connection it replaces is not switched off yet. Switch it off from Connections to finish.",
-  withdrawn: "The connection it was to replace had already been switched off.",
-  "not-replaced": "The connection it was to replace was left as it was and is still listed.",
+  retired: "The earlier connection was switched off. It stays in your list.",
+  pending: "The earlier connection is still on. Switch it off to finish.",
+  withdrawn: "The earlier connection was already switched off.",
+  "not-replaced": "The earlier connection was not changed and is still listed.",
 };
+
+/** Plain names for the kinds of records a health system shares. */
+const KIND_WORDS: Record<string, string> = {
+  AllergyIntolerance: "Allergies", Condition: "Conditions", Immunization: "Immunizations (vaccines)", MedicationRequest: "Prescriptions",
+  MedicationStatement: "Medications you take", Observation: "Readings & measurements", Procedure: "Procedures", Patient: "Your details",
+};
+export const kindWords = (kind: string): string => KIND_WORDS[kind] ?? kind;
+
+export const issuerLine = (label: string): string | undefined => /^https?:/i.test(label.trim()) ? undefined : label;
+
+/** Where a connection attempt stands, in plain words. */
+const ATTEMPT_WORDS: Record<string, string> = {
+  "awaiting-vendor": "Waiting for you to finish signing in at the other health system.",
+  "awaiting-completion": "Signed in. Finishing the connection.",
+  connected: "Connected.",
+  refused: "The connection was not made. You can connect again.",
+  expired: "The sign-in timed out. You can connect again.",
+  disconnected: "Switched off.",
+  "needs-reconnect": "Connect again before reading records.",
+  "adoption-failed": "We could not save the connection. Connect again.",
+};
+export const attemptWords = (status: string): string => ATTEMPT_WORDS[status] ?? "Not finished yet. Check again in a moment.";

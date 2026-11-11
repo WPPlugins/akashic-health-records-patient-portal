@@ -96,5 +96,5 @@ export const baaSignErrorMessage = (error: unknown): string => {
 
     // Everything else keeps the old behaviour - a genuine failure IS worth retrying, and this must not
     // start telling people a network blip is a permissions problem.
-    return relayServerFailure(error, 'Failed to sign BAA. Please try again.');
+    return relayServerFailure(error, 'We could not sign the BAA. Try again.');
 };

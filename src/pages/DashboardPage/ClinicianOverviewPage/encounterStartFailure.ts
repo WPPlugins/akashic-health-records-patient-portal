@@ -20,7 +20,7 @@ export const GENERIC_START_FAILURE_MESSAGE = 'Could not start the encounter. Ple
 // Both remedies are named on purpose. The portal covers patients who use it; the front desk covers the
 // ones who never will, which is the majority of the in-office population this product serves.
 export const AUTHORIZATION_REQUIRED_MESSAGE =
-  'This patient has not completed the HIPAA authorization for your organization, so their clinical '
+  'This patient has not completed the HIPAA authorization for your practice, so their clinical '
   + 'record cannot be opened yet. They can accept it in the patient portal, or the front desk can '
   + 'record their agreement in person.';
 

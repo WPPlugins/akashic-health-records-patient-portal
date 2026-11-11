@@ -6,7 +6,7 @@ import type { Invoice } from 'fhir/r4';
 import { formatMoney } from '../../../utils/money';
 import { readInvoiceDueDate, readInvoiceTotalCents } from '../../../utils/invoiceTransform';
 
-export const UNREADABLE_BILL_FIELD = 'Could not be read';
+export const UNREADABLE_BILL_FIELD = 'Could not load';
 
 // The server allocates the invoice number onto `Invoice.identifier` under a fixed system
 // (aws/sam/services/api/src/utils/constants.ts -> FHIR.IDENTIFIER_SYSTEMS.INVOICE_NUMBER:

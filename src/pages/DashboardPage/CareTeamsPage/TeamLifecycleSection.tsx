@@ -88,7 +88,7 @@ export const TeamLifecycleSection = ({ team, teamAction, onChanged }: TeamLifecy
       if (!belongs()) return;
       const code = (failure as { body?: { code?: string } })?.body?.code;
       if (code === 'TEAM_CHANGED') publish({ hold: 'changed', error: 'This team changed. Reload it before trying again.' });
-      else if (code === 'TEAM_CLEANUP_OWED') publish({ hold: 'changed', error: 'Continue the original team action before making another change.' });
+      else if (code === 'TEAM_CLEANUP_OWED') publish({ hold: 'changed', error: 'Finish the last team change before you make another.' });
       else publish({ hold: 'unknown', error: 'We could not confirm this team action. Try again to check the same decision.' });
     } finally {
       if (belongs() && inflight.current === owner) { inflight.current = undefined; publish({ busy: false }); }

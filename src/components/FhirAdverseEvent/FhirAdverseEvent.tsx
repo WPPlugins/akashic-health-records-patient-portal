@@ -53,7 +53,7 @@ const SuspectEntityInstanceReferences: React.FC<{ index: number; disabled: boole
     const { medicationStatementsList } = useFhirMedicationStatements();
 
     return (
-        <FhirReferenceCollection label="Instance"
+        <FhirReferenceCollection label="What it was"
                                  references={itemReferenceFieldArray}
                                  context={`suspectEntity.${index}.instance`}
                                  referenceTypes={[
@@ -199,7 +199,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
             </CardHeader>
             <CardBody>
                 {/* event */}
-                <FhirValueSetSearch label="Type of the event itself in relation to the subject"
+                <FhirValueSetSearch label="Type of event"
                                     context="event"
                                     valueSetUrl={valueSetUrls.adverseEventType}
                                     placeholder="Search for adverse events..."
@@ -220,7 +220,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                 <Spacer margin={spacerMargin}/>
 
                 {/* actuality */}
-                <FhirCode label="Actuality"
+                <FhirCode label="Actual or potential"
                           context="actuality"
                           options={adverseEventActuality}
                           required={true}
@@ -231,7 +231,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
 
                 {/* encounter */}
                 {!isPatientRole && <>
-                    <FhirReference label="Encounter created as part of"
+                    <FhirReference label="Visit"
                                    context="encounter"
                                    referenceType='Encounter'
                                    referenceList={encountersList}
@@ -254,7 +254,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                 <Spacer margin={spacerMargin}/>
 
                 {/* resultingCondition */}
-                <FhirReference label="Effect on the subject due to this event"
+                <FhirReference label="Effect on the patient"
                                context="resultingCondition"
                                referenceType="Condition"
                                referenceList={conditionsList}
@@ -270,7 +270,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                 <TabPanel initialTabName="details"
                           tabs={[
                               { name: 'details', title: 'Details' },
-                              { name: 'entities', title: 'Suspect Entities' },
+                              { name: 'entities', title: 'Possible causes' },
                               { name: 'contributors', title: 'Contributors' },
                               { name: 'medicalHistory', title: 'Medical History' }
                           ]}>
@@ -370,14 +370,14 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                                                             onClick={addSuspectEntity}
                                                             disabled={disabled}>
                                                         <PlusCircle className="w-4 h-4" />
-                                                        Add Suspect Entity
+                                                        Add possible cause
                                                     </button>
                                                 </FlexItem>
                                             </Flex>
                                             <Spacer margin="8"/>
 
                                             <DismissibleAlert status="info">
-                                                No suspect entities added yet.
+                                                No possible causes added yet.
                                             </DismissibleAlert>
 
                                             <Spacer margin={spacerMargin}/>
@@ -390,13 +390,13 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                                                 <CardHeader>
                                                     <Flex align="center" justify="space-between">
                                                         <FlexItem>
-                                                            <h4>Suspect Entity {index + 1}</h4>
+                                                            <h4>Possible cause {index + 1}</h4>
                                                         </FlexItem>
                                                         <FlexItem>
                                                             <button type="button"
                                                                     className="btn btn-red-ghost"
-                                                                    title="Remove entity"
-                                                                    aria-label="Remove entity"
+                                                                    title="Remove this possible cause"
+                                                                    aria-label="Remove this possible cause"
                                                                     onClick={() => removeSuspectEntity(index)}
                                                                     disabled={disabled}>
                                                                 <Trash2 className="w-4 h-4" />
@@ -405,7 +405,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                                                     </Flex>
                                                 </CardHeader>
                                                 <CardBody>
-                                                    <Heading level={5}>Specific entity that caused the adverse event</Heading>
+                                                    <Heading level={5}>What may have caused the event</Heading>
                                                     <Divider margin="2" />
                                                     <Spacer margin={spacerMargin}/>
 
@@ -427,14 +427,14 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                                                                             onClick={() => addCausality(index)}
                                                                             disabled={disabled}>
                                                                         <PlusCircle className="w-4 h-4" />
-                                                                        Add Causality Assessment
+                                                                        Add assessment
                                                                     </button>
                                                                 </FlexItem>
                                                             </Flex>
                                                             <Spacer margin="8"/>
 
                                                             <DismissibleAlert status="info">
-                                                                No causality assessments added yet.
+                                                                No assessments added yet.
                                                             </DismissibleAlert>
 
                                                             <Spacer margin={spacerMargin}/>
@@ -447,7 +447,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                                                                 <CardHeader>
                                                                     <Flex align="center" justify="space-between">
                                                                         <FlexItem>
-                                                                            <h4>Causality Assessment {causalityIndex + 1}</h4>
+                                                                            <h4>Assessment {causalityIndex + 1}</h4>
                                                                         </FlexItem>
                                                                         <FlexItem>
                                                                             <button type="button"
@@ -463,7 +463,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                                                                 </CardHeader>
                                                                 <CardBody>
                                                                     {/* assessment */}
-                                                                    <FhirCodeableConcept label="Assessment of if the entity caused the event"
+                                                                    <FhirCodeableConcept label="Did it cause the event?"
                                                                                          context={`suspectEntity.${index}.causality.${causalityIndex}.assessment`}
                                                                                          options={adverseEventCausalityAssess}
                                                                                          loading={loading}
@@ -478,10 +478,10 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                                                                                 disabled={disabled}
                                                                                 render={({ field }) => (
                                                                                     <TextareaControl
-                                                                                                     label="Product Relatedness"
+                                                                                                     label="How it is related"
                                                                                                      value={field.value}
                                                                                                      onChange={field.onChange}
-                                                                                                     placeholder="Description of how the entity caused the event"
+                                                                                                     placeholder="How it caused the event"
                                                                                                      rows={3}/>
                                                                                 )}/>
 
@@ -509,7 +509,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                                                                         onClick={() => addCausality(index)}
                                                                         disabled={disabled}>
                                                                     <PlusCircle className="w-4 h-4" />
-                                                                    Add Causality Assessment
+                                                                    Add assessment
                                                                 </button>
                                                             </FlexItem>
                                                         </Flex>
@@ -530,7 +530,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                                                     disabled={disabled}
                                                 >
                                                     <PlusCircle className="w-4 h-4" />
-                                                    Add Suspect Entity
+                                                    Add possible cause
                                                 </button>
                                             </FlexItem>
                                         </Flex>
@@ -544,7 +544,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                             return (
                                 <div style={{ paddingTop: '16px' }}>
                                     {/* contributor */}
-                                    <FhirReferenceCollection label="Who was involved in the adverse event or the potential adverse event"
+                                    <FhirReferenceCollection label="Who was involved"
                                                              references={contributorFieldArray}
                                                              context="contributor"
                                                              referenceTypes={[
@@ -574,7 +574,7 @@ export const FhirAdverseEvent: React.FC<FhirImmunizationEvaluationProps> = ({ el
                             return (
                                 <div style={{ paddingTop: '16px' }}>
                                     {/* subjectMedicalHistory */}
-                                    <FhirReferenceCollection label="Subject Medical History"
+                                    <FhirReferenceCollection label="Patient's medical history"
                                                              references={subjectMedicalHistoryFieldArray}
                                                              context="subjectMedicalHistory"
                                                              referenceTypes={[

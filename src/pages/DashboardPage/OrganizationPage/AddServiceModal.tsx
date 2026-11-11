@@ -188,7 +188,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
     const handleSave = async () => {
         const organization = wpOrganization.current;
         if (!organization?.id) {
-            setError('Organization information is missing. Please try again.');
+            setError('We could not find your practice. Try again.');
             return;
         }
         if (!selectedConcept) {
@@ -317,7 +317,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             onSaved?.(saved);
             onRequestClose();
         } catch (saveError) {
-            setError(relayServerFailure(saveError, 'Failed to save service. Please try again.'));
+            setError(relayServerFailure(saveError, 'We could not save the service. Try again.'));
         } finally {
             setSaving(false);
         }
@@ -341,7 +341,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                 setCheckWords(undefined);
                 return;
             }
-            setError(relayServerFailure(deleteError, 'Failed to delete service. Please try again.'));
+            setError(relayServerFailure(deleteError, 'We could not delete the service. Try again.'));
         }
     };
 
@@ -352,7 +352,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         try {
             const found = await checkHealthcareService(service.id);
             setCheckWords(found === 'absent'
-                ? 'It is no longer listed, but whether the earlier request finished is still not known.'
+                ? 'It is no longer listed, but we could not check if your earlier change finished.'
                 : 'It is still listed, and the earlier request may still finish. You can delete it again.');
         } catch {
             setCheckWords('We could not check just now. Try again.');
@@ -411,7 +411,6 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                 <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
                     <div className="min-w-0">
                         <div className="truncate text-sm font-semibold">{selectedConcept.display}</div>
-                        <div className="ak-field-help">SNOMED {selectedConcept.code}</div>
                     </div>
                     <button
                         type="button"
@@ -457,9 +456,6 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                                         onClick={() => pickConcept(result)}
                                     >
                                         <span className="truncate">{result.display}</span>
-                                        <span className="shrink-0 text-xs text-muted-foreground">
-                                            SNOMED {result.code}
-                                        </span>
                                     </button>
                                 </li>
                             ))}

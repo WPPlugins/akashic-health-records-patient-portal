@@ -105,7 +105,7 @@ const PatientQuestionnaireResponse = () => {
                 init(fetchedQuestionnaireResponse);
             } catch (err) {
                 console.error('Error loading questionnaire response:', err);
-                setError('Could not load questionnaire response. Try again.');
+                setError('We could not load these answers. Try again.');
             } finally {
                 setLoading(false);
             }
@@ -116,7 +116,7 @@ const PatientQuestionnaireResponse = () => {
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not find this patient. Go back and open the patient again.');
             return;
         }
 
@@ -132,11 +132,11 @@ const PatientQuestionnaireResponse = () => {
                 authored: questionnaireResponse?.authored
             });
 
-            setSuccess(`Questionnaire response updated successfully.`);
+            setSuccess(`Answers saved.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error updating questionnaire response:`, err);
-            setError(describeWriteFailure(err, `Failed to update questionnaire response`));
+            setError(describeWriteFailure(err, `We could not save the answers`));
         } finally {
             setSubmitting(false);
         }
@@ -273,7 +273,7 @@ const PatientQuestionnaireResponse = () => {
                         <ArchiveConfirmModal
                             open={archive.isOpen}
                             onOpenChange={(o) => { if (!o) archive.close(); }}
-                            resourceLabel="Questionnaire Response"
+                            resourceLabel="form answers"
                             submitting={archive.submitting}
                             error={archive.error}
                             onConfirm={async (reason, note) => {

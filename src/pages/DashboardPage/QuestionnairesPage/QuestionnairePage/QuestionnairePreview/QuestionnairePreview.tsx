@@ -608,7 +608,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
                                 ...(!ignoreValidation && original.regex && {
                                     pattern: {
                                         value: new RegExp(original.regex),
-                                        message: `${original.text} format is invalid`
+                                        message: `Check the format of ${original.text}.`
                                     }
                                 }),
                                 ...(!ignoreValidation && original.minValue && {
@@ -725,7 +725,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
                                 ...(!ignoreValidation && original.regex && {
                                     pattern: {
                                         value: new RegExp(original.regex),
-                                        message: `${original.text} format is invalid`
+                                        message: `Check the format of ${original.text}.`
                                     }
                                 })
                             }}
@@ -1378,9 +1378,8 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
                         </DialogHeader>
 
                         <p>
-                            If patients have already answered this form, their answers to this question will stop
-                            appearing. The data is not deleted &mdash; it is recorded at the old position and will
-                            no longer show.
+                            If patients have already answered this form, their answers to this question will no
+                            longer show. The answers are not deleted. They stay saved at the old place in the form.
                         </p>
 
                         <DialogFooter>

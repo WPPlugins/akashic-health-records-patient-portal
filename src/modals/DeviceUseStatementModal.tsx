@@ -45,7 +45,7 @@ export const DeviceUseStatementModal: React.FC<DeviceUseStatementModalProps> = (
     const [error, setError] = useState<string | undefined>();
 
     const isNew = !deviceUseStatement;
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Device Use Statement`;
+    const modalTitle = title || `${isNew ? 'Record a device in use' : 'Edit device in use'}`;
 
     const methods = useForm({
         defaultValues: {
@@ -89,7 +89,7 @@ export const DeviceUseStatementModal: React.FC<DeviceUseStatementModalProps> = (
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            const errorMsg = 'Patient information is missing. Please try again.';
+            const errorMsg = 'We could not find this patient. Close this and open the patient again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
@@ -111,7 +111,7 @@ export const DeviceUseStatementModal: React.FC<DeviceUseStatementModalProps> = (
                 });
             }
 
-            const successMsg = `Device use statement ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Device in use ${isNew ? 'added' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -121,7 +121,7 @@ export const DeviceUseStatementModal: React.FC<DeviceUseStatementModalProps> = (
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} device use statement:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} device use statement`);
+            const errorMsg = describeWriteFailure(err, 'We could not save this record');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

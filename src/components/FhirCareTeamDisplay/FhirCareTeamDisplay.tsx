@@ -106,23 +106,23 @@ export const FhirCareTeamDisplay: React.FC<FhirCareTeamDisplayProps> = ({
                     value={<FhirReferenceDisplay references={careTeam.subject} />}
                   />
                   <Field
-                    label="Time period team covers"
+                    label="When this team is active"
                     value={<FhirPeriodDisplay period={careTeam.period} />}
                   />
                   <Field
-                    label="A contact detail for the care team (that applies to all members)"
+                    label="Contact details for the whole team"
                     value={
                       <FHIRContactPointDisplay contact={careTeam.telecom} />
                     }
                   />
                   <Field
-                    label="Encounter created as part of"
+                    label="Visit"
                     value={
                       <FhirReferenceDisplay references={careTeam.encounter} />
                     }
                   />
                   <Field
-                    label="Organization responsible for the care team"
+                    label="Organization in charge of this care team"
                     value={
                       <FhirReferenceDisplay
                         references={careTeam.managingOrganization}
@@ -148,7 +148,7 @@ export const FhirCareTeamDisplay: React.FC<FhirCareTeamDisplayProps> = ({
                     }
                   />
                   <Field
-                    label="Why the care team exists (References)"
+                    label="Records that explain why the team exists"
                     value={
                       <FhirReferenceDisplay
                         references={careTeam.reasonReference}
@@ -195,7 +195,7 @@ export const FhirCareTeamDisplay: React.FC<FhirCareTeamDisplayProps> = ({
                               }
                             />
                             <Field
-                              label="Time period of participant"
+                              label="When this member is on the team"
                               value={
                                 <FhirPeriodDisplay period={participant.period} />
                               }

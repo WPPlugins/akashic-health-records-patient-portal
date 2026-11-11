@@ -12,7 +12,7 @@ const MyRecordsConnectionReturn = () => {
       complete: completePatientConnection,
       personal,
       ...(personal ? { checkAttempt: personalAttempt } : {}),
-      title: "Connecting your records",
+      title: "Your health system connection",
       notKnown: "The answer did not arrive, so it is not known whether this connected. Check your connections before starting again.",
       nothingHere: "There is nothing to finish here. Start from your connections.",
       backTo: "/dashboard/my-records/connections",

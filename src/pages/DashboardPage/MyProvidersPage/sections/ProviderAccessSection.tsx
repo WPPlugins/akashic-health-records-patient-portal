@@ -290,12 +290,17 @@ export const ProviderAccessSection = ({
         operation.transport,
       );
       if (!operation.belongs()) return;
+      // Closing the dialog ends this answer's opening; the date read that follows belongs to this patient and practice.
+      const followUp = beginFollowUp();
       setRestoreOpen(false);
       // Re-agreeing mints a NEW authorization, so the old withdrawal instant is not this row's
-      // date any more. Cleared rather than left standing: the next status read supplies the date
-      // this agreement was given, and until it lands the row states its answer without one.
+      // date any more. The agree answer carries no date, so one status read supplies it; until it
+      // lands, or if it fails, the row states its answer without one.
       setAnsweredAt(undefined);
       setPhase("active");
+      void getStatus(undefined, orgId, instrument, followUp.transport)
+        .then((read) => { if (followUp.belongs() && read.status === "active") setAnsweredAt(read.answeredAt); })
+        .catch(() => undefined);
     } catch (error) {
       if (isSaveRetired(error) || !operation.belongs()) return;
       setActionError(isAgreementAuthorityLost(error) ? "Your access could not be confirmed to answer this for them, so nothing changed. Contact the practice for help."
@@ -509,11 +514,11 @@ export const ProviderAccessSection = ({
       )}
         {phase === 'withdrawn' && practiceDecisionFollowUp(withdrawalIncomplete).teams && (
           <p className="text-sm text-secondary" data-testid="withdraw-team-pending-note">
-            Your answer is recorded. {PRACTICE_TEAM_PENDING_COPY}
+            {PRACTICE_TEAM_PENDING_COPY}
           </p>
         )}
         {phase === 'withdrawn' && practiceDecisionFollowUp(withdrawalIncomplete).other && (
-          <p className="text-sm text-secondary">Your answer is recorded. Some follow-up could not yet be confirmed.</p>
+          <p className="text-sm text-secondary">Some follow-up steps are not finished yet. If something looks wrong, open Assistant and choose Submit a Support Ticket.</p>
         )}
 
       {actionError && <p className="text-sm text-destructive">{actionError}</p>}

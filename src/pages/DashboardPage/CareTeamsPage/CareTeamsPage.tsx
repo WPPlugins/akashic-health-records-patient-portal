@@ -101,7 +101,7 @@ export const CareTeamsPage = () => {
       setRosterCurrent(true);
     } catch {
       if (mine !== readSeq.current) return;
-      setError("Failed to load your collaboration teams");
+      setError("We could not load your collaboration teams.");
       setRosterCurrent(false);
     } finally {
       if (mine === readSeq.current) setLoading(false);
@@ -122,7 +122,7 @@ export const CareTeamsPage = () => {
       return listed;
     } catch {
       if (mine !== readSeq.current) return undefined;
-      setError("Failed to load your collaboration teams");
+      setError("We could not load your collaboration teams.");
       return undefined;
     }
   }, [listTeams]);
@@ -221,7 +221,7 @@ export const CareTeamsPage = () => {
       await load();
     } catch (failure) {
       // The server's own reason (a sandbox refusal included), never an invitation to retry what cannot work.
-      setCreateError(relayServerFailure(failure, "Failed to create the collaboration team. Please try again."));
+      setCreateError(relayServerFailure(failure, "We could not create the collaboration team. Try again."));
     } finally {
       setCreating(false);
     }

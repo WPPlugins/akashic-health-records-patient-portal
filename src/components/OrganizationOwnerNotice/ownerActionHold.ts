@@ -156,7 +156,7 @@ export const OWNER_SUPPORT_ADDRESS = AKASHIC_SUPPORT_ADDRESS;
 export const ownerRecoveryWords = (state: OwnerState | undefined, viewerIsOwner: boolean): string | undefined => {
     if (state?.status !== 'accepted') return undefined;
     if (state.ownerStanding === 'unavailable') {
-        return 'We could not check the owner\'s administrator access just now. Nothing is wrong with the ownership itself; check again later.';
+        return 'We could not check the owner\'s Admin access. Try again later.';
     }
     if (state.ownerStanding !== 'recovery-required') return undefined;
     if (state.ownerRecovery === 'support') {
@@ -165,6 +165,6 @@ export const ownerRecoveryWords = (state: OwnerState | undefined, viewerIsOwner:
             : `The owner's staff access to this practice has ended. An administrator can add them back as staff, or the owner can email Akashic support at ${OWNER_SUPPORT_ADDRESS}.`;
     }
     return viewerIsOwner
-        ? 'Your administrator access to this practice has ended, but you are still its owner. Ask another administrator to restore it, or hand ownership to a current administrator.'
+        ? 'Your administrator access to this practice has ended, but you are still its owner. Ask another administrator to restore it, or hand ownership to a current member of staff.'
         : 'The owner\'s administrator access has ended. An administrator can restore it from the owner\'s staff record; ownership does not need to change.';
 };

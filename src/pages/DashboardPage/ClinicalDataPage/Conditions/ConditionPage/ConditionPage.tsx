@@ -445,12 +445,12 @@ const EditConditionPage: React.FC = () => {
                 }
             }
 
-            setSuccess(`Condition ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Condition ${isNew ? 'created' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             if (isSaveRetired(err) || !operation.belongs()) return;
             console.error(`Error ${isNew ? 'creating' : 'updating'} condition:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} condition`));
+            setError(describeWriteFailure(err, 'We could not save this condition'));
         } finally {
             if (operation.belongs()) setSubmitting(false);
         }

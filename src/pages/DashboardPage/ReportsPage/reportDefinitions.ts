@@ -102,7 +102,7 @@ const billing: ReportDefinition = {
         }).toString(),
     },
     footer: {
-        text: 'Need patient-level invoices or the biller handoff?',
+        text: 'Need invoices per patient, or the export for your biller?',
         action: 'Open Billing',
         to: '/dashboard/billing/overview',
     },

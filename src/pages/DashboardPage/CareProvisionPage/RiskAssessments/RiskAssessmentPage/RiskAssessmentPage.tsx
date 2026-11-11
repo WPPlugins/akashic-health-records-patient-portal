@@ -158,11 +158,11 @@ const EditRiskAssessmentPage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Risk assessment ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Risk assessment ${isNew ? 'created' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} risk assessment:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} risk assessment`));
+            setError(describeWriteFailure(err, 'We could not save this risk assessment'));
         } finally {
             setSubmitting(false);
         }

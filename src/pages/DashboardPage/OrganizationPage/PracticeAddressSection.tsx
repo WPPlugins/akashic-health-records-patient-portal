@@ -27,7 +27,7 @@ const PracticeAddressSection = () => {
                 const mine = await fetchMyPracticeHostname();
                 if (current && mine.claimed) setHeld(mine.hostname ?? mine.label);
             } catch (err) {
-                if (current) setReadError(relayServerFailure(err, "This practice's web address could not be read."));
+                if (current) setReadError(relayServerFailure(err, "We could not load this practice's web address."));
             } finally {
                 if (current) setLoading(false);
             }

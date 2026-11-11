@@ -149,7 +149,7 @@ export const GoalModal: React.FC<GoalModalProps> = ({
                 }, goal?.meta?.versionId);
             }
 
-            const successMsg = `Goal ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Goal ${isNew ? 'created' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -159,7 +159,7 @@ export const GoalModal: React.FC<GoalModalProps> = ({
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} goal:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} goal`);
+            const errorMsg = describeWriteFailure(err, 'We could not save this goal');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

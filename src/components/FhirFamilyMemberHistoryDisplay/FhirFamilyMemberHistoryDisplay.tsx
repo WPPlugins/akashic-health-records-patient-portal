@@ -14,6 +14,7 @@ import { FieldHistoryProvider, FieldHistoryScope } from '../FieldHistory/FieldHi
 import { ShowFieldHistoryToggle } from '../FieldHistory/ShowFieldHistoryToggle';
 import { RecordEditedMarker } from '../FieldHistory/RecordEditedMarker';
 import { FieldGroup, Section } from '../FieldHistory/FieldLayout';
+import { STATUS_WORDS } from '../FhirFamilyMemberHistory/FhirFamilyMemberHistory';
 
 interface FhirFamilyMemberHistoryDisplayProps {
     familyMemberHistory: FamilyMemberHistory;
@@ -26,7 +27,7 @@ export const FhirFamilyMemberHistoryDisplay: React.FC<FhirFamilyMemberHistoryDis
                                                                                                   familyMemberHistory,
                                                                                                   isOpen,
                                                                                                   onClose,
-                                                                                                  title = "Family Member History Details"
+                                                                                                  title = "Family history"
                                                                                               }) => {
     const renderBornValue = () => {
         if (familyMemberHistory.bornDate) {
@@ -155,30 +156,30 @@ export const FhirFamilyMemberHistoryDisplay: React.FC<FhirFamilyMemberHistoryDis
                         <FieldGroup>
                             {renderField('Name', familyMemberHistory.name, 'name')}
                             {renderField('Relationship', <FhirCodeableConceptDisplay code={familyMemberHistory.relationship}/>, 'relationship.coding[0].display')}
-                            {renderField('Status', familyMemberHistory.status, 'status')}
-                            {renderField('Data Absent Reason', <FhirCodeableConceptDisplay code={familyMemberHistory.dataAbsentReason}/>, 'dataAbsentReason.coding[0].display')}
+                            {renderField('How much of their health history is known?', (familyMemberHistory.status && STATUS_WORDS[familyMemberHistory.status]) || 'Unknown', 'status')}
+                            {renderField('Why some details are missing', <FhirCodeableConceptDisplay code={familyMemberHistory.dataAbsentReason}/>, 'dataAbsentReason.coding[0].display')}
                             {renderField('Gender', <FhirCodeableConceptDisplay code={familyMemberHistory.sex}/>, 'sex.coding[0].display')}
-                            {renderField('Date of Birth', renderBornValue())}
+                            {renderField('Date of birth', renderBornValue())}
                             {renderField('Age', renderAgeValue())}
-                            {familyMemberHistory.estimatedAge && renderField('Age is Estimated', 'Yes', 'estimatedAge')}
+                            {familyMemberHistory.estimatedAge && renderField('Age is an estimate', 'Yes', 'estimatedAge')}
                             {renderField('Deceased', renderDeceasedValue())}
                             {renderField('Date', formatDateTime(familyMemberHistory.date), 'date')}
                         </FieldGroup>
 
-                        <Section title="Reason for History">
+                        <Section title="Why this was recorded">
                             <FieldGroup>
-                                {renderField('Reason Code', <FhirCodeableConceptDisplay code={familyMemberHistory.reasonCode} multiple={true}/>)}
-                                {renderField('Reason Reference', <FhirReferenceDisplay references={familyMemberHistory.reasonReference}/>)}
+                                {renderField('Reason', <FhirCodeableConceptDisplay code={familyMemberHistory.reasonCode} multiple={true}/>)}
+                                {renderField('Records that explain the reason', <FhirReferenceDisplay references={familyMemberHistory.reasonReference}/>)}
                             </FieldGroup>
                         </Section>
 
-                        <Section title="Health Conditions">
+                        <Section title="Conditions">
                             {renderConditions()}
                         </Section>
 
                         <Section title="Notes">
                             <FieldGroup>
-                                {renderField('General Notes', <FhirAnnotationDisplay annotation={familyMemberHistory.note} multiple={true}/>)}
+                                {renderField('Notes', <FhirAnnotationDisplay annotation={familyMemberHistory.note} multiple={true}/>)}
                             </FieldGroup>
                         </Section>
                     </FieldHistoryScope>

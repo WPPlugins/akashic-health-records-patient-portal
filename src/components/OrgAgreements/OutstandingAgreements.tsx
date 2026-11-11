@@ -56,7 +56,7 @@ import { mayMissRecentWrite } from '../../utils/recentWritesUnresolved';
  * somebody standing in reception.
  */
 
-const NO_LONGER_MAY_ANSWER = 'Your access could not be confirmed to answer this for them, so nothing was recorded. Contact the practice for help.';
+const NO_LONGER_MAY_ANSWER = 'We could not check that you can answer this for them, so nothing was saved. Contact the practice for help.';
 
 const OutstandingAgreements = () => {
     const { getConsentStatuses, getAgreement, agree, decline } = useOrgAuthorizationServiceContext();
@@ -214,7 +214,7 @@ const OutstandingAgreements = () => {
             console.error('Failed to read the agreement text:', error);
             // Named rather than blank. The affirmation is disabled while there is no text, so this is
             // what stands between a patient and a document they cannot see - it has to say so.
-            setDocumentError('This document could not be loaded. Close this and try again in a moment.');
+            setDocumentError('We could not load this document. Close it and try again in a moment.');
         }
     }, [begin, dropDecline, getAgreement, renew]);
 
@@ -298,8 +298,8 @@ const OutstandingAgreements = () => {
              */
             const permanent = error instanceof HttpError && isPermanentDenial(error.status);
             setDocumentError(permanent
-                ? 'This account cannot answer this on its own behalf. Your practice can record it for you.'
-                : relayServerFailure(error, 'That could not be recorded. Please try again.'));
+                ? 'You cannot answer this one yourself. Your practice can record your answer.'
+                : relayServerFailure(error, 'We could not save your answer. Try again.'));
         } finally {
             idleAfter(operation);
         }
@@ -460,11 +460,11 @@ const OutstandingAgreements = () => {
             const settledCleanly = stranded === 0 && unconfirmed === 0 && !serverIncomplete;
             setDeclineNotice(settledCleanly
                 ? null
-                : ['Your answer is recorded.', stranded === 0 ? '' : `${stranded === 1
+                : ['Your answer is saved.', stranded === 0 ? '' : `${stranded === 1
                     ? 'One appointment could not be cancelled'
                     : `${stranded} appointments could not be cancelled`} - please contact the practice.`,
                     unconfirmedLine.trim(), incompleteLine.trim(), serverFollowUp.teams ? PRACTICE_TEAM_PENDING_COPY : '',
-                    serverFollowUp.other ? 'Some follow-up could not yet be confirmed.' : '', scheduleLine.trim(),
+                    serverFollowUp.other ? 'Some follow-up steps are not finished yet. If something looks wrong, open Assistant and choose Submit a Support Ticket.' : '', scheduleLine.trim(),
                 ].filter(Boolean).join(' '));
 
             /**
@@ -506,7 +506,7 @@ const OutstandingAgreements = () => {
                 return;
             }
             console.error('Failed to record the decline:', error);
-            setDocumentError(relayServerFailure(error, 'That could not be recorded. Please try again.'));
+            setDocumentError(relayServerFailure(error, 'We could not save your answer. Try again.'));
             setConfirmingDecline(null);
         } finally {
             idleAfter(operation);

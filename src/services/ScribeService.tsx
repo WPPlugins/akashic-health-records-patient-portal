@@ -47,7 +47,7 @@ export interface ScribeConsentStatus {
  */
 export class ScribeConsentUnverifiableError extends Error {
     constructor() {
-        super('The recording-consent record could not be read right now. Nothing about it has changed.');
+        super('We could not load the recording permission just now. Nothing was changed.');
         this.name = 'ScribeConsentUnverifiableError';
     }
 }

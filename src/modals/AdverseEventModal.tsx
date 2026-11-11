@@ -122,7 +122,7 @@ export const AdverseEventModal: React.FC<AdverseEventModalProps> = ({
                 });
             }
 
-            const successMsg = `Adverse event ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Adverse event ${isNew ? 'created' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -132,7 +132,7 @@ export const AdverseEventModal: React.FC<AdverseEventModalProps> = ({
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} adverse event:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} adverse event`);
+            const errorMsg = describeWriteFailure(err, 'We could not save this adverse event');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

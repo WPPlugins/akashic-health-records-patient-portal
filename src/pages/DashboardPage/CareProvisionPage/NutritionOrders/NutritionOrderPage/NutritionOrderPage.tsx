@@ -174,11 +174,11 @@ const EditNutritionOrderPage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Nutrition order ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Nutrition order ${isNew ? 'created' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} nutrition order:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} nutrition order`));
+            setError(describeWriteFailure(err, 'We could not save this nutrition order'));
         } finally {
             setSubmitting(false);
         }

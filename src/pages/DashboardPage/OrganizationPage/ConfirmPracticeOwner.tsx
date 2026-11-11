@@ -32,6 +32,7 @@ import {
   type OwnerAction,
 } from "../../../components/OrganizationOwnerNotice/ownerActionHold";
 import { referencesPractitioner } from "../../../components/OrganizationOwnerNotice/ownerReference";
+import { OwnershipResponsibilities } from "../../../components/OrganizationOwnerNotice/OwnershipResponsibilities";
 
 
 interface ConfirmPracticeOwnerProps {
@@ -39,7 +40,7 @@ interface ConfirmPracticeOwnerProps {
   onConfirmed: () => void;
   /** Shown instead unless the practice was founded directly or the reader is the owner its agency named. */
   nominatePath: ReactNode;
-  /** Whether anybody on staff besides the reader could be named; the server names only existing staff holding an Admin role. */
+  /** Whether another current staff member can be named. */
   canNameSomeoneElse: boolean;
   /** Opens adding a staff member, for a practice whose owner is not on its staff yet. */
   onAddStaff: () => void;
@@ -286,6 +287,7 @@ const ConfirmPracticeOwner = ({
           {state?.nominatedByName ?? "An administrator"} named you as the owner of this practice. Accept to take it on,
           or decline if it should be someone else.
         </div>
+        <OwnershipResponsibilities accepting />
         {attestation ? (
           <div className="practice-setup__attest">
             <CheckboxControl label={attestation.text} checked={agreed} onChange={setAgreed} disabled={saving} />
@@ -343,6 +345,7 @@ const ConfirmPracticeOwner = ({
           ? "The owner is the administrator this practice's subscription and continuity belong to."
           : "The contractor that set up this practice named you as its owner. Confirm to accept ownership."}
       </div>
+      {attesting && <OwnershipResponsibilities accepting />}
       {asking && (
         <RadioGroup
           value={who}
@@ -390,10 +393,10 @@ const ConfirmPracticeOwner = ({
     {asking && who === "other" && (canNameSomeoneElse ? nominatePath : (
       <section className="ak-card ak-card--panel practice-setup" aria-label="Add the practice owner as staff">
         <div className="practice-setup__next">
-          The owner has to be on this practice&apos;s staff before you can name them, and hold the Admin workspace.
+          The owner must be a current member of this practice&apos;s staff before you can name them.
           {staffBlockers.length > 0
             ? ` Staff can be added once this practice has ${staffBlockers.join(", ")}. Add those to the practice details first; this question waits here.`
-            : " Add them as a staff member, or give them that workspace on their staff record, first; this question waits here until they are added."}
+            : " Add them as a staff member first; this question waits here until they are added."}
         </div>
         {staffBlockers.length === 0 && (
           <div className="practice-setup__actions">

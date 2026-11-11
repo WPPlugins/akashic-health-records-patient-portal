@@ -260,7 +260,7 @@ const CarePlans = () => {
                       <div className="flex gap-2 py-1 items-center">
                         {intent && (
                           <span className="text-[var(--cat-task)] bg-[var(--cat-task-soft)] rounded p-0.5 px-2 text-xs font-medium">
-                            Intent: {intent}
+                            Plan type: {intent}
                           </span>
                         )}
                         {/* KEPT, NOT DELETED. The category was in the wrong place rather than
@@ -503,7 +503,7 @@ export default CarePlans;
 // </Text>
 // {intent && (
 // <Text variant="muted" style={{ display: 'block' }}>
-// Intent: {intent}
+// Plan type: {intent}
 // </Text>
 // )}
 // {activitiesCount > 0 && (

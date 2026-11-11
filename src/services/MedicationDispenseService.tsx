@@ -356,14 +356,14 @@ export const useMedicationDispenseService = () => {
 
     const getMedicationDispenseDisplay = (medicationDispense: MedicationDispense): string => {
         if (!medicationDispense) {
-            return 'Unknown Medication Dispense';
+            return 'Medicine dispensed';
         }
 
         let medicationName = 'Unknown Medication';
         if (medicationDispense.medicationCodeableConcept) {
             medicationName = formatFhirCodeableConcept(medicationDispense.medicationCodeableConcept);
         } else if (medicationDispense.medicationReference) {
-            medicationName = medicationDispense.medicationReference.display || 'Medication Reference';
+            medicationName = medicationDispense.medicationReference.display || 'Medicine';
         }
 
         // - the human label, never the code. `statusLabel` returns `undefined` for a code we

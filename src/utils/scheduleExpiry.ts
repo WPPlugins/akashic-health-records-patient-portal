@@ -1,6 +1,7 @@
 import type { Location, Schedule } from 'fhir/r4';
 import { todayIn } from './initialScheduleHorizon';
 import { locationTimeZoneOf } from './practiceTimezone';
+import { sharedZoneSite } from './booking/physicalSite';
 
 /**
  * The last day a practitioner's hours run to, when that falls within `days` of today. Each schedule is
@@ -29,7 +30,8 @@ export const todayWhereScheduleRuns = (
     schedule: Schedule, locations: Location[], practiceZone: string | null, now = new Date(),
 ): string | null => {
     const siteIds = (schedule.actor ?? []).map((actor) => actor.reference ?? '').filter((ref) => ref.startsWith('Location/')).map((ref) => ref.slice(9));
-    const site = locations.find((location) => location.id && siteIds.includes(location.id) && locationTimeZoneOf(location));
+    const site = locations.find((location) => location.id && siteIds.includes(location.id) && locationTimeZoneOf(location))
+        ?? sharedZoneSite(locations);
     const zone = locationTimeZoneOf(site) ?? practiceZone;
     return zone ? todayIn(zone, now) : null;
 };

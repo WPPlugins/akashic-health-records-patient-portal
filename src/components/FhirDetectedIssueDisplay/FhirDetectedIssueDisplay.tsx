@@ -25,7 +25,7 @@ export const FhirDetectedIssueDisplay: React.FC<FhirDetectedIssueDisplayProps> =
                                                                                       detectedIssue,
                                                                                       isOpen,
                                                                                       onClose,
-                                                                                      title = "Detected Issue Details"
+                                                                                      title = "Clinical alert"
                                                                                   }) => {
     const renderIdentifiedValue = () => {
         if (detectedIssue.identifiedDateTime) {
@@ -56,8 +56,8 @@ export const FhirDetectedIssueDisplay: React.FC<FhirDetectedIssueDisplayProps> =
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('Manifestation', <FhirCodeableConceptDisplay code={evidence.code} multiple={true} />)}
-                                    {renderField('Supporting Information', <FhirReferenceDisplay references={evidence.detail} />)}
+                                    {renderField('Symptom or sign', <FhirCodeableConceptDisplay code={evidence.code} multiple={true} />)}
+                                    {renderField('Supporting records', <FhirReferenceDisplay references={evidence.detail} />)}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -71,7 +71,7 @@ export const FhirDetectedIssueDisplay: React.FC<FhirDetectedIssueDisplayProps> =
         if (!detectedIssue.mitigation || detectedIssue.mitigation.length === 0) {
             return (
                 <p className="text-sm italic text-muted-foreground">
-                    No mitigation actions recorded
+                    No actions recorded
                 </p>
             );
         }
@@ -81,12 +81,12 @@ export const FhirDetectedIssueDisplay: React.FC<FhirDetectedIssueDisplayProps> =
                 {detectedIssue.mitigation.map((mitigation, index) => (
                     <Card key={index}>
                         <CardHeader>
-                            <h5 className="text-sm font-semibold">Mitigation {index + 1}</h5>
+                            <h5 className="text-sm font-semibold">Action {index + 1}</h5>
                         </CardHeader>
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('What mitigation?', <FhirCodeableConceptDisplay code={mitigation.action} />)}
+                                    {renderField('Action taken', <FhirCodeableConceptDisplay code={mitigation.action} />)}
                                     {renderField('Date', formatDateTime(mitigation.date))}
                                     {renderField('Author', <FhirReferenceDisplay references={mitigation.author} />)}
                                 </FieldGroup>
@@ -126,18 +126,18 @@ export const FhirDetectedIssueDisplay: React.FC<FhirDetectedIssueDisplayProps> =
                         </DialogHeader>
 
                         <FieldGroup>
-                            {renderField('Issue Category', <FhirCodeableConceptDisplay code={detectedIssue.code} />, 'code.coding[0].display')}
+                            {renderField('Type of alert', <FhirCodeableConceptDisplay code={detectedIssue.code} />, 'code.coding[0].display')}
                             {renderField('Status', <FhirCodeDisplay code={detectedIssue.status} />, 'status')}
                             {renderField('Severity', <FhirCodeDisplay code={detectedIssue.severity} />, 'severity')}
-                            {renderField('Description and Context', detectedIssue.detail, 'detail')}
-                            {renderField('When Identified', renderIdentifiedValue(), detectedIssue.identifiedDateTime ? 'identifiedDateTime' : undefined)}
+                            {renderField('Description and context', detectedIssue.detail, 'detail')}
+                            {renderField('When identified', renderIdentifiedValue(), detectedIssue.identifiedDateTime ? 'identifiedDateTime' : undefined)}
                             {renderField('Patient', <FhirReferenceDisplay references={detectedIssue.patient} />)}
                             {renderField('Author', <FhirReferenceDisplay references={detectedIssue.author} />)}
                         </FieldGroup>
 
-                        <Section title="Implicated Resources">
+                        <Section title="Records involved">
                             <FieldGroup>
-                                {renderField('Problem resource', <FhirReferenceDisplay references={detectedIssue.implicated} />)}
+                                {renderField('Record involved', <FhirReferenceDisplay references={detectedIssue.implicated} />)}
                             </FieldGroup>
                         </Section>
 
@@ -145,13 +145,13 @@ export const FhirDetectedIssueDisplay: React.FC<FhirDetectedIssueDisplayProps> =
                             {renderEvidence()}
                         </Section>
 
-                        <Section title="Mitigation Actions">
+                        <Section title="Actions taken">
                             {renderMitigation()}
                         </Section>
 
-                        <Section title="References">
+                        <Section title="More information">
                             <FieldGroup>
-                                {renderField('URI to more information', detectedIssue.reference ? (
+                                {renderField('Link', detectedIssue.reference ? (
                                     <a href={detectedIssue.reference} target="_blank" rel="noopener noreferrer"
                                        className="text-sky-700 underline">
                                         {detectedIssue.reference}

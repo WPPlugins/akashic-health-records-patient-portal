@@ -452,7 +452,7 @@ export default function CampaignComposer() {
         } catch (error) {
             if (!save.belongs() || isSaveRetired(error)) return;
             setConfirming(null);
-            setSaveError(outcomeUnknown(error) ? 'The save could not be confirmed. Reopen this campaign to check its current saved draft before making another change.' : 'We could not save this campaign. Your draft is retained.');
+            setSaveError(outcomeUnknown(error) ? 'The save could not be confirmed. Reopen this campaign to check its current saved draft before making another change.' : 'We could not save this campaign. Your draft is still here.');
         } finally {
             if (save.belongs()) setSaving(false);
             save.retire();
@@ -532,7 +532,7 @@ export default function CampaignComposer() {
                 owner.admit();
                 if (!authority.current) throw new Error('Your current role cannot send campaigns.');
                 const held = unresolvedSettingsWrite(actionHolder);
-                if (held && held.sent?.id !== command.requestId) throw new Error('Another campaign request is still unconfirmed.');
+                if (held && held.sent?.id !== command.requestId) throw new Error('We are not sure your last campaign change was saved. Check the campaign before you change it again.');
             },
             onSend: () => {
                 owner.admit();
@@ -553,14 +553,14 @@ export default function CampaignComposer() {
                 throw error;
             }), true);
             transport.admit();
-            if (updated.campaignId !== campaign.campaignId || updated.execution?.requestId !== command.requestId) throw new Error('Unconfirmed campaign request');
+            if (updated.campaignId !== campaign.campaignId || updated.execution?.requestId !== command.requestId) throw new Error('Campaign change not checked yet');
             settle(); setCampaign(updated);
         } catch (error) {
             if (!owner.belongs() || isSaveRetired(error)) return;
             // A first attempt the server answered with a refusal is settled above; its own remedy stands.
             const status = (error as { status?: number })?.status;
             if (!retry && typeof status === 'number' && status >= 400 && status < 500) setActionRefusal(readRefusal(error));
-            else if (!sent) setActionRefusal({ ...readRefusal(error), message: 'This request was not sent. Your campaign is retained.', retryable: false });
+            else if (!sent) setActionRefusal({ ...readRefusal(error), message: 'This change was not sent. Your campaign is still here.', retryable: false });
             else setActionRefusal({ ...readRefusal(error), message: 'The campaign request could not be confirmed. Check its current status before another request.', retryable: false });
         } finally {
             if (owner.belongs()) setActionBusy(null);
@@ -581,7 +581,7 @@ export default function CampaignComposer() {
                 holdSettingsWrite(actionHolder, undefined); setActionRefusal(null);
             }
         } catch (error) {
-            if (read.belongs()) setActionRefusal({ ...readRefusal(error), message: 'Current campaign status could not be confirmed. The original request remains held.', retryable: false });
+            if (read.belongs()) setActionRefusal({ ...readRefusal(error), message: 'We could not check the campaign status. Your last change waits until we can.', retryable: false });
         } finally { if (read.belongs()) setActionBusy(null); read.retire(); }
     };
     const handleSend = () => runCommand('send');
@@ -618,18 +618,18 @@ export default function CampaignComposer() {
             )}
 
             {heldAction && <Alert><AlertDescription>
-                An earlier campaign request is unconfirmed. Reopening or editing does not start another send.
+                We are not sure your last campaign change was saved. Check the campaign before you change it again.
                 {actionRefusal && <p>{actionRefusal.message}</p>}
                 <button type="button" className="btn btn-blue-ghost" disabled={actionBusy !== null} onClick={() => void checkCurrentCampaign()}>Check campaign status</button>
                 {mayManage && readHeld() && <button type="button" className="btn btn-blue-ghost" disabled={actionBusy !== null} onClick={() => void runCommand(heldAction.kind as 'send' | 'schedule' | 'resume', true)}>Retry original request</button>}
             </AlertDescription></Alert>}
             {campaign?.execution?.legacyResumeRequired && <Alert><AlertDescription>
-                This saved campaign requires a newly approved SMS continuation. Existing email dispatch and unknown historical sends will not be repeated.
+                Review the recipients before sending the remaining text messages. Emails and texts we may have sent will not be repeated.
                 {mayManage && !sandbox && <>
-                    <button type="button" className="btn btn-blue-ghost" disabled={state.kind === 'counting'} onClick={handleCount}>Count SMS continuation audience</button>
-                    {state.kind === 'counted' && <p>{state.eligible} eligible people in this SMS continuation.</p>}
+                    <button type="button" className="btn btn-blue-ghost" disabled={state.kind === 'counting'} onClick={handleCount}>Count text recipients</button>
+                    {state.kind === 'counted' && <p>Recipients for remaining texts: {state.eligible}</p>}
                     {state.kind === 'failed' && <p>{state.message}</p>}
-                    <button type="button" className="btn btn-blue-ghost" disabled={!commandReady || !sendable || heldAction !== undefined || actionBusy !== null} onClick={() => setConfirming('resume')}>Approve SMS continuation</button>
+                    <button type="button" className="btn btn-blue-ghost" disabled={!commandReady || !sendable || heldAction !== undefined || actionBusy !== null} onClick={() => setConfirming('resume')}>Review and continue</button>
                     <CampaignConfirmDialog confirmation={confirming === 'resume' && state.kind === 'counted' && commandReady ? resumeConfirmation(state.eligible) : null}
                         onKeep={() => setConfirming(null)} onConfirm={() => void runCommand('resume')} />
                 </>}
@@ -728,7 +728,7 @@ export default function CampaignComposer() {
                             </div>
                         </div>
                         {selectedChannels.length === 0 && <p className="ak-field-help">Choose email, text message, or both.</p>}
-                        {smsSelected && smsChannel.available === 'unknown' && <p className="ak-field-help">Text execution readiness could not be confirmed. Your saved text is retained.</p>}
+                        {smsSelected && smsChannel.available === 'unknown' && <p className="ak-field-help">We could not check if text sending is ready. Your saved text is still here.</p>}
 
                         {/* THE SENTENCE, NOT JUST THE GREYED BOX. Disabling a control without saying why
                             sends an administrator looking for a setting they may already have switched

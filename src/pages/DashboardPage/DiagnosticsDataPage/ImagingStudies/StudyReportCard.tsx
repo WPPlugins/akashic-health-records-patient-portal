@@ -24,7 +24,7 @@ const StudyReportCard = ({ orderId }: { orderId?: string }) => {
       .catch((error) => {
         if (!live) return;
         if ((error as { status?: number })?.status === 404) setReport(null);
-        else setFailure(relayServerFailure(error, "The report could not be read."));
+        else setFailure(relayServerFailure(error, "We could not load the report."));
       });
     return () => { live = false; };
   }, [get, orderId]);

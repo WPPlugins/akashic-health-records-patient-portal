@@ -182,7 +182,7 @@ export const PatientAppointmentActions = ({
       )}
       {cancelFailed === "unknown" && (
         <div role="alert" className="text-sm text-destructive">
-          <p>We could not confirm whether your appointment was cancelled. Check before you try again.</p>
+          <p>We could not confirm whether your appointment was cancelled. Reload the page to check before you try again.</p>
           <button type="button" className="btn btn-blue-ghost-sm" disabled={cancelling} onClick={() => void checkCancelled()}>
             Check again
           </button>

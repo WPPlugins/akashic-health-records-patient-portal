@@ -84,12 +84,12 @@ interface OwedJob {
     unchecked?: boolean;
 }
 
-const STILL_PROCESSING = 'Your study was uploaded successfully and is still being processed. It will appear in the list shortly.';
-const START_UNKNOWN = 'An upload of these images may have started, but its start was not confirmed. Check it before uploading the images again.';
-const START_OWED = 'An earlier upload for this patient may have started. Check it before uploading again.';
-const RECORD_UNAVAILABLE = 'Uploads cannot be recorded or recovered in this browser right now, so new uploads are not started here.';
-const FILED_NOT_SHOWN = 'The study was filed and will appear in the list shortly.';
-const FILED_LIST_UNAVAILABLE = 'The study was filed, but the list could not be refreshed. Reload the list to see it.';
+const STILL_PROCESSING = 'Your study is uploaded and still processing. It will show in the list soon.';
+const START_UNKNOWN = 'We are not sure the upload of these images started. Check the list before you upload them again.';
+const START_OWED = 'An earlier upload for this patient may have started. Check the list before you upload again.';
+const RECORD_UNAVAILABLE = 'This browser cannot keep track of uploads right now, so you cannot start one here. Try another browser.';
+const FILED_NOT_SHOWN = 'The study is saved. It will show in the list soon.';
+const FILED_LIST_UNAVAILABLE = 'The study is saved, but we could not refresh the list. Reload the list to see it.';
 
 const jobOf = (record: OwedUpload): OwedJob => ({
     key: record.uploadId, patientId: record.patientId, owner: record.owner, record, importJobId: record.importJobId,
@@ -393,7 +393,7 @@ const ImagingStudies = () => {
             // Before any start, or the server's own proof that this upload never started: nothing was imported.
             setUploadNotice({
                 status: 'warning',
-                message: error instanceof ImportRecoveryUnavailable ? IMPORT_RECOVERY_UNAVAILABLE : relayServerFailure(error, 'Upload failed. Please try again.')
+                message: error instanceof ImportRecoveryUnavailable ? IMPORT_RECOVERY_UNAVAILABLE : relayServerFailure(error, 'The upload failed. Try again.')
             });
         } finally {
             if (upload.belongs()) setUploading(false);
@@ -518,7 +518,7 @@ const ImagingStudies = () => {
                 <div key={job.key}>
                     <DismissibleAlert status={job.state === 'processing' || job.state === 'held' ? 'info' : 'warning'}>
                         {job.message}{' '}
-                        {job.unchecked && <><span>The import could not be checked. Try again.</span>{' '}</>}
+                        {job.unchecked && <><span>We could not check the import. Try again.</span>{' '}</>}
                         <button type="button" className="btn btn-blue-ghost-sm" disabled={checking !== null} onClick={() => void checkAgain(job)}>
                             Check again
                         </button>

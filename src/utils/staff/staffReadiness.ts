@@ -23,7 +23,7 @@ import type { BookabilityBlocker } from '../booking/bookabilityReasons';
 export type ReadinessStep = 'invite' | 'role' | 'location' | 'contact' | 'bookable' | 'npi';
 
 /** Employment-level causes. Everything schedule- or service-shaped is a `BookabilityBlocker`. */
-export type EmploymentBlocker = 'invite-pending' | 'deactivated' | 'on-leave' | 'not-clinical';
+export type EmploymentBlocker = 'invite-pending' | 'deactivated' | 'on-leave' | 'not-clinical' | 'needs-practitioner-workspace';
 
 export type StaffBookingBlocker = EmploymentBlocker | BookabilityBlocker;
 
@@ -40,6 +40,8 @@ export interface StaffFacts {
     hasContact: boolean;
     /** Only a clinician is booked, or needs an NPI. */
     isClinical: boolean;
+    /** Holds a clinical job (a physician, a nurse) though no role opens the Practitioner workspace. */
+    hasClinicalJob?: boolean;
     hasNpi: boolean;
     /** `false` = deactivated. GONE, not away. */
     active: boolean;
@@ -113,7 +115,7 @@ function bookingVerdict(facts: StaffFacts): StaffReadiness['booking'] {
     if (!facts.inviteAccepted) return { bookable: false, reason: 'invite-pending' };
     // Not a defect. Nobody books a receptionist, and listing them as a booking problem fills the page
     // with rows working exactly as intended - which is how a page stops being read.
-    if (!facts.isClinical) return { bookable: false, reason: 'not-clinical' };
+    if (!facts.isClinical) return { bookable: false, reason: facts.hasClinicalJob ? 'needs-practitioner-workspace' : 'not-clinical' };
     if (facts.onLeave) return { bookable: false, reason: 'on-leave' };
     // Established employment facts decide above; past them, a verdict needs verified services.
     const basis = facts.booking.basis ?? 'confirmed';
@@ -147,9 +149,11 @@ export function employmentBlockerNotice(reason: EmploymentBlocker): string {
         // Away, not gone. Naming the return is what stops an administrator "fixing" it by re-inviting.
         case 'on-leave': return 'On leave — their schedule shows them unavailable, and they return automatically.';
         case 'invite-pending': return 'Invitation not accepted yet — they have not signed in.';
+        case 'needs-practitioner-workspace': return 'they need the Practitioner workspace and a clinician seat. Give both on the Workspaces tab.';
         default: return 'Not a clinical role — patients are not booked with this person.';
     }
 }
 
 export const isEmploymentBlocker = (reason: StaffBookingBlocker): reason is EmploymentBlocker =>
-    reason === 'invite-pending' || reason === 'deactivated' || reason === 'on-leave' || reason === 'not-clinical';
+    reason === 'invite-pending' || reason === 'deactivated' || reason === 'on-leave' || reason === 'not-clinical'
+    || reason === 'needs-practitioner-workspace';

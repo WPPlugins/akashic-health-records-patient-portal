@@ -230,7 +230,7 @@ export const PractitionerRoleModal: React.FC<PractitionerRoleModalProps> = ({
         >
             <FormProvider {...methods}>
                 <form>
-                    {savedRoleId && <SavedClinicianSeatActions ownerKey={seatCreation.ownerKey} roleId={savedRoleId} disabled={submitting}
+                    {savedRoleId && <SavedClinicianSeatActions role={practitionerRole} ownerKey={seatCreation.ownerKey} roleId={savedRoleId} disabled={submitting}
                         beginSave={seatCreation.beginSave} onRole={async (saved, owner) => {
                             owner.admit(); await seatCreation.observeEnabledRole(saved, owner); owner.admit();
                             const merge = (roles: PractitionerRole[]) => [...roles.filter(role => role.id !== saved.id), saved];

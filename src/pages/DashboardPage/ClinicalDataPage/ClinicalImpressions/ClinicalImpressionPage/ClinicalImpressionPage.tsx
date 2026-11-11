@@ -201,7 +201,7 @@ const EditClinicalImpressionPage: React.FC = () => {
             .catch((err: unknown) => {
                 if (!operation.belongs()) return;
                 console.error('Error loading clinical impression:', err);
-                setError('Could not load clinical impression. Try again.');
+                setError('We could not load this assessment. Try again.');
             })
             .finally(() => {
                 if (loadInFlight.current === operation) loadInFlight.current = undefined;
@@ -269,7 +269,7 @@ const EditClinicalImpressionPage: React.FC = () => {
                 return;
             }
 
-            setSuccess('Clinical impression updated successfully.');
+            setSuccess('Assessment saved.');
             setTimeout(() => { if (operation.belongs()) setSuccess(undefined); }, 3_000);
         } catch (err: any) {
             if (isSaveRetired(err)) return;
@@ -282,7 +282,7 @@ const EditClinicalImpressionPage: React.FC = () => {
             // A new note whose answer never came may exist: not offered again until the list is looked at.
             if (isNew && noteOutcomeUnknown(err)) {
                 setCreateUnconfirmed(true);
-                setError('Whether the clinical impression was created could not be confirmed. Go back to the list and check before trying again.');
+                setError('We are not sure the assessment was created. Go back to the list and check before you try again.');
                 return;
             }
             if (isSaveTimedOut(err)) {
@@ -290,7 +290,7 @@ const EditClinicalImpressionPage: React.FC = () => {
                 return;
             }
             console.error(`Error ${isNew ? 'creating' : 'updating'} clinical impression:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} clinical impression`));
+            setError(describeWriteFailure(err, 'We could not save this assessment'));
         } finally {
             if (sending.current === data) sending.current = undefined;
             if (operation.belongs()) setSubmitting(false);
@@ -401,7 +401,7 @@ const EditClinicalImpressionPage: React.FC = () => {
                             <ArchiveConfirmModal
                                 open={archive.isOpen}
                                 onOpenChange={(o) => { if (!o) archive.close(); }}
-                                resourceLabel="Clinical Impression"
+                                resourceLabel="assessment"
                                 submitting={archive.submitting}
                                 error={archive.error}
                                 onConfirm={async (reason, note) => {

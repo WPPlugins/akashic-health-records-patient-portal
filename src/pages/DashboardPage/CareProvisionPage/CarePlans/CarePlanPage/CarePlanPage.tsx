@@ -251,7 +251,7 @@ const EditCarePlanPage: React.FC = () => {
                 await creation.step(() => createCarePlan(transformToFhirCarePlan(data, patientState, encounterState, currentUser?.fhir), creation.transport), true);
 
                 navigate('..', { relative: 'path' });
-                setSuccess('Care plan created successfully.');
+                setSuccess('Care plan created.');
                 setTimeout(() => setSuccess(undefined), 3_000);
             } catch (err) {
                 if (isSaveRetired(err) || !creation.belongs()) return;
@@ -262,7 +262,7 @@ const EditCarePlanPage: React.FC = () => {
                     setError(TIMED_OUT_MAY_HAVE_SAVED);
                     return;
                 }
-                setError(isSaveTimedOut(err) ? ownFailureSentence(err) : describeWriteFailure(err, 'Failed to create care plan'));
+                setError(isSaveTimedOut(err) ? ownFailureSentence(err) : describeWriteFailure(err, 'We could not create this care plan'));
             } finally {
                 if (creation.belongs()) setSubmitting(false);
             }
@@ -287,7 +287,7 @@ const EditCarePlanPage: React.FC = () => {
                 return;
             }
 
-            setSuccess('Care plan updated successfully.');
+            setSuccess('Care plan saved.');
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err) {
             if (!operation.belongs()) return;
@@ -299,7 +299,7 @@ const EditCarePlanPage: React.FC = () => {
                 return;
             }
             console.error('Error updating care plan:', err);
-            setError(describeWriteFailure(err, 'Failed to update care plan'));
+            setError(describeWriteFailure(err, 'We could not save this care plan'));
         } finally {
             if (operation.belongs()) setSubmitting(false);
         }

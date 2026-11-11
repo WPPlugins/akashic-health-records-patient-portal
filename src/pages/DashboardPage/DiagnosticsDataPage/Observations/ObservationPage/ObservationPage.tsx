@@ -351,7 +351,7 @@ const EditObservationPage: React.FC = () => {
             await reloadBaseline({ baseline, operation, readNow: (transport) => fetchObservation(id, true, transport) });
         } catch (reloadError) {
             if (isSaveRetired(reloadError)) return;
-            setError('The record could not be read. Try Reload record again.');
+            setError('We could not load this record. Select Reload record to try again.');
         } finally {
             if (operation.belongs()) setReloading(false);
         }
@@ -395,12 +395,12 @@ const EditObservationPage: React.FC = () => {
     const settleEarlier = async (outcome: Promise<EarlierOutcome>) => {
         const result = await outcome;
         if (result?.saved) navigate('..', { relative: 'path' });
-        else if (result) setError('The earlier save was refused, so nothing was saved from it.');
+        else if (result) setError('The earlier save was not accepted, so nothing from it was saved.');
     };
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not tell which patient this is. Open it from the patient’s chart and try again.');
             return;
         }
 
@@ -478,7 +478,7 @@ const EditObservationPage: React.FC = () => {
         } catch (err: any) {
             if (isSaveRetired(err) || !operation.belongs()) return;
             console.error(`Error ${isNew ? 'creating' : 'updating'} observation:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} observation`));
+            setError(describeWriteFailure(err, 'We could not save this observation'));
         } finally {
             if (operation.belongs()) setSubmitting(false);
         }

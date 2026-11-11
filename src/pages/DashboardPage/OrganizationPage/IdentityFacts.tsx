@@ -38,7 +38,7 @@ const IdentityFacts = ({ organization, primaryLocation }: IdentityFactsProps) =>
         ))}
       </dl>
       <p className="ak-field-help">
-        Changing any of this needs organization: manage. Ask an administrator at this practice.
+        Only a practice administrator can change this. Ask one at your practice.
       </p>
     </div>
   );

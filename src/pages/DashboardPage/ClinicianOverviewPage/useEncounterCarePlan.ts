@@ -34,6 +34,7 @@ import { getTaskCarePlanReference } from '../../../utils/planItem';
 import { isCarePlanStopped } from '../../../utils/carePlanStopped';
 import { carePlanAuthorship } from '../../../utils/carePlanAuthorship';
 import { useOptionalWebSocketServiceContext } from '../../../services/WebSocketService';
+import { useVisitNoteWriteAccess, withVisitNoteTransport } from './visitNoteWriteAccess';
 
 const CARE_PLAN_UPDATED = 'com.akashichealthrecords.fhir.careplan.updated';
 
@@ -108,6 +109,7 @@ export interface EncounterCarePlan {
 }
 
 export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
+    const writeAccess = useVisitNoteWriteAccess();
     const { currentOrganization } = useAuthServiceContext();
     const { fetchCarePlans, fetchCarePlan, createCarePlan, updateCarePlan } = useCarePlanServiceContext();
     const { fetchGoals, fetchGoal, createGoal, updateGoal } = useGoalServiceContext();
@@ -323,7 +325,9 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
         setDraftStatus('draft-saving');
         setUnconfirmed(undefined);
         try {
-            await operation.step(() => work(operation.transport), true);
+            writeAccess?.admit();
+            const transport = withVisitNoteTransport(operation.transport, writeAccess);
+            await operation.step(() => work(transport), true);
             await load(operation);
             if (!operation.belongs()) return false;
             setDraftStatus('draft-saved');
@@ -359,7 +363,7 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
             setPlan((held) => (held?.id !== planId ? held : isStopped(current) ? undefined : current));
             return false;
         }
-    }, [load, fetchCarePlan, writeScope, reconcile]);
+    }, [load, fetchCarePlan, writeScope, reconcile, writeAccess]);
 
     // The deliberate check an unconfirmed change asks for. A read that fails or runs out of time keeps the hold.
     const reload = useCallback(async () => {
@@ -454,7 +458,8 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
                     const next = attachTo(current);
                     if (!next) return current;
                     try {
-                        return await owner.step(() => updateGoal(next, current.meta?.versionId, owner.transport), true);
+                        const transport = withVisitNoteTransport(owner.transport, writeAccess);
+                        return await owner.step(() => updateGoal(next, current.meta?.versionId, transport), true);
                     } catch (error) {
                         if (!isRecordChanged(error) || error.outOfDate || attempt >= 2) throw error;
                     }
@@ -463,7 +468,7 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
         } finally {
             owner.retire();
         }
-    }, [goals, plan, fetchGoal, updateGoal, write, attachScope]);
+    }, [goals, plan, fetchGoal, updateGoal, write, attachScope, writeAccess]);
 
     // The moment the plan becomes the patient's to see. Draft until then, which is what the footer says.
     const giveToPatient = useCallback(async () => {

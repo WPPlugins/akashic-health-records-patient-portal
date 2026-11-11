@@ -67,8 +67,8 @@ export const FhirImmunizationDisplay: React.FC<FhirImmunizationDisplayProps> = (
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('What type of performance was done', <FhirCodeableConceptDisplay code={performer.function} />)}
-                                    {renderField('Who performed event', <FhirReferenceDisplay references={performer.actor} />)}
+                                    {renderField('Role', <FhirCodeableConceptDisplay code={performer.function} />)}
+                                    {renderField('Who gave it', <FhirReferenceDisplay references={performer.actor} />)}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -98,7 +98,7 @@ export const FhirImmunizationDisplay: React.FC<FhirImmunizationDisplayProps> = (
                             <div className="bg-surface">
                                 <FieldGroup>
                                     {renderField('Date', formatDateTime(reaction.date))}
-                                    {renderField('Additional information on reaction', <FhirReferenceDisplay references={reaction.detail} />)}
+                                    {renderField('Reaction notes', <FhirReferenceDisplay references={reaction.detail} />)}
                                     {renderField('Reported', reaction.reported === true ? 'Yes' : 'No')}
                                 </FieldGroup>
                             </div>
@@ -128,10 +128,10 @@ export const FhirImmunizationDisplay: React.FC<FhirImmunizationDisplayProps> = (
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('Name of vaccine series', protocol.series)}
-                                    {renderField('Vaccine preventable disease being targeted', <FhirCodeableConceptDisplay code={protocol.targetDisease} multiple={true} />)}
-                                    {renderField('Dose number within series', renderDoseNumberValue(protocol))}
-                                    {renderField('Recommended number of doses for immunity', renderSeriesDosesValue(protocol))}
+                                    {renderField('Vaccine series', protocol.series)}
+                                    {renderField('Disease targeted', <FhirCodeableConceptDisplay code={protocol.targetDisease} multiple={true} />)}
+                                    {renderField('Dose number in series', renderDoseNumberValue(protocol))}
+                                    {renderField('Doses in series', renderSeriesDosesValue(protocol))}
                                     {renderField('Authority', <FhirReferenceDisplay references={protocol.authority} />)}
                                 </FieldGroup>
                             </div>
@@ -161,15 +161,15 @@ export const FhirImmunizationDisplay: React.FC<FhirImmunizationDisplayProps> = (
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('Type of educational material', education.documentType)}
-                                    {renderField('Reference to educational material', education.reference ? (
+                                    {renderField('Material type', education.documentType)}
+                                    {renderField('Link to the material', education.reference ? (
                                         <a href={education.reference} target="_blank" rel="noopener noreferrer"
                                            className="text-sky-700 underline">
                                             {education.reference}
                                         </a>
                                     ) : '-')}
-                                    {renderField('Educational material publication date', formatDateTime(education.publicationDate))}
-                                    {renderField('Educational material presentation date', formatDateTime(education.presentationDate))}
+                                    {renderField('Date published', formatDateTime(education.publicationDate))}
+                                    {renderField('Date given to patient', formatDateTime(education.presentationDate))}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -207,40 +207,40 @@ export const FhirImmunizationDisplay: React.FC<FhirImmunizationDisplayProps> = (
                         </DialogHeader>
 
                         <FieldGroup>
-                            {renderField('Vaccine product administered', <FhirCodeableConceptDisplay code={immunization.vaccineCode} />, 'vaccineCode.coding[0].display')}
+                            {renderField('Vaccine', <FhirCodeableConceptDisplay code={immunization.vaccineCode} />, 'vaccineCode.coding[0].display')}
                             {renderField('Status', <FhirCodeDisplay code={immunization.status} />, 'status')}
                             {immunization.status === 'not-done' && renderField('Reason not done', <FhirCodeableConceptDisplay code={immunization.statusReason} />, 'statusReason.coding[0].display')}
-                            {renderField('Vaccine lot number', immunization.lotNumber, 'lotNumber')}
+                            {renderField('Lot number', immunization.lotNumber, 'lotNumber')}
                             {renderField('Manufacturer', immunization.manufacturer?.display || immunization.manufacturer?.identifier?.value, 'manufacturer')}
-                            {renderField('Vaccine expiration date', formatDate(immunization.expirationDate), 'expirationDate')}
-                            {renderField('Vaccine administration date', formatDateTime(immunization.occurrenceDateTime), 'occurrenceDateTime')}
-                            {renderField('When the immunization was first captured in the subject\'s record', formatDateTime(immunization.recorded), 'recorded')}
-                            {renderField('Primary Source', immunization.primarySource === true ? 'Yes' : 'No', 'primarySource')}
-                            {immunization.primarySource === false && renderField('Source of a secondarily reported record', <FhirCodeableConceptDisplay code={immunization.reportOrigin} />, 'reportOrigin.coding[0].display')}
-                            {renderField('Encounter immunization was part of', <FhirReferenceDisplay references={immunization.encounter} />)}
-                            {renderField('Where immunization occurred', <FhirReferenceDisplay references={immunization.location} />)}
+                            {renderField('Expiration date', formatDate(immunization.expirationDate), 'expirationDate')}
+                            {renderField('Date given', formatDateTime(immunization.occurrenceDateTime), 'occurrenceDateTime')}
+                            {renderField('Date recorded', formatDateTime(immunization.recorded), 'recorded')}
+                            {renderField('Reported by the person who gave it', immunization.primarySource === true ? 'Yes' : 'No', 'primarySource')}
+                            {immunization.primarySource === false && renderField('Where the report came from', <FhirCodeableConceptDisplay code={immunization.reportOrigin} />, 'reportOrigin.coding[0].display')}
+                            {renderField('Visit', <FhirReferenceDisplay references={immunization.encounter} />)}
+                            {renderField('Location', <FhirReferenceDisplay references={immunization.location} />)}
                         </FieldGroup>
 
                         <Section title="Administration">
                             <FieldGroup>
-                                {renderField('Body site vaccine was administered', <FhirCodeableConceptDisplay code={immunization.site} />, 'site.coding[0].display')}
-                                {renderField('How vaccine entered body', <FhirCodeableConceptDisplay code={immunization.route} />, 'route.coding[0].display')}
-                                {renderField('Dose Quantity', <FhirQuantityDisplay quantity={immunization.doseQuantity} />, 'doseQuantity.value')}
-                                {renderField('Subpotent Dose', immunization.isSubpotent === true ? 'Yes' : 'No', 'isSubpotent')}
-                                {immunization.isSubpotent && renderField('Reason for being subpotent', <FhirCodeableConceptDisplay code={immunization.subpotentReason} multiple={true} />)}
+                                {renderField('Body site', <FhirCodeableConceptDisplay code={immunization.site} />, 'site.coding[0].display')}
+                                {renderField('Route', <FhirCodeableConceptDisplay code={immunization.route} />, 'route.coding[0].display')}
+                                {renderField('Dose amount', <FhirQuantityDisplay quantity={immunization.doseQuantity} />, 'doseQuantity.value')}
+                                {renderField('Lower dose than recommended', immunization.isSubpotent === true ? 'Yes' : 'No', 'isSubpotent')}
+                                {immunization.isSubpotent && renderField('Why the dose was below the recommended amount', <FhirCodeableConceptDisplay code={immunization.subpotentReason} multiple={true} />)}
                             </FieldGroup>
                         </Section>
 
                         <Section title="Reasons">
                             <FieldGroup>
-                                {renderField('Why immunization occurred', <FhirCodeableConceptDisplay code={immunization.reasonCode} multiple={true} />)}
-                                {renderField('Patient eligibility for a vaccination program', <FhirCodeableConceptDisplay code={immunization.programEligibility} multiple={true} />)}
-                                {renderField('Funding source for the vaccine', <FhirCodeableConceptDisplay code={immunization.fundingSource} />, 'fundingSource.coding[0].display')}
-                                {renderField('Why immunization occurred (References)', <FhirReferenceDisplay references={immunization.reasonReference} />)}
+                                {renderField('Reason', <FhirCodeableConceptDisplay code={immunization.reasonCode} multiple={true} />)}
+                                {renderField('Program eligibility', <FhirCodeableConceptDisplay code={immunization.programEligibility} multiple={true} />)}
+                                {renderField('Funding source', <FhirCodeableConceptDisplay code={immunization.fundingSource} />, 'fundingSource.coding[0].display')}
+                                {renderField('Record that explains the reason', <FhirReferenceDisplay references={immunization.reasonReference} />)}
                             </FieldGroup>
                         </Section>
 
-                        <Section title="Protocol Applied">
+                        <Section title="Protocol followed">
                             {renderProtocolApplied()}
                         </Section>
 
@@ -252,13 +252,13 @@ export const FhirImmunizationDisplay: React.FC<FhirImmunizationDisplayProps> = (
                             {renderPerformers()}
                         </Section>
 
-                        <Section title="Educational Materials">
+                        <Section title="Education given">
                             {renderEducation()}
                         </Section>
 
                         <Section title="Notes">
                             <FieldGroup>
-                                {renderField('Additional immunization notes', <FhirAnnotationDisplay annotation={immunization.note} multiple={true} />)}
+                                {renderField('Notes', <FhirAnnotationDisplay annotation={immunization.note} multiple={true} />)}
                             </FieldGroup>
                         </Section>
                     </FieldHistoryScope>

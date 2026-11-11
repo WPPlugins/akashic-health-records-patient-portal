@@ -10,7 +10,7 @@ export type NeutralAccountOutcome =
     // Offline, DNS and CORS failures: none of them is a refusal.
     | { outcome: 'unreachable' };
 
-const FALLBACK_REFUSAL = 'That account could not be created.';
+const FALLBACK_REFUSAL = 'We could not create that account. Check your details and try again.';
 
 export const requestNeutralAccount = async (
     // `invitation`: the signup happens mid-invitation, so the account mail must not link elsewhere.

@@ -297,7 +297,7 @@ export function buildSubscriptionRows(input: SubscriptionRowsInput): Subscriptio
                 // what the feature does, and the in-product consent copy already says "recorded to help
                 // draft the note", so the sales label and the clinical copy describe two products.
                 // Spencer's call; built to the settled string rather than silently overridden.
-                name: 'AI notes transcription',
+                name: 'AI Notes',
                 // Matches the site: what it adds over typed notes, and its fair-use limits stated plainly.
                 description: 'With consent, records the visit and prepares a draft note for the clinician to review before filing. '
                     + 'Typed notes and filing stay included without it.',

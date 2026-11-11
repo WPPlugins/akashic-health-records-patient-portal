@@ -70,7 +70,7 @@ const ActivityReference: React.FC<{ index: number; disabled: boolean; readonly: 
     const { visionPrescriptionsList } = useFhirVisionPrescriptions();
 
     return (
-        <FhirReferenceCollection label="Activity details defined in specific resource"
+        <FhirReferenceCollection label="Linked appointment or request"
                                  references={itemReferenceFieldArray}
                                  context={`activity.${index}.reference`}
                                  referenceTypes={[
@@ -301,7 +301,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                     <Spacer margin={spacerMargin}/>
 
                     {/* basedOn */}
-                    <FhirReference label="Fulfills CarePlan"
+                    <FhirReference label="Based on another care plan"
                                    context="basedOn"
                                    referenceType="CarePlan"
                                    referenceList={carePlansList}
@@ -313,7 +313,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                     <Spacer margin={spacerMargin}/>
 
                     {/* replaces */}
-                    <FhirReference label="CarePlan replaced by this CarePlan"
+                    <FhirReference label="Care plan this one replaces"
                                    context="replaces"
                                    referenceType="CarePlan"
                                    referenceList={carePlansList}
@@ -325,7 +325,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                     <Spacer margin={spacerMargin}/>
 
                     {/* partOf */}
-                    <FhirReference label="Part of referenced CarePlan"
+                    <FhirReference label="Part of another care plan"
                                    context="partOf"
                                    referenceType="CarePlan"
                                    referenceList={carePlansList}
@@ -347,7 +347,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                     <Spacer margin={spacerMargin}/>
 
                     {/* intent */}
-                    <FhirCode label="Intent"
+                    <FhirCode label="Plan type"
                               context="intent"
                               options={carePlanIntent}
                               required={true}
@@ -429,7 +429,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                     <Spacer margin={spacerMargin}/>
 
                     {/* encounter */}
-                    <FhirReference label="Encounter created as part of"
+                    <FhirReference label="Visit"
                                    context="encounter"
                                    referenceType="Encounter"
                                    referenceList={encountersList}
@@ -534,12 +534,12 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
 
                                                         <Spacer margin={spacerMargin}/>
 
-                                                        <Heading level={5}>Activity Detail</Heading>
+                                                        <Heading level={5}>Activity details</Heading>
                                                         <Divider margin="2"/>
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* detail.kind */}
-                                                        <FhirCode label="Kind"
+                                                        <FhirCode label="Activity type"
                                                                   context={`activity.${index}.detail.kind`}
                                                                   options={carePlanActivityKind}
                                                                   loading={loading}
@@ -566,7 +566,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                                                         {/*<Spacer margin={spacerMargin}/>*/}
 
                                                         {/* detail.code */}
-                                                        <FhirValueSetSearch label="Detail type of activity"
+                                                        <FhirValueSetSearch label="Activity"
                                                                             context={`activity.${index}.detail.code`}
                                                                             valueSetUrl={valueSetUrls.procedureCode}
                                                                             placeholder="Search for procedure codes..."
@@ -582,7 +582,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                                                                     disabled={disabled}
                                                                     render={({ field }) => (
                                                                         <ToggleControl
-                                                                                       label="Do Not Perform"
+                                                                                       label="Do not do this"
                                                                                        checked={field.value}
                                                                                        onChange={field.onChange}/>
                                                                     )}/>
@@ -590,7 +590,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* detail.productCodeableConcept */}
-                                                        <FhirValueSetSearch label="What is to be administered/supplied"
+                                                        <FhirValueSetSearch label="Medication or product"
                                                                             context={`activity.${index}.detail.productCodeableConcept`}
                                                                             multiple={false}
                                                                             valueSetUrl={valueSetUrls.medicationCodes}
@@ -600,7 +600,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* detail.reasonCode */}
-                                                        <FhirValueSetSearch label="Why activity should be done or why activity was prohibited"
+                                                        <FhirValueSetSearch label="Reason"
                                                                             context={`activity.${index}.detail.reasonCode`}
                                                                             valueSetUrl={valueSetUrls.clinicalFindings}
                                                                             placeholder="Search for clinical findings..."
@@ -618,7 +618,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* detail.dailyAmount */}
-                                                        <FhirQuantity label="How to consume/day?"
+                                                        <FhirQuantity label="Amount per day"
                                                                       context={`activity.${index}.detail.dailyAmount`}
                                                                       isSimpleQuantity={true}
                                                                       disabled={disabled}/>
@@ -626,7 +626,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* detail.quantity */}
-                                                        <FhirQuantity label="How much to administer/supply/consume"
+                                                        <FhirQuantity label="Amount"
                                                                       context={`activity.${index}.detail.quantity`}
                                                                       isSimpleQuantity={true}
                                                                       disabled={disabled}/>
@@ -650,11 +650,11 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* detail.scheduled */}
-                                                        <TypeSelector label="When activity is to occur"
+                                                        <TypeSelector label="When"
                                                                       context={`activity.${index}.detail.scheduled`}
                                                                       options={[
-                                                                          { name: 'Timing', key: 'timing' },
-                                                                          { name: 'Period', key: 'period' }
+                                                                          { name: 'Repeating schedule', key: 'timing' },
+                                                                          { name: 'Date range', key: 'period' }
                                                                       ]}
                                                                       required={false}
                                                                       disabled={disabled}/>
@@ -674,7 +674,7 @@ export const FhirCarePlan: React.FC<FhirCarePlanProps> = ({ elevated = true, dis
                                                         {watch(`activity.${index}.detail.scheduled`) === 'period' && (
                                                             <>
                                                                 {/* detail.scheduledPeriod */}
-                                                                <FhirPeriod label="Scheduled Period"
+                                                                <FhirPeriod label="Date range"
                                                                             context={`activity.${index}.detail.scheduledPeriod`}
                                                                             disabled={disabled}
                                                                             readonly={isPatient}/>

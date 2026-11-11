@@ -6,7 +6,7 @@ import { findOwnSchedule, shouldSeedOwnSchedule } from '../../../utils/booking/o
 import dayGridPlugin from '@fullcalendar/daygrid';
 import interactionPlugin from '@fullcalendar/interaction';
 import listPlugin from '@fullcalendar/list';
-import { practiceTimeZoneOf, viewerZoneLabelFor } from '../../../utils/practiceTimezone';
+import { siteZonesLabelFor } from '../../../utils/practiceTimezone';
 import FullCalendar from '@fullcalendar/react';
 import timeGridPlugin from '@fullcalendar/timegrid';
 import type {
@@ -314,23 +314,6 @@ const AppointmentsPage = () => {
     // Week columns at tablet width hold about one name; overlapping visits go side by side, not on top.
     const tabletOrNarrower = useIsTabletOrNarrower();
 
-    /**
- * Whose clock is this whole calendar on?
- *
- * A BANNER, NOT A SUFFIX ON EVERY EVENT, and the reason is the TIME AXIS. FullCalendar draws its
- * own hour gutter (7am, 8am,...) as well as the events; labelling each event while the axis beside it
- * stayed bare would be worse than saying nothing, because the two would appear to disagree. One
- * statement covers the entire grid, axis included.
- *
- * Keyed on the ORGANIZATION rather than a per-appointment site, deliberately: a calendar spans
- * every site at once, so there is no single "the practice's clock" to name per row. The org is the
- * honest page-level proxy, and the sentence stays true regardless - the times ARE the viewer's.
- * Hidden entirely when the clocks match, which is the ordinary in-practice case.
- */
-    const viewerZoneLabel = useMemo(
-        () => viewerZoneLabelFor(new Date(), practiceTimeZoneOf(currentOrganization)),
-        [currentOrganization],
-    );
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
     // - the calendar was the ONE availability caller still reading a block in the
     // organization's clock. `useFhirLocations` reads the shared LocationService list (5-minute cache, and
@@ -368,6 +351,13 @@ const AppointmentsPage = () => {
 
     const [selectedSchedule, setSelectedSchedule] = useState<Schedule | null>(null);
     const [locationFilterKey, setLocationFilterKey] = useState(ALL_LOCATIONS_KEY);
+    // One banner for the whole grid, hour gutter included. The Location owns the zone, so it shows only
+    // when the viewer is on none of the sites' clocks in view.
+    const viewerZoneLabel = useMemo(
+        () => siteZonesLabelFor(new Date(), locationsList.filter((location) => location.status !== 'inactive'
+            && (locationFilterKey === ALL_LOCATIONS_KEY || location.id === locationFilterKey)), currentOrganization),
+        [locationsList, locationFilterKey, currentOrganization],
+    );
     const [practitionerRole, setPractitionerRole] = useState<PractitionerRole | null>(null);
     const [, setPractitionerId] = useState<string | undefined>();
     const [appointments, setAppointments] = useState<Appointment[]>([]);

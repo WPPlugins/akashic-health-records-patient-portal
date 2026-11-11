@@ -419,12 +419,12 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
       if (outcome === "unconfirmed" || outcome === "unanswered") {
         // It may have been applied. Neither "saved" nor "nothing changed": the same change is offered again.
         setUnfinished(unconfirmedFor(relatedPersonId));
-        setSaveError("We couldn't confirm this was saved. Try again to finish; it will only be applied once.");
+        setSaveError("We are not sure this was saved. Try again. It will only be saved once.");
       } else if (outcome === "superseded") {
         // Another decision came first. Nothing more is sent for this one; what is in force now is read and shown.
         intentRef.current = null;
         setUnfinished(undefined);
-        setSaveError("Their access was changed elsewhere first, so nothing was saved. What is in force now is shown.");
+        setSaveError("Someone else changed their access first, so nothing was saved. Their current access is shown.");
         setLoadAttempt((attempt) => attempt + 1);
       } else {
         // A refusal is final for this decision.

@@ -53,7 +53,7 @@ export const isSaveTimedOut = (error: unknown): error is SaveTimedOutError =>
  * the moment the save is retired or runs out of time. See HttpService's `fetchWithAuth`.
  */
 export interface SaveTransport {
-    admit: () => void;
+    admit: (phase?: 'answer') => void;
     signal: AbortSignal;
     /**
      * Called once the request is handed to the network, after its last admit: from then on it may reach the server

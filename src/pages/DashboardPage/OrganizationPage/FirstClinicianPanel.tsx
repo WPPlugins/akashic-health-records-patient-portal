@@ -20,6 +20,8 @@ import { invitationStateOf, openClinicianInvitations } from "../../../utils/clin
 import { describeFetchFailure, describeWriteFailure } from "../../../utils/fetchFailureMessage";
 import { readBackResend, RESEND_CHANGED, RESEND_UNCONFIRMED } from "../../../utils/staff/invitationResend";
 import { usePractitionerRoleServiceContext } from "../../../services/PractitionerRoleService";
+import { useAuthServiceContext } from "../../../services/AuthService";
+import { CLINICAL_ORGANIZATION_ROLE_CODES } from "../../../utils/staffRoleCatalog";
 import { isClinicianEnabled } from "../../../utils/clinicianEnabled";
 import { useDirtyReport } from "../../../hooks/useDirtyReport";
 import { notifyPractitionerRolesChanged } from "../../../utils/practitionerRolesChanged";
@@ -52,6 +54,7 @@ export const FirstClinicianPanel = ({
   onModeChange,
   onSeatChange,
   signedInName,
+  resumeOwnRole = false,
 }: {
   onDirtyChange?: (dirty: boolean) => void;
   /** The setup step reports readiness beneath the invitations; the staff directory does not. */
@@ -64,6 +67,9 @@ export const FirstClinicianPanel = ({
   onSeatChange?: (inSeat: boolean) => void;
   // The self mode names the account it adds a practitioner role to.
   signedInName?: string | null;
+  // The setup step reopens where the owner left off when they already made their own clinician role here. The staff
+  // directory does not: there the panel is for inviting somebody else.
+  resumeOwnRole?: boolean;
 }) => {
   const service = useClinicianInvitationService();
   const mayAssignSeat = useOptionalStaffPermissionServiceContext()?.canManage("clinicians") === true;
@@ -102,6 +108,7 @@ export const FirstClinicianPanel = ({
   const [saved, setSaved] = useState<{ target: NonNullable<typeof setupFor>; warning?: string } | null>(null);
 
   const { readPractitionerRole } = usePractitionerRoleServiceContext();
+  const { practitionerRoles: ownRoles, currentOrganization } = useAuthServiceContext();
 
   // A role that already holds a seat goes straight to appointment setup: offering the seat again would
   // price a second one for somebody already seated.
@@ -189,7 +196,7 @@ export const FirstClinicianPanel = ({
     };
     if (pending && pending.holder !== holder) return refuse("This invitation belongs to the earlier signed-in person and practice. Return there to check it.");
     if (pending && pending.digest !== digest) {
-      return refuse("This invitation has changed since the invitation whose result is not known. Check that one first, or put its details back to send it again exactly as it was.");
+      return refuse("You changed the details after an invitation we could not check. Check that invitation first, or put its details back to send it again.");
     }
     if (!pending && held === "unreadable") return refuse(TRACKING_REFUSED);
     if (!pending && typeof held === "object") {
@@ -423,6 +430,41 @@ export const FirstClinicianPanel = ({
     }
   };
 
+  // After a reload the role made here is known only from the account, and adding it again is refused, so it is
+  // picked up instead. Only a role with nothing but clinical codes is the self-made one, not an owner's Admin role.
+  const ownClinicalRole = ownRoles.find((role) => role.id && role.active !== false
+    && role.organization?.reference === `Organization/${currentOrganization?.id}`
+    && Boolean(role.code?.length)
+    && role.code!.every((code) => code.coding?.length && code.coding.every((coding) => coding.code && CLINICAL_ORGANIZATION_ROLE_CODES.has(coding.code))));
+  const chooseSelf = async () => {
+    setProblem(null);
+    setMode("self");
+    const own = ownClinicalRole;
+    const practitionerId = own?.practitioner?.reference?.split("/")[1];
+    if (!own?.id || !practitionerId) return;
+    setSaving(true);
+    try {
+      const role = await readPractitionerRole(own.id).catch(() => undefined);
+      const target = { practitionerId, practitionerRoleId: own.id };
+      if (role && isClinicianEnabled(role)) setSetupFor({ ...target, name: "You" });
+      else setSelfRole({ ...target, seatKnown: role !== undefined });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // After a reload the step opened on the invite form although the owner's role and seat were kept. Once, as soon
+  // as the account's own clinician role is known, it opens where they left off instead. Only while nothing has been
+  // started here: a role added in this visit reaches the account mid-flow, and must not move the screen.
+  const resumed = useRef(false);
+  const untouched = mode === "invite" && !showForm && !selfRole && !seatFor && !setupFor && !saved;
+  useEffect(() => {
+    if (!resumeOwnRole || resumed.current || !ownClinicalRole || !untouched) return;
+    resumed.current = true;
+    void chooseSelf();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumeOwnRole, ownClinicalRole]);
+
   const field = (key: "firstname" | "lastname" | "email" | "npi" | "personalMobile", label: string, props: React.ComponentProps<typeof Input> = {}, hint?: string) => (
     <div className="first-clinician__field">
       <Label htmlFor={`first-clinician-${key}`}>{label}</Label>
@@ -642,13 +684,13 @@ export const FirstClinicianPanel = ({
           {field("npi", "NPI, if held", { inputMode: "numeric", placeholder: "Enter their individual NPI" },
             "Helps identify duplicate practitioner records. A match does not automatically link them.")}
           {field("personalMobile", "Personal mobile (optional)", { type: "tel", placeholder: "Enter a personal mobile number" },
-            "An additional identity-matching clue, not a public practice contact.")}
+            "Helps us match this person to an existing account. Not shown to patients.")}
           <div className="first-clinician__seat-note">
             <b>An invitation does not assign a seat.</b>
             <span>After they accept, sign in and hold a practitioner role, you can assign the included seat.</span>
           </div>
           <p className="first-clinician__switch">
-            <button type="button" className="first-clinician__link" onClick={() => setMode("self")} disabled={saving}>
+            <button type="button" className="first-clinician__link" onClick={() => void chooseSelf()} disabled={saving}>
               Make myself the first clinician
             </button>
           </p>

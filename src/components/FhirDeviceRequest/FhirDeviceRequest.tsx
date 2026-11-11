@@ -161,7 +161,7 @@ export const FhirDeviceRequest: React.FC<FhirDeviceRequestProps> = ({ elevated =
                     <Spacer margin={spacerMargin}/>
 
                     {/* encounter */}
-                    <FhirReference label="Encounter motivating request"
+                    <FhirReference label="Visit"
                                    context="encounter"
                                    referenceType="Encounter"
                                    referenceList={encountersList}
@@ -177,12 +177,12 @@ export const FhirDeviceRequest: React.FC<FhirDeviceRequestProps> = ({ elevated =
                     <Spacer margin={spacerMargin}/>
 
                     {/* occurrenceType */}
-                    <TypeSelector label="Occurrence Information Type"
+                    <TypeSelector label="When it is needed"
                                   context="occurrenceType"
                                   options={[
                                       { name: 'Date', key: 'dateTime' },
-                                      { name: 'Period', key: 'period' },
-                                      { name: 'Timing', key: 'timing' }
+                                      { name: 'Date range', key: 'period' },
+                                      { name: 'Repeating schedule', key: 'timing' }
                                   ]}
                                   required={false}
                                   disabled={disabled}/>
@@ -199,7 +199,7 @@ export const FhirDeviceRequest: React.FC<FhirDeviceRequestProps> = ({ elevated =
                                         render={({ field }) => (
                                             <InputControl
                                                           {...field}
-                                                          label="Desired time for use"
+                                                          label="Date needed"
                                                           type="datetime-local"/>
                                         )}/>
                             <Spacer margin={spacerMargin}/>
@@ -209,7 +209,7 @@ export const FhirDeviceRequest: React.FC<FhirDeviceRequestProps> = ({ elevated =
                     {occurrenceType === 'period' && (
                         <>
                             {/* occurrencePeriod */}
-                            <FhirPeriod label="Desired schedule for use"
+                            <FhirPeriod label="Dates needed"
                                         context="occurrencePeriod"
                                         disabled={disabled}
                                         readonly={isPatient}/>
@@ -233,7 +233,7 @@ export const FhirDeviceRequest: React.FC<FhirDeviceRequestProps> = ({ elevated =
                 <TabPanel initialTabName="reason"
                           tabs={[
                               { name: 'reason', title: 'Reason' },
-                              { name: 'performer', title: 'Performer' },
+                              { name: 'performer', title: 'Who supplies it' },
                               { name: 'notes', title: 'Notes' }
                           ]}>
                     {(tab) => {
@@ -255,12 +255,12 @@ export const FhirDeviceRequest: React.FC<FhirDeviceRequestProps> = ({ elevated =
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* reasonReference */}
-                                        <FhirReferenceCollection label="Linked Reason for request"
+                                        <FhirReferenceCollection label="Records that explain the reason"
                                                                  references={reasonReferenceFieldArray}
                                                                  context="reasonReference"
                                                                  referenceTypes={[
                                                                      { name: 'Condition', key: 'Condition' },
-                                                                     { name: 'Observation', key: 'Observation' }
+                                                                     { name: 'Result or reading', key: 'Observation' }
                                                                  ]}
                                                                  getReferenceList={(referenceType: string): FhirResource[] => {
                                                                      switch (referenceType) {
@@ -291,7 +291,7 @@ export const FhirDeviceRequest: React.FC<FhirDeviceRequestProps> = ({ elevated =
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* performerType */}
-                                        <FhirValueSetSearch label="Filler role"
+                                        <FhirValueSetSearch label="Type of person to supply it"
                                                             context="performerType"
                                                             valueSetUrl={valueSetUrls.participantRole}
                                                             multiple={false}
@@ -302,16 +302,16 @@ export const FhirDeviceRequest: React.FC<FhirDeviceRequestProps> = ({ elevated =
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* performer */}
-                                        <FhirReferenceCollection label="Requested Filler"
+                                        <FhirReferenceCollection label="Who should supply it"
                                                                  references={performerFieldArray}
                                                                  context="performer"
                                                                  referenceTypes={[
                                                                      { name: 'Practitioner', key: 'Practitioner' },
-                                                                     { name: 'CareTeam', key: 'CareTeam' },
-                                                                     { name: 'HealthcareService', key: 'HealthcareService' },
+                                                                     { name: 'Care team', key: 'CareTeam' },
+                                                                     { name: 'Healthcare service', key: 'HealthcareService' },
                                                                      { name: 'Patient', key: 'Patient' },
                                                                      { name: 'Device', key: 'Device' },
-                                                                     { name: 'RelatedPerson', key: 'RelatedPerson' }
+                                                                     { name: 'Family member or caregiver', key: 'RelatedPerson' }
                                                                  ]}
                                                                  getReferenceList={(referenceType: string): FhirResource[] => {
                                                                      switch (referenceType) {
@@ -349,7 +349,7 @@ export const FhirDeviceRequest: React.FC<FhirDeviceRequestProps> = ({ elevated =
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* note */}
-                                        <FhirAnnotation label="Additional Notes"
+                                        <FhirAnnotation label="Notes"
                                                         context={`note`}
                                                         disabled={disabled}
                                                         readonly={isPatient}/>

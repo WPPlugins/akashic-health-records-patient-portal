@@ -353,7 +353,7 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
         } catch (err: any) {
             if (isSaveRetired(err) || !operation.belongs()) return;
             console.error(`Error ${isNew ? 'creating' : 'updating'} observation:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} observation`);
+            const errorMsg = describeWriteFailure(err, 'We could not save this observation');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

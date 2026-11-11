@@ -96,7 +96,7 @@ export default function CampaignsPage() {
             if (!owner.belongs()) return;
             if (error instanceof HttpError && [409, 412, 428].includes(error.status)) {
                 await load(); if (!owner.belongs()) return;
-                setError(retry ? 'The earlier cancellation remains unconfirmed. Check current campaign status.' : error.status === 409 ? readRefusal(error).message : 'This campaign changed or its edition was unavailable. Review the current campaign before cancelling again.');
+                setError(retry ? 'We could not check your earlier cancellation. Check the campaign status.' : error.status === 409 ? readRefusal(error).message : 'This campaign changed or its edition was unavailable. Review the current campaign before cancelling again.');
             } else setError(sent || retry ? 'Cancellation could not be confirmed. Check current status before another cancellation.' : 'Cancellation was not sent. Review the current campaign and try again.');
         } finally {
             if (owner.belongs()) setBusyId(null);
@@ -121,7 +121,7 @@ export default function CampaignsPage() {
                     ? 'The campaign has a different edition. Review its current state before cancelling again.' : null);
             }
             else setError('The campaign is still active. The original cancellation has not been confirmed.');
-        } catch { if (owner.belongs()) setError('Current campaign status could not be read. The cancellation remains held.'); }
+        } catch { if (owner.belongs()) setError('We could not load the campaign status. Your cancellation waits until we can.'); }
         finally { if (owner.belongs()) setBusyId(null); if (flight.current === mine) flight.current = null; owner.retire(); }
     };
     const visibleCampaigns = loadedOwner === epoch ? campaigns : null;

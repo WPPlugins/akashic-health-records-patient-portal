@@ -332,7 +332,7 @@ export const useAllergyIntoleranceService = () => {
         params.append('patient', extractReferenceId(allergyIntolerance.patient) as string);
 
         const createdAllergyIntolerance = await post<AllergyIntolerance>(`${API_URL}/AllergyIntolerance?${params.toString()}`, allergyIntolerance, { ...transport });
-        transport?.admit();
+        transport?.admit('answer');
 
         // The create's answer can land after a newer version of it already arrived (by broadcast): it is published
         // only where it is not older than what is held, once per record, and never after the record was removed.

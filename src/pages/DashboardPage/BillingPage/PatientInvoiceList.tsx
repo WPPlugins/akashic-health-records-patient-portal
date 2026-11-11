@@ -194,7 +194,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                 // them to hammer a refused endpoint. `describeFetchFailure` decides retryable-or-not
                 // from the RESPONSE rather than from the words.
                 if (active) {
-                    setLoadError(describeFetchFailure(fetchError, 'Failed to load invoices'));
+                    setLoadError(describeFetchFailure(fetchError, 'We could not load invoices'));
                     setLoadRefused(!isRetryableFailure(fetchError));
                 }
             })

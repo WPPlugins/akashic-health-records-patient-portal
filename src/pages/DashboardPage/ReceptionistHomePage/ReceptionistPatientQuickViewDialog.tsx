@@ -81,7 +81,7 @@ export default function ReceptionistPatientQuickViewDialog({
             <PatientProfileCard patient={patient} />
           ) : (
             <div className="ahr-receptionist-patient-quick-view-dialog__error">
-              Patient profile is unavailable.
+              We could not load this patient profile.
             </div>
           )}
         </div>

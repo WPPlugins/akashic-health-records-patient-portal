@@ -60,9 +60,7 @@ export const ServiceTypeField = ({ disabled = false }: ServiceTypeFieldProps) =>
                                         className="flex items-center justify-between gap-3 border-b px-3 py-2 last:border-b-0">
                                         <div className="min-w-0">
                                             <div className="truncate text-sm font-semibold">{concept.display || concept.code}</div>
-                                            <div className="ak-field-help">
-                                                {isCodedServiceType(concept) ? 'SNOMED ' + concept.code : NOT_CODED}
-                                            </div>
+                                            {!isCodedServiceType(concept) && <div className="ak-field-help">{NOT_CODED}</div>}
                                         </div>
                                         <button type="button" className="btn btn-blue-ghost" disabled={disabled}
                                                 aria-label={'Remove ' + (concept.display || concept.code)}
@@ -110,7 +108,6 @@ export const ServiceTypeField = ({ disabled = false }: ServiceTypeFieldProps) =>
                                                 className="flex w-full items-center justify-between gap-3 border-b px-3 py-2 text-left text-sm last:border-b-0 hover:bg-muted"
                                                 onClick={() => pick(result)}>
                                             <span className="truncate">{result.display}</span>
-                                            <span className="shrink-0 text-xs text-muted-foreground">SNOMED {result.code}</span>
                                         </button>
                                     </li>
                                 ))}

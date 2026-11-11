@@ -15,7 +15,7 @@ export const ReferralContactRecovery = ({ recovery, read, onReconciled }: {
             {recovery.confirmed ? 'This call is already in the saved history. Do not record it again.'
                 : recovery.pending ? 'Confirming this contact…' : 'The contact could not be confirmed. Check saved contact history before recording another call.'}
             {recovery.failure ? <p role="status">{recovery.failure}</p> : null}
-            {recovery.checked && !recovery.confirmed ? <p>This call is not confirmed in the saved history. Recording remains unavailable. Check again later.</p> : null}
+            {recovery.checked && !recovery.confirmed ? <p>We are still not sure this call was saved. Recording a call stays off for now. Check again later.</p> : null}
         </AlertDescription>
         <div className="flex flex-wrap gap-2 pt-2">
             <Button className="btn btn-blue-ghost" disabled={recovery.checking || !recovery.canCheck} onClick={() => void recovery.check(read)}>

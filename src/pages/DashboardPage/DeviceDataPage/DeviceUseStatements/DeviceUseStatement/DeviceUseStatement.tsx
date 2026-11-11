@@ -99,7 +99,7 @@ const EditDeviceUseStatementPage: React.FC = () => {
                 init(fetchedDeviceUseStatement);
             } catch (err) {
                 console.error('Error loading device use statement:', err);
-                setError('Could not load device use statement. Try again.');
+                setError('We could not load this record. Try again.');
             } finally {
                 setLoading(false);
             }
@@ -111,7 +111,7 @@ const EditDeviceUseStatementPage: React.FC = () => {
     const onSubmit = async (data: any) => {
         if (proxyCannotAdd) return;
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not find this patient. Close this and open the patient again.');
             return;
         }
 
@@ -131,11 +131,11 @@ const EditDeviceUseStatementPage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Device use statement ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Device in use ${isNew ? 'added' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} device use statement:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} device use statement`));
+            setError(describeWriteFailure(err, 'We could not save this record'));
         } finally {
             setSubmitting(false);
         }
@@ -217,7 +217,7 @@ const EditDeviceUseStatementPage: React.FC = () => {
                         <ArchiveConfirmModal
                             open={archive.isOpen && !proxyCannotAdd}
                             onOpenChange={(o) => { if (!o) archive.close(); }}
-                            resourceLabel="Device Use Statement"
+                            resourceLabel="Device in use"
                             submitting={archive.submitting}
                             error={archive.error}
                             onConfirm={async (reason, note) => {

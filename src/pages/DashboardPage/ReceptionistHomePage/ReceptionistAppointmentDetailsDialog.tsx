@@ -851,8 +851,8 @@ export default function ReceptionistAppointmentDetailsDialog({
       {statusSelect(statusUnknown ? "" : receptionistStatus, statusUpdating || statusUnknown || statusStale, "Appointment status")}
       {statusUnknown ? (
         alert(
-          "Could not confirm the change",
-          "We could not confirm whether this change was saved. Nothing will be sent again until it is checked.",
+          "Could not check the change",
+          "We could not check if your change was saved. Press Check again to find out.",
           onCheckStatus ? { label: "Check again", onClick: onCheckStatus } : undefined,
         )
       ) : statusStale ? (
@@ -871,7 +871,7 @@ export default function ReceptionistAppointmentDetailsDialog({
         </div>
       ) : (
         <p className="ahr-rx__note ahr-receptionist-appointment-status-field__hint">
-          Changes save when selected. The board updates after the save succeeds.
+          Your choice saves right away. The board updates once it is saved.
         </p>
       )}
     </div>
@@ -1057,7 +1057,7 @@ export default function ReceptionistAppointmentDetailsDialog({
                   </p>
                 ) : readinessError ? (
                   alert(
-                    "Unable to check patient readiness",
+                    "Could not check patient setup",
                     readinessError,
                     onRetryReadiness ? { label: "Retry", onClick: onRetryReadiness } : undefined,
                   )
@@ -1073,7 +1073,7 @@ export default function ReceptionistAppointmentDetailsDialog({
                     )}
                   </>
                 ) : (
-                  <p className="ahr-rx__note">Patient profile and history status is unavailable.</p>
+                  <p className="ahr-rx__note">We could not check the patient profile and history.</p>
                 )}
               </section>
 

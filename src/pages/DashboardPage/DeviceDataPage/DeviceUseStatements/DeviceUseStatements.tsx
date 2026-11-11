@@ -189,7 +189,7 @@ const DeviceUseStatements = () => {
 
   const addDeviceUseStatement = () => {
     if (!patientState?.id) {
-      setSaveError("Cannot create device use statement: No patient selected");
+      setSaveError("Choose a patient first.");
       return;
     }
     setIsEditMode(false);
@@ -279,7 +279,7 @@ const DeviceUseStatements = () => {
 
 const onSubmit = async (data: any) => {
   if (!patientState?.id) {
-    setSaveError("Patient ID is not available. Please ensure a patient is selected.");
+    setSaveError("Choose a patient first.");
     return;
   }
 
@@ -413,7 +413,7 @@ const onSubmit = async (data: any) => {
     setEditingId(null);
   } catch (err: any) {
     console.error("Error saving device use statement:", err);
-    setSaveError(describeWriteFailure(err, 'Failed to save device use statement'));
+    setSaveError(describeWriteFailure(err, 'We could not save this record'));
   } finally {
     setIsSaving(false);
   }
@@ -436,7 +436,7 @@ const onSubmit = async (data: any) => {
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
           <h2 className="font-bold text-xl">
-            {isPatientOrProxy ? "Devices you use" : "Devices"}
+            {isPatientOrProxy ? "Devices you use" : "Devices in use"}
           </h2>
           <p className="text-sm">
             View and manage medical devices, implants, and associated
@@ -460,7 +460,7 @@ const onSubmit = async (data: any) => {
         >
           <SheetHeader className="ak-overlay__header shrink-0 pr-10">
             <SheetTitle className="ak-overlay__title">
-              {isEditMode ? "Edit Device Use Statement" : "New Device Use Statement"}
+              {isEditMode ? "Edit device in use" : "Record a device in use"}
             </SheetTitle>
           </SheetHeader>
 
@@ -946,7 +946,7 @@ const onSubmit = async (data: any) => {
       <ArchiveConfirmModal
         open={archive.isOpen}
         onOpenChange={(o) => { if (!o) { archive.close(); setDeviceToDelete(null); } }}
-        resourceLabel="Device Use Statement"
+        resourceLabel="Device in use"
         submitting={archive.submitting}
         error={archive.error}
         onConfirm={async (reason, note) => {
@@ -962,7 +962,7 @@ const onSubmit = async (data: any) => {
           <Radio strokeWidth={1} size={50} className="mx-auto mb-5" />
           <div>
             <h3 className="text-lg font-semibold mb-3">
-              Could not load Devices use statements
+              We could not load devices in use.
             </h3>
             <p className="text-muted-foreground">Try again later.</p>
           </div>
@@ -977,16 +977,14 @@ const onSubmit = async (data: any) => {
         <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
           <Radio strokeWidth={1} size={50} className="mx-auto mb-5" />
           <p className="text-lg font-bold">
-            No device use statements found.
+            No devices in use yet.
           </p>
           <p>
-            There are currently No device use statements found to your health
-            record. Devices are added by your healthcare provider and will
-            appear here once assigned.
+            A care team adds devices in use to the record. They show here once added.
           </p>
           {isAuthorizedToEdit() && (
             <Button className="rounded" onClick={addDeviceUseStatement}>
-              <Plus /> Add Device Use Statement
+              <Plus /> Record a device in use
             </Button>
           )}
         </div>

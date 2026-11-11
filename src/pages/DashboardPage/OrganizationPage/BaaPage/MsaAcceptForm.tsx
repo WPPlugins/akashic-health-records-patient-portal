@@ -120,7 +120,7 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
             setHeld(frozen);
             const accepted = await operation.step(() => acceptMsa(body, transport, practice), true);
             admit();
-            if (!isMsaAcceptance(accepted, body, practice)) throw new Error('Unconfirmed acceptance');
+            if (!isMsaAcceptance(accepted, body, practice)) throw new Error('Acceptance not checked');
             if (!writeHeld(practice, actorId, undefined, body.operationId)) throw new SaveRetiredError();
             window.dispatchEvent(new Event(MSA_ACCEPTED_EVENT));
             onAccepted();
@@ -145,7 +145,7 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
                 setBlocked(true);
                 setError('The signed copy could not be confirmed as reviewed. Contact Akashic support; its original reference has been kept.');
             } else {
-                setError(heldRef.current ? RECORDING : 'Your recovery reference could not be saved. Check browser storage, then try again.');
+                setError(heldRef.current ? RECORDING : 'This browser could not save your progress. Check that it allows site storage, then try again.');
             }
         } finally {
             if (belongs()) setBusy(false);
@@ -155,7 +155,7 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
 
     if (held && !busy) return <MsaHeldForm held={held} onAccepted={onAccepted}>{children}</MsaHeldForm>;
     if (initial === 'unavailable') return <>{children({
-        body: <p role="status">Your previous acceptance could not be read safely. Contact Akashic support before starting another.</p>,
+        body: <p role="status">We could not check your earlier acceptance. Contact Akashic support before you accept again.</p>,
         actions: <button type="button" className="btn btn-blue-ghost" onClick={() => onRefresh()}>Check again</button>, wide: true,
     })}</>;
 

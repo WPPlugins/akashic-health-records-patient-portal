@@ -13,9 +13,9 @@ interface RegistrationRecoveryPanelProps {
 }
 
 const statusOf = (entry: RegistrationListEntry): string => {
-  if (!entry.readable) return "Could not be read";
+  if (!entry.readable) return "Could not load";
   if (!entry.patientId) return "Not confirmed";
-  return entry.settled ? "Complete" : "Patient record exists; some steps are still open";
+  return entry.settled ? "Complete" : "Record made; some steps are not finished";
 };
 
 export default function RegistrationRecoveryPanel({ disabled, load, check, onRecovered }: RegistrationRecoveryPanelProps) {
@@ -36,7 +36,7 @@ export default function RegistrationRecoveryPanel({ disabled, load, check, onRec
       setComplete(page.complete);
     } catch (error) {
       if (isSaveRetired(error)) return;
-      setNotice("Your registrations could not be read. This does not mean there are none.");
+      setNotice("We could not load your registrations, so some may be missing.");
       setComplete(false);
     } finally {
       setBusy(false);
@@ -50,7 +50,7 @@ export default function RegistrationRecoveryPanel({ disabled, load, check, onRec
       onRecovered(await check(registrationId));
     } catch (error) {
       if (isSaveRetired(error)) return;
-      setNotice("We could not confirm that registration. Nothing was created again; try Check later.");
+      setNotice("We could not check that registration. No second record was made. Press Check again later.");
     } finally {
       setBusy(false);
     }
@@ -71,7 +71,7 @@ export default function RegistrationRecoveryPanel({ disabled, load, check, onRec
       <ul className="ahr-reg__receipt-list">
         {entries.map((entry) => (
           <li key={entry.registrationId} className="ahr-reg__receipt">
-            <span>{entry.displayName ?? "Unreadable registration"}</span>
+            <span>{entry.displayName ?? "Registration could not load"}</span>
             <span>{new Date(entry.startedAt).toLocaleString()}</span>
             <span>{statusOf(entry)}</span>
             {entry.readable && (
@@ -82,9 +82,9 @@ export default function RegistrationRecoveryPanel({ disabled, load, check, onRec
           </li>
         ))}
       </ul>
-      {busy && <p className="ahr-reg__note">Reading your registrations…</p>}
+      {busy && <p className="ahr-reg__note">Loading your registrations…</p>}
       {!busy && entries.length === 0 && complete && !notice && <p className="ahr-reg__note">You have no registrations at this practice.</p>}
-      {!busy && !complete && !cursor && !notice && <p className="ahr-reg__note">Some registrations could not be read.</p>}
+      {!busy && !complete && !cursor && !notice && <p className="ahr-reg__note">Some registrations could not load.</p>}
       {notice && <p className="ahr-reg__note" role="alert">{notice}</p>}
       {cursor && (
         <button type="button" className="btn btn-blue" disabled={disabled || busy} onClick={() => void read(cursor)}>

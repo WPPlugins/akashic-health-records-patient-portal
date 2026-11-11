@@ -79,7 +79,7 @@ const PatientRecordView = ({ sections = [], patientId }: StaffRecordViewProps & 
   // Answered as of a cutoff and not in full: never "nothing in this record", and a list is said to be possibly short.
   const incompleteNote = incomplete && (
     <p role="status" className="ak-notice ak-notice--sm mb-2" data-testid="staff-record-incomplete">
-      Some of this record could not be read in full, so this list may be incomplete.
+      We could not load all of this record, so some items may be missing.
     </p>
   );
   const reports = useFhirDiagnosticReports({ autoLoad: false });

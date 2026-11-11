@@ -73,7 +73,7 @@ export const FhirDeviceRequestDisplay: React.FC<
           <SheetHeader className="ak-overlay__header flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2">
               <span className="text-secondary">
-                {title || "Device Request Details"}
+                {title || "Device order details"}
               </span>
               <RecordEditedMarker resource={deviceRequest} />
             </div>
@@ -131,7 +131,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                     path="priority"
                   />
                   <Field
-                    label="Who/what is requesting device"
+                    label="Who ordered it"
                     value={
                       <FhirReferenceDisplay
                         references={deviceRequest.requester}
@@ -148,7 +148,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                     path="authoredOn"
                   />
                   <Field
-                    label="Desired time/schedule for use"
+                    label="When it is needed"
                     value={renderOccurrenceValue()}
                   />
                 </FieldGroup>
@@ -163,7 +163,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                   </p>
                   <FieldGroup>
                     <Field
-                      label="Subject"
+                      label="Patient"
                       value={
                         <FhirReferenceDisplay
                           references={deviceRequest.subject}
@@ -171,7 +171,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                       }
                     />
                     <Field
-                      label="Encounter motivating request"
+                      label="Visit"
                       value={
                         <FhirReferenceDisplay
                           references={deviceRequest.encounter}
@@ -188,7 +188,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                       }
                     />
                     <Field
-                      label="Linked Reason for request"
+                      label="Records that explain the reason"
                       value={
                         <FhirReferenceDisplay
                           references={deviceRequest.reasonReference}
@@ -211,7 +211,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                   </p>
                   <FieldGroup>
                     <Field
-                      label="Filler role"
+                      label="Type of person to supply it"
                       value={
                         <FhirCodeableConceptDisplay
                           code={deviceRequest.performerType}
@@ -220,7 +220,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                       path="performerType.coding[0].display"
                     />
                     <Field
-                      label="Requested Filler"
+                      label="Who should supply it"
                       value={
                         <FhirReferenceDisplay
                           references={deviceRequest.performer}
@@ -228,7 +228,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                       }
                     />
                     <Field
-                      label="What request fulfills"
+                      label="Based on"
                       value={
                         <FhirReferenceDisplay
                           references={deviceRequest.basedOn}
@@ -236,7 +236,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                       }
                     />
                     <Field
-                      label="Identifier of composite request"
+                      label="Order group ID"
                       value={deviceRequest.groupIdentifier?.value}
                     />
                     <Field
@@ -248,7 +248,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                       }
                     />
                     <Field
-                      label="Prior Request"
+                      label="Order this replaces"
                       value={
                         <FhirReferenceDisplay
                           references={deviceRequest.priorRequest}
@@ -261,7 +261,7 @@ export const FhirDeviceRequestDisplay: React.FC<
                   <p className="text-sm font-bold">Notes</p>
                   <FieldGroup>
                     <Field
-                      label="Additional Notes"
+                      label="Notes"
                       value={
                         <FhirAnnotationDisplay
                           annotation={deviceRequest.note}

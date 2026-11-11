@@ -236,7 +236,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                   ) : null}
                   <div>
                     <p className="text-secondary text-xs">
-                      Clinically relevant time
+                      Time observed
                     </p>
                     <p className="font-semibold text-sm flex gap-1 items-center">
                       <Calendar size={14} className="text-secondary" />
@@ -264,7 +264,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                   <p className="font-semibold text-sm">
                     {observation?.encounter && (observation.encounter.reference || observation.encounter.display?.trim() || observation.encounter.identifier)
                       ? observation.encounter.display?.trim() || "A visit is linked to this reading"
-                      : "No references recorded"}
+                      : "None recorded"}
                   </p>
                 </div>
               </div>
@@ -369,7 +369,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                                   />
                                 )}
                                 {component.dataAbsentReason && conceptText(component.dataAbsentReason) && (
-                                  <Field label="Data Absent Reason" value={conceptText(component.dataAbsentReason)} />
+                                  <Field label="Reason missing" value={conceptText(component.dataAbsentReason)} />
                                 )}
                               </FieldGroup>
                             </CardContent>
@@ -415,7 +415,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     <p className="text-secondary text-lg">Performers</p>
                     <FieldGroup>
                       <Field
-                        label="Who is responsible for the observation"
+                        label="Performer"
                         value={
                           <FhirReferenceDisplay
                             references={namedPerformers(observation)}
@@ -432,7 +432,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     <p className="text-secondary text-lg">Based On</p>
                     <FieldGroup>
                       <Field
-                        label="Fulfils plan, proposal or order"
+                        label="Order this fulfils"
                         value={
                           <FhirReferenceDisplay references={observation.basedOn} />
                         }
@@ -443,7 +443,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     <p className="text-secondary text-lg">Part Of</p>
                     <FieldGroup>
                       <Field
-                        label="Part of referenced event"
+                        label="Part of"
                         value={
                           <FhirReferenceDisplay references={observation.partOf} />
                         }
@@ -454,7 +454,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     <p className="text-secondary text-lg">Notes</p>
                     <FieldGroup>
                       <Field
-                        label="Comments about the observation"
+                        label="Notes"
                         value={
                           <FhirAnnotationDisplay
                             annotation={observation.note}

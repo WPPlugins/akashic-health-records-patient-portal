@@ -33,7 +33,7 @@ const DOMAIN_COPY: Record<InvitationStatus['sendingDomain'], { title: string; de
     },
     pending: {
         title: 'Your email sending domain is still verifying',
-        detail: 'Once your DNS records have propagated you can invite these patients. That usually takes '
+        detail: 'You can invite these patients once your domain settings take effect. That usually takes '
             + 'a few minutes, and can take up to a couple of days.',
     },
     failed: {

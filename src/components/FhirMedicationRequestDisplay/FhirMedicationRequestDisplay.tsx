@@ -155,7 +155,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Type of medication usage"
+                    label="Medication category"
                     value={
                       <FhirCodeableConceptDisplay
                         code={medicationRequest.category}
@@ -175,7 +175,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     path="priority"
                   />
                   <Field
-                    label="Administration Pattern"
+                    label="Course of treatment"
                     value={
                       <FhirCodeableConceptDisplay
                         code={medicationRequest.courseOfTherapyType}
@@ -184,7 +184,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     path="courseOfTherapyType.coding[0].display"
                   />
                   <Field
-                    label="Authored On"
+                    label="Date written"
                     value={
                       medicationRequest.authoredOn
                         ? formatDateForDisplay(medicationRequest.authoredOn)
@@ -193,7 +193,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     path="authoredOn"
                   />
                   <Field
-                    label="Encounter"
+                    label="Visit"
                     value={
                       <FhirReferenceDisplay
                         references={medicationRequest.encounter}
@@ -209,7 +209,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Who/What requested the Request"
+                    label="Who ordered it"
                     value={
                       <FhirReferenceDisplay
                         references={medicationRequest.requester}
@@ -217,7 +217,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Do Not Perform"
+                    label="Do not give"
                     value={
                       medicationRequest.doNotPerform !== undefined
                         ? medicationRequest.doNotPerform
@@ -228,7 +228,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     path="doNotPerform"
                   />
                   <Field
-                    label="Reported (Not Recorded Directly)"
+                    label="Reported, not recorded first-hand"
                     value={renderReported()}
                   />
                 </FieldGroup>
@@ -247,7 +247,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                       }
                     />
                     <Field
-                      label="Reason Reference"
+                      label="Records that explain the reason"
                       value={
                         <FhirReferenceDisplay
                           references={medicationRequest.reasonReference}
@@ -342,7 +342,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                             </p>
                             <FieldGroup>
                               <Field
-                                label="Per Period"
+                                label="Per period"
                                 value={
                                   <FhirRatioDisplay
                                     ratio={dos.maxDosePerPeriod}
@@ -433,7 +433,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                       path="dispenseRequest.numberOfRepeatsAllowed"
                     />
                     <Field
-                      label="Time period supply is authorized for"
+                      label="Dates the prescription is valid"
                       value={
                         <FhirPeriodDisplay
                           period={dispenseRequest?.validityPeriod}
@@ -476,7 +476,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Desired kind of performer"
+                    label="Type of person who should give it"
                     value={
                       <FhirCodeableConceptDisplay
                         code={medicationRequest.performerType}
@@ -485,7 +485,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     path="performerType.coding[0].display"
                   />
                   <Field
-                    label="Intended performer"
+                    label="Who should give it"
                     value={
                       <FhirReferenceDisplay
                         references={medicationRequest.performer}

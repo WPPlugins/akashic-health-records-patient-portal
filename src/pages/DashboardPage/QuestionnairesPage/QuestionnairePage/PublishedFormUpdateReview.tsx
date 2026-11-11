@@ -81,8 +81,8 @@ export function PublishedFormUpdateReview({ formHandle, draft, publishing, error
                     )}
 
                     <p className="ak-notice">
-                        This updates the form wherever it is already embedded. Existing submissions are retained. It does
-                        not create, edit or publish a WordPress page.
+                        This updates the form on every page where it is already placed. Answers already sent are
+                        kept. It does not make or change a WordPress page.
                     </p>
                 </div>
 

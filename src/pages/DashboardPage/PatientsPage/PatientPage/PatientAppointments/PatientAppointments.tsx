@@ -352,7 +352,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
             ? held
               ? AWAITING_PRACTICE_SENTENCE
               : appointment.status === "booked"
-                ? "Booking Confirmed"
+                ? "Booking confirmed"
                 // The shared words for a status, never the code; an unmapped one says nothing specific.
                 : statusLabel(appointment.status) ?? "Upcoming appointment"
             : pastAppointmentBand(appointment.status)}</span>
@@ -401,7 +401,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
             {/* `created`, never the visit's own date; omitted when the booking carries none. */}
             {booked && (
               <div className="ahr-appt-fld">
-                <span className="ahr-appt-flab">Booked On</span>
+                <span className="ahr-appt-flab">Booked on</span>
                 <span className="ahr-appt-val">{booked}</span>
               </div>
             )}
@@ -410,7 +410,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
               the staff chart keeps both. */}
           {!viewerIsPatient && (
             <div className="ahr-appt-fld">
-              <span className="ahr-appt-flab">Visit Type</span>
+              <span className="ahr-appt-flab">Type of visit</span>
               <span className="ahr-appt-val">{getAppointmentType(appointment)}</span>
             </div>
           )}
@@ -428,7 +428,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
           )}
           {!viewerIsPatient && instruction && (
             <div className="ahr-appt-instr">
-              <span className="ahr-appt-icap">Practitioner instruction</span>
+              <span className="ahr-appt-icap">Instructions from the practitioner</span>
               <span className="ahr-appt-ival">{instruction}</span>
             </div>
           )}
@@ -469,7 +469,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
 
   const sections = (
     <>
-      <p className="ahr-appts-sec">Upcoming Appointments</p>
+      <p className="ahr-appts-sec">Upcoming appointments</p>
       {/* A declined request is an answer, said once and only while the time it asked for is ahead. */}
       {categorizedAppointments.notConfirmed.length > 0 && (
         <div className="ahr-appts-list ak-card-list" data-testid="patient-appointments-not-confirmed">
@@ -513,7 +513,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
           ))}
         </div>
       )}
-      <p className="ahr-appts-sec">Past Appointments</p>
+      <p className="ahr-appts-sec">Past appointments</p>
       {categorizedAppointments.past.length === 0 ? (
         <EmptyState
           className="ak-card"
@@ -552,15 +552,15 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
 
       {error ? (
         <div className="ak-notice ak-notice--error grid justify-items-start gap-2" role="alert" data-testid="patient-appointments-failed">
-          <p><b>Unable to load appointments</b></p>
-          <p>Your appointments could not be read. Nothing has changed.</p>
+          <p><b>Could not load appointments</b></p>
+          <p>We could not load the appointments. Try again.</p>
           <Button className="btn btn-blue" onClick={() => void loadAppointments()} disabled={loading}>
             Try again
           </Button>
         </div>
       ) : loading || !answered ? (
         <div data-testid="patient-appointments-loading" aria-busy="true">
-          {["Upcoming Appointments", "Past Appointments"].map((title) => (
+          {["Upcoming appointments", "Past appointments"].map((title) => (
             <div key={title}>
               <p className="ahr-appts-sec">{title}</p>
               <div className="ahr-appts-list">

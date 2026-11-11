@@ -456,7 +456,7 @@ export const useCarePlanService = () => {
 
     const getCarePlanDisplay = (carePlan: CarePlan): string => {
         if (!carePlan) {
-            return 'Unknown Care Plan';
+            return 'Care plan';
         }
 
         // The CATEGORY fallback that used to sit here is gone. A reference reading

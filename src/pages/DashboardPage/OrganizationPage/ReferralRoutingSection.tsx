@@ -245,7 +245,7 @@ const ReferralRoutingEditor = ({ ownerKey, npi, mayManage, isCurrent }: {
             if (revision !== contactRevision.current || isSaveRetired(err)) return;
             console.error('Error saving this practice\'s referral contact details:', err);
             setContactError(!sent && isSaveTimedOut(err)
-                ? TIMED_OUT_NOTHING_SAVED : relayServerFailure(err, 'Failed to save these details. Please try again.'));
+                ? TIMED_OUT_NOTHING_SAVED : relayServerFailure(err, 'We could not save these details. Try again.'));
         } finally {
             if (contactOperation.current === operation && operation.belongs() && isCurrent()) {
                 contactOperation.current = null;
@@ -286,7 +286,7 @@ const ReferralRoutingEditor = ({ ownerKey, npi, mayManage, isCurrent }: {
             if (revision !== policyRevision.current || isSaveRetired(err)) return;
             console.error('Error saving the referral routing setting:', err);
             setError(!sent && isSaveTimedOut(err)
-                ? TIMED_OUT_NOTHING_SAVED : relayServerFailure(err, 'Failed to save this setting. Please try again.'));
+                ? TIMED_OUT_NOTHING_SAVED : relayServerFailure(err, 'We could not save this setting. Try again.'));
         } finally {
             if (routingOperation.current === operation && operation.belongs() && isCurrent()) {
                 routingOperation.current = null;

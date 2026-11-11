@@ -259,7 +259,7 @@ const StaffServicesOfferedPage = () => {
             return;
         }
         if (orgRoles.length === 0) {
-            setError('This staff member has no role at the current organization. Assign one before editing services offered here.');
+            setError('This staff member has no role at this practice. Add one before you set their services.');
             return;
         }
 
@@ -308,7 +308,7 @@ const StaffServicesOfferedPage = () => {
                     : item,
             ));
 
-            setSuccess('Services offered updated successfully.');
+            setSuccess('Services saved.');
             window.setTimeout(() => setSuccess(undefined), 3_000);
         } catch (saveError) {
             console.error('Failed to update services offered:', saveError);
@@ -322,7 +322,7 @@ const StaffServicesOfferedPage = () => {
             // would have been printed at an administrator. `describeWriteFailure` knows the difference
             // and says "You do not have permission to make this change" instead, while still relaying
             // our own sentences and still saying to try again on a genuine fault.
-            setError(describeWriteFailure(saveError, 'Failed to update services offered'));
+            setError(describeWriteFailure(saveError, 'We could not save the services'));
         } finally {
             setSaving(false);
         }

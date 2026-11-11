@@ -5,6 +5,7 @@ import { DismissibleAlert } from '../ui/dismissible-alert';
 import { formatDateForDisplay } from '../../lib/utils.ts';
 import {
     DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT,
+    dueLineForStaff,
     getCustomTaskDueDisplay,
     getCustomTaskDueMode,
     getTaskAppointmentReference,
@@ -322,7 +323,7 @@ export const CustomTaskDetails = ({
     const facts: TaskFact[] = [
         { label: 'Assigned by', value: task.requester?.display || task.owner?.display || 'Care team' },
         { label: 'Assigned', value: formatOptionalDate(task.authoredOn) },
-        { label: 'Due by', value: dueFactValue(dueLine) },
+        { label: 'Due by', value: dueFactValue(allowPatientActions ? dueLine : dueLineForStaff(dueLine)) },
         ...(ownerName ? [{ label: 'Organization', value: ownerName }] : []),
         ...(carePlan
             ? [{

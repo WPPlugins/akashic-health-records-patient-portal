@@ -1,5 +1,5 @@
 import type { PracticeOperability } from "../../../services/OrganizationOwnerService";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useDirtyGuard } from "../../../hooks/useDirtyReport";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -29,6 +29,7 @@ import { readOrganizationNpi } from "../../../utils/organizationNpi";
 import { offersDiagnosticsSetup, readDiagnosticsDeclaration } from "../../../utils/organizationDiagnostics";
 import { acceptsInSystemReferrals, resolveOrgReferralRouting } from "../../../config/referralRouting";
 import { readOperatingScope } from "../../../utils/operatingScope";
+import { usePracticeSetupHints, type PracticeSetupEvidence } from "../../../hooks/usePracticeSetupHints";
 import { useOrganizationServiceContext } from "../../../services/OrganizationService";
 import type { BaaRecord } from "../../../services/BAAService";
 import { observedBaaActive, signedRecordFor, type SignProof } from "./BaaPage/baaSignOutcome";
@@ -137,6 +138,7 @@ type PracticeDashboardPageProps = {
   /** False when this reader is never sent the BAA read (administrators only): a scope, not a failure. */
   baaReadable?: boolean;
   setupFacts: Omit<SetupFacts, "clinicianReady">;
+  setupSource: Pick<PracticeSetupEvidence, "Organization" | "Location" | "Stripe">;
   /** What was observed now, with this practice's own receipt carried as its own fact (see signedRecordFor). */
   onBaaSigned: (record: BaaRecord) => void;
   /** The owner accepted the MSA; the agreement status is read again. */
@@ -155,7 +157,7 @@ type PracticeDashboardPageProps = {
   canManageOrganization: boolean;
   /** staff: view; a door to the staff directory is offered only to someone who may read it. */
   canViewStaff?: boolean;
-  /** staff: manage; only then can the owner picker read who holds a proved Admin role. */
+  /** staff: manage; only then can the owner picker read staff role standing. */
   canManageStaff?: boolean;
   onSandboxRestored?: () => void;
   /** The practice chose to operate here; the page shows the full setup from the stored scope. */
@@ -308,6 +310,7 @@ const PracticeDashboardPage = ({
   baaRecord,
   baaReadable = true,
   setupFacts,
+  setupSource,
   onBaaSigned,
   onMsaAccepted,
   onOwnerChanged,
@@ -454,14 +457,32 @@ const PracticeDashboardPage = ({
     refusal: "This practice could not be switched to operating. Nothing has changed; try again.",
   });
   const readyClinician = clinicians.readiness.find((r) => r.inPersonReady || r.telehealthReady);
-  const setupSteps = buildSetupSteps({
-    ...setupFacts,
-    ...(baaRecord?.currentUnconfirmed ? { baaActive: undefined } : {}),
-    clinicianReady: clinicians.error ? undefined : clinicians.loading ? "checking" : Boolean(readyClinician),
+  const { agencyEnrolled, ownerAssigned, baaActive: checklistBaaActive, msaAccepted, primaryLocationReady, contactReady, servicesReviewed } = setupFacts;
+  const hasMsa = "msaAccepted" in setupFacts;
+  const baaUnconfirmed = baaRecord?.currentUnconfirmed;
+  const routingChosen = acceptsInSystemReferrals(organization);
+  const clinicianReady = clinicians.error ? undefined : clinicians.loading ? "checking" : Boolean(readyClinician);
+  // Unrelated renders must not refresh hints invalidated by a source write.
+  const setupSteps = useMemo(() => buildSetupSteps({
+    agencyEnrolled, ownerAssigned, primaryLocationReady, contactReady, servicesReviewed,
+    ...(hasMsa ? { msaAccepted } : {}),
+    baaActive: baaUnconfirmed ? undefined : checklistBaaActive,
+    clinicianReady,
     operatingScope,
     coordinatorAssigned,
-    routingChosen: acceptsInSystemReferrals(organization),
-  });
+    routingChosen,
+  }), [agencyEnrolled, ownerAssigned, checklistBaaActive, msaAccepted, hasMsa, primaryLocationReady, contactReady,
+    servicesReviewed, baaUnconfirmed, clinicianReady, operatingScope, coordinatorAssigned, routingChosen]);
+  const setupEvidence = useMemo<PracticeSetupEvidence>(() => ({
+    Organization: setupSource.Organization,
+    Location: setupSource.Location,
+    Stripe: setupSource.Stripe,
+    Practitioner: clinicians.evidence.practitionersBundle,
+    PractitionerRole: clinicians.evidence.practitionersBundle,
+    Schedule: clinicians.evidence.schedulesBundle,
+    HealthcareService: clinicians.evidence.healthcareServicesBundle,
+  }), [setupSource, clinicians.evidence]);
+  usePracticeSetupHints(organization?.id, setupSteps, canManageOrganization, setupEvidence);
   // A finished practice whose status could not be read shows that, not the setup guide again - but only when the
   // unknown steps are the ones those lists feed. An unread BAA or ownership still opens the guide.
   const guideView = canManageOrganization ? setupView(setupSteps) : "complete";
@@ -518,7 +539,7 @@ const PracticeDashboardPage = ({
   const address = canManageOrganization ? addressGate(addressClaimed) : "claimed";
   const needsAddress = address === "choose";
   const confirmOwner = canManageOrganization && address === "claimed" && needsFounderOwnerConfirmation(setupFacts);
-  const ownerPicker = useOwnerCandidates(practitionersList, selfCandidate, canManageStaff && (confirmOwner || activeOverlay === "setup-owner"));
+  const ownerPicker = useOwnerCandidates(practitionersList, selfCandidate, canManageStaff && (confirmOwner || activeOverlay === "setup-owner"), organization?.id);
   // While standing is read nobody is ruled out yet, so the card does not ask for a new staff member.
   const canNameSomeoneElse = ownerPicker.settling || ownerPicker.candidates.some((candidate) => candidate.id !== selfCandidate?.id);
   // A count still loading or unread is not a missing location; only a read zero is.
@@ -933,7 +954,7 @@ const PracticeDashboardPage = ({
             : pendingInvitee ? { clinician: `Sent to ${pendingInvitee.email}. Waiting for them to accept and sign in.` }
             : operatingScope === "receiving" ? { location: "Your office address. Staff, including whoever works your referrals, are added under it." } : undefined}
           unavailableDetail={shut?.message}
-          laterNote={operatingScope === "receiving" ? "More locations, services and clinicians wait until this practice chooses to see its own patients here." : pendingInvitee && !joinedInvitee ? "No seat is held yet. Once they accept and sign in, assign their seat here." : undefined}
+          laterNote={operatingScope === "receiving" ? "More locations, services and clinicians wait until this practice chooses to see its own patients here." : pendingInvitee && !joinedInvitee ? "No seat is assigned yet. Once they accept and sign in, assign their seat here." : undefined}
           onOpenStep={openSetupStep}
           patientPagesStep={pagesStage ? (
             <PatientPagesDoor
@@ -1008,7 +1029,7 @@ const PracticeDashboardPage = ({
               <section className="ak-notice ak-notice--error flex-col" aria-label="Practice status">
                 <div className="practice-dashboard__unavailable-head">
                   <TriangleAlert aria-hidden />
-                  Unable to check practice status
+                  Could not check practice status
                 </div>
                 <p className="practice-dashboard__unavailable-body">Your settings have not changed. Try again to load the current status.</p>
                 <button type="button" className="btn btn-red-ghost" onClick={onRetryStatus}>
@@ -1088,7 +1109,7 @@ const PracticeDashboardPage = ({
             </>
           )}
           {activeOverlay === "clinician-readiness" && <ClinicianReadinessPage onOpenBookingRules={canManageOrganization ? () => openOverlay("booking-reminders") : undefined} />}
-          {activeOverlay === "setup-clinician" && <FirstClinicianPanel onDirtyChange={overlayDirty.report} onSetupChange={setClinicianSetup} onModeChange={setClinicianMode} onSeatChange={setClinicianSeat} offerDraft={false} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} />}
+          {activeOverlay === "setup-clinician" && <FirstClinicianPanel onDirtyChange={overlayDirty.report} onSetupChange={setClinicianSetup} onModeChange={setClinicianMode} onSeatChange={setClinicianSeat} offerDraft={false} resumeOwnRole signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} />}
           {activeOverlay === "setup-location" && (
             locationStep.mode !== "add" && stepLocation && stepZone ? (
               <div className="space-y-4" data-testid="primary-location-saved">

@@ -130,7 +130,7 @@ const CampaignMailingAddressSection = () => {
             const status = (failure as { status?: unknown } | null)?.status;
             if (sent && unresolvedSettingsWrite(holder) === ownHold) setError(UNKNOWN);
             else {
-                setError(isSaveTimedOut(failure) ? 'The save timed out before it was sent. Try again.' : relayServerFailure(failure, 'Failed to save this setting. Please try again.'));
+                setError(isSaveTimedOut(failure) ? 'The save timed out before it was sent. Try again.' : relayServerFailure(failure, 'We could not save this setting. Try again.'));
                 if (status === 412 || status === 428) setNeedsRead(true);
             }
         } finally {
@@ -148,7 +148,7 @@ const CampaignMailingAddressSection = () => {
         working.current = true; setChecking(true); setError(undefined);
         try {
             const read = await operation.step(() => fetchOrganizationAsCaller(organizationId, undefined, organizationId, operation.transport));
-            if (!readableOrganization(read, organizationId)) throw new Error('The current saved mailing address could not be read. Try the check again.');
+            if (!readableOrganization(read, organizationId)) throw new Error('We could not load the saved mailing address. Try again.');
             operation.admit();
             if (current.current.organization !== beforeRead) throw new Error('The practice changed during the check. Check again.');
             setWpOrganization(read);
@@ -157,7 +157,7 @@ const CampaignMailingAddressSection = () => {
             setNeedsRead(false); setChecked(true); setSaved(false);
         } catch (failure) {
             if (isSaveRetired(failure) || !operation.belongs()) return;
-            setError('The current saved mailing address could not be read. Save remains unavailable until it is checked.');
+            setError('We could not load the saved mailing address, so you cannot save yet.');
         } finally {
             if (operation.belongs()) { working.current = false; setChecking(false); }
             operation.retire();

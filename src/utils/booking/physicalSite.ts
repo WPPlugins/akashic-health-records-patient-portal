@@ -1,4 +1,5 @@
 import type { Location, PractitionerRole, Reference, Schedule } from 'fhir/r4';
+import { validLocationTimeZoneOf } from '../practiceTimezone';
 import { onlySites } from '../roomLocation';
 import { getScheduleLocationReferences } from '../scheduleLocations';
 
@@ -48,16 +49,28 @@ export const firstPhysicalSite = (
  * trap documented once. Only `getScheduleLocationReferences` is imported - a pure util - so nothing here
  * points at a service.
  */
+/**
+ * A site that stands for the practice's clock: the first active physical site, when every active
+ * physical site keeps the same valid zone. Undefined when they disagree, so the organization's zone
+ * decides. The server's practiceTimezone reads the same rule.
+ */
+export const sharedZoneSite = (locationsList: Location[] | undefined): Location | undefined => {
+    const sites = onlySites(locationsList ?? []).filter((site) => site.status !== 'inactive');
+    const zones = sites.map(validLocationTimeZoneOf);
+    return sites.length > 0 && zones.every((zone) => zone && zone === zones[0]) ? sites[0] : undefined;
+};
+
 export const scheduleSiteFor = (
     schedule: Schedule | undefined,
     role: PractitionerRole | undefined,
     locationsList: Location[] | undefined,
 ): Location | undefined => {
     const scheduleRefs: Reference[] = schedule ? getScheduleLocationReferences(schedule) : [];
-    // A video-only block names only the virtual Location, which has no clock: its hours are kept on
-    // the clinician's site, else the practice's only site, before the organization's (often unset) zone.
+    // An all-locations or video-only block names no physical site: its hours are kept on the clinician's
+    // site, else the zone all the practice's sites share, else its only site, before the organization's.
     const soleSite = onlySites(locationsList ?? []);
     return firstPhysicalSite(scheduleRefs, locationsList)
         ?? firstPhysicalSite(role?.location, locationsList)
+        ?? sharedZoneSite(locationsList)
         ?? (soleSite.length === 1 ? soleSite[0] : undefined);
 };

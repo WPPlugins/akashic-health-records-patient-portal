@@ -41,9 +41,9 @@ export const scheduleConfirmation = (eligible: number, whenLabel: string): Campa
 });
 
 export const resumeConfirmation = (eligible: number): CampaignConfirmation => ({
-    title: 'Approve this SMS continuation?',
-    consequence: `This authorizes only unexecuted SMS work for the approved continuation audience of ${people(eligible)}. Previously accepted email and unknown prior SMS effects will not be replayed. Delivery is reported separately from dispatch.`,
-    confirmLabel: 'Approve continuation', keepLabel: 'Not yet', destructive: false,
+    title: 'Continue sending text messages?',
+    consequence: `Send the remaining text messages to the ${people(eligible)} you approved. Emails and texts we may have sent will not be repeated.`,
+    confirmLabel: 'Continue sending', keepLabel: 'Not yet', destructive: false,
 });
 
 export const cancelConfirmation = (campaign: Campaign): CampaignConfirmation => ({

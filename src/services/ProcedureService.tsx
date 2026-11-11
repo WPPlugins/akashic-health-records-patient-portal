@@ -375,12 +375,12 @@ export const useProcedureService = () => {
 
     const getProcedureDisplay = (procedure: Procedure): string => {
         if (!procedure) {
-            return 'Unknown Procedure';
+            return 'Procedure';
         }
 
         // - was ` [${procedure.status}]`, the RAW code with not even a hyphen stripped, so this
         // read `Appendectomy [in-progress]`. Every Procedure event-status code is in the shared vocabulary.
-        const procedureName = formatFhirCodeableConcept(procedure.code) || 'Unknown Procedure';
+        const procedureName = formatFhirCodeableConcept(procedure.code) || 'Procedure';
         const procedureStatus = statusLabel(procedure.status);
         const status = procedureStatus ? ` · ${procedureStatus}` : '';
 

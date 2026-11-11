@@ -1863,7 +1863,7 @@ const Chat: React.FC<ChatProps> = ({
                                   // and on a cross-organization team the member a patient cannot look up is
                                   // the one they most need to know is here. Say a person is present and that
                                   // their name did not arrive - never imply the seat is empty.
-                                  <span className="block truncate italic text-muted-foreground">Name unavailable</span>
+                                  <span className="block truncate italic text-muted-foreground">No name given</span>
                                 )}
                                 {person.subtitle && (
                                   <span className="block truncate text-xs text-muted-foreground">{person.subtitle}</span>

@@ -54,7 +54,7 @@ export const DeviceRequestModal: React.FC<DeviceRequestModalProps> = ({
     // It now decides which of the two renders below the reader gets, so a narrow
     // predicate would put a proxy into the edit form rather than the record.
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Device Request`;
+    const modalTitle = title || `${isNew ? 'New device order' : 'Edit device order'}`;
     const spacerMargin = '16px';
 
     const methods = useForm({
@@ -105,7 +105,7 @@ export const DeviceRequestModal: React.FC<DeviceRequestModalProps> = ({
         if (isPatient) return;
 
         if (!patientState) {
-            const errorMsg = 'Patient information is missing. Please try again.';
+            const errorMsg = 'We could not find this patient. Close this and open the patient again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
@@ -127,7 +127,7 @@ export const DeviceRequestModal: React.FC<DeviceRequestModalProps> = ({
                 });
             }
 
-            const successMsg = `Device request ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Device order ${isNew ? 'added' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -137,7 +137,7 @@ export const DeviceRequestModal: React.FC<DeviceRequestModalProps> = ({
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} device request:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} device request`);
+            const errorMsg = describeWriteFailure(err, 'We could not save this record');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

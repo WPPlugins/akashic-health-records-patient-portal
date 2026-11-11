@@ -62,7 +62,7 @@ export async function continuePacketAnswer(task: Task, io: {
 }): Promise<{ response: QuestionnaireResponse; task: Task } | undefined> {
     const id = packetAnswerId(task);
     if (!id) return undefined;
-    const check = () => { if (!io.current()) throw new Error('This form opening has ended. Reopen it to continue.'); };
+    const check = () => { if (!io.current()) throw new Error('This form was closed. Open it again to continue.'); };
     check();
     let response: QuestionnaireResponse;
     try { response = await io.readResponse(id); }

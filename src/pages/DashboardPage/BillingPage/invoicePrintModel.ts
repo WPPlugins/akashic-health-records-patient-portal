@@ -32,8 +32,8 @@ export type InvoicePrintLedger =
     | { kind: 'read'; rows: { date: string; amount: string }[]; paid: string; balance: string }
     | { kind: 'unread'; note: string };
 
-const LEDGER_FAILED = 'Payments could not be read when this was printed, so what has been paid is not shown.';
-const LEDGER_INCOMPLETE = 'Payments could not be read in full when this was printed, so what has been paid is not shown.';
+const LEDGER_FAILED = 'We could not load payments when this was printed, so what has been paid is not shown.';
+const LEDGER_INCOMPLETE = 'We could not load all payments when this was printed, so what has been paid is not shown.';
 const LEDGER_PENDING = 'Payments had not been read yet when this was printed, so what has been paid is not shown.';
 
 const ledgerFor = (invoice: Invoice, ledger?: InvoiceLedger): InvoicePrintLedger => {

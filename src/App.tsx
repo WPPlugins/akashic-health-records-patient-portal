@@ -3,6 +3,7 @@ import { Spinner } from "./components/ui/spinner";
 import { notifyPractitionerRolesChanged } from "./utils/practitionerRolesChanged";
 import { JoinAccessNotice, SettingUpAccess } from "./components/JoiningPractice/JoiningPractice";
 import { sessionGateFor } from "./utils/sessionGate";
+import { foundingAdminCreated } from "./utils/foundingAdminHandoff";
 import { SandboxDisabledRoute } from "./components/SandboxMode/SandboxDisabled";
 import SubscriptionWarningBanner from "./components/SubscriptionWarningBanner/SubscriptionWarningBanner.tsx";
 import { StalledSession, useHasStalled } from "./components/StalledSession/StalledSession";
@@ -1604,6 +1605,8 @@ const LoginRedirect = () => {
     return <LoginPage />;
   }
 
+  if (foundingAdminCreated(wpOrganization.current?.id)) return <LoginPage />;
+
   if (isCheckingUsers) {
     return <LoadingSpinner gate="checking-users" />;
   }
@@ -1659,6 +1662,8 @@ const SignupRedirect = () => {
   if (getMountContext() === "staff") {
     return <Navigate to="/login" replace />;
   }
+
+  if (foundingAdminCreated(wpOrganization.current?.id)) return <Navigate to="/login" />;
 
   if (isCheckingUsers) {
     return <LoadingSpinner gate="checking-users" />;

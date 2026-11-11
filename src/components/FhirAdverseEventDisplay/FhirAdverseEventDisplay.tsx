@@ -34,7 +34,7 @@ export const FhirAdverseEventDisplay: React.FC<FhirAdverseEventDisplayProps> = (
         if (!adverseEvent.suspectEntity || adverseEvent.suspectEntity.length === 0) {
             return (
                 <p className="text-sm italic text-muted-foreground">
-                    No suspect entities recorded
+                    No possible causes recorded
                 </p>
             );
         }
@@ -44,18 +44,18 @@ export const FhirAdverseEventDisplay: React.FC<FhirAdverseEventDisplayProps> = (
                 {adverseEvent.suspectEntity.map((entity, index) => (
                     <Card key={index} className="bg-muted/30">
                         <CardHeader>
-                            <h5 className="text-sm font-semibold">Suspect Entity {index + 1}</h5>
+                            <h5 className="text-sm font-semibold">Possible cause {index + 1}</h5>
                         </CardHeader>
                         <CardContent className="space-y-4">
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('Instance', <FhirReferenceDisplay references={entity.instance} />)}
+                                    {renderField('What it was', <FhirReferenceDisplay references={entity.instance} />)}
                                 </FieldGroup>
                             </div>
 
                             {entity.causality && entity.causality.length > 0 ? (
                                 <div className="space-y-4">
-                                    <h6 className="text-sm font-semibold">Causality Assessments</h6>
+                                    <h6 className="text-sm font-semibold">Assessments</h6>
                                     {entity.causality.map((causality, causalityIndex) => (
                                         <Card key={causalityIndex} className="border-0 ak-card-flat">
                                             <CardHeader>
@@ -65,7 +65,7 @@ export const FhirAdverseEventDisplay: React.FC<FhirAdverseEventDisplayProps> = (
                                                 <div className="bg-surface">
                                                     <FieldGroup>
                                                         {renderField('Assessment', <FhirCodeableConceptDisplay code={causality.assessment} />)}
-                                                        {renderField('Product Relatedness', causality.productRelatedness)}
+                                                        {renderField('How it is related', causality.productRelatedness)}
                                                         {renderField('Author', <FhirReferenceDisplay references={causality.author} />)}
                                                         {renderField('Method', <FhirCodeableConceptDisplay code={causality.method} />)}
                                                     </FieldGroup>
@@ -76,7 +76,7 @@ export const FhirAdverseEventDisplay: React.FC<FhirAdverseEventDisplayProps> = (
                                 </div>
                             ) : (
                                 <p className="text-sm italic text-muted-foreground">
-                                    No causality assessments recorded
+                                    No assessments recorded
                                 </p>
                             )}
                         </CardContent>
@@ -113,19 +113,19 @@ export const FhirAdverseEventDisplay: React.FC<FhirAdverseEventDisplayProps> = (
                         </DialogHeader>
 
                         <FieldGroup>
-                            {renderField('Type of Event', <FhirCodeableConceptDisplay code={adverseEvent.event} />, 'event.coding[0].display')}
+                            {renderField('Type of event', <FhirCodeableConceptDisplay code={adverseEvent.event} />, 'event.coding[0].display')}
                             {renderField('Category', <FhirCodeableConceptDisplay code={adverseEvent.category} multiple={true} />)}
-                            {renderField('Actuality', <FhirCodeDisplay code={adverseEvent.actuality} />, 'actuality')}
-                            {renderField('Encounter', <FhirReferenceDisplay references={adverseEvent.encounter} />)}
+                            {renderField('Actual or potential', <FhirCodeDisplay code={adverseEvent.actuality} />, 'actuality')}
+                            {renderField('Visit', <FhirReferenceDisplay references={adverseEvent.encounter} />)}
                             {renderField('Location', <FhirReferenceDisplay references={adverseEvent.location} />)}
-                            {renderField('Resulting Condition', <FhirReferenceDisplay references={adverseEvent.resultingCondition} />)}
+                            {renderField('Condition it caused', <FhirReferenceDisplay references={adverseEvent.resultingCondition} />)}
                         </FieldGroup>
 
                         <Section title="Timeline">
                             <FieldGroup>
-                                {renderField('When Event Occurred', formatDateTime(adverseEvent.date), 'date')}
-                                {renderField('When Event was Detected', formatDateTime(adverseEvent.detected), 'detected')}
-                                {renderField('When Event was Recorded', formatDateTime(adverseEvent.recordedDate), 'recordedDate')}
+                                {renderField('When it happened', formatDateTime(adverseEvent.date), 'date')}
+                                {renderField('When it was found', formatDateTime(adverseEvent.detected), 'detected')}
+                                {renderField('When it was recorded', formatDateTime(adverseEvent.recordedDate), 'recordedDate')}
                             </FieldGroup>
                         </Section>
 
@@ -137,19 +137,19 @@ export const FhirAdverseEventDisplay: React.FC<FhirAdverseEventDisplayProps> = (
                             </FieldGroup>
                         </Section>
 
-                        <Section title="Suspect Entities">
+                        <Section title="Possible causes">
                             {renderSuspectEntities()}
                         </Section>
 
                         <Section title="Contributors">
                             <FieldGroup>
-                                {renderField('Who was Involved', <FhirReferenceDisplay references={adverseEvent.contributor} />)}
+                                {renderField('Who was involved', <FhirReferenceDisplay references={adverseEvent.contributor} />)}
                             </FieldGroup>
                         </Section>
 
-                        <Section title="Subject Medical History">
+                        <Section title="Patient's medical history">
                             <FieldGroup>
-                                {renderField('Relevant Medical History', <FhirReferenceDisplay references={adverseEvent.subjectMedicalHistory} />)}
+                                {renderField('Related medical history', <FhirReferenceDisplay references={adverseEvent.subjectMedicalHistory} />)}
                             </FieldGroup>
                         </Section>
 

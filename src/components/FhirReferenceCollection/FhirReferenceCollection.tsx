@@ -153,7 +153,7 @@ const FhirReferenceCollection: React.FC<FhirReferenceCollectionProps> = ({
                     <Spacer margin="8"/>
 
                     <DismissibleAlert status="info">
-                        No {label.toLowerCase()} added yet.
+                        Nothing added yet.
                     </DismissibleAlert>
                 </>
             )}

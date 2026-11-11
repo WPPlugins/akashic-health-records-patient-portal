@@ -3,7 +3,7 @@
 // own, and its reads are served without a practice.
 export const PRACTICE_BOUND_NAV_IDS = new Set([
   "appointments", "messages", "related-persons", "tasks", "care-plans", "goals",
-  "collaboration-teams", "invoices", "my-support",
+  "collaboration-teams", "invoices",
 ]);
 
 // Family & caregivers is the one practice-bound page with a job here. A caregiver invited with no account

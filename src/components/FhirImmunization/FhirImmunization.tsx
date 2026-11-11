@@ -48,7 +48,7 @@ const PerformerActorReferences: React.FC<{ index: number; disabled: boolean; rea
     const itemReferenceFieldArray = useFieldArray({ control, name: `performer.${index}.actor` });
 
     return (
-        <FhirReferenceCollection label="Who performed event"
+        <FhirReferenceCollection label="Who gave it"
                                  references={itemReferenceFieldArray}
                                  context={`performer.${index}.actor`}
                                  referenceTypes={[
@@ -228,7 +228,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
             <Disabled isDisabled={isPatient}>
                 <CardBody>
                     {/* vaccineCode */}
-                    <FhirCodeableConcept label="Vaccine product administered"
+                    <FhirCodeableConcept label="Vaccine"
                                          context="vaccineCode"
                                          options={usCoreVaccineCode}
                                          disabled={disabled}
@@ -269,7 +269,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                 render={({ field }) => (
                                     <InputControl
                                                   {...field}
-                                                  label="Vaccine lot number"
+                                                  label="Lot number"
                                                   placeholder="Lot number"/>
                                 )}/>
 
@@ -292,7 +292,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                 render={({ field }) => (
                                     <InputControl
                                                   {...field}
-                                                  label="Vaccine expiration date"
+                                                  label="Expiration date"
                                                   type="date"/>
                                 )}/>
 
@@ -308,12 +308,12 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                     <>
                                         <InputControl
                                                       {...field}
-                                                      label="Vaccine administration date *"
+                                                      label="Date given *"
                                                       type="datetime-local"/>
 
                                         {fieldState.error && (
                                             <DismissibleAlert status="error">
-                                                Vaccine administration date is required
+                                                Enter the date given.
                                             </DismissibleAlert>
                                         )}
                                     </>
@@ -329,7 +329,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                 render={({ field }) => (
                                     <InputControl
                                                   {...field}
-                                                  label="When the immunization was first captured in the subject's record"
+                                                  label="Date recorded"
                                                   type="datetime-local"/>
                                 )}/>
 
@@ -342,8 +342,8 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                 disabled={disabled}
                                 render={({ field }) => (
                                     <ToggleControl 
-                                                   label="Primary Source"
-                                                   help="Information from person who administered vaccine"
+                                                   label="Reported by the person who gave it"
+                                                   help="Turn off if this came from another record."
                                                    checked={field.value}
                                                    onChange={field.onChange}/>
                                 )}/>
@@ -353,7 +353,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                     {watch('primarySource') === false && (
                         <>
                             {/* reportOrigin */}
-                            <FhirCodeableConcept label="Source of a secondarily reported record"
+                            <FhirCodeableConcept label="Where the report came from"
                                                  context="reportOrigin"
                                                  options={immunizationOrigin}
                                                  loading={loading}
@@ -364,7 +364,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                     )}
 
                     {/* encounter */}
-                    <FhirReference label="Encounter immunization was part of"
+                    <FhirReference label="Visit"
                                    context="encounter"
                                    referenceType="Encounter"
                                    referenceList={encountersList}
@@ -375,7 +375,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                     <Spacer margin={spacerMargin}/>
 
                     {/* location */}
-                    <FhirReference label="Where immunization occurred"
+                    <FhirReference label="Location"
                                    context="location"
                                    referenceType="Location"
                                    referenceList={locationsList}
@@ -407,7 +407,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* site */}
-                                        <FhirCodeableConcept label="Body site vaccine was administered"
+                                        <FhirCodeableConcept label="Body site"
                                                              context="site"
                                                              options={immunizationSite}
                                                              loading={loading}
@@ -416,7 +416,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* route */}
-                                        <FhirCodeableConcept label="How vaccine entered body"
+                                        <FhirCodeableConcept label="Route"
                                                              context="route"
                                                              options={immunizationRoute}
                                                              loading={loading}
@@ -425,7 +425,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* doseQuantity */}
-                                        <FhirQuantity label="Dose Quantity"
+                                        <FhirQuantity label="Dose amount"
                                                       context="doseQuantity"
                                                       isSimpleQuantity={true}
                                                       disabled={disabled}/>
@@ -439,8 +439,8 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                     disabled={disabled}
                                                     render={({ field }) => (
                                                         <ToggleControl 
-                                                                       label="Subpotent Dose"
-                                                                       help="Dose is subpotent or below the recommended amount"
+                                                                       label="Lower dose than recommended"
+                                                                       help="Turn on if the dose given was below the recommended amount."
                                                                        checked={field.value}
                                                                        onChange={field.onChange}/>
                                                     )}/>
@@ -450,7 +450,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                         {watch('isSubpotent') && (
                                             <>
                                                 {/* subpotentReason */}
-                                                <FhirCodeableConcept label="Reason for being subpotent"
+                                                <FhirCodeableConcept label="Why the dose was below the recommended amount"
                                                                      context="subpotentReason"
                                                                      options={immunizationSubpotentReason}
                                                                      multiple={true}
@@ -476,7 +476,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                             <>
                                                 <Flex>
                                                     <FlexItem>
-                                                        <Heading level={5}>Protocol followed by the provider</Heading>
+                                                        <Heading level={5}>Protocol followed</Heading>
                                                     </FlexItem>
                                                     <FlexItem>
                                                         {!isPatient && (
@@ -533,14 +533,14 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                                     render={({ field }) => (
                                                                         <InputControl
                                                                                       {...field}
-                                                                                      label="Name of vaccine series"
+                                                                                      label="Vaccine series"
                                                                                       placeholder="Series"/>
                                                                     )}/>
 
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* targetDisease */}
-                                                        <FhirCodeableConcept label="Vaccine preventatable disease being targetted"
+                                                        <FhirCodeableConcept label="Disease targeted"
                                                                              context={`protocolApplied.${index}.targetDisease`}
                                                                              options={immunizationTargetDisease}
                                                                              disabled={disabled}
@@ -560,14 +560,14 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                                         <>
                                                                             <InputControl
                                                                                           {...field}
-                                                                                          label="Dose number within series"
+                                                                                          label="Dose number in series"
                                                                                           type="number"
                                                                                           min="1"
                                                                                           onChange={(value) => field.onChange(parseInt(value) || null)}/>
 
                                                                             {fieldState.error && (
                                                                                 <DismissibleAlert status="error">
-                                                                                    Dose number within series is required
+                                                                                    Enter the dose number in the series.
                                                                                 </DismissibleAlert>
                                                                             )}
                                                                         </>
@@ -583,7 +583,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                                     render={({ field }) => (
                                                                         <InputControl
                                                                                       {...field}
-                                                                                      label="Recommended number of doses for immunity"
+                                                                                      label="Doses in series"
                                                                                       type="number"
                                                                                       min="1"
                                                                                       onChange={(value) => field.onChange(parseInt(value) || null)}/>
@@ -620,7 +620,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* reasonCode */}
-                                        <FhirCodeableConcept label="Why immunization occurred"
+                                        <FhirCodeableConcept label="Reason"
                                                              context={`reasonCode`}
                                                              options={immunizationReason}
                                                              multiple={true}
@@ -630,7 +630,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* programEligibility */}
-                                        <FhirCodeableConcept label="Patient eligibility for a vaccination program"
+                                        <FhirCodeableConcept label="Program eligibility"
                                                              context={`programEligibility`}
                                                              options={immunizationProgramEligibility}
                                                              multiple={true}
@@ -640,7 +640,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* fundingSource */}
-                                        <FhirCodeableConcept label="Funding source for the vaccine"
+                                        <FhirCodeableConcept label="Funding source"
                                                              context={`fundingSource`}
                                                              options={immunizationFundingSource}
                                                              loading={loading}
@@ -649,7 +649,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* reasonReference */}
-                                        <FhirReferenceCollection label="Why immunization occurred"
+                                        <FhirReferenceCollection label="Record that explains the reason"
                                                                  references={reasonReferenceFieldArray}
                                                                  context="reasonReference"
                                                                  referenceTypes={[
@@ -752,7 +752,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* reaction.detail */}
-                                                        <FhirReference label="Additional information on reaction"
+                                                        <FhirReference label="Reaction notes"
                                                                        context={`reaction.${index}.detail`}
                                                                        referenceType="Observation"
                                                                        referenceList={observationsList}
@@ -855,7 +855,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* performer.function */}
-                                                        <FhirCodeableConcept label="What type of performance was done"
+                                                        <FhirCodeableConcept label="Role"
                                                                              context={`performer.${index}.function`}
                                                                              options={immunizationFunction}
                                                                              loading={loading}
@@ -904,7 +904,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                             <>
                                                 <Flex>
                                                     <FlexItem>
-                                                        <Heading level={5}>Educational material presented to patient</Heading>
+                                                        <Heading level={5}>Education given</Heading>
                                                     </FlexItem>
                                                     <FlexItem>
                                                         {!isPatient && (
@@ -935,7 +935,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                     <CardHeader>
                                                         <Flex align="center" justify="space-between">
                                                             <FlexItem>
-                                                                <h4>Educational material presented to patient {index + 1}</h4>
+                                                                <h4>Education {index + 1}</h4>
                                                             </FlexItem>
                                                             <FlexItem>
                                                                 {!isPatient && (
@@ -963,7 +963,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                                     render={({ field }) => (
                                                                         <InputControl
                                                                                       {...field}
-                                                                                      label="Type of educational material"
+                                                                                      label="Material type"
                                                                                       placeholder="e.g., VIS (Vaccine Information Statement)"/>
                                                                     )}/>
 
@@ -977,8 +977,8 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                                     render={({ field }) => (
                                                                         <InputControl
                                                                                       {...field}
-                                                                                      label="Reference to educational material"
-                                                                                      placeholder="URL or reference to the educational material"/>
+                                                                                      label="Link to the material"
+                                                                                      placeholder="Web address of the material"/>
                                                                     )}/>
 
                                                         <Spacer margin={spacerMargin}/>
@@ -991,7 +991,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                                     render={({ field }) => (
                                                                         <InputControl
                                                                                       {...field}
-                                                                                      label="Educational material publication date"
+                                                                                      label="Date published"
                                                                                       type="datetime-local"/>
                                                                     )}/>
 
@@ -1005,7 +1005,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                                                     render={({ field }) => (
                                                                         <InputControl
                                                                                       {...field}
-                                                                                      label="Educational material presentation date"
+                                                                                      label="Date given to patient"
                                                                                       type="datetime-local"/>
                                                                     )}/>
 
@@ -1044,7 +1044,7 @@ export const FhirImmunization: React.FC<FhirImmunizationProps> = ({ elevated = t
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* note */}
-                                        <FhirAnnotation label="Additional immunization notes"
+                                        <FhirAnnotation label="Notes"
                                                         context={`note`}
                                                         disabled={disabled}
                                                         readonly={isPatient}/>

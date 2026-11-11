@@ -109,7 +109,7 @@ const EditImmunizationPage: React.FC = () => {
                 init(fetchedImmunization);
             } catch (err) {
                 console.error('Error loading immunization:', err);
-                setError('Could not load immunization. Try again.');
+                setError('We could not load this record. Try again.');
             } finally {
                 setLoading(false);
             }
@@ -122,7 +122,7 @@ const EditImmunizationPage: React.FC = () => {
         if (isPatient) return;
 
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not find this patient. Close this and open the patient again.');
             return;
         }
 
@@ -142,11 +142,11 @@ const EditImmunizationPage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Immunization ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Vaccine ${isNew ? 'added' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} immunization:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} immunization`));
+            setError(describeWriteFailure(err, 'We could not save this record'));
         } finally {
             setSubmitting(false);
         }
@@ -248,7 +248,7 @@ const EditImmunizationPage: React.FC = () => {
                             <ArchiveConfirmModal
                                 open={archive.isOpen}
                                 onOpenChange={(o) => { if (!o) archive.close(); }}
-                                resourceLabel="Immunization"
+                                resourceLabel="vaccine"
                                 submitting={archive.submitting}
                                 error={archive.error}
                                 onConfirm={async (reason, note) => {

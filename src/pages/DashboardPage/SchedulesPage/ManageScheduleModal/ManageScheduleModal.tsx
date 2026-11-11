@@ -10,7 +10,7 @@ import { Text } from '../../../../components/ui/text';
 import { Spacer } from '../../../../components/ui/spacer';
 import { Modal } from '../../../../components/ui/wp-modal-shim';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../../../components/ui/dialog';
-import { Check, ChevronDown, ChevronUp, Plus, Trash2, TriangleAlert } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, History, Plus, Trash2, TriangleAlert } from 'lucide-react';
 import { Controller, FormProvider, useFieldArray, useForm, useWatch } from 'react-hook-form';
 import {
     DEFAULT_SLOT_INCREMENT_MINUTES,
@@ -26,7 +26,7 @@ import {
     toServiceTypeConcepts,
 } from '../../../../utils/scheduleServiceActors';
 import { choiceToOverride, type SelfBookableChoice } from '../../../../config/serviceSelfBookable';
-import { FhirOperationalHours, FhirOperationalHoursNotAvailable, FhirPeriod } from '../../../../components';
+import { FhirHistory, FhirOperationalHours, FhirOperationalHoursNotAvailable, FhirPeriod } from '../../../../components';
 import { describeBlockServiceScope } from '../../../../utils/booking/blockServiceScope';
 import { shouldWarnBeforeSave } from '../../../../utils/booking/scheduleFormBookability';
 import { isClinicianEnabled } from '../../../../utils/clinicianEnabled';
@@ -55,6 +55,7 @@ import {
 import { resolveOrgAppointmentPolicy } from '../../../../config/appointmentPolicy';
 import { holdsClinicalRole } from '../../../../utils/staffRoleCatalog';
 import { onlySites, onlyVirtual } from '../../../../utils/roomLocation';
+import { sharedZoneSite } from '../../../../utils/booking/physicalSite';
 import { buildScheduleLocationActors, scheduleOffersVideo } from '../../../../utils/scheduleTelehealth';
 // The seeding rule - which site the picker opens on - lives beside the label reader, because both
 // answer questions about a block's locations that the actor order alone gets wrong.
@@ -126,6 +127,18 @@ const formatDate = (dateStr?: string): string => {
         : new Date(dateStr);
     return isNaN(date.getTime()) ? '?' : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 };
+
+// The role a new block is attached to. The seated role comes first: an owner keeps an Admin role beside their
+// clinician role, and the block's services and booking options show only for a seated or clinical role. Then the
+// role a saved block was attached to, then the practitioner's existing role. Never mints a role.
+export const newPeriodRole = (
+    records: { role?: PractitionerRole }[],
+    practitionerRoles?: PractitionerRole[],
+): PractitionerRole | undefined =>
+    practitionerRoles?.find((role) => role.active !== false && isClinicianEnabled(role)) ??
+    records.find((r) => r.role)?.role ??
+    practitionerRoles?.find((role) => role.active !== false) ??
+    practitionerRoles?.[0];
 
 const formatTimeStr = (t?: string): string => {
     if (!t) return '';
@@ -228,6 +241,8 @@ interface PeriodBlockProps {
  */
     onValidate?: (formData: any) => string | null;
     onDelete: () => void;
+    /** Opens this period's saved versions, so staff can see when its hours changed. A new period has none yet. */
+    onShowHistory?: () => void;
     isSaving: boolean;
     // - the org's virtual (telehealth) Location, owned by ManageScheduleModal and passed DOWN.
     // It must be a prop: this component is declared above the modal, so reading the modal's local of the
@@ -249,6 +264,7 @@ export const PeriodBlock = ({
     onSave,
     onValidate,
     onDelete,
+    onShowHistory,
     isSaving,
     virtualLocation,
 }: PeriodBlockProps) => {
@@ -374,7 +390,7 @@ export const PeriodBlock = ({
         : (role?.availableTime ?? []);
     const siteId = getScheduleLocationReference(schedule)?.reference?.replace(/^Location\//, '');
     const siteClock = siteClockLabelFor(resolveBookingTimeZone({
-        site: siteId ? locations.find((location) => location.id === siteId) : undefined,
+        site: (siteId ? locations.find((location) => location.id === siteId) : undefined) ?? sharedZoneSite(locations),
         organization: wpOrganization.current ?? undefined,
     }), { start: horizonStart, end: horizonEnd });
     const availSummary = isNew ? '' : getAvailabilitySummary({ availableTime: summaryAvailableTime } as PractitionerRole, siteClock);
@@ -385,14 +401,13 @@ export const PeriodBlock = ({
 
     return (
         <div className="ak-card">
+            {/* The row is a mouse target only. It holds the Show changes and Delete buttons, so it is not itself a
+                button; the Expand button below is the control for keyboards and screen readers. */}
             <Flex
                 align="center"
                 gap={2}
                 className="ak-disclosure__trigger cursor-pointer select-none"
                 onClick={onToggleExpand}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e: React.KeyboardEvent) => e.key === 'Enter' && onToggleExpand()}
             >
                 <FlexBlock>
                     {isNew ? (
@@ -417,6 +432,22 @@ export const PeriodBlock = ({
                         </div>
                     )}
                 </FlexBlock>
+                {onShowHistory && (
+                    <FlexItem>
+                        <button
+                            type="button"
+                            className="btn btn-blue-ghost"
+                            title="Show changes"
+                            aria-label="Show changes"
+                            onClick={(e: React.MouseEvent) => {
+                                e.stopPropagation();
+                                onShowHistory();
+                            }}
+                        >
+                            <History />
+                        </button>
+                    </FlexItem>
+                )}
                 <FlexItem>
                     <button
                         type="button"
@@ -1030,13 +1061,14 @@ const ManageScheduleModal = ({
     const { wpOrganization: conflictOrganization } = useAuthServiceContext();
     // A block's hours are in its site's zone, or the practice's when it names no site.
     const blockZone = (siteId?: string) => resolveBookingTimeZone({
-        site: siteId ? onlySites(locationsList).find((loc) => loc.id === siteId) : undefined,
+        site: (siteId ? onlySites(locationsList).find((loc) => loc.id === siteId) : undefined) ?? sharedZoneSite(locationsList),
         organization: conflictOrganization.current ?? undefined,
     });
 
     const [localRecords, setLocalRecords] = useState<StaffScheduleRecord[]>(initialRecords);
     // The first period opens with the modal, as the deck draws it.
     const [expandedId, setExpandedId] = useState<string | null>(initialRecords[0]?.schedule.id ?? null);
+    const [historyId, setHistoryId] = useState<string | null>(null);
     const [deleteConfirmId, setDeleteConfirmId] = useState<string | null | 'all'>(null);
     const [savingId, setSavingId] = useState<string | null>(null);
     /**
@@ -1052,12 +1084,7 @@ const ManageScheduleModal = ({
     const [showNewBlock, setShowNewBlock] = useState(initialRecords.length === 0);
     const [globalError, setGlobalError] = useState<string | null>(null);
 
-    // Existing records carry the role a saved block was attached to; when there are none yet (first schedule),
-    // fall back to the practitioner's existing role. Never mints a role - only references one already on file.
-    const primaryRole =
-        localRecords.find((r) => r.role)?.role ??
-        practitionerRoles?.find((role) => role.active !== false) ??
-        practitionerRoles?.[0];
+    const primaryRole = newPeriodRole(localRecords, practitionerRoles);
     const primaryTransformed = primaryRole ? transformFromFhirPractitionerRole(primaryRole) : null;
 
     const newBlockDefaults = {
@@ -1235,7 +1262,7 @@ const ManageScheduleModal = ({
             return null;
         } catch (err: unknown) {
             // A refusal reads as a refusal: the raw message made a permanent 403 look like a blip.
-            return describeWriteFailure(err, 'Failed to save period');
+            return describeWriteFailure(err, 'We could not save the period');
         } finally {
             setSavingId(null);
         }
@@ -1328,7 +1355,7 @@ const ManageScheduleModal = ({
             setShowNewBlock(false);
             return null;
         } catch (err: unknown) {
-            return describeWriteFailure(err, 'Failed to create period');
+            return describeWriteFailure(err, 'We could not add the period');
         } finally {
             setSavingId(null);
         }
@@ -1376,7 +1403,7 @@ const ManageScheduleModal = ({
             setLocalRecords((prev) => prev.filter((r) => r.schedule.id !== deleteConfirmId));
             if (expandedId === deleteConfirmId) setExpandedId(null);
         } catch (err: any) {
-            setGlobalError(describeWriteFailure(err, 'Failed to delete period'));
+            setGlobalError(describeWriteFailure(err, 'We could not delete the period'));
         } finally {
             setDeleteConfirmId(null);
         }
@@ -1512,6 +1539,7 @@ const ManageScheduleModal = ({
                                     ?? checkConflict(formData, record.schedule.id)
                                 }
                                 onDelete={() => setDeleteConfirmId(blockId)}
+                                onShowHistory={blockId ? () => setHistoryId(blockId) : undefined}
                                 isSaving={savingId === blockId}
                                 virtualLocation={virtualLocation}
                             />
@@ -1597,6 +1625,12 @@ const ManageScheduleModal = ({
                             </button>
                         )}
                 </div>
+            )}
+
+            {historyId !== null && (
+                <Modal title="Changes to this period" onRequestClose={() => setHistoryId(null)}>
+                    <FhirHistory<Schedule> resourceType="Schedule" resourceId={historyId} />
+                </Modal>
             )}
 
             {deleteConfirmId !== null && (

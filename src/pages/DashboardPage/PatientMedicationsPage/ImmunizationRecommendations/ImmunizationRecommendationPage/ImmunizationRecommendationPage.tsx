@@ -127,7 +127,7 @@ const EditImmunizationRecommendationPage: React.FC = () => {
                 init(fetchedImmunizationRecommendation);
             } catch (err) {
                 console.error('Error loading immunization recommendation:', err);
-                setError('Could not load immunization recommendation. Try again.');
+                setError('We could not load this record. Try again.');
             } finally {
                 setLoading(false);
             }
@@ -140,7 +140,7 @@ const EditImmunizationRecommendationPage: React.FC = () => {
         if (isPatient) return;
 
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not find this patient. Close this and open the patient again.');
             return;
         }
 
@@ -160,11 +160,11 @@ const EditImmunizationRecommendationPage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Immunization recommendation ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Vaccine due ${isNew ? 'added' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} immunization recommendation:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} immunization recommendation`));
+            setError(describeWriteFailure(err, 'We could not save this record'));
         } finally {
             setSubmitting(false);
         }
@@ -273,7 +273,7 @@ const EditImmunizationRecommendationPage: React.FC = () => {
                             <ArchiveConfirmModal
                                 open={archive.isOpen}
                                 onOpenChange={(o) => { if (!o) archive.close(); }}
-                                resourceLabel="Immunization Recommendation"
+                                resourceLabel="vaccine due"
                                 submitting={archive.submitting}
                                 error={archive.error}
                                 onConfirm={async (reason, note) => {

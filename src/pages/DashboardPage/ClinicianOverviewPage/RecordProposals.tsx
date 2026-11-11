@@ -60,7 +60,7 @@ export const RecordProposals: React.FC<Props> = ({
 
             {failed && (
                 <div role="alert" className="flex items-center justify-between gap-2 rounded-md border border-border p-2 text-sm">
-                    <span>Suggestions could not be checked just now. Nothing else was added to the record.</span>
+                    <span>We could not check for suggestions just now. Nothing else was added to the record.</span>
                     {onRetry && (
                         <button type="button" className="btn btn-blue-ghost-sm shrink-0" onClick={onRetry}>
                             Try again
@@ -110,7 +110,7 @@ export const RecordProposals: React.FC<Props> = ({
                 <EmptyState
                     size="compact"
                     title="No pending suggestions"
-                    description="No additional record items were filed."
+                    description="Nothing else was added to the record."
                 />
             )}
 

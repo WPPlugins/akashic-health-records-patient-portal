@@ -14,15 +14,15 @@ const perMonth = (cents: number) => `${formatMoney(Math.abs(cents)).replace(/\.0
 
 // Nothing here promises the change will arrive by itself: once the automatic reads stop, only Check again reads again.
 export const slowSettlementMessage = (check: SettlementCheck): string => {
-  if (check === 'refused') return 'Payment received. Your account is not allowed to read this practice\'s billing, so it cannot confirm the change. An administrator of this practice can confirm it; nothing more will be charged.';
-  if (check === 'unreadable') return 'Payment received. We could not read your billing just now, so we cannot confirm the change yet. Check again in a moment; nothing more will be charged.';
+  if (check === 'refused') return 'Payment received. You do not have access to this practice\'s billing, so we cannot confirm the change. An administrator of this practice can confirm it. Nothing more will be charged.';
+  if (check === 'unreadable') return 'Payment received. We could not load your billing just now, so we cannot confirm the change yet. Check again in a moment. Nothing more will be charged.';
   if (check === 'pending') return 'Payment received. Your change is still not confirmed. Check again shortly; nothing more will be charged.';
   return 'Payment received. Your change is taking longer than usual to confirm. Check again to look now; nothing more will be charged.';
 };
 
 export const receiptsNoteMessage = (note: ReceiptsNote): string | null => {
   if (note === 'unreadable') return 'We could not load your receipts just now.';
-  if (note === 'refused') return 'Your account is not allowed to read this practice\'s receipts.';
+  if (note === 'refused') return 'You do not have access to this practice\'s receipts.';
   return null;
 };
 

@@ -5,44 +5,39 @@ import { useAuthServiceContext } from '../../../services';
 import { authSessionId } from '../../../services/authStorage';
 import { environment } from '../../../environments/environment';
 import { HttpError } from '../../../services/HttpService';
-import { usePersonalRecordsService, personalOperationId, type PersonalImport, type PersonalEventEvidence, type PersonalConnection, type PersonalCandidates, type PersonalAcceptance, type PersonalAcceptanceRequest, type PersonalImportRequest, type PersonalIdentityStop, type PersonalImportStart, type PersonalAcceptAllRun } from '../../../services/PersonalRecordsService';
+import { usePersonalRecordsService, personalOperationId, type PersonalImport, type PersonalConnection, type PersonalCandidates, type PersonalAcceptance, type PersonalAcceptanceRequest, type PersonalImportRequest, type PersonalIdentityStop, type PersonalImportStart, type PersonalAcceptAllRun } from '../../../services/PersonalRecordsService';
 import { grantedTypes, type RetrievableType } from '../../../services/RecordsConnectionsService';
 import { useSaveScope, isSaveRetired, isSaveTimedOut, type SaveOperation } from '../../../utils/saveOperation';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
+import { formatDate, formatDateTime } from '../../../utils/dateUtils';
 import { noteWrite } from '../../../utils/writeThroughHold';
 import type { RecordsCallScope } from '../../../services/RecordsService';
 
 const callScope = (life: SaveOperation): RecordsCallScope => ({ admit: life.admit, signal: life.transport.signal, organizationId: '' });
-const words = (value: unknown) => JSON.stringify(value, null, 2) ?? 'Unconfirmed';
-const EventDelivery = ({ evidence }: { evidence?: PersonalEventEvidence }) => !evidence ? null : <div aria-label="Event audit delivery">
-    {'events' in evidence ? <>
-        {evidence.events.map((event, index) => <p key={event.step + index}>{event.step.replace(/-/g, ' ')}: {event.state === 'owed'
-            ? 'awaiting handoff' : `handed off via ${event.transport ?? 'unconfirmed destination'}; storage unconfirmed`}</p>)}
-        {evidence.more && <p>Additional event delivery states have not been returned.</p>}
-    </> : <p>Event delivery status is unconfirmed.</p>}
-</div>;
+const words = (value: unknown) => JSON.stringify(value, null, 2) ?? 'Not confirmed yet';
 const HOLD_WORDS: Record<Extract<PersonalIdentityStop, { kind: 'hold' }>['code'], string> = {
-    'identity-conflict': 'This read cannot go ahead: the person in the other system does not match your record here. Check this import operation before starting another.',
-    'facts-missing': 'This read cannot go ahead: the other system did not return enough about the person to check that it is you. Check this import operation before starting another.',
-    'reconnect-required': 'This read cannot go ahead until this system is connected again under Your connections. Check this import operation before starting another.',
+    'identity-conflict': 'Nothing was brought in: the date of birth at the other health system does not match yours here. If you signed in there as someone else, switch off this connection and connect again with your own account. If a date is wrong, ask that health system or Akashic support to correct it.',
+    'facts-missing': 'Nothing was brought in: the other health system did not share a name and date of birth, so we could not check these records are yours. Ask that health system to complete your details there, then try again.',
+    'reconnect-required': 'Nothing was brought in. Connect this health system again under Your connections, then try again.',
 };
 // A refused read is the server's final answer for that operation: nothing was brought in, and another read may start.
 const REFUSAL_WORDS: Record<string, string> = {
-    'reconnect-required': 'This read was refused: this system needs connecting again under Your connections. No records were brought in.',
-    'not-connected': 'This read was refused: this system needs connecting again under Your connections. No records were brought in.',
-    'refresh-in-flight': 'This read was refused because access to this system is being renewed right now. No records were brought in. Try again shortly.',
-    'not-granted': 'This read was refused: this connection was not given access to those kinds of records. No records were brought in.',
-    'connection-disconnected': 'This read stopped because this system was disconnected while it ran. No records were brought in.',
-    'read-interrupted': 'This read stopped before it finished. No records were brought in. You can start it again.',
+    'reconnect-required': 'Nothing was brought in. Connect this health system again under Your connections, then try again.',
+    'not-connected': 'Nothing was brought in. Connect this health system again under Your connections, then try again.',
+    'refresh-in-flight': 'Nothing was brought in because access to this health system is being renewed right now. Try again in a few minutes.',
+    'not-granted': 'Nothing was brought in: this health system did not give access to those kinds of records.',
+    'connection-disconnected': 'Nothing was brought in because this health system was disconnected while we were reading.',
+    'read-interrupted': 'Reading stopped before it finished, so nothing was brought in. You can start again.',
+    unreadable: 'Nothing was brought in: the other health system did not answer in time. Choose Bring in these records to try again.',
 };
-const refusalWords = (code: string) => REFUSAL_WORDS[code] ?? 'This read was refused (' + code + '). No records were brought in.';
+const refusalWords = (code: string) => REFUSAL_WORDS[code] ?? 'Nothing was brought in.';
 const readRefusal = (failure: unknown): string | undefined => {
     if (!(failure instanceof HttpError) || failure.status !== 409) return undefined;
     const body = failure.body as { status?: unknown; code?: unknown } | undefined;
     if (body?.status !== 'refused' || typeof body.code !== 'string') return undefined;
     return refusalWords(body.code);
 };
-const factsWords = (facts: { birthDate: string; names: string[] }) => (facts.names.join(', ') || 'No name returned') + ' · born ' + (facts.birthDate || 'not returned');
+const factsWords = (facts: { birthDate: string; names: string[] }) => (facts.names.join(', ') || 'No name sent') + ' · born ' + (facts.birthDate || 'not sent');
 type IdentityCapture = { request: PersonalImportRequest; opening: SaveOperation; stop: PersonalIdentityStop };
 /** The starts one press sends while the server says its read paused for time; past them the row offers to go on. */
 const READ_ON_TURNS = 20;
@@ -50,6 +45,116 @@ const READ_ON_TURNS = 20;
 // its own after each wait, every turn a whole server step under its own deadline, until it settles; past the listed waits
 // it keeps trying at the last of them.
 const ACCEPT_ALL_POLL_MS = 5_000;
+// Plain names for the record kinds a patient sees; an unknown kind shows as sent.
+const TYPE_WORDS: Record<string, string> = { AllergyIntolerance: 'Allergies', Condition: 'Conditions', Immunization: 'Immunizations (vaccines)',
+    MedicationRequest: 'Prescriptions', MedicationStatement: 'Medications you take', Observation: 'Readings & measurements', Procedure: 'Procedures' };
+const typeWords = (kind: string) => TYPE_WORDS[kind] ?? kind;
+const STATE_WORDS: Record<string, string> = { reading: 'Reading your records.', 'read-unconfirmed': 'Reading may not have finished. Check this import.',
+    'original-pending': 'Saving a copy of what was sent.', 'original-unconfirmed': 'The copy may not be saved yet. Check this import.',
+    attached: 'Ready to review.', saved: 'Ready to review.', 'chart-pending': 'Adding to your chart.', refused: 'Nothing was brought in.', superseded: 'Replaced by a newer import.' };
+const stateWords = (state: string) => STATE_WORDS[state] ?? 'In progress.';
+const PHASE_WORDS: Record<string, string> = { proved: 'Added to your chart', 'already-imported': 'Already in your chart', held: 'On hold for review',
+    refused: 'Could not be added', admitted: 'Being added', 'write-claimed': 'Being added' };
+const phaseWords = (phase: string) => PHASE_WORDS[phase] ?? 'In progress';
+// Whether the other health system says it happened, in the words for that kind of record.
+const ABSENT_WORDS: Record<string, string> = { Condition: 'ruled out', AllergyIntolerance: 'ruled out', MedicationStatement: 'not taken',
+    MedicationRequest: 'do not take', Immunization: 'not given', Procedure: 'not done' };
+const assertionWords = (kind: string, assertion: unknown) => assertion === 'absent' ? ABSENT_WORDS[kind] ?? 'did not happen'
+    : assertion === 'uncertain' ? 'not confirmed' : '';
+const fieldWords = (kind: string, fields: Record<string, unknown>) => {
+    if (typeof fields.text === 'string' && /^not on file$/i.test(fields.text.trim())) return 'None on file at the other health system';
+    const said = assertionWords(kind, fields.assertion);
+    const parts = ['text', 'date', 'dosage', 'value', 'reaction'].map(key => {
+        const value = fields[key];
+        return key === 'date' && typeof value === 'string' && value ? whenWords(value) : value;
+    })
+        .filter((value): value is string => typeof value === 'string' && value !== '');
+    if (said && parts.length) parts[0] += ' (' + said + ')';
+    return parts.join(' \u00b7 ') || 'No details sent';
+};
+// Two records can read the same; saying so keeps a patient from taking them for one record shown twice.
+const twinNote = (all: readonly { kind: string; fields: Record<string, unknown> }[], item: { kind: string; fields: Record<string, unknown> }) => {
+    const words = fieldWords(item.kind, item.fields);
+    const twins = all.filter(other => other.kind === item.kind && fieldWords(other.kind, other.fields) === words).length;
+    return twins > 1 ? ' (the other health system sent ' + twins + ' records that read the same)' : '';
+};
+const firstText = (...values: unknown[]) => values.find((value): value is string => typeof value === 'string' && value.trim() !== '');
+const whenWords = (value: string) => value.includes('T') ? formatDateTime(value) : formatDate(value);
+const conceptText = (concept: unknown) => {
+    const named = concept as { text?: unknown; coding?: unknown } | undefined;
+    const coding = named?.coding;
+    return firstText(named?.text, ...(Array.isArray(coding) ? coding.map(code => (code as { display?: unknown } | undefined)?.display) : []));
+};
+// The source's own status, read the same way the server reads it for review rows.
+const sourceAssertion = (record: Record<string, unknown>): string => {
+    const kind = record.resourceType;
+    if (kind === 'Condition' || kind === 'AllergyIntolerance') {
+        const coding = (record.verificationStatus as { coding?: unknown } | undefined)?.coding;
+        const code = Array.isArray(coding) ? (coding[0] as { code?: unknown } | undefined)?.code : undefined;
+        return code === 'refuted' ? 'absent' : code === 'unconfirmed' || code === 'provisional' || code === 'differential' ? 'uncertain' : 'present';
+    }
+    if (kind === 'MedicationStatement') return record.status === 'not-taken' ? 'absent' : 'present';
+    if (kind === 'MedicationRequest') return record.doNotPerform === true ? 'absent' : 'present';
+    if (kind === 'Immunization' || kind === 'Procedure') return record.status === 'not-done' ? 'absent' : 'present';
+    return 'present';
+};
+// A prescription can name its drug through a Medication sent beside it or one it contains.
+const medicationName = (record: Record<string, unknown>, sent: Map<string, Record<string, unknown>>) => {
+    const ref = record.medicationReference as { reference?: unknown; display?: unknown } | undefined;
+    const key = typeof ref?.reference === 'string' ? ref.reference : '';
+    const contained = Array.isArray(record.contained)
+        ? (record.contained as Record<string, unknown>[]).find(item => '#' + String(item?.id) === key) : undefined;
+    return firstText(ref?.display) ?? conceptText((contained ?? sent.get(key))?.code);
+};
+// The kept copy as one line per record, in the words the other health system used.
+const originalLines = (body: unknown): string[] => {
+    const entries = (body as { entry?: unknown } | undefined)?.entry;
+    if (!Array.isArray(entries)) return [];
+    const medicines = new Map<string, Record<string, unknown>>();
+    for (const entry of entries) {
+        const found = entry as { fullUrl?: unknown; resource?: Record<string, unknown> } | undefined;
+        if (found?.resource?.resourceType !== 'Medication') continue;
+        if (typeof found.resource.id === 'string') medicines.set('Medication/' + found.resource.id, found.resource);
+        if (typeof found.fullUrl === 'string') medicines.set(found.fullUrl, found.resource);
+    }
+    const lines = entries.flatMap(entry => {
+        const record = (entry as { resource?: Record<string, unknown> } | undefined)?.resource;
+        if (!record || typeof record.resourceType !== 'string' || record.resourceType === 'Patient' || record.resourceType === 'Medication') return [];
+        const name = conceptText(record.code) ?? conceptText(record.medicationCodeableConcept) ?? medicationName(record, medicines) ?? conceptText(record.vaccineCode)
+            ?? conceptText(record.substance) ?? 'No name sent';
+        const placeholder = /^not on file$/i.test(name.trim());
+        const sent = firstText(record.effectiveDateTime, record.onsetDateTime, record.occurrenceDateTime, record.authoredOn,
+            record.performedDateTime, record.recordedDate, record.issued, record.dateAsserted);
+        const date = sent && whenWords(sent);
+        const said = assertionWords(record.resourceType, sourceAssertion(record));
+        return [(TYPE_WORDS[record.resourceType] ?? 'Other record') + ': ' + (placeholder ? 'None on file at the other health system' : name + (said ? ' (' + said + ')' : '')) + (date ? ' \u00b7 ' + date : '')];
+    });
+    return lines.map(line => {
+        const twins = lines.filter(other => other === line).length;
+        return twins > 1 ? line + ' (the other health system sent ' + twins + ' records that read the same)' : line;
+    });
+};
+const countOf = (counts: unknown) => counts && typeof counts === 'object'
+    ? Object.values(counts as Record<string, unknown>).reduce<number>((sum, n) => sum + (typeof n === 'number' ? n : 0), 0) : 0;
+// The server names why it left a record out; only a record its source marked as made in error gets that reason.
+const leftOutWords = (skipped: unknown) => {
+    const counts = skipped && typeof skipped === 'object' ? skipped as Record<string, unknown> : {};
+    const inError = countOf(Object.fromEntries(Object.entries(counts).filter(([reason]) => reason.endsWith(' entered in error'))));
+    const other = countOf(counts) - inError;
+    return [
+        ...(inError ? [inError === 1 ? '1 record was not added because your health system marked it as entered in error.'
+            : inError + ' records were not added because your health system marked them as entered in error.'] : []),
+        ...(other ? [other === 1 ? '1 other record from your health system cannot be added here.'
+            : other + ' other records from your health system cannot be added here.'] : []),
+    ];
+};
+// What a read brought, by kind; kinds that cannot be imported are counted together.
+const readWords = (summary: Record<string, unknown>) => {
+    const counts = summary.counts && typeof summary.counts === 'object' ? summary.counts as Record<string, unknown> : {};
+    const known = Object.entries(counts).filter(([kind, n]) => TYPE_WORDS[kind] && typeof n === 'number').map(([kind, n]) => typeWords(kind) + ': ' + String(n));
+    const other = countOf(Object.fromEntries(Object.entries(counts).filter(([kind]) => !TYPE_WORDS[kind] && kind !== 'Patient')));
+    return other ? [...known, 'Other records: ' + other] : known;
+};
 const CHART_KINDS = ['AllergyIntolerance', 'Condition', 'MedicationStatement', 'MedicationRequest', 'Immunization', 'Observation', 'Procedure'];
 const SETTLE_WAITS_MS = [2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 60_000, 60_000];
 const unsettled = (stored: PersonalAcceptance) => stored.items.some(item => item.phase === 'write-claimed' || item.phase === 'admitted');
@@ -59,6 +164,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
     const api = usePersonalRecordsService();
     const owner = [currentUser?.fhir?.resourceType, currentUser?.fhir?.id, currentOrganization?.id, authSessionId(), environment.sessionPortal, window.location.origin].join('|');
     const [imports, setImports] = useState<PersonalImport[]>([]);
+    const [historyRead, setHistoryRead] = useState(false);
     const [connections, setConnections] = useState<PersonalConnection[]>([]);
     const [historyCursor, setHistoryCursor] = useState<string>();
     const [connectionCursor, setConnectionCursor] = useState<string>();
@@ -95,13 +201,15 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
     const serial = useRef(0);
     // One timer per unsettled acceptance, so proving one never stops another.
     const settling = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+    // Imports whose run stopped for a reconnect: their decisions cannot move until a new connection, so they are not retried.
+    const parked = useRef(new Set<string>());
     const clear = useCallback(() => {
         serial.current += 1;
-        setImports([]); setConnections([]); setHistoryCursor(undefined); setConnectionCursor(undefined);
+        setImports([]); setHistoryRead(false); setConnections([]); setHistoryCursor(undefined); setConnectionCursor(undefined);
         setConnectionId(''); setTypes([]); setSupersedes(undefined); setPendingImport(undefined); setPendingAcceptance(undefined); setIdentity(undefined);
         setReview(undefined); setDecisions({}); setReviewed(false); setAcceptAll(undefined); setAcceptances([]); setAcceptanceCursor(undefined);
         setOriginal(undefined); setBusy(undefined); setError(undefined); setNotice(undefined);
-        settling.current.forEach(clearTimeout); settling.current.clear();
+        settling.current.forEach(clearTimeout); settling.current.clear(); parked.current.clear();
     }, [setPendingImport, setPendingAcceptance, setIdentity]);
     const lives = useSaveScope(owner, clear);
     useEffect(clear, [owner, clear]);
@@ -111,7 +219,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
         const life = lives.start();
         setBusy(label); setError(undefined);
         try { await work(life); }
-        catch (failure) { if (!isSaveRetired(failure) && life.belongs() && mine === serial.current) setError(relayServerFailure(failure, 'This step is unconfirmed. Check its stored status before doing anything again.')); }
+        catch (failure) { if (!isSaveRetired(failure) && life.belongs() && mine === serial.current) setError(relayServerFailure(failure, 'We could not confirm this step finished. Check it before trying again.')); }
         finally { if (life.belongs() && mine === serial.current) setBusy(undefined); }
     }, [lives]);
     const install = (next: PersonalImport) => setImports(now => {
@@ -119,9 +227,9 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
         if (previous && previous.rowVersion > next.rowVersion) return now;
         return [next, ...now.filter(row => row.operationId !== next.operationId)];
     });
-    const history = useCallback((cursor?: string) => perform('Loading import history', async life => {
+    const history = useCallback((cursor?: string) => perform('Loading your past imports', async life => {
         const page = await life.step(() => api.imports(callScope(life), cursor));
-        if (!Array.isArray(page.imports)) throw new Error('Import history is unavailable');
+        if (!Array.isArray(page.imports)) throw new Error('Your past imports could not be loaded');
         setImports(now => {
             const byId = new Map((cursor ? now : []).map(row => [row.operationId, row]));
             for (const row of page.imports) {
@@ -130,38 +238,40 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
             }
             return [...byId.values()];
         });
-        setHistoryCursor(page.cursor);
+        setHistoryCursor(page.cursor); setHistoryRead(true);
     }), [api, perform]);
     useEffect(() => {
         void history();
         const life = lives.start();
         void life.step(() => api.connections(callScope(life))).then(page => {
             if (life.belongs()) { setConnections(page.connections); setConnectionCursor(page.cursor); }
-        }).catch(failure => { if (!isSaveRetired(failure) && life.belongs()) setError('Connections for import could not be loaded.'); });
+        }).catch(failure => { if (!isSaveRetired(failure) && life.belongs()) setError('Your connected health systems could not be loaded.'); });
         return () => life.retire();
     }, [api, history, lives, owner, connectionsChanged]);
-    const inspectImport = (operationId: string) => perform('Checking import', async life => {
+    const inspectImport = (operationId: string) => perform('Checking this import', async life => {
         const row = await life.step(() => api.importStatus(operationId, callScope(life))); install(row);
         if (['attached', 'saved', 'chart-pending', 'refused', 'superseded'].includes(row.state)) setPendingImport(now => now === operationId ? undefined : now);
-        setNotice('Stored import status: ' + row.state + '. This check does not read the other system.');
+        setNotice(stateWords(row.state));
     });
     const observeRead = async (life: SaveOperation, operationId: string) => {
         const row = await life.step(() => api.importStatus(operationId, callScope(life))); install(row);
         const ownsPending = pendingImportNow.current === operationId;
         if (['attached', 'saved', 'chart-pending', 'refused', 'superseded'].includes(row.state)) setPendingImport(now => now === operationId ? undefined : now);
         if (ownsPending) setSupersedes(undefined);
-        setNotice('Read outcome observed. Retaining an original does not confirm chart entries or evidence delivery.');
+        setNotice(stateWords(row.state));
     };
     const holdIdentity = (capture: IdentityCapture) => {
         if (!capture.opening.belongs() || pendingImportNow.current !== capture.request.operationId) return;
         setIdentity(capture);
+        // A hold is answered before anything is stored, so there is no import left to check or finish.
+        if (capture.stop.kind === 'hold') setPendingImport(undefined);
     };
     // A read out of time pauses on the server with what it read; the same start, sent again, reads on from there.
     // Each turn is a whole server read, so each gets its own deadline, and the status read after them a fresh one.
     const readOn = async (opening: SaveOperation, request: PersonalImportRequest, first: PersonalImportStart): Promise<{ answer: PersonalImportStart; life: SaveOperation }> => {
         let answer = first;
         for (let turn = 0; answer.kind === 'started' && answer.continue && turn < READ_ON_TURNS && opening.belongs(); turn += 1) {
-            setBusy('Still reading selected records');
+            setBusy('Still reading your records');
             const reader = lives.start();
             answer = await reader.step(() => api.startImport(request, callScope(reader)), true);
         }
@@ -170,7 +280,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
     const send = (request: PersonalImportRequest) => {
         const { operationId } = request;
         setPendingImport(operationId); setIdentity(undefined);
-        void perform('Reading selected records', async life => {
+        void perform('Reading your records', async life => {
             let answer: PersonalImportStart, last: SaveOperation;
             try { ({ answer, life: last } = await readOn(life, request, await life.step(() => api.startImport(request, callScope(life)), true))); }
             catch (failure) {
@@ -198,10 +308,18 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
         const { review: shown, code } = capture.stop;
         const link = { evidenceDigest: shown.evidenceDigest, confirm: code === 'link-required' ? 'self' : 'self-name-reviewed' } as const;
         void perform('Confirming these records are yours', async life => {
-            const { answer, life: last } = await readOn(life, capture.request, await life.step(() => api.startImport({ ...capture.request, link }, callScope(life)), true));
+            let answer: PersonalImportStart, last: SaveOperation;
+            try { ({ answer, life: last } = await readOn(life, capture.request, await life.step(() => api.startImport({ ...capture.request, link }, callScope(life)), true))); }
+            catch (failure) {
+                const refusal = readRefusal(failure);
+                if (!refusal || !life.belongs()) throw failure;
+                // A refusal is final for this import: the question is closed, so the next press starts a new one.
+                setIdentity(undefined); setPendingImport(now => now === capture.request.operationId ? undefined : now);
+                setError(refusal); onConnectionChanged?.(); return;
+            }
             if (identityNow.current !== capture || !capture.opening.belongs()) return;
             if (answer.kind !== 'started') {
-                if (answer.requestDigest !== capture.stop.requestDigest) throw new Error('The identity answer no longer matches this read');
+                if (answer.requestDigest !== capture.stop.requestDigest) throw new Error('Your answer no longer matches this import. Start it again.');
                 return holdIdentity({ ...capture, stop: answer });
             }
             setIdentity(undefined);
@@ -211,7 +329,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
     // No run stored for this import reads as none; any other failure fails the load.
     const storedRun = (operationId: string, life: SaveOperation) => api.acceptAllStatus(operationId, callScope(life))
         .catch(failure => { if (failure instanceof HttpError && failure.status === 404) return undefined; throw failure; });
-    const loadReview = (operationId: string, cursor?: string) => perform('Loading chart review', async life => {
+    const loadReview = (operationId: string, cursor?: string) => perform('Loading records to review', async life => {
         const [page, previous, run] = await life.step(() => Promise.all([api.candidates(operationId, callScope(life), cursor), api.acceptances(operationId, callScope(life)),
             storedRun(operationId, life)]));
         setReview(page); setDecisions({}); setReviewed(false); setOriginal(undefined);
@@ -235,9 +353,9 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
     };
     const settleOn = (stored: PersonalAcceptance, settled?: () => void, turn = 0) => {
         clearTimeout(settling.current.get(stored.acceptanceId)); settling.current.delete(stored.acceptanceId);
-        if (!unsettled(stored)) return;
+        if (!unsettled(stored) || parked.current.has(stored.operationId)) return;
         settling.current.set(stored.acceptanceId, setTimeout(() => {
-            void perform('Proving chart entries', async life => {
+            void perform('Adding records to your chart', async life => {
                 let next = stored;
                 try {
                     // A refused or timed-out resume is not the outcome; the receipt read next, under its own deadline, is.
@@ -269,7 +387,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
         const acceptanceId = personalOperationId(), operationId = review.operationId;
         const body: PersonalAcceptanceRequest = { acceptanceId, expectedImportVersion: review.importVersion, originalVersionId: review.originalVersionId, originalSha256: review.originalSha256, items };
         setPendingAcceptance({ operationId, acceptanceId });
-        void perform('Recording chart decisions', async life => {
+        void perform('Saving your choices', async life => {
             // An accept that ran out of time may still have stored its decisions; the receipt, read under its own deadline, says.
             let unknown: unknown;
             try { await life.step(() => api.accept(operationId, body, callScope(life)), true); }
@@ -284,7 +402,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
             const settled = () => { if (reviewNow.current === review) { setDecisions({}); setReviewed(false); } };
             if (settlePendingAcceptance(stored)) settled();
             settleOn(stored, settled);
-            setNotice('Stored decisions observed. Each item and its evidence handoff have their own outcome below.');
+            setNotice('Your choices were saved. The result for each record is shown below.');
         });
     };
     // Accepting every page runs on the server and goes on without this page; the page only starts it, shows it and stops it.
@@ -295,13 +413,23 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
         if (run && run.tally.accepted > (now?.runId === run.runId ? now.tally.accepted : 0)) for (const kind of CHART_KINDS) noteWrite(kind);
         return run;
     });
-    const startAcceptAll = (shown: PersonalCandidates) => perform('Starting accept-all', async life => {
+    const startAcceptAll = (shown: PersonalCandidates) => perform('Starting to add every record', async life => {
+        parked.current.delete(shown.operationId);
         showRun(await life.step(() => api.acceptAllStart(shown.operationId, { expectedImportVersion: shown.importVersion, originalVersionId: shown.originalVersionId,
             originalSha256: shown.originalSha256 }, callScope(life))));
     });
-    const stopAcceptAll = (run: PersonalAcceptAllRun) => perform('Stopping accept-all', async life => {
+    const stopAcceptAll = (run: PersonalAcceptAllRun) => perform('Stopping', async life => {
         showRun(await life.step(() => api.acceptAllStop(run.operationId, callScope(life))));
     });
+    // A run stopped for a reconnect means the link no longer holds: the connections above read again, so the card offers Connect again.
+    const haltedForReconnect = acceptAll?.haltCode === 'reconnect-required' ? acceptAll.runId : undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(() => {
+        if (!haltedForReconnect || !acceptAll) return;
+        parked.current.add(acceptAll.operationId);
+        for (const row of acceptances) if (row.operationId === acceptAll.operationId) { clearTimeout(settling.current.get(row.acceptanceId)); settling.current.delete(row.acceptanceId); }
+        onConnectionChanged?.();
+    }, [haltedForReconnect]);
     useEffect(() => {
         if (acceptAll?.state !== 'running') return;
         const timer = setTimeout(() => {
@@ -313,112 +441,110 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged }: { onConnec
         return () => clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [acceptAll, acceptAllTurn]);
-    const checkAcceptance = (operationId: string, acceptanceId: string) => perform('Checking chart decisions', async life => {
+    const checkAcceptance = (operationId: string, acceptanceId: string) => perform('Checking your choices', async life => {
         const stored = await life.step(() => api.acceptanceStatus(operationId, acceptanceId, callScope(life)));
         showAcceptance(stored);
         settlePendingAcceptance(stored);
     });
-    const readOriginal = (operationId: string) => perform('Reading retained original', async life => {
+    const readOriginal = (operationId: string) => perform('Opening the copy we kept', async life => {
         const body = await life.step(() => api.original(operationId, callScope(life))); setOriginal({ operationId, body });
     });
     const selected = connections.find(row => row.connectionId === connectionId && row.status === 'connected');
     const offeredTypes = selected ? grantedTypes(selected.grantedScopes) : [];
-    return <section aria-label="Personal record imports" className="ak-page-body personal-imports">
-        <h2>Read your records from a connected system</h2>
-        <p>Choose what to read, then review the retained original before adding chart entries. Importing medication requests records what the other system said; it does not prescribe, send an order, or settle diagnostic work.</p>
+    return <section aria-label="Bring in your records" className="ak-page-body personal-imports">
+        <h2>Bring in records from a connected health system</h2>
+        <p>Choose what to bring in. We keep a copy of what the other health system sends, and you review it before anything is added to your chart. Bringing in prescriptions only records what the other health system said; it does not prescribe anything, send an order, or complete any test.</p>
         {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}{busy && <p role="status">{busy}…</p>}
-        <label>Connection to read <select aria-label="Connection to read" disabled={Boolean(busy)} value={selected ? connectionId : ''} onChange={event => { setConnectionId(event.target.value); setTypes([]); setSupersedes(undefined); }}>
-            <option value="">Choose a connection</option>{connections.filter(row => row.status === 'connected').map(row => <option key={row.connectionId} value={row.connectionId} disabled={row.status !== 'connected' || row.renewing || row.standing === 'unknown'}>{row.vendorDisplay} · {row.environmentLabel}</option>)}
+        <label>Health system <select aria-label="Health system" disabled={Boolean(busy)} value={selected ? connectionId : ''} onChange={event => { setConnectionId(event.target.value); setTypes([]); setSupersedes(undefined); }}>
+            <option value="">Choose a health system</option>{connections.filter(row => row.status === 'connected').map(row => <option key={row.connectionId} value={row.connectionId} disabled={row.status !== 'connected' || row.renewing || row.standing === 'unknown'}>{row.vendorDisplay} · {row.environmentLabel}</option>)}
         </select></label>
         {connectionCursor && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void perform('Loading more connections', async life => {
             const page = await life.step(() => api.connections(callScope(life), connectionCursor));
             setConnections(now => [...now, ...page.connections.filter(row => !now.some(old => old.connectionId === row.connectionId))]); setConnectionCursor(page.cursor);
-        })}>More connections for import</Button>}
-        <fieldset disabled={Boolean(busy)}><legend>Record types to read</legend>{offeredTypes.map(type => <label key={type}>
-            <input type="checkbox" aria-label={'Read ' + type} checked={types.includes(type)} onChange={event => setTypes(now => event.target.checked ? [...now, type] : now.filter(value => value !== type))} />{type}
+        })}>Show more health systems</Button>}
+        <fieldset disabled={Boolean(busy)}><legend>Kinds of records to bring in</legend>{offeredTypes.map(type => <label key={type}>
+            <input type="checkbox" aria-label={'Bring in ' + typeWords(type)} checked={types.includes(type)} onChange={event => setTypes(now => event.target.checked ? [...now, type] : now.filter(value => value !== type))} />{typeWords(type)}
         </label>)}</fieldset>
-        {supersedes && <p role="status">This new read explicitly supersedes {supersedes.operationId} at version {supersedes.rowVersion}. Its original and history remain retained.</p>}
-        <Button type="button" disabled={Boolean(busy) || !selected || !types.length || Boolean(pendingImport)} onClick={start}>Read selected records</Button>
-        {identity?.stop.kind === 'review' && identity.request.operationId === pendingImport && <section aria-label="Identity check before reading">
+        {supersedes && <p role="status">This new import replaces an earlier one. The earlier import and its copy are kept.</p>}
+        <Button type="button" disabled={Boolean(busy) || !selected || !types.length || Boolean(pendingImport)} onClick={start}>Bring in these records</Button>
+        {identity?.stop.kind === 'review' && identity.request.operationId === pendingImport && <section aria-label="Confirm these records are yours">
             <h3>Confirm these records are yours</h3>
-            <p>The other system names this person: {factsWords(identity.stop.review.source)}</p>
+            <p>The other health system has: {factsWords(identity.stop.review.source)}</p>
             <p>Your record here: {factsWords(identity.stop.review.local)}</p>
             {identity.stop.code === 'name-review' && <p>The names differ. Confirm only if both are you.</p>}
             <Button type="button" disabled={Boolean(busy)} onClick={confirmIdentity}>Yes, these records are mine</Button>
         </section>}
-        {identity?.stop.kind === 'hold' && identity.request.operationId === pendingImport && <p role="alert">{HOLD_WORDS[identity.stop.code]}</p>}
-        {pendingImport && <p>Import operation {pendingImport} is not yet settled here. <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void inspectImport(pendingImport)}>Check import operation</Button></p>}
-        <h2>Import history</h2>
-        <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void history()}>Refresh import history</Button>
-        {imports.length === 0 && !busy && <p>No import history has been returned.</p>}
+        {identity?.stop.kind === 'hold' && <p role="alert">{HOLD_WORDS[identity.stop.code]}</p>}
+        {pendingImport && identity?.request.operationId !== pendingImport && <p>Your import has not finished yet. <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void inspectImport(pendingImport)}>Check this import</Button></p>}
+        <h2>Past imports</h2>
+        <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void history()}>Refresh past imports</Button>
+        {historyRead && imports.length === 0 && !busy && <p>No past imports yet.</p>}
         <ul className="ak-card-list">{imports.map(row => <li className="ak-card personal-imports__row" key={row.operationId}>
-            <p>{row.operationId} — {row.state}, version {row.rowVersion}</p><p><span>{row.actor}</span> · {row.at}</p>
+            <p>{formatDateTime(row.at)} · {row.types.map(typeWords).join(', ')}</p><p>{stateWords(row.state)}</p>
             {row.state === 'refused' && row.refusal && <p>{refusalWords(row.refusal.code)}</p>}
-            {row.state === 'reading' && row.paused && <p>This read paused after {row.paused.pages} pages and can go on from there. <Button type="button" variant="outline" disabled={Boolean(busy) || Boolean(pendingImport && pendingImport !== row.operationId)} onClick={() => continueRead(row)}>Continue reading</Button></p>}
-            <p>Original: {row.original.status}{row.original.sha256 ? ' · SHA256 ' + row.original.sha256 : ''}</p>
-            <p>Evidence handoff: {words(row.evidence)}. Handoff is not confirmation that evidence has been stored.</p>
-            <EventDelivery evidence={row.eventEvidence} />
-            {row.supersededBy && <p>Superseded by {row.supersededBy}; this history is retained.</p>}
-            {row.summary && <details><summary>Read summary</summary><pre>{words(row.summary)}</pre></details>}
-            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void inspectImport(row.operationId)}>Check stored import</Button>
+            {row.state === 'reading' && row.paused && <p>Reading paused part way. You can pick up where it stopped. <Button type="button" variant="outline" disabled={Boolean(busy) || Boolean(pendingImport && pendingImport !== row.operationId)} onClick={() => continueRead(row)}>Continue reading</Button></p>}
+            <p>{row.original.status === 'attached' ? 'A copy of what was sent is kept.' : 'The copy of what was sent is not confirmed yet.'}</p>
+            {row.supersededBy && <p>Replaced by a newer import. This one is kept for your records.</p>}
+            {row.summary && <details><summary>What was read</summary><ul>{readWords(row.summary).map(line => <li key={line}>{line}</li>)}</ul></details>}
+            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void inspectImport(row.operationId)}>Check this import</Button>
             {row.original.status === 'attached' && <>
-                <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void readOriginal(row.operationId)}>View retained original</Button>
-                <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void loadReview(row.operationId)}>Review chart candidates</Button>
+                <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void readOriginal(row.operationId)}>View the copy we kept</Button>
+                <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void loadReview(row.operationId)}>Review records to add</Button>
             </>}
-            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void perform('Resuming local original proof', async life => {
+            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void perform('Finishing this import', async life => {
                 await life.step(() => api.resumeImport(row.operationId, row.rowVersion, callScope(life)), true);
                 const next = await life.step(() => api.importStatus(row.operationId, callScope(life))); install(next);
-                setNotice('Local proof checked. No vendor read was repeated.');
-            })}>Resume local original proof only</Button>
-            {!row.supersededBy && row.rowVersion > 0 && row.original.status === 'unconfirmed' && ['reading', 'read-unconfirmed', 'original-pending', 'original-unconfirmed'].includes(row.state) && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => { setSupersedes(row); setConnectionId(row.connectionId); setTypes([]); setPendingImport(now => now === row.operationId ? undefined : now); }}>Prepare an explicit superseding read</Button>}
+                setNotice('Checked. The other health system was not contacted again.');
+            })}>Finish if it stopped</Button>
+            {!row.supersededBy && row.rowVersion > 0 && row.original.status === 'unconfirmed' && ['reading', 'read-unconfirmed', 'original-pending', 'original-unconfirmed'].includes(row.state) && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => { setSupersedes(row); setConnectionId(row.connectionId); setTypes([]); setPendingImport(now => now === row.operationId ? undefined : now); }}>Start a new import to replace this one</Button>}
         </li>)}</ul>
-        {historyCursor && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void history(historyCursor)}>More import history</Button>}
-        {original && <details open><summary>Retained original for {original.operationId}</summary><pre>{words(original.body)}</pre></details>}
-        {review && <section aria-label="Chart candidate review"><h2>Review chart candidates</h2>
-            <p>Original version {review.originalVersionId} · SHA256 {review.originalSha256} · import version {review.importVersion} · mapping {review.mapping}</p>
-            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void readOriginal(review.operationId)}>Read the reviewed original</Button>
+        {historyCursor && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void history(historyCursor)}>More past imports</Button>}
+        {original && <details open><summary>Copy of what was sent</summary>
+            {originalLines(original.body).length ? <ul>{originalLines(original.body).map((line, index) => <li key={index}>{line}</li>)}</ul> : <p>No records in this copy.</p>}
+            <details><summary>Technical details</summary><pre className="text-xs">{words(original.body)}</pre></details>
+        </details>}
+        {review && <section aria-label="Review records to add"><h2>Review records to add</h2>
+            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void readOriginal(review.operationId)}>View the copy we kept</Button>
             <ul className="ak-card-list">{review.candidates.map(item => <li className="ak-card personal-imports__row" key={item.sourceIdentity + '#' + item.sourceEdition}>
-                <p>{item.kind}: {item.sourceIdentity} · edition {item.sourceEdition}</p><pre>{words(item.fields)}</pre>
-                {item.unavailable && <p>Held: {item.unavailable}. The original remains available.</p>}
-                <p>Existing local copies reviewed: {item.priorCopies.length ? item.priorCopies.map(copy => copy.resource + ' version ' + copy.version + (copy.sameEdition ? ' (same source edition)' : '')).join(', ') : 'none returned'}</p>
-                <label>Decision <select aria-label={'Decision for ' + item.sourceIdentity} value={decisions[item.sourceIdentity + '#' + item.sourceEdition] ?? ''} disabled={Boolean(busy)} onChange={event => choose(item.sourceIdentity + '#' + item.sourceEdition, event.target.value)}>
-                    <option value="">Leave undecided</option><option value="accept" disabled={Boolean(item.unavailable) || item.priorCopies.some(copy => copy.sameEdition)}>Accept into chart</option><option value="decline">Decline this item</option>
+                <p><strong>{typeWords(item.kind)}:</strong> {fieldWords(item.kind, item.fields)}{twinNote(review.candidates, item)}</p>
+                {item.unavailable && <p>On hold: some details are missing. The copy we kept is still available.</p>}
+                {item.priorCopies.length > 0 && <p>{item.priorCopies.some(copy => copy.sameEdition) ? 'This record is already in your chart.' : 'An earlier version of this record is already in your chart.'}</p>}
+                <label>Your choice <select aria-label={'Your choice for ' + typeWords(item.kind) + ': ' + fieldWords(item.kind, item.fields)} value={decisions[item.sourceIdentity + '#' + item.sourceEdition] ?? ''} disabled={Boolean(busy)} onChange={event => choose(item.sourceIdentity + '#' + item.sourceEdition, event.target.value)}>
+                    <option value="">Decide later</option><option value="accept" disabled={Boolean(item.unavailable) || item.priorCopies.some(copy => copy.sameEdition)}>Add to my chart</option><option value="decline">Do not add</option>
                 </select></label>
             </li>)}</ul>
-            <details><summary>Items not offered for chart entry</summary><pre>{words(review.skipped)}</pre></details>
-            <label><input type="checkbox" checked={reviewed} disabled={Boolean(busy)} onChange={event => setReviewed(event.target.checked)} />I reviewed the retained original, its source status and authors, and all existing local copies shown.</label>
-            <Button type="button" disabled={Boolean(busy) || !reviewed || !Object.keys(decisions).length || Boolean(pendingAcceptance)} onClick={() => accept()}>Record selected decisions</Button>
-            {acceptAll?.state !== 'running' && <Button type="button" variant="outline" disabled={Boolean(busy) || !reviewed || Boolean(pendingAcceptance)} onClick={() => void startAcceptAll(review)}>Accept every offered record on all pages</Button>}
-            {acceptAll?.state === 'running' && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void stopAcceptAll(acceptAll)}>Stop accepting the remaining pages</Button>}
+            {leftOutWords(review.skipped).map(line => <p key={line}>{line}</p>)}
+            <label><input type="checkbox" checked={reviewed} disabled={Boolean(busy)} onChange={event => setReviewed(event.target.checked)} />I reviewed these records, where they came from, and what is already in my chart.</label>
+            <Button type="button" disabled={Boolean(busy) || !reviewed || !Object.keys(decisions).length || Boolean(pendingAcceptance)} onClick={() => accept()}>Save my choices</Button>
+            {acceptAll?.state !== 'running' && <Button type="button" variant="outline" disabled={Boolean(busy) || !reviewed || Boolean(pendingAcceptance)} onClick={() => void startAcceptAll(review)}>Add all records</Button>}
+            {acceptAll?.state === 'running' && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void stopAcceptAll(acceptAll)}>Stop adding records</Button>}
             {acceptAll && acceptAll.operationId === review.operationId && <div role="status">
-                <p>{acceptAll.state === 'running' ? 'Accepting every offered record on all pages on the server. It keeps going if you close this page or sign out.'
-                    : acceptAll.state === 'done' ? 'Every offered record on every page now has a decision.'
-                        : acceptAll.state === 'stopped' ? 'Accept-all stopped. The page decision in progress finishes; no later page is decided.'
-                            : `Accept-all stopped before the last page: ${acceptAll.haltCode ?? 'unknown'}. Review the candidates, then start it again.`}</p>
-                <p>{acceptAll.tally.pages} pages decided · {acceptAll.tally.accepted} accepted · {acceptAll.tally.alreadyImported} already in your chart · {acceptAll.tally.held} held for review · {acceptAll.tally.refused} refused · {acceptAll.tally.skipped} not offered</p>
+                <p>{acceptAll.state === 'running' ? 'Adding all records. This keeps going if you close this page or sign out.'
+                    : acceptAll.state === 'done' ? 'Done. Every record has been decided.'
+                        : acceptAll.state === 'stopped' ? 'Stopped. Records already added stay in your chart; no more are added.'
+                            : acceptAll.haltCode === 'reconnect-required' ? 'Stopped because this health system needs to be connected again. Records already added stay in your chart. On this health system above, choose Connect again or Find this health system to connect again. Then choose Bring in these records and add the rest.'
+                                : 'Stopped before finishing. Review the records, then start again.'}</p>
+                <p>{acceptAll.tally.accepted} added · {acceptAll.tally.alreadyImported} already in your chart · {acceptAll.tally.held} on hold for review · {acceptAll.tally.refused} could not be added · {acceptAll.tally.skipped} skipped because they were already in your chart or could not be checked</p>
             </div>}
-            {review.cursor && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void loadReview(review.operationId, review.cursor)}>More chart candidates</Button>}
+            {review.cursor && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void loadReview(review.operationId, review.cursor)}>More records to review</Button>}
         </section>}
-        {pendingAcceptance && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void checkAcceptance(pendingAcceptance.operationId, pendingAcceptance.acceptanceId)}>Check acceptance operation</Button>}
-        {review && <section aria-label="Chart decision history"><h2>Chart decision history</h2><ul className="ak-card-list">{acceptances.map(row => <li className="ak-card personal-imports__row" key={row.acceptanceId}>
-            <EventDelivery evidence={row.eventEvidence} />
-            <p>{row.acceptanceId} · original actor {row.actor} · {row.at} · receipt version {row.rowVersion}</p>
-            <ul className="ak-card-list">{row.items.map(item => <li className="ak-card personal-imports__row" key={item.sourceIdentity + '#' + item.sourceEdition}>{item.kind} {item.sourceIdentity} · {item.sourceEdition} · {item.decision}: {item.phase}
-                {item.reason && <span> · {item.reason}</span>}{item.proof && <span> · Proved {item.proof.resource}/_history/{item.proof.versionId}</span>}
-                {item.existing !== undefined && <pre>Existing source copy: {words(item.existing)}</pre>}{item.evidence !== undefined && <pre>Evidence handoff: {words(item.evidence)}; stored evidence is not confirmed here.</pre>}
+        {pendingAcceptance && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void checkAcceptance(pendingAcceptance.operationId, pendingAcceptance.acceptanceId)}>Check your saved choices</Button>}
+        {review && <section aria-label="Past choices"><h2>Past choices</h2><ul className="ak-card-list">{acceptances.map(row => <li className="ak-card personal-imports__row" key={row.acceptanceId}>
+            <p>{formatDateTime(row.at)}</p>
+            <ul className="ak-card-list">{row.items.map(item => <li className="ak-card personal-imports__row" key={item.sourceIdentity + '#' + item.sourceEdition}>{typeWords(item.kind)}: {item.decision === 'decline' ? 'Not added' : phaseWords(item.phase)}
             </li>)}</ul>
-            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void checkAcceptance(row.operationId, row.acceptanceId)}>Check stored chart decisions</Button>
-            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void perform('Resuming local chart proof', async life => {
+            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void checkAcceptance(row.operationId, row.acceptanceId)}>Check these choices</Button>
+            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void perform('Finishing adding to your chart', async life => {
                 await life.step(() => api.resumeAcceptance(row.operationId, row.acceptanceId, row.rowVersion, callScope(life)), true);
                 const next = await life.step(() => api.acceptanceStatus(row.operationId, row.acceptanceId, callScope(life)));
                 showAcceptance(next);
                 settlePendingAcceptance(next);
-                setNotice('Local chart proof and evidence handoff checked. No clinical create was repeated.');
-            })}>Resume local chart proof only</Button>
-        </li>)}</ul>{acceptanceCursor && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void perform('Loading decision history', async life => {
+                setNotice('Checked. No record was added to your chart twice.');
+            })}>Finish adding to my chart</Button>
+        </li>)}</ul>{acceptanceCursor && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void perform('Loading past choices', async life => {
             const page = await life.step(() => api.acceptances(review.operationId, callScope(life), acceptanceCursor));
             setAcceptances(now => [...now, ...page.acceptances.filter(row => !now.some(old => old.acceptanceId === row.acceptanceId))]); setAcceptanceCursor(page.cursor);
-        })}>More chart decision history</Button>}</section>}
+        })}>More past choices</Button>}</section>}
     </section>;
 };
 export default PersonalImports;

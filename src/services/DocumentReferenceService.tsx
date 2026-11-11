@@ -446,7 +446,7 @@ export const useDocumentReferenceService = () => {
 
     const getDocumentReferenceDisplay = (documentReference: DocumentReference): string => {
         if (!documentReference) {
-            return 'Unknown Document Reference';
+            return 'Document';
         }
 
         const description = documentReference.description || formatFhirCodeableConcept(documentReference.type) || 'Document';

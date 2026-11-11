@@ -268,9 +268,9 @@ export const applyReceptionistAppointmentStatus = (
 };
 
 /** Said of a superseded change: neither saved nor unsaved, and the visit as it is now open to a new choice. */
-export const STATUS_CHANGE_UNREADABLE = "We could not read this appointment, so we cannot confirm whether this change was saved.";
-export const STATUS_CHANGE_UNCONFIRMED = "We could not confirm whether this change was saved.";
-export const STATUS_CHANGE_SUPERSEDED = "We could not confirm whether this change was saved before the appointment changed again. It is shown as it is now.";
+export const STATUS_CHANGE_UNREADABLE = "We could not check if your change was saved. Look at the appointment before you try again.";
+export const STATUS_CHANGE_UNCONFIRMED = "We could not check if your change was saved.";
+export const STATUS_CHANGE_SUPERSEDED = "Someone changed this appointment while you were saving. We could not check if your change was saved. This is how it looks now.";
 
 export type StatusChangeOutcome =
   /** `recovered`: found saved by a re-read, so what the save did beside the visit was never reported. */

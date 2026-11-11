@@ -319,7 +319,7 @@ export default function ReceptionistRegisterPatientDialog({
       return held;
     } catch {
       setAdoptionHold(undefined); setHoldUnreadable(true);
-      throw new Error('The earlier add-to-practice result could not be read safely. Registration is held in this practice.');
+      throw new Error('We could not check your last add to this practice. Check it before you register anyone new.');
     }
   };
 
@@ -577,7 +577,7 @@ export default function ReceptionistRegisterPatientDialog({
   });
 
   const requireNoHeldAdoption = () => {
-    if (readAdoptionHold()) throw new Error('An earlier add-to-practice result is still held. Check that original result before starting another registration.');
+    if (readAdoptionHold()) throw new Error('Your last add to this practice is not checked yet. Check it before you register anyone new.');
   };
 
   const handleSubmit = async (retry = false) => {
@@ -647,12 +647,12 @@ export default function ReceptionistRegisterPatientDialog({
     if (adoptionBusy.current || linkingToken || !basis || basis.revision !== revision.current
       || !candidates.some((candidate) => candidate.candidateToken === target.candidateToken)) return;
     if (performance.now() - basis.started >= 600_000) {
-      setError('These matches may have expired. Retry matching before adding an existing patient.');
+      setError('These matches may be out of date. Press Retry matching, then add the patient.');
       return;
     }
     const owned = own();
     const owner = ownerFor();
-    if (!owner) { setError('Your signed-in practice identity is unavailable. Sign in again before adding an existing patient.'); return; }
+    if (!owner) { setError('We could not confirm your sign-in at this practice. Sign in again, then add the patient.'); return; }
     const payload = { ...basis.payload };
     adoptionBusy.current = true;
     setLinkingToken(target.candidateToken);
@@ -681,7 +681,7 @@ export default function ReceptionistRegisterPatientDialog({
               onSend: () => { lease.onSend(); sent = true; },
             });
             if (!sent || result.linked !== true || typeof result.patientId !== 'string' || !/^[A-Za-z0-9.-]{1,64}$/.test(result.patientId)) {
-              throw new Error('The add-to-practice result could not be confirmed.');
+              throw new Error('We could not check if the patient was added.');
             }
             // Durable settlement precedes publication checks for the original executor.
             lease.knownLinked(result.patientId);
@@ -703,9 +703,9 @@ export default function ReceptionistRegisterPatientDialog({
       let held: CandidateAdoptionHold | undefined;
       try { held = readAdoptionHold(); } catch { /* Keep the unreadable-state refusal. */ }
       setError(held?.state === 'linked'
-        ? 'This patient was added to the practice, but their record could not be opened. Retry opening that same record.'
-        : held ? 'The add-to-practice result is unconfirmed. Do not register or add another record for this attempt.'
-        : serverMessage(linkError) ?? 'Could not prepare the add-to-practice request. Search again before trying.');
+        ? 'The patient was added, but we could not open their record. Press Retry opening patient record.'
+        : held ? 'We could not check if the patient was added. Do not register them again.'
+        : serverMessage(linkError) ?? 'We could not add this patient. Search again, then try.');
       setCandidates([]);
       setTruncated(false);
       setAdvice(undefined);
@@ -736,7 +736,7 @@ export default function ReceptionistRegisterPatientDialog({
       await holdStore.current.withLinkedHandoff(owner, held, () => fetchKnownLinked(held.patientId, owned, owner));
       if (owned()) readAdoptionHold();
     } catch {
-      if (owned()) setError('The added patient record could not be opened. Retry opening that same record.');
+      if (owned()) setError('We could not open the patient record. Press Retry opening patient record.');
     } finally {
       if (linkedReadOwner.current === mine) {
         linkedReadOwner.current = null;
@@ -812,7 +812,8 @@ export default function ReceptionistRegisterPatientDialog({
   // opening, viewer and practice it was started for. What it already wrote stands.
   const performCreate = async (current: Owned) => {
     if (!current() || adoptionBusy.current) return;
-    if (boundAccount) { setSubmitting(false); setError('This email already belongs to a patient account. Retry matching before adding that existing patient.'); return; }
+    // The bound-email panel already says this; a second line would repeat it.
+    if (boundAccount) { setSubmitting(false); setError(undefined); return; }
     try { requireNoHeldAdoption(); } catch (heldError) { if (current()) { setError((heldError as Error).message); setSubmitting(false); } return; }
     const organization = wpOrganization.current;
     if (!organization?.id) {
@@ -824,7 +825,7 @@ export default function ReceptionistRegisterPatientDialog({
       // never needed to reset anything - that invariant no longer holds now that this function has a
       // caller (handleSubmit's fallthrough) which sets `submitting` before invoking it.
       setSubmitting(false);
-      setError("Organization information is missing. Please try again.");
+      setError("We could not find your practice. Try again.");
       return;
     }
     // NOTE (same review): the `!canSubmit` guard below does NOT need the same fix. `canSubmit` is a
@@ -844,7 +845,7 @@ export default function ReceptionistRegisterPatientDialog({
 
     try {
       const createOwner = ownerFor();
-      if (!createOwner) throw new Error('Your signed-in practice identity is unavailable. Sign in again before registering a patient.');
+      if (!createOwner) throw new Error('We could not confirm your sign-in at this practice. Sign in again, then register the patient.');
       const createTransport = transportFor(current);
       // 1. Minimal create (server contract: name + email + org), as an operation this opening names.
       const createBody = {
@@ -1062,7 +1063,7 @@ export default function ReceptionistRegisterPatientDialog({
       if (enrichFailed) {
         toast.error(
           [enrichUnconfirmed
-            ? "Patient created, but we could not confirm whether some details saved. Check them in the profile."
+            ? "Patient created, but we could not check if some details saved. Check them in the profile."
             : "Patient created, but some details didn't save. Add them in the profile.", ...loginLines].join(" "),
         );
       } else {
@@ -1113,10 +1114,10 @@ export default function ReceptionistRegisterPatientDialog({
         const refusal = err as { status?: unknown; body?: { error?: unknown } } | null;
         if (refusal?.status === 409 && refusal.body?.error === 'User already has a Patient resource') {
           setBoundAccounts((known) => new Set([...known, form.email.trim().toLowerCase()]));
+          setError(undefined);
+        } else {
+          setError("This email already belongs to a patient. Search for them by name, phone or date of birth.");
         }
-        setError(
-          "A patient with this email is already registered. Search for them instead of creating a new record.",
-        );
       } else {
         setError(
           `Failed to register patient: ${message || "Please try again."}`,
@@ -1160,7 +1161,7 @@ export default function ReceptionistRegisterPatientDialog({
             <div role="alert" className="ahr-reg__matches">
               <p>Your last registration was not confirmed, and this form has changed since. It may already have created that patient.</p>
               <button type="button" className="btn btn-blue" disabled={submitting || recovering}
-                onClick={() => { const id = unresolvedRegistration.current?.id; if (id) void checkRegistration(id).then(handleRecovered, (checkError) => { if (!isSaveRetired(checkError)) setError("We could not confirm that registration yet. Nothing was created again."); }); }}>
+                onClick={() => { const id = unresolvedRegistration.current?.id; if (id) void checkRegistration(id).then(handleRecovered, (checkError) => { if (!isSaveRetired(checkError)) setError("We could not check that registration yet. No second record was made."); }); }}>
                 Check the last registration
               </button>
               <button type="button" className="btn btn-blue" disabled={submitting || recovering || !canSubmit} onClick={registerSeparately}>
@@ -1170,15 +1171,14 @@ export default function ReceptionistRegisterPatientDialog({
           )}
           {boundAccount && !adoptionHold && !holdUnreadable && (
             <div role="alert" className="ahr-reg__matches">
-              <p>This email already belongs to a patient account. A new registration cannot replace it. Retry matching to confirm an existing record.</p>
-              <button type="button" className="btn btn-blue" disabled={submitting || Boolean(linkingToken)} onClick={retryMatching}>Retry matching</button>
+              <p>This email already belongs to a patient. Search for them by name, phone or date of birth.</p>
             </div>
           )}
           {(adoptionHold || holdUnreadable) && (
             <div role="alert" className="ahr-reg__matches">
               <p>{adoptionHold?.state === 'linked'
-                ? 'This patient was added to this practice. Only that same record can be opened for this attempt.'
-                : 'An earlier add-to-practice result is unconfirmed. Another registration or adoption is held in this practice.'}</p>
+                ? 'This patient was added to your practice. Open their record to continue.'
+                : 'We could not check your last add to this practice. Check it before you register or add anyone else.'}</p>
               {adoptionHold?.state === 'linked' && (
                 <button type="button" className="btn btn-blue" disabled={submitting || Boolean(linkingToken) || recovering} onClick={() => void retryLinkedRead()}>
                   Retry opening patient record
@@ -1189,10 +1189,10 @@ export default function ReceptionistRegisterPatientDialog({
           {advice && advice !== 'complete' && !adoptionHold && !holdUnreadable && !boundAccount && (
             <div role="alert" className="ahr-reg__matches">
               <p>{advice === 'rateLimited'
-                ? 'Matching is temporarily limited. Other existing records may not have been checked.'
+                ? 'We could not check every existing record just now. There may be other matches.'
                 : advice === 'unavailable'
-                  ? 'Matching is unavailable. Existing records could not be checked completely.'
-                  : 'Matching is incomplete. Other existing records may not have been checked.'}</p>
+                  ? 'We could not check for existing records. There may be a match.'
+                  : 'We could not check every existing record. There may be other matches.'}</p>
               <button type="button" className="btn btn-blue" disabled={submitting || Boolean(linkingToken)} onClick={retryMatching}>Retry matching</button>
               <button type="button" className="btn btn-blue" disabled={!canSubmit || Boolean(linkingToken) || candidates.some((candidate) => candidate.sameAccount === true)} onClick={() => void handleDismissCandidates()}>
                 Continue registration

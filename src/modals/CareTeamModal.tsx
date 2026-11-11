@@ -100,7 +100,7 @@ export const CareTeamModal: React.FC<CareTeamModalProps> = ({
         if (isPatient) return;
 
         if (!patientState) {
-            const errorMsg = 'Patient information is missing. Please try again.';
+            const errorMsg = 'We could not find this patient. Close this and open the patient again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
@@ -122,7 +122,7 @@ export const CareTeamModal: React.FC<CareTeamModalProps> = ({
                 }, careTeam?.meta?.versionId);
             }
 
-            const successMsg = `Care team ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Care team ${isNew ? 'created' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -132,7 +132,7 @@ export const CareTeamModal: React.FC<CareTeamModalProps> = ({
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} care team:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} care team`);
+            const errorMsg = describeWriteFailure(err, 'We could not save this care team');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

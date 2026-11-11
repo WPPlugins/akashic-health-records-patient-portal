@@ -380,7 +380,7 @@ const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
     "/dashboard/profile/edit": { label: "Edit Profile", parent: "/dashboard/profile" },
     "/dashboard/my-appointments": { label: "Appointments", parent: "/dashboard" },
     "/dashboard/my-records/connections": { label: "Records from other health systems", parent: "/dashboard" },
-    "/dashboard/my-records/connections/return": { label: "Connecting", parent: "/dashboard/my-records/connections" },
+    "/dashboard/my-records/connections/return": { label: "Connection result", parent: "/dashboard/my-records/connections" },
     // No "/dashboard/book-appointment" entry: the booking PAGE is retired and the route only
     // redirects now, so a breadcrumb for it would name a crumb nobody can ever be standing on.
     "/dashboard/messages": { label: "Messages", parent: "/dashboard" },

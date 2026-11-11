@@ -22,7 +22,7 @@ const RecoveryView = ({ opening, children }: { opening: MsaRecoveryOpening; chil
         {error && <p role="status">{error}</p>}
         {!busy && read?.state === 'accepted' && actorMatches && <p role="status">Version {read.version} accepted on {formatDayMonthYear(read.acceptedAt ?? '')}. Your original acceptance is confirmed.</p>}
         {!busy && read?.state === 'absent' && <p role="status">Your original acceptance has not been found yet. Check again; a delayed request may still arrive.</p>}
-        {!busy && read?.state === 'conflict' && <p role="status">This acceptance needs Akashic support. Its original reference has been kept.</p>}
+        {!busy && read?.state === 'conflict' && <p role="status">This acceptance needs help from Akashic support. We kept its details.</p>}
         {!busy && read && read.state !== 'absent' && !actorMatches && <p role="status">This acceptance belongs to another sign-in. Use the original account to check it.</p>}
         {!busy && read?.state === 'admitted' && actorMatches && (!read.actorMayResume || !preview) && <p role="status">The original agreement could not be confirmed for recording. Check again before continuing.</p>}
         {!busy && read?.state === 'admitted' && actorMatches && read.actorMayResume && preview && <p role="status">Your acceptance could not be confirmed yet. Resume recording to finish that same acceptance.</p>}
@@ -89,7 +89,7 @@ export const MsaRecoveryAccess = ({ fallback, renderOpening }: { fallback: React
     if (!held && requested === null) return <>{fallback}</>;
     const operationId = requested ?? (held && held !== 'unavailable' ? held.request.operationId : undefined);
     if (!organizationId || !actorId || !practitionerId || !msaOperationId(operationId)) return <div role="status">
-        <p>Your previous acceptance could not be read safely. Contact Akashic support before starting another.</p>
+        <p>We could not check your earlier acceptance. Contact Akashic support before you accept again.</p>
         <button type="button" className="btn btn-blue-ghost" onClick={() => setRevision((n) => n + 1)}>Check again</button>
     </div>;
     const saved = held && held !== 'unavailable' && held.request.operationId === operationId ? held : undefined;

@@ -28,7 +28,7 @@ const DRAFT_LABEL: Record<NoteDraftStatus, React.ReactNode> = {
     idle: null,
     'draft-saving': <span className="inline-flex items-center gap-1 text-muted-foreground"><Loader2 className="w-3 h-3 animate-spin" />Saving draft…</span>,
     'draft-saved': <span className="inline-flex items-center gap-1 text-muted-foreground"><Check className="w-3 h-3" />Draft · saved as you type</span>,
-    'draft-failed': <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />Draft NOT saved — this plan only exists in this browser.</span>,
+    'draft-failed': <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />Draft not saved. Your plan is only on this computer.</span>,
     'draft-conflict': <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />This plan was changed in another window. Autosave is off — copy your changes before leaving.</span>,
 };
 
@@ -37,7 +37,7 @@ const RELEASED_LABEL: Record<NoteDraftStatus, React.ReactNode> = {
     ...DRAFT_LABEL,
     'draft-saving': <span className="inline-flex items-center gap-1 text-muted-foreground"><Loader2 className="w-3 h-3 animate-spin" />Saving…</span>,
     'draft-saved': <span className="inline-flex items-center gap-1 text-muted-foreground"><Check className="w-3 h-3" />Saved as you type</span>,
-    'draft-failed': <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />Change NOT saved — it only exists in this browser.</span>,
+    'draft-failed': <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />Change not saved. It is only on this computer.</span>,
 };
 
 export interface CarePlanEditorProps {
@@ -97,7 +97,7 @@ export const CarePlanEditor: React.FC<CarePlanEditorProps> = ({
             <div role="alert" className="text-sm text-destructive">
                 {readStatus === 'refused'
                     ? "You do not have access to this patient's care plan."
-                    : 'The care plan could not be loaded, so it is not known whether this patient has one. Reopen the visit to try again.'}
+                    : 'We could not load the care plan. Reopen the visit to try again.'}
             </div>
         );
     }
@@ -221,7 +221,7 @@ export const CarePlanEditor: React.FC<CarePlanEditorProps> = ({
                                     <div className="text-muted-foreground">
                                         {progress
                                             ? `${progress.direction === 'down' ? 'Lower' : 'Higher'} is better`
-                                            : 'No direction set — this goal cannot show progress yet'}
+                                            : 'Progress can’t show until you set whether higher or lower is better'}
                                     </div>
                                 </li>
                             );

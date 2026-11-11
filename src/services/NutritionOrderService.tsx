@@ -370,7 +370,7 @@ export const useNutritionOrderService = () => {
 
     const getNutritionOrderDisplay = (nutritionOrder: NutritionOrder): string => {
         if (!nutritionOrder) {
-            return 'Unknown Nutrition Order';
+            return 'Diet order';
         }
 
         let orderName = 'Nutrition Order';

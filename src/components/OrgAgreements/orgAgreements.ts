@@ -135,11 +135,11 @@ export const declineReceipt = ({ named, serverCancelled, visitsRead, organizatio
 }): string => {
     const again = ' You can agree at any time - ask the practice, or open the documents again here.';
     if (named > 0) {
-        return `Your answer is recorded. ${named === 1 ? 'This appointment' : 'These appointments'} with ${organizationName} ${named === 1 ? 'is' : 'are'} cancelled:${scheduleLine}`;
+        return `Your answer is saved. ${named === 1 ? 'This appointment' : 'These appointments'} with ${organizationName} ${named === 1 ? 'is' : 'are'} cancelled:${scheduleLine}`;
     }
     if (serverCancelled > 0) {
-        return `Your answer is recorded. ${serverCancelled === 1 ? 'One appointment' : `${serverCancelled} appointments`} with ${organizationName} ${serverCancelled === 1 ? 'was' : 'were'} cancelled.${scheduleLine}${again}`;
+        return `Your answer is saved. ${serverCancelled === 1 ? 'One appointment' : `${serverCancelled} appointments`} with ${organizationName} ${serverCancelled === 1 ? 'was' : 'were'} cancelled.${scheduleLine}${again}`;
     }
-    if (visitsRead === 'read') return `Your answer is recorded. No appointments were cancelled.${again}`;
-    return `Your answer is recorded. We could not check your appointments with ${organizationName} - please check them or contact the practice.${again}`;
+    if (visitsRead === 'read') return `Your answer is saved. No appointments were cancelled.${again}`;
+    return `Your answer is saved. We could not check your appointments with ${organizationName} - please check them or contact the practice.${again}`;
 };

@@ -28,6 +28,7 @@ import { useBillingContext } from "../../../services/BillingContext";
 import { latestJoinedInvitee, latestPendingInvitee, pendingInvitationsLine, useStaffInvitations } from "../UsersPage/StaffInvitations";
 import { announcePracticeUnlocked } from "../../../utils/practiceUnlocked";
 import { useRefreshSessionOrganization } from "../../../hooks/useRefreshSessionOrganization";
+import type { PracticeSetupEvidence } from "../../../hooks/usePracticeSetupHints";
 import {
   findPrimaryLocation,
   hasPracticeContact,
@@ -229,6 +230,16 @@ const OrganizationPage = () => {
     servicesReviewed: hasReviewedServices(displayOrg),
     ...(canManageBaa ? { msaAccepted: baaChecked ? (baaRecord ? msaSetupFact(baaRecord.msa) : undefined) : "checking" as const } : {}),
   };
+  const organizationSource = useMemo(() => ({ displayOrg, owner, baaRecord }), [displayOrg, owner, baaRecord]);
+  const stripeSource = useMemo(() => ({
+    entitlements: billing.entitlements,
+    subscriptionPayer: billing.subscriptionPayer,
+  }), [billing.entitlements, billing.subscriptionPayer]);
+  const setupSource = useMemo<Pick<PracticeSetupEvidence, "Organization" | "Location" | "Stripe">>(() => ({
+    Organization: organizationSource,
+    Location: locationsBundle,
+    Stripe: stripeSource,
+  }), [organizationSource, locationsBundle, stripeSource]);
   const primaryLocation = findPrimaryLocation(displayOrg, locationsList);
   // The owner gate's refusal reaches the lists as a bare 403; only the exempt owner read says why.
   const operability = owner && owner !== "checking" ? owner.operability : undefined;
@@ -309,6 +320,7 @@ const OrganizationPage = () => {
         baaRecord={baaRecord}
         baaReadable={canManageBaa}
         setupFacts={setupFacts}
+        setupSource={setupSource}
         onBaaSigned={setBaaRecord}
         onMsaAccepted={() => setAgreementReads((n) => n + 1)}
         onOwnerChanged={rereadAfterOwnerChange}

@@ -26,7 +26,6 @@ import {
     STAFF_ORGANIZATION_ROLE_SYSTEM,
     STAFF_WORKSPACES,
     WORKSPACE_COUPLED_ORG_ROLE_CODES,
-    type StaffRoleOption,
     type StaffWorkspace,
     getAuthenticationGroupForWorkspace,
     getOrgRoleByCode,
@@ -76,19 +75,11 @@ export const reconcileEditedRolesAndWorkspaces = (
         .map((key) => getWorkspaceFromFormValue(key))
         .filter((workspace): workspace is StaffWorkspace => Boolean(workspace));
 
-    const { orgRoleCodes, workspaces } = reconcileCoupledAssignments({
+    const { workspaces } = reconcileCoupledAssignments({
         orgRoleCodes: submittedCodes,
         workspaces: canonicalWorkspaces,
         removedOrgRoleCodes,
     });
-
-    // Keep the caller's original coding objects (they carry system/display); append only the new
-    // ones the reconciler added.
-    const known = new Set(submittedCodes);
-    const additions = orgRoleCodes
-        .filter((code) => !known.has(code))
-        .map((code) => getOrgRoleByCode(code))
-        .filter((option): option is StaffRoleOption => Boolean(option));
 
     // The coupled half of what the user removed, surfaced so the caller can (a) cascade the strip to
     // the staff member's OTHER roles and (b) refuse a save that would leave zero workspaces. Derived
@@ -99,7 +90,8 @@ export const reconcileEditedRolesAndWorkspaces = (
     const removedWorkspaces = getRequiredWorkspacesForOrgRoleCodes(removedCoupledOrgRoleCodes);
 
     return {
-        codings: [...submittedCodings, ...additions],
+        // Workspaces never add roles: an admin holds every workspace, and each would save its job role here.
+        codings: submittedCodings,
         workspaceFormKeys: workspaces.map(getWorkspaceFormValue),
         removedCoupledOrgRoleCodes,
         removedWorkspaces,
@@ -193,7 +185,7 @@ export const stripCoupledAssignmentsFromRole = (
 };
 
 export const describeRoleDeleteFailure = (error: unknown): string =>
-    describeWriteFailure(error, 'Failed to delete staff role');
+    describeWriteFailure(error, 'We could not delete this staff role');
 
 const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
     // Rendered both as a route (`/roles/:practitionerRoleId`) and inline in the Roles tab (roleId prop = the
@@ -358,7 +350,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
         }
 
         if (!wpOrganization.current) {
-            setError('Organization information is missing. Please try again.');
+            setError('We could not find your practice. Try again.');
             return;
         }
 
@@ -450,8 +442,8 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                 }
                 if (outcome.keyed && outcome.standing !== 'enabled' && outcome.standing !== 'created') {
                     setProgress(outcome.standing === 'checkout-required'
-                        ? 'The staff role is saved without a clinician seat. Checkout and enabling the saved role are separate steps.'
-                        : 'This role creation is not confirmed. Check or resume the original creation.');
+                        ? 'The staff role is saved without a clinician seat. Paying for the seat and turning it on are separate steps.'
+                        : 'We could not check if this role was created. Check it, or finish creating it.');
                     return;
                 }
                 if (!saved) return;
@@ -514,7 +506,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                 if (!practitionerRole?.meta?.versionId
                     || practitionerRole.practitioner?.reference !== `Practitioner/${owner.clientScope.practitionerId}`
                     || practitionerRole.organization?.reference !== `Organization/${owner.clientScope.organizationId}`) {
-                    throw new Error('Reload this staff role before saving its current version.');
+                    throw new Error('Reload this staff role, then save.');
                 }
                 result = await owner.step(() => updatePractitionerRole({
                     id: practitionerRole?.id,
@@ -542,7 +534,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                         const stripped = stripCoupledAssignmentsFromRole(existingRole, removedCoupledOrgRoleCodes,
                             removedWorkspaces, getCognitoGroup(existingRole));
                         if (!stripped) continue;
-                        if (!existingRole.meta?.versionId) throw new Error('Reload the related staff roles before continuing this change.');
+                        if (!existingRole.meta?.versionId) throw new Error('Reload the other staff roles, then try again.');
                         const saved = await owner.step(() => updatePractitionerRole(stripped, {
                             transport: owner.transport, organizationId: owner.clientScope.organizationId,
                             expectedVersion: existingRole.meta?.versionId,
@@ -665,10 +657,10 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                                 type="submit"
                             >
                                 <Check />
-                                {isNew && seatCreation.retained ? 'Resume original creation' : 'Save'}
+                                {isNew && seatCreation.retained ? 'Finish creating the role' : 'Save'}
                             </button>
                             {isNew && seatCreation.retained && <button type="button" className="btn" disabled={submitting}
-                                onClick={handleSubmit(data => onSubmit(data, 'check'))}>Check original creation</button>}
+                                onClick={handleSubmit(data => onSubmit(data, 'check'))}>Check the role</button>}
 
                             {!isNew && practitionerRoleId && (
                                 <button
@@ -694,7 +686,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                         )}
 
                         {(practitionerRole?.id || seatCreation.retained?.created && seatCreation.retained.roleId) &&
-                            <SavedClinicianSeatActions ownerKey={seatCreation.ownerKey} roleId={(practitionerRole?.id ?? seatCreation.retained?.roleId)!}
+                            <SavedClinicianSeatActions role={practitionerRole} ownerKey={seatCreation.ownerKey} roleId={(practitionerRole?.id ?? seatCreation.retained?.roleId)!}
                                 disabled={submitting} beginSave={seatCreation.beginSave} onRole={async (saved, owner) => {
                                     owner.admit(); await seatCreation.observeEnabledRole(saved, owner); owner.admit();
                                     const merge = (roles: PractitionerRole[]) => [...roles.filter(role => role.id !== saved.id), saved];
@@ -705,7 +697,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                                     owner.admit(); upsertCurrentUserPractitionerRole(saved);
                                 }} />}
                         {progress && <DismissibleAlert status="info" onDismiss={() => setProgress(undefined)}>{progress}</DismissibleAlert>}
-                        {seatCreation.needsReentry && <p>Re-enter the original role details to check or resume this creation.</p>}
+                        {seatCreation.needsReentry && <p>Enter the role details again to check it or finish creating it.</p>}
                         {success && (
                             <>
                                 <DismissibleAlert status="success" onDismiss={() => setSuccess(undefined)}>

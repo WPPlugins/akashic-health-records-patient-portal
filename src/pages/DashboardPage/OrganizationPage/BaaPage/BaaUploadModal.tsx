@@ -63,7 +63,7 @@ const SETTLED_NOTES: Record<Exclude<BaaUploadAnswer['outcome'], 'admitted'>, str
     withdrawn: 'That submission was withdrawn.',
     replaced: 'That submission was replaced by a newer one.',
     executed: 'That submission was counter-signed and is now in force.',
-    retired: 'That submission was retired before it arrived. You can send it again.',
+    retired: 'That upload was discarded before it arrived. You can upload it again.',
     'not-admitted': 'That submission never arrived. You can send it again.',
 };
 
@@ -148,7 +148,7 @@ const BaaUploadModal: React.FC<BaaUploadModalProps> = ({
             if (!live()) return;
             let current = attempt.current;
             if (current && current.reference.inputsDigest !== inputsDigest) {
-                setError('Your earlier submission is not settled yet. Close this window to check it before sending a different one.');
+                setError('We are not sure your earlier upload arrived. Close this window and check it before you send another.');
                 return;
             }
             let answer: BaaUploadAnswer;
@@ -216,7 +216,7 @@ const BaaUploadModal: React.FC<BaaUploadModalProps> = ({
                 // file. Exactly that draft is withdrawn; nothing newer can be touched.
                 try {
                     await withdrawPendingBaa(current.admitted, startSaveOperation(live).transport);
-                    if (live()) settle('Upload failed. Nothing is awaiting review. Please try again.');
+                    if (live()) settle('The upload failed, so nothing was sent for review. Try again.');
                 } catch {
                     if (live()) settle('Upload failed, and the submission could not be withdrawn. It is shown as awaiting review; withdraw it there.');
                 }

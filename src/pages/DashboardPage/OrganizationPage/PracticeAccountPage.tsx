@@ -206,7 +206,7 @@ const PracticeAccountPage = () => {
   const ownerNeedsAttention = Boolean(
     ownerState && (ownerState.needsOwner || isViewer(ownerState.pendingTransferToPractitionerId)),
   );
-  const ownerPicker = useOwnerCandidates(practitionersList, undefined, canManage("staff") && (ownerNeedsAttention || panel === "owner"));
+  const ownerPicker = useOwnerCandidates(practitionersList, undefined, canManage("staff") && (ownerNeedsAttention || panel === "owner"), currentOrganization?.id);
 
   const nameOf = (reference: string | undefined) => {
     const id = reference?.split("/").pop();
@@ -334,7 +334,7 @@ const PracticeAccountPage = () => {
           />
         )}
         {isAdminWorkspace && (arrangements === undefined || autopayPage?.complete === false) && (
-          <AccountRow icon={Wallet} title="Contractor auto-pay" details={["Contractor auto-pay could not be checked completely. Check the original setup before accepting again."]} onOpen={() => setPanel("autopay")} />
+          <AccountRow icon={Wallet} title="Contractor auto-pay" details={["We could not check contractor auto-pay. Try again."]} onOpen={() => setPanel("autopay")} />
         )}
         <AccountRow icon={Share2} title="Practice owner" details={[ownerSummary]} onOpen={() => setPanel("owner")} />
         {/* Admins only, as the route admits: the practice's own declaration, opened and read fresh each time. */}
@@ -391,7 +391,7 @@ const PracticeAccountPage = () => {
             <div className="flex flex-col gap-3">
               {Array.isArray(arrangements) && <AgencyAutopaySection key={autopayOwner} arrangements={arrangements} organizationId={currentOrganization.id} viewerId={autopayViewer} canManage={isAdminWorkspace && canManageOrganization && Boolean(currentUser?.fhir?.id)} mayAccept={autopayPage?.complete === true} />}
               {arrangements === "checking" && <p role="status">Checking contractor auto-pay…</p>}
-              {(arrangements === undefined || autopayPage?.complete === false) && <p role="status">Contractor auto-pay could not be checked completely.</p>}
+              {(arrangements === undefined || autopayPage?.complete === false) && <p role="status">We could not fully check contractor auto-pay.</p>}
               {autopayPage?.nextCursor && <button type="button" disabled={autopayReadingMore} onClick={() => void readMoreAutopay()}>Check remaining setups</button>}
               <button type="button" onClick={() => setAutopayRefresh((value) => value + 1)}>Check contractor auto-pay</button>
             </div>

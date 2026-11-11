@@ -43,19 +43,19 @@ export const FhirMedicationStatementDisplay: React.FC<
   const effectiveField: { label: string; value: React.ReactNode } =
     medicationStatement.effectiveDateTime
       ? {
-          label: "Effective Date",
+          label: "Date taken",
           value: formatDateForDisplay(medicationStatement.effectiveDateTime),
         }
       : medicationStatement.effectivePeriod
         ? {
-            label: "Effective Period",
+            label: "Dates taken",
             value: (
               <FhirPeriodDisplay
                 period={medicationStatement.effectivePeriod}
               />
             ),
           }
-        : { label: "Effective Date", value: undefined };
+        : { label: "Date taken", value: undefined };
 
   // dosage[x].asNeeded[x] is polymorphic: a boolean or a CodeableConcept.
   const renderAsNeeded = (dosage: Dosage): React.ReactNode => {
@@ -142,7 +142,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                     path="dateAsserted"
                   />
                   <Field
-                    label="Encounter / Episode"
+                    label="Visit or care episode"
                     value={
                       <FhirReferenceDisplay
                         references={medicationStatement.context}
@@ -150,7 +150,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Information Source"
+                    label="Who told us"
                     value={
                       <FhirReferenceDisplay
                         references={medicationStatement.informationSource}
@@ -158,7 +158,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Derived From"
+                    label="Based on records"
                     value={
                       <FhirReferenceDisplay
                         references={medicationStatement.derivedFrom}
@@ -175,7 +175,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Reason Reference"
+                    label="Records that explain the reason"
                     value={
                       <FhirReferenceDisplay
                         references={medicationStatement.reasonReference}
@@ -271,7 +271,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                             </p>
                             <FieldGroup>
                               <Field
-                                label="Per Period"
+                                label="Per period"
                                 value={
                                   <FhirRatioDisplay
                                     ratio={dos.maxDosePerPeriod}
@@ -307,7 +307,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                 </div>
                 <FieldGroup>
                   <Field
-                    label="Part Of"
+                    label="Part of"
                     value={
                       <FhirReferenceDisplay references={medicationStatement.partOf} />
                     }

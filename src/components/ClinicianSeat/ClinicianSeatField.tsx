@@ -85,7 +85,7 @@ export const ClinicianSeatField = ({
                         teaches an admin the wrong model of the screen. */}
                     <div className="text-xs text-muted-foreground">
                         {CLINICIAN_SEAT_PERMITS} Adds a paid seat to your subscription — your first
-                        clinician is free. Needs the Practitioner workspace.
+                        clinician is free.{practitionerWorkspaceSelected ? '' : ' Needs the Practitioner workspace.'}
                     </div>
                 </label>
             </div>

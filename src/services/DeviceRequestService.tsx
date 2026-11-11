@@ -291,7 +291,7 @@ export const useDeviceRequestService = () => {
 
     const getDeviceRequestDisplay = (deviceRequest: DeviceRequest): string => {
         if (!deviceRequest) {
-            return 'Unknown Device Request';
+            return 'Device order';
         }
 
         let deviceName = 'Unknown Device';

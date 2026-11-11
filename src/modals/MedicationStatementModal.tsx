@@ -43,7 +43,7 @@ export const MedicationStatementModal: React.FC<MedicationStatementModalProps> =
     const [error, setError] = useState<string | undefined>();
 
     const isNew = !medicationStatement;
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Medication Statement`;
+    const modalTitle = title || `${isNew ? 'Record a medicine taken' : 'Edit medicine taken'}`;
 
     const methods = useForm({
         defaultValues: {
@@ -92,7 +92,7 @@ export const MedicationStatementModal: React.FC<MedicationStatementModalProps> =
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            const errorMsg = 'Patient information is missing. Please try again.';
+            const errorMsg = 'We could not find this patient. Close this and open the patient again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
@@ -114,7 +114,7 @@ export const MedicationStatementModal: React.FC<MedicationStatementModalProps> =
                 }, medicationStatement?.meta?.versionId);
             }
 
-            const successMsg = `Medication statement ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Medicine taken ${isNew ? 'added' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -124,7 +124,7 @@ export const MedicationStatementModal: React.FC<MedicationStatementModalProps> =
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} medication statement:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} medication statement`);
+            const errorMsg = describeWriteFailure(err, 'We could not save this record');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

@@ -70,7 +70,7 @@ export const QuestionnaireTaskAssignmentModal = ({
     } = useFhirQuestionnaires({
         autoLoad: isOpen,
         pageSize: 100,
-        errorMessage: 'Failed to load questionnaires'
+        errorMessage: 'We could not load the questionnaires'
     });
     // Public forms are website content and are never offered here; nothing is offered until that is known.
     const { publicIds, publicRead, retryPublicRead } = usePublicQuestionnaireIds(isOpen);
@@ -162,7 +162,7 @@ export const QuestionnaireTaskAssignmentModal = ({
             } catch (err) {
                 console.error('Failed to save Questionnaire task:', err);
                 setError(
-                    relayServerFailure(err, 'Failed to save the Questionnaire task.')
+                    relayServerFailure(err, 'We could not save this questionnaire task.')
                 );
             } finally {
                 setSubmitting(false);
@@ -186,7 +186,7 @@ export const QuestionnaireTaskAssignmentModal = ({
         } catch (err) {
             console.error('Failed to assign Questionnaire:', err);
             setError(
-                relayServerFailure(err, 'Failed to assign the Questionnaire.')
+                relayServerFailure(err, 'We could not assign this questionnaire.')
             );
         } finally {
             operationStatusToast.dismiss(operationToastId);
@@ -200,8 +200,8 @@ export const QuestionnaireTaskAssignmentModal = ({
         }
     };
 
-    const resolvedSubmitLabel = submitLabel || (onPrepared ? 'Add Questionnaire' : 'Assign Questionnaire');
-    const resolvedFormTitle = formTitle || (presentation === 'modal' ? 'Assign Questionnaire' : 'Questionnaire');
+    const resolvedSubmitLabel = submitLabel || (onPrepared ? 'Add questionnaire' : 'Assign questionnaire');
+    const resolvedFormTitle = formTitle || (presentation === 'modal' ? 'Assign questionnaire' : 'Questionnaire');
     const resolvedFormDescription = formDescription ||
         'Choose the questionnaire now. It will be assigned only after the appointment is booked.';
 
@@ -234,9 +234,9 @@ export const QuestionnaireTaskAssignmentModal = ({
                         {!questionnaireList.some(questionnaire => Boolean(questionnaire.id))
                             ? 'No questionnaires are available to assign. A Platform Manager must create one first.'
                             : !assignableExist
-                                ? 'No questionnaire in this practice\u2019s library is active yet. A draft is not finished '
-                                  + 'and a retired one is no longer in use, so neither can be sent \u2014 a Platform '
-                                  + 'Manager sets a questionnaire to Active when it is ready.'
+                                ? 'No questionnaire in this practice\u2019s library is Active yet. Drafts and retired '
+                                  + 'questionnaires cannot be sent. A Platform Manager sets a questionnaire to Active '
+                                  + 'when it is ready.'
                                 : 'All available questionnaires have already been added.'}
                     </DismissibleAlert>
                 ) : (

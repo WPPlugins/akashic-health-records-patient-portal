@@ -88,6 +88,8 @@ const FamilyHistoryDetail = ({ record, onClose }: { record: FamilyMemberHistory;
 const FamilyMemberHistories = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES } = useAuthServiceContext();
+    // Patients and the people who act for them read about their own family; staff read about the patient's.
+    const readsForSelf = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const { loading, error, clearError, familyMemberHistoriesList, attempted } = useFhirFamilyMemberHistories();
     const { patientState } = usePatientServiceContext();
     const { confirmNoKnownFamilyHistory } = useListServiceContext();
@@ -135,7 +137,9 @@ const FamilyMemberHistories = () => {
         <div className={clsx('ahr-fh', opened && 'ahr-fh--open')}>
             <div className="ahr-fh-intro">
                 {/* Says whose history this is: a patient can read "family health history" as their own. */}
-                <p className="ahr-fh-lede">What runs in your family, as your practices have recorded it.</p>
+                <p className="ahr-fh-lede">{readsForSelf
+                    ? "What runs in your family, as your practices have recorded it."
+                    : "What runs in the patient's family, as their practices have recorded it."}</p>
                 {canEdit && (
                     <button type="button" className="btn btn-blue" onClick={() => navigate('new', { relative: 'route' })}>
                         <Plus />
@@ -160,13 +164,17 @@ const FamilyMemberHistories = () => {
                         <EmptyState
                             icon={Users}
                             title="No known family history"
-                            description="You recorded no known family conditions. If you learn of one, add the relative here."
+                            description={readsForSelf
+                                ? "You recorded no known family conditions. If you learn of one, add the relative here."
+                                : "The patient recorded no known family conditions. If you learn of one, add the relative here."}
                         />
                     ) : (
                         <EmptyState
                             icon={Users}
                             title="Nothing recorded yet"
-                            description="A clinician can record your family history during a visit, and you can add to it. It helps your care team decide what to screen for."
+                            description={readsForSelf
+                                ? "A clinician can record your family history during a visit, and you can add to it. It helps your care team decide what to screen for."
+                                : "Record the patient's family history during a visit; the patient can add to it. It helps decide what to screen for."}
                         />
                     )}
                     {!hasConfirmedNoKnownFamilyHistory && canEdit && (

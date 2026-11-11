@@ -12,7 +12,7 @@
 import type { Practitioner, PractitionerRole } from 'fhir/r4';
 import type { BookabilityBlocker } from '../booking/bookabilityReasons';
 import { isValidNpi } from '../npi';
-import { holdsClinicalRole } from '../staffRoleCatalog';
+import { getPractitionerRoleOrganizationCodings, holdsClinicalRole, isClinicalOrganizationRole } from '../staffRoleCatalog';
 import type { StaffFacts } from './staffReadiness';
 
 const NPI_SYSTEM = 'http://hl7.org/fhir/sid/us-npi';
@@ -69,6 +69,8 @@ export function staffFactsFrom({
         // ONE predicate, shared with the booking resolver, the setup chain, the staff record's tab gate
         // and the reassign picker. It had been written out four times before it was extracted.
         isClinical: holdsClinicalRole(roles),
+        hasClinicalJob: activeRoles.some((r) => getPractitionerRoleOrganizationCodings(r)
+            .some((coding) => isClinicalOrganizationRole({ code: coding.code || '' }))),
         // A MALFORMED NPI IS NOT AN NPI. A typo'd one is WORSE than an absent one for identity
         // matching ( measured three false-positive pairs in the seed data alone), so reporting
         // it as present would hide the very gap this line exists to surface.

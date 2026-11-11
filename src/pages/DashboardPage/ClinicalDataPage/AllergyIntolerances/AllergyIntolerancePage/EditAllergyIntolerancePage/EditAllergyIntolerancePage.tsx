@@ -172,7 +172,7 @@ export const EditAllergyIntolerancePage: React.FC = () => {
             .catch((err: unknown) => {
                 if (!operation.belongs()) return;
                 console.error('Error loading allergy intolerance:', err);
-                setError('Could not load allergy intolerance. Try again.');
+                setError('We could not load this allergy. Try again.');
             })
             .finally(() => {
                 if (loadInFlight.current === operation) loadInFlight.current = undefined;
@@ -239,7 +239,7 @@ export const EditAllergyIntolerancePage: React.FC = () => {
                 return;
             }
 
-            setSuccess('Allergy/intolerance updated successfully.');
+            setSuccess('Allergy saved.');
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             if (isSaveRetired(err)) return;
@@ -255,7 +255,7 @@ export const EditAllergyIntolerancePage: React.FC = () => {
                 return;
             }
             console.error(`Error ${isNew ? 'creating' : 'updating'} allergy/intolerance:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} allergy/intolerance`));
+            setError(describeWriteFailure(err, 'We could not save this allergy'));
         } finally {
             if (operation.belongs()) setSubmitting(false);
         }
@@ -334,7 +334,7 @@ export const EditAllergyIntolerancePage: React.FC = () => {
                         <ArchiveConfirmModal
                             open={archive.isOpen}
                             onOpenChange={(o) => { if (!o) archive.close(); }}
-                            resourceLabel="Allergy/Intolerance"
+                            resourceLabel="allergy"
                             submitting={archive.submitting}
                             error={archive.error}
                             onConfirm={async (reason, note) => {

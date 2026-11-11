@@ -121,7 +121,7 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
                 SAYS WHAT THE PRACTICE GETS, because the button used to imply far more than it grants.
                 Adding somebody here is an org-scoped adoption: the affiliation tag makes them findable
                 and bookable, and `clinicalAuthorized` stays false - so nobody here can open the chart
-                until the patient authorizes it, and it will say "Not authorized" straight afterwards.
+                until the patient authorizes it, and it will say "HIPAA Authorization needed" straight afterwards.
                 A sentence that let a receptionist believe otherwise would be a worse defect than the
                 wording it replaced.
             */}

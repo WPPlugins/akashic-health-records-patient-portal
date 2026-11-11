@@ -250,10 +250,10 @@ export const useDetectedIssueService = () => {
 
     const getDetectedIssueDisplay = (detectedIssue: DetectedIssue): string => {
         if (!detectedIssue) {
-            return 'Unknown Detected Issue';
+            return 'Clinical alert';
         }
 
-        const issueCode = formatFhirCodeableConcept(detectedIssue.code) || 'Detected Issue';
+        const issueCode = formatFhirCodeableConcept(detectedIssue.code) || 'Clinical alert';
         // - the human label, never the code. `statusLabel` returns `undefined` for a code we
         // have no words for, and this omits the status entirely in that case rather than falling back to
         // the raw value - the fallback IS the defect. `utils/fhirStatusVocabulary.ts`

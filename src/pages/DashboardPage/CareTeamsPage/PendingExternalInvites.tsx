@@ -145,11 +145,11 @@ export const PendingExternalInvites = ({
       if (!answer || !['invitation-rotated', 'invitation-resent'].includes(answer.status)) throw new Error('Unconfirmed invitation');
       setConfirming(null);
       const text = answer.delivery === 'queued'
-        ? `A new link was made and the invitation email was handed off for ${email}.`
+        ? `A new link was made and the invitation email was sent to ${email}.`
         : answer.delivery === 'not-sent'
         ? 'A new link was made, but no email was sent. The previous link no longer works.'
         : answer.delivery === 'unknown'
-        ? 'A new link was made. We could not confirm the email was handed off. The previous link no longer works; check with them before sending again.'
+        ? 'A new link was made. We are not sure the email was sent. The previous link no longer works; check with them before sending again.'
         : `A new link was made for ${email}.`;
       if (typeof answer.invitationGeneration === 'string' && answer.invitationGeneration.length > 0) {
         setNotice({ scope: scope.current, memberRef: member.memberRef, email, state: member.state,

@@ -108,7 +108,7 @@ const MedicationStatements = ({
 
   const confirmNoMedications = async () => {
     if (!patientState) {
-      toast.error("Patient context is not available yet.");
+      toast.error("We could not find the patient yet. Try again.");
       return;
     }
 
@@ -124,7 +124,7 @@ const MedicationStatements = ({
       // refusal that invites another press leaves the record saying nothing while the screen
       // says it tried. `describeWriteFailure` drops the retry on a 401/403 and replaces the
       // gateway's own raw sentence.
-      toast.error(describeWriteFailure(error, "Unable to record no current medications"));
+      toast.error(describeWriteFailure(error, "We could not save that there are no current medicines"));
     } finally {
       setConfirmingNoMedications(false);
     }
@@ -162,14 +162,14 @@ const MedicationStatements = ({
                 "Medication Statements" - a resource type, and a different name than the row the
                 patient tapped. The subtitle was written about patients rather than to them
                 ("reported by patients, clinicians, or related persons").
-                A clinician reading the same page is a different audience and keeps their wording. */}
+                A clinician sees the name of their own Record row, "Medicines taken". */}
             <h2 className="ak-section-title">
-              {isPatientOrProxy ? "Medicines you told us about" : "Medication Statements"}
+              {isPatientOrProxy ? "Medicines you told us about" : "Medicines taken"}
             </h2>
             <p className="text-sm">
               {isPatientOrProxy
                 ? "Medicines you have told your practices you take, including anything bought without a prescription."
-                : "Records of medication usage reported by patients, clinicians, or related persons"}
+                : "Medicines the patient takes, as reported by the patient, clinicians, family or caregivers"}
             </p>
           </div>
 
@@ -188,7 +188,7 @@ const MedicationStatements = ({
             <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />{" "}
             <div>
               <h3 className="ak-section-title mb-3">
-                Could not load Medication statements
+                We could not load medicines.
               </h3>
               <p className="text-muted-foreground">Try again later.</p>
             </div>

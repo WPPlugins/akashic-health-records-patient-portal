@@ -60,13 +60,13 @@ const MoveFieldDialog = ({ tree, field, isDraft, onMove, onClose }: Props) => {
                                    onChange={(value) => setPosition(Number(value))}/>
 
                     <p className="ak-field-help">
-                        The field keeps its ID, answer type, coding and conditions. Only its place in the form changes.
+                        The field keeps its answer type, codes and conditions. Only its place in the form changes.
                     </p>
 
                     {!isDraft && changesGroup && (
                         <p className="ak-notice">
-                            If patients have already answered this form, their answers to this question will stop
-                            appearing. The data is not deleted; it is recorded at the old position and will no longer show.
+                            If patients have already answered this form, their answers to this question will no
+                            longer show. The answers are not deleted. They stay saved at the old place in the form.
                         </p>
                     )}
                 </div>

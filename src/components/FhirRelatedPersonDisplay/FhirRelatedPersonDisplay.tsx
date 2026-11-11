@@ -56,7 +56,7 @@ export const FhirRelatedPersonDisplay: React.FC<
       console.error("Failed to update related person:", error);
 
       // Type-safe error message extraction
-      let errorMessage = "An unknown error occurred";
+      let errorMessage = "We could not save their details. Try again.";
       if (error instanceof Error) {
         errorMessage = error.message;
       } else if (typeof error === "string") {
@@ -87,11 +87,11 @@ export const FhirRelatedPersonDisplay: React.FC<
     // Name comes from the scoped identity projection now (the RelatedPerson resource itself is a
     // thin link with no name on it). Graceful fallback chain when the projection is empty/failed
     // (e.g. a legacy RelatedPerson with no home-patient link): relationship label, then a plain
-    // "Name unavailable" - never blank or NaN.
+    // "No name given" - never blank or NaN.
     const displayName =
       formatFhirHumanName(projectedName, { emptyText: "" }) ||
       relationshipLabel ||
-      "Name unavailable";
+      "No name given";
 
     return (
       <>

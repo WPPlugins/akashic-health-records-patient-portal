@@ -15,6 +15,7 @@ import { Disabled } from '../ui/disabled';
 import { DropdownMenu, DropdownMenuGroup, DropdownMenuItem } from '../ui/dropdown-menu';
 import { useFormContext, Controller, useFieldArray } from 'react-hook-form';
 import { IValueSet, useValueSetServiceContext } from '../../services';
+import { pickableInterpretations } from '../../utils/observationInterpretation';
 import { unitIsMutableFor } from '../../utils/observations/unitIsMutableFor';
 import { categoryIsMutableFor } from '../../utils/observations/categoryIsMutableFor';
 import {
@@ -195,7 +196,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                 setObservationStatus(observationStatusValueSet);
                 setObservationCategory(observationCategoryValueSet);
                 setDataAbsentReason(dataAbsentReasonValueSet);
-                setObservationInterpretation(observationInterpretationValueSet);
+                setObservationInterpretation(pickableInterpretations(observationInterpretationValueSet));
                 setReferencerangeMeaning(referencerangeMeaningValueSet);
                 setUcumVitalsCommon(ucumVitalsCommonValueSet);
                 setUcumBodylength(ucumBodylengthValueSet);
@@ -591,23 +592,23 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
             case 'us-core-care-experience-preference':
                 return 'Care Experience Preference';
             case 'us-core-observation-adi-documentation':
-                return 'Observation ADI Documentation';
+                return 'Advance Directive';
             case 'us-core-observation-pregnancyintent':
-                return 'Observation Pregnancy Intent';
+                return 'Pregnancy Intent';
             case 'us-core-observation-pregnancystatus':
-                return 'Observation Pregnancy Status';
+                return 'Pregnancy Status';
             case 'us-core-observation-screening-assessment':
-                return 'Observation Screening Assessment';
+                return 'Screening or Assessment';
             case 'us-core-observation-sexual-orientation':
-                return 'Observation Sexual Orientation';
+                return 'Sexual Orientation';
             case 'us-core-smokingstatus':
-                return 'Smoking Status Observation';
+                return 'Smoking Status';
             case 'us-core-treatment-intervention-preference':
                 return 'Treatment Intervention Preference';
             case 'pediatric-bmi-for-age':
-                return 'Pediatric BMI for Age Observation';
+                return 'Pediatric BMI for Age';
             case 'pediatric-weight-for-height':
-                return 'Pediatric Weight for Height Observation';
+                return 'Pediatric Weight for Height';
             case 'us-core-blood-pressure':
                 return 'Blood Pressure';
             case 'us-core-bmi':
@@ -644,9 +645,9 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                     <FlexItem>
                         {isNew && (
                             <DropdownMenu icon={<ChartBar className="size-4" aria-hidden="true"/>}
-                                          text={`${observationProfile ? 'Change' : 'Select'} observation profile`}
-                                          label={`${observationProfile ? 'Change' : 'Select'} observation profile`}>
-                                        <DropdownMenuGroup label="Observation profiles">
+                                          text={`${observationProfile ? 'Change' : 'Select'} observation type`}
+                                          label={`${observationProfile ? 'Change' : 'Select'} observation type`}>
+                                        <DropdownMenuGroup label="Observation types">
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('us-core-average-blood-pressure')}>
                                                 Average Blood Pressure
                                             </DropdownMenuItem>
@@ -654,7 +655,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                 Care Experience Preference
                                             </DropdownMenuItem>
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('us-core-observation-adi-documentation')}>
-                                                Observation ADI Documentation
+                                                Advance Directive
                                             </DropdownMenuItem>
                                             {/*<MenuItem onClick={() => {*/}
                                             {/*    setObservationProfile('us-core-observation-occupation');*/}
@@ -663,16 +664,16 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                             {/*    Observation Occupation*/}
                                             {/*</MenuItem>*/}
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('us-core-observation-pregnancyintent')}>
-                                                Observation Pregnancy Intent
+                                                Pregnancy Intent
                                             </DropdownMenuItem>
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('us-core-observation-pregnancystatus')}>
-                                                Observation Pregnancy Status
+                                                Pregnancy Status
                                             </DropdownMenuItem>
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('us-core-observation-screening-assessment')}>
-                                                Observation Screening Assessment
+                                                Screening or Assessment
                                             </DropdownMenuItem>
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('us-core-observation-sexual-orientation')}>
-                                                Observation Sexual Orientation
+                                                Sexual Orientation
                                             </DropdownMenuItem>
                                             {/*<MenuItem onClick={() => {*/}
                                             {/*    setObservationProfile('us-core-simple-observation');*/}
@@ -681,7 +682,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                             {/*    Simple Observation*/}
                                             {/*</MenuItem>*/}
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('us-core-smokingstatus')}>
-                                                Smoking Status Observation
+                                                Smoking Status
                                             </DropdownMenuItem>
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('us-core-treatment-intervention-preference')}>
                                                 Treatment Intervention Preference
@@ -697,10 +698,10 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                         {/*</MenuGroup>*/}
                                         <DropdownMenuGroup label="Vital signs">
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('pediatric-bmi-for-age')}>
-                                                Pediatric BMI for Age Observation
+                                                Pediatric BMI for Age
                                             </DropdownMenuItem>
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('pediatric-weight-for-height')}>
-                                                Pediatric Weight for Height Observation
+                                                Pediatric Weight for Height
                                             </DropdownMenuItem>
                                             <DropdownMenuItem onSelect={() => onObservationProfileSelect('us-core-blood-pressure')}>
                                                 Blood Pressure
@@ -752,7 +753,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                     <Spacer margin={spacerMargin}/>
 
                     <DismissibleAlert status="info">
-                        No observation profile selected.
+                        Choose an observation type to start.
                     </DismissibleAlert>
 
                     <Spacer margin={spacerMargin}/>
@@ -779,12 +780,12 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                     <FhirValueSetSearch label="Laboratory Test Name"
                                                         context="code"
                                                         valueSetUrl={valueSetUrls.usCoreLaboratoryTestCodes}
-                                                        placeholder="Search for laboratory test codes..."
+                                                        placeholder="Search for laboratory tests..."
                                                         required={true}
                                                         disabled={disabled}
                                                         multiple={false}/>
                                 ) : observationProfile === 'us-core-observation-screening-assessment' ? (
-                                    <FhirValueSetSearch label="Screening and Assessment Survey Code"
+                                    <FhirValueSetSearch label="Screening or assessment"
                                                         context="code"
                                                         valueSetUrl={valueSetUrls.usCoreObservationScreeningAssessmentCodes}
                                                         placeholder="Search for observations..."
@@ -792,7 +793,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                         disabled={disabled}
                                                         multiple={false}/>
                                 ) : (
-                                    <FhirCodeableConcept label="Type of observation (code / type)"
+                                    <FhirCodeableConcept label="Observation"
                                                          context="code"
                                                          options={observationCodes}
                                                          disabled={disabled}
@@ -818,7 +819,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                         <Spacer margin={spacerMargin}/>
 
                         {/* doseType */}
-                        <TypeSelector label="Clinically relevant time/time-period for observation"
+                        <TypeSelector label="Enter the time observed as"
                                       context="effectiveType"
                                       options={[
                                           { name: 'Date', key: 'dateTime' },
@@ -841,7 +842,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                             render={({ field }) => (
                                                 <InputControl
                                                               {...field}
-                                                              label="Clinically relevant date for observation"
+                                                              label="Date observed"
                                                               type="datetime-local"/>
                                             )}/>
 
@@ -852,7 +853,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                         {effectiveType === 'period' && (
                             <>
                                 {/* effectivePeriod */}
-                                <FhirPeriod label="Clinically relevant period for observation"
+                                <FhirPeriod label="Period observed"
                                             context="effectivePeriod"
                                             disabled={disabled}/>
 
@@ -880,7 +881,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                             render={({ field }) => (
                                                 <InputControl
                                                               {...field}
-                                                              label="Effective Instant"
+                                                              label="Exact time observed"
                                                               type="datetime-local"/>
                                             )}/>
 
@@ -896,14 +897,14 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                     render={({ field }) => (
                                         <InputControl
                                                       {...field}
-                                                      label="Date/Time this version was made available"
+                                                      label="Date issued"
                                                       type="datetime-local"/>
                                     )}/>
 
                         <Spacer margin={spacerMargin}/>
 
                         {/* encounter */}
-                        <FhirReference label="Healthcare event during which this observation is made"
+                        <FhirReference label="Visit"
                                        context="encounter"
                                        referenceType="Encounter"
                                        referenceList={encountersList}
@@ -948,14 +949,14 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                                          options={[
                                                                                              { name: '', key: null },
                                                                                              { name: 'Quantity', key: 'quantity' },
-                                                                                             { name: 'Codeable Concept', key: 'codeableConcept' },
-                                                                                             { name: 'String', key: 'string' },
-                                                                                             { name: 'Boolean', key: 'boolean' },
-                                                                                             { name: 'Integer', key: 'integer' },
+                                                                                             { name: 'Coded value', key: 'codeableConcept' },
+                                                                                             { name: 'Text', key: 'string' },
+                                                                                             { name: 'Yes or no', key: 'boolean' },
+                                                                                             { name: 'Whole number', key: 'integer' },
                                                                                              { name: 'Range', key: 'range' },
                                                                                              { name: 'Ratio', key: 'ratio' },
                                                                                              { name: 'Time', key: 'time' },
-                                                                                             { name: 'DateTime', key: 'dateTime' },
+                                                                                             { name: 'Date and time', key: 'dateTime' },
                                                                                              { name: 'Period', key: 'period' }
                                                                                          ]}
                                                                                          value={field.value}
@@ -996,7 +997,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
 
                                                     <Spacer margin={spacerMargin}/>
 
-                                                    {/*<FhirValueSetSearch label="Value Codeable Concept"*/}
+                                                    {/*<FhirValueSetSearch label="Coded value"*/}
                                                     {/*                    context="valueCodeableConcept"*/}
                                                     {/*                    valueSetUrl={valueSetUrls.observationValues}*/}
                                                     {/*                    placeholder="Search for observation values..."*/}
@@ -1012,7 +1013,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                 disabled={disabled}
                                                                 render={({ field }) => (
                                                                     <TextareaControl
-                                                                                     label="Value String"
+                                                                                     label="Text value"
                                                                                      value={field.value}
                                                                                      onChange={field.onChange}
                                                                                      rows={3}/>
@@ -1029,7 +1030,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                 disabled={disabled}
                                                                 render={({ field }) => (
                                                                     <ToggleControl
-                                                                                   label="Value Boolean"
+                                                                                   label="Yes or no"
                                                                                    checked={field.value}
                                                                                    onChange={field.onChange}/>
                                                                 )}/>
@@ -1046,7 +1047,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                 render={({ field }) => (
                                                                     <InputControl
                                                                                   {...field}
-                                                                                  label="Value Integer"
+                                                                                  label="Whole number"
                                                                                   type="number"
                                                                                   onChange={(value) => field.onChange(parseInt(value))}/>
                                                                 )}/>
@@ -1097,7 +1098,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                 render={({ field }) => (
                                                                     <InputControl
                                                                                   {...field}
-                                                                                  label="Value DateTime"
+                                                                                  label="Date and time"
                                                                                   type="datetime-local"/>
                                                                 )}/>
                                                     <Spacer margin={spacerMargin}/>
@@ -1211,10 +1212,10 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                             {/* code */}
                                                             {showComponentCode && (
                                                                 <>
-                                                                    <FhirValueSetSearch label="Component Code"
+                                                                    <FhirValueSetSearch label="Component"
                                                                                         context={`component.${index}.code`}
                                                                                         valueSetUrl={valueSetUrls.usCoreVitalSignsCodes}
-                                                                                        placeholder="Search for observation codes..."
+                                                                                        placeholder="Search for observations..."
                                                                                         disabled={disabled}
                                                                                         required={true}
                                                                                         multiple={false}/>
@@ -1239,19 +1240,19 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                                                 key: 'quantity'
                                                                                             },
                                                                                             {
-                                                                                                name: 'Codeable Concept',
+                                                                                                name: 'Coded value',
                                                                                                 key: 'codeableConcept'
                                                                                             },
                                                                                             {
-                                                                                                name: 'String',
+                                                                                                name: 'Text',
                                                                                                 key: 'string'
                                                                                             },
                                                                                             {
-                                                                                                name: 'Boolean',
+                                                                                                name: 'Yes or no',
                                                                                                 key: 'boolean'
                                                                                             },
                                                                                             {
-                                                                                                name: 'Integer',
+                                                                                                name: 'Whole number',
                                                                                                 key: 'integer'
                                                                                             },
                                                                                             {
@@ -1290,7 +1291,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                             {watch(`component.${index}.valueType`) === 'quantity' && (
                                                                 <>
                                                                     {/* valueQuantity */}
-                                                                    <FhirQuantity label="Value Quantity"
+                                                                    <FhirQuantity label="Quantity"
                                                                                   context={`component.${index}.valueQuantity`}
                                                                                   isUnitMutable={isQuantityMutable}
                                                                                   units={quantityUnits}
@@ -1302,7 +1303,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
 
                                                             {watch(`component.${index}.valueType`) === 'codeableConcept' && (
                                                                 <>
-                                                                    <FhirValueSetSearch label="Value Codeable Concept"
+                                                                    <FhirValueSetSearch label="Coded value"
                                                                                         context={`component.${index}.valueCodeableConcept`}
                                                                                         valueSetUrl={valueSetUrls.observationValues}
                                                                                         placeholder="Search for observation values..."
@@ -1320,7 +1321,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                                 disabled={disabled}
                                                                                 render={({ field }) => (
                                                                                     <TextareaControl
-                                                                                                     label="Value String"
+                                                                                                     label="Text value"
                                                                                                      value={field.value}
                                                                                                      onChange={field.onChange}
                                                                                                      rows={3}/>
@@ -1337,7 +1338,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                                 disabled={disabled}
                                                                                 render={({ field }) => (
                                                                                     <ToggleControl
-                                                                                                   label="Value Boolean"
+                                                                                                   label="Yes or no"
                                                                                                    checked={field.value}
                                                                                                    onChange={field.onChange}/>
                                                                                 )}/>
@@ -1354,7 +1355,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                                 render={({ field }) => (
                                                                                     <InputControl
                                                                                                   {...field}
-                                                                                                  label="Value Integer"
+                                                                                                  label="Whole number"
                                                                                                   type="number"
                                                                                                   onChange={(value) => field.onChange(parseInt(value))}/>
                                                                                 )}/>
@@ -1498,7 +1499,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                             <Spacer margin={spacerMargin}/>
 
                                                             {/* appliesTo */}
-                                                            <FhirValueSetSearch label="Reference range population"
+                                                            <FhirValueSetSearch label="Applies to"
                                                                                 context={`referenceRange.${index}.appliesTo`}
                                                                                 valueSetUrl={valueSetUrls.referencerangeAppliesto}
                                                                                 multiple={true}
@@ -1518,7 +1519,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                                                                              label="Text"
                                                                                              value={field.value}
                                                                                              onChange={field.onChange}
-                                                                                             placeholder="Text representation of the reference range"
+                                                                                             placeholder="Reference range as text"
                                                                                              rows={2}/>
                                                                         )}/>
                                                         </CardBody>
@@ -1551,7 +1552,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                     return (
                                         <div style={{ paddingTop: '16px' }}>
                                             {/* bodySite */}
-                                            <FhirValueSetSearch label="Observed body part"
+                                            <FhirValueSetSearch label="Body site"
                                                                 context="bodySite"
                                                                 valueSetUrl={valueSetUrls.bodySite}
                                                                 placeholder="Search for body sites..."
@@ -1591,7 +1592,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                             <Spacer margin={spacerMargin}/>
 
                                             {/* performer */}
-                                            <FhirReferenceCollection label="Who is responsible for the observation"
+                                            <FhirReferenceCollection label="Performer"
                                                                      references={performerFieldArray}
                                                                      context="performer"
                                                                      referenceTypes={[
@@ -1629,7 +1630,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                             <Spacer margin={spacerMargin}/>
 
                                             {/* basedOn */}
-                                            <FhirReferenceCollection label="Fulfils plan, proposal or order"
+                                            <FhirReferenceCollection label="Order this fulfils"
                                                                      references={basedOnFieldArray}
                                                                      context="basedOn"
                                                                      referenceTypes={[
@@ -1671,7 +1672,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                             <Spacer margin={spacerMargin}/>
 
                                             {/* partOf */}
-                                            <FhirReferenceCollection label="Part of referenced event"
+                                            <FhirReferenceCollection label="Part of"
                                                                      references={partOfFieldArray}
                                                                      context="partOf"
                                                                      referenceTypes={[
@@ -1713,7 +1714,7 @@ export const FhirObservation: React.FC<FhirObservationProps> = ({ isNew, observa
                                             <Spacer margin={spacerMargin}/>
 
                                             {/* note */}
-                                            <FhirAnnotation label="Comments about the observation"
+                                            <FhirAnnotation label="Notes"
                                                             context={`note`}
                                                             disabled={disabled}/>
 

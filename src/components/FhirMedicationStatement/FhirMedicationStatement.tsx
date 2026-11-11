@@ -172,18 +172,18 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                             render={({ field }) => (
                                 <InputControl
                                               {...field}
-                                              label="When the statement was asserted?"
+                                              label="When this was recorded"
                                               type="datetime-local"/>
                             )}/>
 
                 <Spacer margin={spacerMargin}/>
 
                 {/* effectiveType */}
-                <TypeSelector label="Effective Date Type"
+                <TypeSelector label="Type of date"
                               context="effectiveType"
                               options={[
                                   { name: 'Date', key: 'dateTime' },
-                                  { name: 'Period', key: 'period' }
+                                  { name: 'Date range', key: 'period' }
                               ]}
                               required={false}
                               disabled={disabled}/>
@@ -200,7 +200,7 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                                     render={({ field }) => (
                                         <InputControl
                                                       {...field}
-                                                      label="Effective Date"
+                                                      label="Date taken"
                                                       type="datetime-local"/>
                                     )}/>
 
@@ -211,7 +211,7 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                 {effectiveType === 'period' && (
                     <>
                         {/* effectivePeriod */}
-                        <FhirPeriod label="Effective Period"
+                        <FhirPeriod label="Dates taken"
                                     context="effectivePeriod"
                                     disabled={disabled} />
 
@@ -220,12 +220,12 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                 )}
 
                 {/* context */}
-                <FhirReferenceCollection label="Encounter / Episode associated with MedicationStatement"
+                <FhirReferenceCollection label="Visit or care episode"
                                          references={contextFieldArray}
                                          context="context"
                                          referenceTypes={[
-                                             { name: 'Encounter', key: 'Encounter' },
-                                             { name: 'EpisodeOfCare', key: 'EpisodeOfCare' }
+                                             { name: 'Visit', key: 'Encounter' },
+                                             { name: 'Care episode', key: 'EpisodeOfCare' }
                                          ]}
                                          getReferenceList={(referenceType: string): FhirResource[] => {
                                              switch (referenceType) {
@@ -250,7 +250,7 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                           tabs={[
                               { name: 'reason', title: 'Reason' },
                               { name: 'dosage', title: 'Dosage' },
-                              { name: 'partOf', title: 'Part Of' },
+                              { name: 'partOf', title: 'Part of' },
                               { name: 'basedOn', title: 'Based On' },
                               { name: 'notes', title: 'Notes' }
                           ]}>
@@ -262,7 +262,7 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* reasonCode */}
-                                    <FhirValueSetSearch label="Reason for why the medication is being/was taken"
+                                    <FhirValueSetSearch label="Reason it is or was taken"
                                                         context="reasonCode"
                                                         valueSetUrl={valueSetUrls.conditionCode}
                                                         placeholder="Search for reasons..."
@@ -272,7 +272,7 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* reasonReference */}
-                                    <FhirReferenceCollection label="Condition or observation that supports why the medication is being/was taken"
+                                    <FhirReferenceCollection label="Records that explain the reason"
                                                              references={reasonReferenceFieldArray}
                                                              context="reasonReference"
                                                              referenceTypes={[
@@ -305,7 +305,7 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* dosage */}
-                                    <FhirDosage label="Details of how medication is/was taken or should be taken"
+                                    <FhirDosage label="How it is taken"
                                                 context={`dosage`}
                                                 disabled={disabled}/>
 
@@ -321,13 +321,13 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* partOf */}
-                                    <FhirReferenceCollection label="Part of referenced event"
+                                    <FhirReferenceCollection label="Linked record"
                                                              references={partOfFieldArray}
                                                              context="partOf"
                                                              referenceTypes={[
-                                                                 { name: 'MedicationAdministration', key: 'MedicationAdministration' },
-                                                                 { name: 'MedicationDispense', key: 'MedicationDispense' },
-                                                                 { name: 'MedicationStatement', key: 'MedicationStatement' },
+                                                                 { name: 'Medicine given', key: 'MedicationAdministration' },
+                                                                 { name: 'Medicine dispensed', key: 'MedicationDispense' },
+                                                                 { name: 'Medicine taken', key: 'MedicationStatement' },
                                                                  { name: 'Procedure', key: 'Procedure' },
                                                                  { name: 'Observation', key: 'Observation' }
                                                              ]}
@@ -363,12 +363,12 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* basedOn */}
-                                    <FhirReferenceCollection label="Fulfils plan, proposal or order"
+                                    <FhirReferenceCollection label="Based on"
                                                              references={basedOnFieldArray}
                                                              context="basedOn"
                                                              referenceTypes={[
-                                                                 { name: 'MedicationRequest', key: 'MedicationRequest' },
-                                                                 { name: 'CarePlan', key: 'CarePlan' }
+                                                                 { name: 'Prescription', key: 'MedicationRequest' },
+                                                                 { name: 'Care plan', key: 'CarePlan' }
                                                              ]}
                                                              getReferenceList={(referenceType: string): FhirResource[] => {
                                                                  switch (referenceType) {
@@ -396,7 +396,7 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* note */}
-                                    <FhirAnnotation label="Further information about the statement"
+                                    <FhirAnnotation label="Notes"
                                                     context={`note`}
                                                     disabled={disabled}/>
 

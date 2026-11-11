@@ -148,7 +148,7 @@ const EditMedicationStatementPage: React.FC = () => {
             .catch((err: unknown) => {
                 if (!operation.belongs()) return;
                 console.error('Error loading medication statement:', err);
-                setError('Could not load medication statement. Try again.');
+                setError('We could not load this record. Try again.');
             })
             .finally(() => {
                 if (loadInFlight.current === operation) loadInFlight.current = undefined;
@@ -168,7 +168,7 @@ const EditMedicationStatementPage: React.FC = () => {
             await reloadBaseline({ baseline, operation, readNow: (transport) => fetchMedicationStatement(id, true, transport) });
         } catch (reloadError) {
             if (isSaveRetired(reloadError)) return;
-            setError('The record could not be read. Try Reload record again.');
+            setError('We could not read the record. Press Reload record to try again.');
         } finally {
             if (operation.belongs()) setReloading(false);
         }
@@ -176,7 +176,7 @@ const EditMedicationStatementPage: React.FC = () => {
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not find this patient. Close this and open the patient again.');
             return;
         }
 
@@ -215,7 +215,7 @@ const EditMedicationStatementPage: React.FC = () => {
                 return;
             }
 
-            setSuccess('Medication statement updated successfully.');
+            setSuccess('Medicine taken saved.');
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             if (isSaveRetired(err)) return;
@@ -223,7 +223,7 @@ const EditMedicationStatementPage: React.FC = () => {
             // mean it was created: not offered again until what is saved is looked at.
             if (isNew && outcomeUnknown(err)) {
                 setCreateUnconfirmed(true);
-                setError('Whether the medication statement was created could not be confirmed. Go back to the list and check before trying again.');
+                setError('We are not sure the medicine taken was saved. Go back to the list and check before you try again.');
                 return;
             }
             if (isSaveTimedOut(err)) {
@@ -231,7 +231,7 @@ const EditMedicationStatementPage: React.FC = () => {
                 return;
             }
             console.error(`Error ${isNew ? 'creating' : 'updating'} medication statement:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} medication statement`));
+            setError(describeWriteFailure(err, 'We could not save this record'));
         } finally {
             if (operation.belongs()) setSubmitting(false);
         }
@@ -311,7 +311,7 @@ const EditMedicationStatementPage: React.FC = () => {
                         <ArchiveConfirmModal
                             open={archive.isOpen}
                             onOpenChange={(o) => { if (!o) archive.close(); }}
-                            resourceLabel="Medication Statement"
+                            resourceLabel="medicine taken"
                             submitting={archive.submitting}
                             error={archive.error}
                             onConfirm={async (reason, note) => {

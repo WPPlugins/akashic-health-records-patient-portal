@@ -105,8 +105,7 @@ function ownerlessNotice(state: OwnerState, context: OwnerNoticeContext): OwnerN
             tone: 'action',
             title: 'You have been named the owner of this practice',
             body: 'The owner is the one person nobody else can remove from this account. '
-                + 'Nothing takes effect until you accept it yourself: with the Accept button in the email '
-                + 'we sent you, or here.',
+                + 'Review the details and accept here to take it on.',
             action: 'Review and accept',
         };
     }
@@ -151,11 +150,11 @@ export function nomineeNotifiedMessage(
     reason?: 'no-email' | 'send-failed',
 ): string | undefined {
     if (nomineeNotified === undefined) return undefined;
-    if (nomineeNotified) return 'We have emailed them. They press Accept in that email to take it on.';
+    if (nomineeNotified) return 'We have emailed them. They can sign in and open Edit Profile to accept.';
 
     const why = reason === 'no-email'
         ? 'there is no email address on their record or their account'
         : 'the email could not be sent just now';
     return 'We could not email them — ' + why + '. '
-        + 'Please tell them in person: they need to sign in and accept it themselves.';
+        + 'Please ask them to sign in and open Edit Profile to accept.';
 }

@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuthServiceContext } from "../../../services";
 import { authSessionId, credentials } from "../../../services/authStorage";
 import { usePatientConnectionsService } from "../../../services/PatientConnectionsService.tsx";
-import type { RecordsIssuer } from "../../../services/RecordsConnectionsService.tsx";
+import type { RecordsIssuerOffer } from "../../../services/RecordsConnectionsService.tsx";
 import { environment } from "../../../environments/environment";
 import { personalConnectionAttempts, sessionOriginOf } from "../../../utils/connectionReturn";
 import { isSaveRetired, useSaveScope } from "../../../utils/saveOperation";
@@ -13,9 +13,9 @@ import { accountOfAccessToken, putOffRecordImportOffer, recordImportOfferKey, re
 export const CONNECTIONS_PATH = "/dashboard/my-records/connections";
 const RETURN_PATH = "/dashboard/my-records/connections/return";
 
-/** What is known of the patient's own connections: none open, one underway, or a list that did not say. */
-type Recovery = "loading" | "none" | "underway" | "unresolved";
-type Issuers = { state: "loading" } | { state: "failed" } | { state: "ready"; issuers: RecordsIssuer[] };
+/** What is known of the patient's own connections: none open, all open ones connected, one underway, or a list that did not say. */
+type Recovery = "loading" | "none" | "connected" | "underway" | "unresolved";
+type Issuers = { state: "loading" } | { state: "failed" } | { state: "ready"; issuers: RecordsIssuerOffer };
 
 // Only navigates: the patient starts any connection on Connections, so nothing here authorizes or imports.
 // New choices need the patient's own connections read to the end with none open; a further page or a failed
@@ -30,6 +30,7 @@ const RecordImportOffer = ({ onLater }: { onLater: () => void }) => {
   const owner = (me ?? "") + "|" + (authSessionId() ?? "") + "|" + environment.sessionPortal + "|" + window.location.origin;
   const lives = useSaveScope(owner);
   const [recovery, setRecovery] = useState<Recovery>("loading");
+  const [connectedTo, setConnectedTo] = useState<string[]>([]);
   const [listing, setListing] = useState<Issuers>({ state: "loading" });
   const [tries, setTries] = useState(0);
 
@@ -46,9 +47,16 @@ const RecordImportOffer = ({ onLater }: { onLater: () => void }) => {
         const [issuers, page] = await life.step(() => Promise.allSettled([listPatientIssuers(scope), personalConnectionsPage(scope)]));
         if (!life.belongs()) return;
         setListing(issuers.status === "fulfilled" ? { state: "ready", issuers: issuers.value } : { state: "failed" });
+        const open = page.status === "fulfilled" ? page.value.connections.filter((row) => row.status !== "disconnected") : [];
+        // A finished connect leaves this tab's start marker behind, so every open row connected outranks it.
+        if (open.length && open.every((row) => row.status === "connected")) {
+          setConnectedTo([...new Set(open.map(systemName))]);
+          setRecovery("connected");
+          return;
+        }
         if (owned) return;
         if (page.status === "rejected") setRecovery("unresolved");
-        else if (page.value.connections.some((row) => row.status !== "disconnected")) setRecovery("underway");
+        else if (open.length) setRecovery("underway");
         else setRecovery(page.value.cursor ? "unresolved" : "none");
       } catch (failure) {
         if (isSaveRetired(failure) || !life.belongs()) return;
@@ -59,6 +67,8 @@ const RecordImportOffer = ({ onLater }: { onLater: () => void }) => {
     return () => life.retire();
   }, [me, owner, tries, lives, listPatientIssuers, personalConnectionsPage]);
 
+  // Directory health systems (such as Epic sites) are not in the plain issuer list; Connections searches them by name.
+  const findable = listing.state === "ready" && listing.issuers.catalogue === "available";
   const toConnections = (
     <button type="button" className="btn btn-blue" onClick={() => navigate(CONNECTIONS_PATH)}>
       Go to your connections
@@ -79,21 +89,34 @@ const RecordImportOffer = ({ onLater }: { onLater: () => void }) => {
       {(recovery === "loading" || (recovery === "none" && listing.state === "loading")) && (
         <p className="mt-2 text-[13px] text-ink-muted">Checking which health systems you can connect…</p>
       )}
+      {recovery === "connected" && (
+        <p className="mt-2 text-[13px]">
+          You are connected to {connectedTo.join(", ")}. See your records and add another health system in your connections.
+        </p>
+      )}
       {recovery === "underway" && (
-        <p className="mt-2 text-[13px]">You have already started connecting a health system. Check it in your connections.</p>
+        <p className="mt-2 text-[13px]">You started connecting a health system. Finish it in your connections.</p>
       )}
       {recovery === "unresolved" && (
-        <p className="mt-2 text-[13px]">Your connections could not all be checked here. Check them in your connections before adding another.</p>
+        <p className="mt-2 text-[13px]">We could not check all your connections. Open your connections before adding another.</p>
       )}
       {recovery !== "loading" && listing.state === "failed" && (
-        <p className="mt-2 text-[13px]" role="status">The health systems you can connect could not be loaded.</p>
+        <p className="mt-2 text-[13px]" role="status">We could not load the health systems you can connect.</p>
       )}
-      {recovery === "none" && listing.state === "ready" && listing.issuers.length === 0 && (
+      {recovery === "none" && findable && (
+        <p className="mt-2 text-[13px]">Search for your hospital or health system by name to connect it.</p>
+      )}
+      {recovery === "none" && listing.state === "ready" && listing.issuers.length === 0 && !findable && (
         <p className="mt-2 text-[13px]">No health system can be connected yet.</p>
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        {(recovery === "underway" || recovery === "unresolved") && toConnections}
+        {(recovery === "connected" || recovery === "underway" || recovery === "unresolved") && toConnections}
+        {recovery === "none" && findable && (
+          <button type="button" className="btn btn-blue" onClick={() => navigate(CONNECTIONS_PATH)}>
+            Find your health system
+          </button>
+        )}
         {recovery === "none" && listing.state === "ready" && listing.issuers.map((issuer) => (
           <button
             key={issuer.issuerId}
@@ -111,7 +134,7 @@ const RecordImportOffer = ({ onLater }: { onLater: () => void }) => {
           </button>
         )}
         <button type="button" className="btn btn-blue-tonal" onClick={onLater}>
-          Do this later
+          {recovery === "connected" ? "Hide this" : "Do this later"}
         </button>
       </div>
     </section>

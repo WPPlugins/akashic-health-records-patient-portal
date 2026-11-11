@@ -16,8 +16,8 @@ import { SCRIBE_DRAFT_RETENTION_DAYS, daysUntilDraftExpiry } from '../../../serv
  */
 const missingNoteCopy = (outcome: ScribeNoteOutcome | undefined, hasTranscript: boolean): string => {
     if (outcome === 'unconfirmed') {
-        return hasTranscript ? "We couldn't confirm the generated note. You can review the transcript."
-            : "We couldn't confirm the generated note, and no transcript is available. Write your note below.";
+        return hasTranscript ? "We did not get the drafted note back. You can review the transcript."
+            : "We did not get the drafted note back, and there is no transcript. Write your note below.";
     }
     if (outcome === 'not-sent') {
         return hasTranscript ? 'The note was not drafted from this recording. The transcript is below; write your note from it.'
@@ -132,7 +132,7 @@ const DraftTranscript = ({ segments }: { segments: Segment[] }) => (
 const REFUSED_TEXT: Record<string, string> = {
     'session-over-cap': 'This recording was not transcribed: it ran past the one-hour limit for a session. Record the rest of the visit as a new session.',
     'recording-unreadable': 'This recording was not transcribed: its audio could not be read. Record the visit again if you still need a draft.',
-    'ceiling-reached': 'This recording was not transcribed: this clinician has reached the monthly recorded-minute limit for AI Notes.',
+    'ceiling-reached': 'This recording was not transcribed. This clinician has used this month’s recording minutes for AI Notes.',
 };
 
 export const ScribeDraftPanel: React.FC<Props> = ({
@@ -421,7 +421,7 @@ export const ScribeDraftPanel: React.FC<Props> = ({
             {!hasText && !draft.noteGenerationFailed && (
                 <p className="text-ink-muted">
                     {hasTranscript
-                        ? 'No supported clinical note text was generated. Review the transcript or write your note below.'
+                        ? 'The recording did not give enough to draft a note. Review the transcript or write your note below.'
                         : 'No transcript is available to review. Write your note below.'}
                 </p>
             )}
@@ -443,7 +443,7 @@ export const ScribeDraftPanel: React.FC<Props> = ({
                 <details className="text-xs text-ink-muted">
                     <summary className="cursor-pointer font-medium text-ink">Recording draft details</summary>
                     {rendered.withheld.length === 0 && (
-                        <p className="mt-1">No statements were flagged as unsupported by the recording.</p>
+                        <p className="mt-1">Nothing in the draft was flagged as missing from the recording.</p>
                     )}
                     <p className="mt-1">Your editable note is saved separately from the recording draft.</p>
                 </details>

@@ -32,7 +32,7 @@ import { olderThan } from "../../../utils/versionOrder";
 // knows a retired save: someone else saved the practice first, so this opening saves nothing more until reloaded.
 const refusedAsStale = (err: unknown): boolean => (err as { name?: unknown } | null)?.name === "StaleOrganizationError";
 
-const RELOAD_FAILED = "The practice could not be read. Try Reload record again.";
+const RELOAD_FAILED = "We could not load the practice. Press Reload record to try again.";
 
 type ContactForm = { name: string; phone: string; email: string; timezone: string };
 
@@ -218,7 +218,7 @@ const IdentityPanel = ({ variant = "full", onDirtyChange, onUnsavedChange, onCon
       // Retired while it waited its turn: never sent.
       if (!operation.belongs()) throw new SaveRetiredError();
       const base = confirmed.current;
-      if (!base) throw new Error("The organization is not loaded.");
+      if (!base) throw new Error("Your practice did not load. Try again.");
       // A bounded write: past its deadline, or cancelled once sent, it may have landed.
       const saved = await operation.step(() => updateOrganization(build(base), operation.transport), true);
       // Retired while it was answered: nothing of it is published here.
@@ -276,7 +276,7 @@ const IdentityPanel = ({ variant = "full", onDirtyChange, onUnsavedChange, onCon
         return;
       }
       setContactRetry(isRetryableFailure(err));
-      setContactError(describeWriteFailure(err, "Failed to update practice details"));
+      setContactError(describeWriteFailure(err, "We could not save the practice details"));
     } finally {
       if (operation.belongs()) setSavingContact(false);
       operation.retire();
@@ -354,7 +354,7 @@ const IdentityPanel = ({ variant = "full", onDirtyChange, onUnsavedChange, onCon
         setTypesStale(true);
         return;
       }
-      setTypesError(describeWriteFailure(err, "Failed to update practice types"));
+      setTypesError(describeWriteFailure(err, "We could not save the practice types"));
     } finally {
       if (operation.belongs()) setSavingTypes(false);
       operation.retire();
@@ -394,7 +394,7 @@ const IdentityPanel = ({ variant = "full", onDirtyChange, onUnsavedChange, onCon
         setLogoStale(true);
         return;
       }
-      setLogoError(describeWriteFailure(err, "Failed to update the logo"));
+      setLogoError(describeWriteFailure(err, "We could not save the logo"));
     } finally {
       if (operation.belongs()) setUploadingLogo(false);
       operation.retire();
@@ -527,7 +527,7 @@ const IdentityPanel = ({ variant = "full", onDirtyChange, onUnsavedChange, onCon
         {full ? (
         <ComboboxControl
           label="Time zone"
-          help="The practice's own clock. Each location can carry its own, and a site's schedule is always read in the site's."
+          help="Your practice's time zone. Each location can have its own, and its schedule uses that one."
           options={timezoneOptions}
           value={contact.timezone || null}
           onChange={(timezone) => updateContact({ timezone: timezone ?? contact.timezone })}

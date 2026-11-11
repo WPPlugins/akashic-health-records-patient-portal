@@ -387,7 +387,7 @@ export const useImmunizationService = () => {
 
     const getImmunizationDisplay = (immunization: Immunization): string => {
         if (!immunization) {
-            return 'Unknown Immunization';
+            return 'Vaccine';
         }
 
         const vaccineName = formatFhirCodeableConcept(immunization.vaccineCode) || 'Unknown Vaccine';

@@ -177,7 +177,7 @@ export const FhirImmunizationRecommendation: React.FC<FhirImmunizationRecommenda
                                     <>
                                         <InputControl
                                                       {...field}
-                                                      label="Date recommendation(s) created *"
+                                                      label="Date created *"
                                                       type="datetime-local"/>
 
                                         {fieldState.error && (
@@ -283,7 +283,7 @@ export const FhirImmunizationRecommendation: React.FC<FhirImmunizationRecommenda
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* recommendation.vaccineCode */}
-                                                        <FhirCodeableConcept label="Vaccine or vaccine group recommendation applies to"
+                                                        <FhirCodeableConcept label="Vaccine or vaccine group"
                                                                              context={`recommendation.${index}.vaccineCode`}
                                                                              options={vaccineCode}
                                                                              disabled={disabled}
@@ -294,7 +294,7 @@ export const FhirImmunizationRecommendation: React.FC<FhirImmunizationRecommenda
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* recommendation.targetDisease */}
-                                                        <FhirCodeableConcept label="Disease to be immunized against"
+                                                        <FhirCodeableConcept label="Disease it protects against"
                                                                              context={`recommendation.${index}.targetDisease`}
                                                                              options={immunizationRecommendationTargetDisease}
                                                                              disabled={disabled}
@@ -305,7 +305,7 @@ export const FhirImmunizationRecommendation: React.FC<FhirImmunizationRecommenda
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* recommendation.contraindicatedVaccineCode */}
-                                                        <FhirCodeableConcept label="Vaccine which is contraindicated to fulfill the recommendation"
+                                                        <FhirCodeableConcept label="Vaccine not to use"
                                                                              context={`recommendation.${index}.contraindicatedVaccineCode`}
                                                                              options={vaccineCode}
                                                                              disabled={disabled}
@@ -389,7 +389,7 @@ export const FhirImmunizationRecommendation: React.FC<FhirImmunizationRecommenda
                                                 <Disabled isDisabled={isPatient}>
                                                     <div style={{ paddingTop: '16px' }}>
                                                         <Spacer margin={spacerMargin}/>
-                                                        <Heading level={5}>Dates governing proposed immunization</Heading>
+                                                        <Heading level={5}>Recommended dates</Heading>
                                                         <Divider margin="2"/>
                                                         <Spacer margin={spacerMargin}/>
 
@@ -403,7 +403,7 @@ export const FhirImmunizationRecommendation: React.FC<FhirImmunizationRecommenda
                                                                                     onClick={() => addDateCriterion(index)}
                                                                                     disabled={disabled}>
                                                                                 <PlusCircle className="w-4 h-4" />
-                                                                                Add Date Criterion
+                                                                                Add date
                                                                             </button>
                                                                         )}
                                                                     </FlexItem>
@@ -411,7 +411,7 @@ export const FhirImmunizationRecommendation: React.FC<FhirImmunizationRecommenda
                                                                 <Spacer margin="8"/>
 
                                                                 <DismissibleAlert status="info">
-                                                                    No date criteria added yet.
+                                                                    No dates added yet.
                                                                 </DismissibleAlert>
 
                                                                 <Spacer margin={spacerMargin}/>
@@ -424,14 +424,14 @@ export const FhirImmunizationRecommendation: React.FC<FhirImmunizationRecommenda
                                                                     <CardHeader>
                                                                         <Flex align="center" justify="space-between">
                                                                             <FlexItem>
-                                                                                <h4>Date Criterion {criterionIndex + 1}</h4>
+                                                                                <h4>Date {criterionIndex + 1}</h4>
                                                                             </FlexItem>
                                                                             <FlexItem>
                                                                                 {!isPatient && (
                                                                                     <button type="button"
                                                                                             className="btn btn-red-ghost"
-                                                                                            title="Remove date criterion"
-                                                                                            aria-label="Remove date criterion"
+                                                                                            title="Remove this date"
+                                                                                            aria-label="Remove this date"
                                                                                             onClick={() => removeDateCriterion(index, criterionIndex)}
                                                                                             disabled={disabled}>
                                                                                         <Trash2 className="w-4 h-4" />
@@ -485,7 +485,7 @@ export const FhirImmunizationRecommendation: React.FC<FhirImmunizationRecommenda
                                                                             onClick={() => addDateCriterion(index)}
                                                                             disabled={disabled}>
                                                                         <PlusCircle className="w-4 h-4" />
-                                                                        Add Date Criterion
+                                                                        Add date
                                                                     </button>
                                                                 </FlexItem>
                                                             </Flex>

@@ -28,8 +28,8 @@ export const RelatedPatientSelector = ({
                                            onSubmit,
                                            patients,
                                            selectedPatient,
-                                           label = 'Available Patients',
-                                           buttonText = 'Select Patient',
+                                           label = 'Whose record',
+                                           buttonText = 'Open record',
                                            isLoading = false
                                        }: IRelatedPatientSelectorProps) => {
     const methods = useForm<IRelatedPatientFormValues>({
@@ -41,7 +41,7 @@ export const RelatedPatientSelector = ({
     const { control, handleSubmit, formState } = methods;
 
     const options = [
-        { key: '', name: 'Select a patient...', value: null },
+        { key: '', name: 'Choose a person...', value: null },
         ...patients.map((patient: Patient) => ({
             key: patient.id as string,
             name: formatFhirHumanName(patient.name),

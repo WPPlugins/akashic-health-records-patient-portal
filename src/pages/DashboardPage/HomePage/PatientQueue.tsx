@@ -249,7 +249,7 @@ export const PatientQueue = ({
   const queueStatus = usePatientQueueStatus();
   const tasksNote = queueStatus.incomplete && !queueStatus.failed ? (
     <div role="status" className="ak-status-line flex flex-wrap items-center gap-2" data-testid="queue-tasks-may-be-incomplete">
-      <span>Your tasks may not show a recent change yet.</span>
+      <span>Some recent changes may not show yet.</span>
       <button type="button" className="btn btn-blue-ghost" onClick={queueStatus.recheckTasks} disabled={queueStatus.checking}>
         {queueStatus.checking ? "Checking…" : "Check again"}
       </button>

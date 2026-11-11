@@ -221,14 +221,12 @@ const CareTeams = () => {
                             <Calendar size={15} />{" "}
                             {formatDateForDisplay(careTeam.meta.lastUpdated)}
                           </span>
-                        )}{" "}
-                        · {careTeam?.resourceType}
+                        )}
                       </div>
                       {participantCount > 0 && (
                         <div>
                           <span className="text-[var(--cat-task)] bg-[var(--cat-task-soft)] rounded p-0.5 px-2 text-xs font-medium">
-                            Participant - {participantCount}
-                            {participantCount !== 1 ? "s" : ""}
+                            {participantCount} {participantCount === 1 ? "member" : "members"}
                           </span>
                         </div>
                       )}

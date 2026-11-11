@@ -264,7 +264,7 @@ export const useVisionPrescriptionService = () => {
 
     const getVisionPrescriptionDisplay = (visionPrescription: VisionPrescription): string => {
         if (!visionPrescription) {
-            return 'Unknown Vision Prescription';
+            return 'Vision prescription';
         }
 
         const prescriptionName = 'Vision Prescription';

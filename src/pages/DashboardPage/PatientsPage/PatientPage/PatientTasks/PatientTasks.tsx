@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import type { Organization, Task } from "fhir/r4";
 import {
   DUE_BY_NEXT_APPOINTMENT,
+  dueLineForStaff,
   DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT,
   getAkashicTaskKind,
   getAppointmentOrganizationDisplay,
@@ -376,7 +377,7 @@ const PatientTasks = ({
     const text = dueLineOf(task);
     // A closed task waits for no visit, so it drops the line that looks ahead to one.
     if (isClosedTask(task) && (text === `Due by: ${DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT}` || text === "Due by: " + DUE_BY_NEXT_APPOINTMENT)) return undefined;
-    if (!isPatientOrProxy) return text;
+    if (!isPatientOrProxy) return dueLineForStaff(text);
     // The heading and subline already say what this line would.
     if (group.kind === "next-appointment" && (groupIsUnscheduled(group) || text === "Due by: " + DUE_BY_NEXT_APPOINTMENT)) return undefined;
     const mode = getCustomTaskDueMode(task);
@@ -669,7 +670,7 @@ const PatientTasks = ({
                   : "Anything you finish moves here, so you can check what you have already done."
                 : isPatientOrProxy
                   ? setupOutstanding
-                    ? "Your own setup steps are below, and they are not a practice's request — they carry across every practice you use."
+                    ? "Your own setup steps are below. They apply to every practice you use."
                     : "When a practice needs something from you — a form to fill in, information to confirm before a visit — it will appear here."
                   : audienceTasks.length
                     ? "Everything assigned to this patient is finished."

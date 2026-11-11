@@ -1638,17 +1638,22 @@ export const useAuthService = () => {
     [fetchUserData, endOwnSession],
   );
 
-  // Administrator access granted to the signed-in person takes effect in this session once a renewed token
+  // Access granted to the signed-in person (Admin unless a group is named) takes effect once a renewed token
   // carries it; the profile is then re-read without ever ending the session.
   // Its re-mints belong to the session that asked: once that one ends, a later try spends nobody else's token.
   const takeUpAdminGrant = useCallback(
-    (organizationId: string): Promise<AdminGrantOutcome> => {
+    (organizationId: string, group?: string): Promise<AdminGrantOutcome> => {
       const origin = committedEpoch();
       return settleAdminGrant({
         organizationId,
+        group,
         reMint: () => remintAccessToken(() => committedEpoch() === origin),
         reloadProfile: () => fetchUserData({ keepSession: true }),
         wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      }).then((outcome) => {
+        // Reads refused before the new owner was admitted, such as capabilities, are asked again.
+        if (outcome === "granted") setJoinRecovery((count) => count + 1);
+        return outcome;
       });
     },
     [remintAccessToken, fetchUserData],

@@ -79,7 +79,7 @@ const NOT_HELD_WORDS: Record<NotHeldReason, string> = {
   deactivated: "Deactivated",
   ended: "Role ended",
   "not-started": "Role not started",
-  "unreadable-period": "Role dates unreadable",
+  "unreadable-period": "Role dates did not load",
 };
 
 const UsersPage = () => {
@@ -724,7 +724,7 @@ const UsersPage = () => {
         </div>
         {invitationsUnreadable && (
           <DismissibleAlert status="warning">
-            Invitations could not be read just now, so anybody still to accept is not listed here.
+            We could not load invitations, so people who have not accepted yet are not shown.
           </DismissibleAlert>
         )}
         {/* A re-read keeps the list on screen; only a first read has nothing to show yet. */}
@@ -907,7 +907,7 @@ const UsersPage = () => {
                         // Who cannot sign in comes first: nothing else on the row works for them until it does.
                         const signIn = signInWords(
                           roleStanding[practitionerWithRoles.practitioner.id as string],
-                          heldPractitionerRoles(practitionerWithRoles.roles).map((role) => role.id as string),
+                          heldPractitionerRoles(practitionerWithRoles.roles),
                         );
                         if (signIn) {
                           words.push(signIn.text);

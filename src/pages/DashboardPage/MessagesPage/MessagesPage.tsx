@@ -103,7 +103,7 @@ import { threadLastActivity, threadPreview } from "../../../utils/threadSummary"
 import { formatRelativeTime } from "../../../utils/formatRelativeTime";
 import { useMyOrganizations } from "../../../hooks/useMyOrganizations";
 import { usePracticeStaff } from "../../../hooks/usePracticeStaff";
-import { ProvidersListStatus } from "./ProvidersListStatus";
+import { NO_PRACTICE_WORDS, ProvidersListStatus } from "./ProvidersListStatus";
 import { InboxAvatar, InboxRow } from "./InboxRow";
 import { buildPatientProviderGroups, organizationLogoOf } from "../../../utils/patientProviderGroups";
 import { describeBlockedAction } from "../../../utils/fetchFailureMessage";
@@ -113,7 +113,7 @@ import { rankThreadListing, rowsNoticeFor } from "../../../utils/messaging/threa
 import { ThreadListingNotice } from "../../../components/messages/ThreadListingNotice";
 import type { SaveTransport } from '../../../utils/saveOperation';
 
-const NOT_READY_TO_SEND = "This conversation is not ready to send yet. Please try again in a moment.";
+const NOT_READY_TO_SEND = "This conversation is still loading. Try again in a moment.";
 
 const MessagesPage: React.FC = () => {
   // Chat holds each named send for a full reload and settles what a reload left.
@@ -159,6 +159,8 @@ const MessagesPage: React.FC = () => {
     () => (myOrganizations ?? []).map((organization) => organization.id as string).filter(Boolean),
     [myOrganizations],
   );
+  // With no practice there is no front desk, and the staff read is refused for this patient.
+  const noPractice = !myOrganizationsLoading && !myOrganizationsError && myOrganizationIds.length === 0;
   const practiceStaff = usePracticeStaff(myOrganizationIds, currentOrganization?.id, practitionersList);
   // The patient's OWN related people, which they may always read. It is one cached fetch for the
   // whole list rather than a lookup per team member, and it is what turns a bare name in a team
@@ -952,7 +954,7 @@ const MessagesPage: React.FC = () => {
         );
 
         if (!organizationId) {
-          throw new Error("Practitioner organization context is missing");
+          throw new Error("Choose a practice first.");
         }
 
         // (act-as): the thread belongs to the PATIENT being messaged about - the subject the
@@ -963,7 +965,7 @@ const MessagesPage: React.FC = () => {
         // coordination with" the patient, not impersonation.
         const subjectPatientId = messagingIdentity?.id;
         if (!subjectPatientId) {
-          throw new Error("Patient context is missing");
+          throw new Error("We could not tell whose messages to open. Reload the page.");
         }
 
         const thread = await openDirectThread(
@@ -998,7 +1000,7 @@ const MessagesPage: React.FC = () => {
       //   was just created for them.
       // Neither moves on a retry. `describeWriteFailure` relays the server's own sentence and
       // drops the retry advice for a permanent denial, which is what it was written for.
-      const openMessage = describeBlockedAction(openError, "Failed to open chat");
+      const openMessage = describeBlockedAction(openError, "We could not open this conversation");
       setError(openMessage);
       toast.error(openMessage, {
         position: "top-right",
@@ -1034,7 +1036,7 @@ const MessagesPage: React.FC = () => {
     try {
       const subjectPatientId = messagingIdentity?.id;
       if (!subjectPatientId) {
-        throw new Error("Patient context is missing");
+        throw new Error("We could not tell whose messages to open. Reload the page.");
       }
 
       const thread = await openFrontDeskThread(subjectPatientId, organizationId);
@@ -1058,7 +1060,7 @@ const MessagesPage: React.FC = () => {
       console.error("Error opening front desk chat:", openError);
       // Same reasoning as the practitioner thread above. The pool thread is reached by the same
       // helper acting for the same patient, so it meets the same refusals.
-      const openMessage = describeBlockedAction(openError, "Failed to open chat");
+      const openMessage = describeBlockedAction(openError, "We could not open this conversation");
       setError(openMessage);
       toast.error(openMessage, { position: "top-right" });
     } finally {
@@ -1110,7 +1112,7 @@ const MessagesPage: React.FC = () => {
       const id = extractReferenceId(counterparty) as string | undefined;
 
       if (!id || resourceType !== "Practitioner") {
-        throw new Error("Unable to resolve practitioner for selected chat");
+        throw new Error("We could not find this provider. Reload the page.");
       }
 
       const practitionerWithRoles: PractitionerWithRoles =
@@ -1600,7 +1602,7 @@ const MessagesPage: React.FC = () => {
             title="You don't have access to these messages"
             description={refusedMessagingGrant === false
               ? `${actingAs?.subjectName || "The person you help"} has not given you permission to message the practice for them.`
-              : "Your access to these messages was refused."}
+              : "You cannot view these messages."}
             data-testid="patient-inbox-refused"
           />
         </div>
@@ -1638,7 +1640,7 @@ const MessagesPage: React.FC = () => {
           <EmptyState
             icon={MessageSquareText}
             title="We couldn't load your conversations"
-            description="This is not the same as having none."
+            description="Try again in a moment."
             action={<Button variant="outline" onClick={retryListing}>Try again</Button>}
             data-testid="patient-inbox-unavailable"
           />
@@ -1651,7 +1653,7 @@ const MessagesPage: React.FC = () => {
         <div className="my-auto pt-[100px]">
           <EmptyState
             icon={MessageSquareText}
-            title="Some conversations could not be loaded."
+            title="We could not load some conversations. Try again."
             action={<Button variant="outline" onClick={retryListing}>Try again</Button>}
             data-testid="patient-inbox-partial"
           />
@@ -1683,10 +1685,12 @@ const MessagesPage: React.FC = () => {
             title={searchTerm ? "No matching conversations" : "No messages yet"}
             description={searchTerm
               ? "Try a different search term"
-              : noFrontDesk
+              : noPractice
+                ? NO_PRACTICE_WORDS
+                : noFrontDesk
                 ? "Questions about billing, appointments or your care go to your practice here."
                 : "Questions about billing, appointments or your care all go to the front desk here."}
-            action={searchTerm ? undefined : (
+            action={searchTerm || noPractice ? undefined : (
               <Button variant="outline" onClick={() => setActiveTab("providers")}>
                 {noFrontDesk ? "Message your practice" : "Message the front desk"}
               </Button>
@@ -1938,8 +1942,9 @@ const MessagesPage: React.FC = () => {
     if (filteredOrganizationGroups.length === 0) {
       return (
         <ProvidersListStatus
-          failed={Boolean(myOrganizationsError || practitionersError)}
-          loading={myOrganizationsLoading || practitionersLoading}
+          failed={Boolean(myOrganizationsError || (practitionersError && !noPractice))}
+          loading={myOrganizationsLoading || (practitionersLoading && !noPractice)}
+          noPractice={noPractice}
           searchTerm={searchTerm}
           onRetry={() => { retryMyOrganizations(); void loadPractitioners(); }}
         />
@@ -1993,13 +1998,13 @@ const MessagesPage: React.FC = () => {
                     <p className="ahr-list-card-meta">
                       <MapPin size={13} className="shrink-0" />
                       <span className="truncate">
-                        {organizationGroup.address || "Primary address unavailable"}
+                        {organizationGroup.address || "No address listed"}
                       </span>
                     </p>
                     <p className="ahr-list-card-meta">
                       <Phone size={13} className="shrink-0" />
                       <span className="truncate">
-                        {organizationGroup.phone || "Primary phone unavailable"}
+                        {organizationGroup.phone || "No phone listed"}
                       </span>
                     </p>
                   </div>
@@ -2216,10 +2221,10 @@ const MessagesPage: React.FC = () => {
               <MessageSquareText className="h-16 w-16 text-destructive" />
               <div>
                 <h3 className="ak-section-title mb-3">
-                  {communicationErrorRetryable === false ? "You don't have access to these messages" : "Could not load messages"}
+                  {communicationErrorRetryable === false ? "You don't have access to these messages" : "We could not load messages"}
                 </h3>
                 <p className="text-muted-foreground">
-                  {communicationErrorRetryable === false ? "Your access to these messages was refused." : "Try again later."}
+                  {communicationErrorRetryable === false ? "You cannot view these messages." : "Try again later."}
                 </p>
               </div>
               {communicationErrorRetryable !== false && (
@@ -2340,7 +2345,7 @@ const MessagesPage: React.FC = () => {
                      TOTAL is the only meaning all three tabs can share: "unread providers" is not a
                     thing — Providers is a directory you start a conversation FROM, not a message list.
                     Unread is not lost, and that is what makes this safe: it has its own correctly-labelled
-                    surface (the dashboard's "Unread Messages" card) and a per-thread badge further down
+                    surface (the dashboard's "Unread messages" card) and a per-thread badge further down
                     this same file. A tab count is a size, not an alert.
 
                      CARD 370 — AND NOW THE NUMBER NAMES ITS SET. Card 239 made the three tabs agree

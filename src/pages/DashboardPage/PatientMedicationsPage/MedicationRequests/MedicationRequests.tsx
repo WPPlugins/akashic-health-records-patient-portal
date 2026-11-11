@@ -28,8 +28,8 @@ const MedicationRequests = () => {
   const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
   const seatStanding = useSeatStanding();
   const { loading, error, medicationRequestsList: allRequests, freshness: recordFreshness } = useFhirMedicationRequests();
-  // WHOSE SCREEN THIS IS. The same component is the patient's "Prescriptions" and the clinician's
-  // "Medication Requests" - two audiences, and the patient-terminology ruling covers only one of them.
+  // WHOSE SCREEN THIS IS. The same component serves the patient and the clinician; both now see
+  // "Prescriptions", but what each may see still differs.
   const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
   // An imported request is what another system recorded, never a prescription, so the patient's Prescriptions leave it
   // to Medications, which lists it as imported.
@@ -98,7 +98,7 @@ const MedicationRequests = () => {
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
           <h2 className="ak-section-title">
-            {isPatientOrProxy ? "Prescriptions" : "Medication Requests"}
+            Prescriptions
           </h2>
           <p className="text-sm">
             {isPatientOrProxy ? (
@@ -106,7 +106,7 @@ const MedicationRequests = () => {
                 Medicines a clinician has prescribed for you.
                 {importedElsewhere && (
                   <>
-                    {" Medication requests imported from your other records are listed under "}
+                    {" Prescriptions imported from your other records are listed under "}
                     <button type="button" className="ak-link" onClick={() => navigate("/dashboard/patient/medications")}>Medications</button>.
                   </>
                 )}
@@ -135,7 +135,7 @@ const MedicationRequests = () => {
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />{" "}
           <div>
             <h3 className="ak-section-title mb-3">
-              Could not load Medication requests
+              We could not load prescriptions.
             </h3>
             <p className="text-muted-foreground">Try again later.</p>
           </div>
@@ -155,7 +155,7 @@ const MedicationRequests = () => {
  patient's own record. */
         <EmptyState
           icon={FileText}
-          title={isPatientOrProxy ? "No prescriptions yet" : availableRecordEmpty("No medication requests yet", recordStanding, recordFreshness)}
+          title={isPatientOrProxy ? "No prescriptions yet" : availableRecordEmpty("No prescriptions yet", recordStanding, recordFreshness)}
           description={
             isPatientOrProxy
               ? "Medicines a clinician prescribes for you appear here. To ask about one, message your practice."

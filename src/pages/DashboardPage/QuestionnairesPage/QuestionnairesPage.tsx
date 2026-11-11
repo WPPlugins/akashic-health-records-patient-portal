@@ -526,8 +526,8 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
                                         </button>
                                         <Spacer margin="4"/>
                                         <Text variant="muted" size="small">
-                                            Publishing makes the form available for embedding. It does not create or
-                                            publish a WordPress page.
+                                            Publishing lets you place the form on a website page. It does not make a
+                                            WordPress page for you.
                                         </Text>
                                     </details>
                                 </div>
@@ -634,7 +634,7 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
             <p className="ak-card__meta">
                 {/* A count is a section length, never a fallback such as ?? 0 on a value that did not load. */}
                 {sections.publicForms.length} public form{sections.publicForms.length === 1 ? '' : 's'} &middot;
-                &ldquo;Published&rdquo; does not confirm placement on a live website.
+                &ldquo;Published&rdquo; does not mean the form is on your live website.
             </p>
         </section>
     );
@@ -660,8 +660,8 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
             )}
             <Spacer margin="8"/>
             <p className="ak-card__meta">
-                {sections.clinical.length} questionnaire{sections.clinical.length === 1 ? '' : 's'} &middot; Create
-                these for clinical questions, not to recapture information already in a patient&apos;s profile.
+                {sections.clinical.length} questionnaire{sections.clinical.length === 1 ? '' : 's'} &middot; Use
+                these for clinical questions, not to ask again for details already in the patient&apos;s profile.
             </p>
             <Spacer margin="8"/>
             <QuestionnairePackets questionnaires={sections.clinical.map((row) => row.questionnaire)}
@@ -712,8 +712,8 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
             {publicFormsRead === 'failed' && (
                 <>
                     <DismissibleAlert status="warning">
-                        We couldn&apos;t check which of these are public forms, so none are marked as one and
-                        none can be deleted until that is known.
+                        We couldn&apos;t check which of these are public forms. Until we can, none are marked as
+                        public and none can be deleted.
                         {' '}
                         <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setPublicFormsAttempt((n) => n + 1)}>
                             Try again
@@ -747,8 +747,8 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
                                 ? 'One public form will not work on this website.'
                                 : `${brokenOnThisSite.length} public forms will not work on this website.`}
                         </strong>
-                        {' '}They are set to answer on a different domain, so they will not load and will not
-                        accept submissions here. If you have moved this site to{' '}
+                        {' '}They are set up for a different web address, so they will not load or take answers
+                        here. If you have moved this site to{' '}
                         <strong>{window.location.host}</strong>, add it to each form&apos;s domains:{' '}
                         {brokenOnThisSite
                             .map((row) => row.questionnaire.title || row.publicForm?.formHandle)
@@ -850,7 +850,7 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
                                 submissions remain available to authorized front-desk staff.
                             </p>
                             <p className="ak-body">
-                                You can publish it again later. Its WordPress placement may still be present.
+                                You can publish it again later. If you placed it on a WordPress page, the form block may still be on that page.
                             </p>
                         </div>
                         <DialogFooter className="ak-overlay__footer flex-row">

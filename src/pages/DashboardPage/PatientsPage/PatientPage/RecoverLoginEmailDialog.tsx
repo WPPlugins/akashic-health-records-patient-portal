@@ -193,7 +193,7 @@ const RecoverLoginEmailDialog = ({ open, patientId, patientName, onOpenChange, o
                             <div className="flex items-start gap-2 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">
                                 <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                                 <p>
-                                    Changed — but we could not notify this patient on a second channel, so they
+                                    Changed, but we could not reach this patient another way, so they
                                     will not be alerted.
                                 </p>
                             </div>

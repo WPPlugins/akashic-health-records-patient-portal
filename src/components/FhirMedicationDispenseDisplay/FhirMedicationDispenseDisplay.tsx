@@ -69,7 +69,7 @@ export const FhirMedicationDispenseDisplay: React.FC<FhirMedicationDispenseDispl
                             <div className="bg-surface">
                                 <FieldGroup>
                                     {renderField('Who performed the dispense and what they did', <FhirCodeableConceptDisplay code={performer.function} />)}
-                                    {renderField('Individual who was performing', <FhirReferenceDisplay references={performer.actor} />)}
+                                    {renderField('Who did it', <FhirReferenceDisplay references={performer.actor} />)}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -98,11 +98,11 @@ export const FhirMedicationDispenseDisplay: React.FC<FhirMedicationDispenseDispl
                 <CardContent>
                     <div className="bg-surface">
                         <FieldGroup>
-                            {renderField('Was Substituted', substitution.wasSubstituted === true ? 'Yes' : 'No', 'substitution.wasSubstituted')}
+                            {renderField('Substituted?', substitution.wasSubstituted === true ? 'Yes' : 'No', 'substitution.wasSubstituted')}
                             {substitution.wasSubstituted && (
                                 <>
-                                    {renderField('Code signifying whether a different drug was dispensed from what was prescribed', <FhirCodeableConceptDisplay code={substitution.type} />, 'substitution.type.coding[0].display')}
-                                    {renderField('Why was substitution made', <FhirCodeableConceptDisplay code={substitution.reason} multiple={true} />)}
+                                    {renderField('Type of substitution', <FhirCodeableConceptDisplay code={substitution.type} />, 'substitution.type.coding[0].display')}
+                                    {renderField('Reason for the substitution', <FhirCodeableConceptDisplay code={substitution.reason} multiple={true} />)}
                                     {renderField('Who is responsible for the substitution', <FhirReferenceDisplay references={substitution.responsibleParty} />)}
                                 </>
                             )}
@@ -155,23 +155,23 @@ export const FhirMedicationDispenseDisplay: React.FC<FhirMedicationDispenseDispl
                         <FieldGroup>
                             {renderField('Medication to be taken', renderMedicationValue(), medicationDispense.medicationCodeableConcept ? 'medicationCodeableConcept.coding[0].display' : undefined)}
                             {renderField('Status', <FhirCodeDisplay code={medicationDispense.status} />, 'status')}
-                            {renderField('Why a dispense was not performed', renderStatusReasonValue(), medicationDispense.statusReasonCodeableConcept ? 'statusReasonCodeableConcept.coding[0].display' : undefined)}
-                            {renderField('Type of medication dispense', <FhirCodeableConceptDisplay code={medicationDispense.category} />, 'category.coding[0].display')}
-                            {renderField('Trial fill, partial fill, emergency fill, etc.', <FhirCodeableConceptDisplay code={medicationDispense.type} />, 'type.coding[0].display')}
-                            {renderField('Medication order that authorizes the dispense', <FhirReferenceDisplay references={medicationDispense.authorizingPrescription} />)}
+                            {renderField('Reason it was not dispensed', renderStatusReasonValue(), medicationDispense.statusReasonCodeableConcept ? 'statusReasonCodeableConcept.coding[0].display' : undefined)}
+                            {renderField('Dispense category', <FhirCodeableConceptDisplay code={medicationDispense.category} />, 'category.coding[0].display')}
+                            {renderField('Fill type (for example trial, partial or emergency)', <FhirCodeableConceptDisplay code={medicationDispense.type} />, 'type.coding[0].display')}
+                            {renderField('Prescription it fills', <FhirReferenceDisplay references={medicationDispense.authorizingPrescription} />)}
                             {renderField('Where the dispense occurred', <FhirReferenceDisplay references={medicationDispense.location} />)}
                             {renderField('Where the medication was sent', <FhirReferenceDisplay references={medicationDispense.destination} />)}
                             {renderField('When product was packaged and reviewed', formatDateTime(medicationDispense.whenPrepared), 'whenPrepared')}
                             {renderField('When product was given out', formatDateTime(medicationDispense.whenHandedOver), 'whenHandedOver')}
-                            {renderField('Clinical issue with action', <FhirReferenceDisplay references={medicationDispense.detectedIssue} />)}
-                            {renderField('Event that dispense is part of', <FhirReferenceDisplay references={medicationDispense.partOf} />)}
-                            {renderField('Encounter / Episode associated with event', <FhirReferenceDisplay references={medicationDispense.context} />)}
+                            {renderField('Clinical alert', <FhirReferenceDisplay references={medicationDispense.detectedIssue} />)}
+                            {renderField('Linked record', <FhirReferenceDisplay references={medicationDispense.partOf} />)}
+                            {renderField('Visit or care episode', <FhirReferenceDisplay references={medicationDispense.context} />)}
                         </FieldGroup>
 
                         <Section title="Quantities">
                             <FieldGroup>
                                 {renderField('Amount dispensed', <FhirQuantityDisplay quantity={medicationDispense.quantity} />, 'quantity.value')}
-                                {renderField('Amount of medication expressed as a timing amount', <FhirQuantityDisplay quantity={medicationDispense.daysSupply} />, 'daysSupply.value')}
+                                {renderField('Days supply', <FhirQuantityDisplay quantity={medicationDispense.daysSupply} />, 'daysSupply.value')}
                             </FieldGroup>
                         </Section>
 

@@ -182,7 +182,7 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
             const result = await listContractors(admit, organizationId);
             admit();
             if (sequence !== readSequence.current) return;
-            if (!result || !Array.isArray(result.contractors)) throw new Error('The contractor list was unreadable.');
+            if (!result || !Array.isArray(result.contractors)) throw new Error('We could not load the contractor list.');
             setRowView({ opening: removal.opening, rows: result.contractors });
             onRowsRead?.(result.contractors);
         } catch (failure) {
@@ -212,7 +212,7 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
         try { admit(); } catch { return; }
         if (result?.kind === 'fenced') {
             setConfirming(undefined);
-            setNotice('The original access was ended. Current access is checked separately. Your subscription is unchanged.');
+            setNotice('That access has ended. Your subscription is unchanged.');
             await load();
         }
     };
@@ -245,7 +245,7 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
             settleAssume(await assumeSubscription(organizationId, window.location.href, false, admissionFor(mine)), mine, organizationId);
         } catch (failure) {
             if (opening.current === mine) {
-                setActionError(relayServerFailure(failure, 'We could not open the takeover checkout. Nothing was charged.'));
+                setActionError(relayServerFailure(failure, 'We could not open checkout. We are not sure if anything was charged. Open this again in a minute to see where it stands.'));
             }
         } finally {
             if (opening.current === mine) setBusy(false);
@@ -266,7 +266,7 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
             if (opening.current === mine) {
                 setActionError(relayServerFailure(
                     failure,
-                    'We did not hear back about taking billing back. Nothing was charged. Open this again in a minute to see where it stands.',
+                    'We did not hear back about taking billing back. We are not sure if anything was charged. Open this again in a minute to see where it stands.',
                 ));
             }
         } finally {
@@ -504,7 +504,7 @@ const ContractorAccessSection = ({ organizationId, viewerIsOwner, onRowsRead }: 
                                 return <li key={intent.operationId}>
                                     <p className="ak-card__description">{intent.name} — {intent.operationId}</p>
                                     <p className="ak-card__meta">Requested {intent.createdAt}</p>
-                                    <p className="ak-card__description">{result?.kind === 'fenced' ? 'The original access was ended. Current access is checked separately.' : 'The original result is unconfirmed.'}</p>
+                                    <p className="ak-card__description">{result?.kind === 'fenced' ? 'That access has ended.' : 'We could not check the earlier request.'}</p>
                                     {result?.originalActor && <p className="ak-card__meta">Original actor: {result.originalActor.pool} / {result.originalActor.sub}; admitted {result.admittedAt}; generation {result.fencedGeneration}; revision {result.revision}.</p>}
                                     {result?.kind === 'fenced' && <p className="ak-card__meta">Recorded role/evidence work: {result.cleanup}. Evidence handoff: {result.handoff}. Evidence storage is unverified.</p>}
                                     <div className="mt-2 flex flex-wrap gap-2">

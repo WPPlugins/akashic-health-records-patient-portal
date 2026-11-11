@@ -6,7 +6,8 @@ import {
   useAssistantService,
   type AssistantDestinationLink,
 } from "../../services/AssistantService.tsx";
-import { useAuthServiceContext } from "../../services";
+import { useAuthServiceContext, useStaffPermissionServiceContext } from "../../services";
+import { readPracticeSetupHints } from "../../utils/practiceSetupHints";
 import { Input } from "../ui/input.tsx";
 import { SquareArrowRightEnter } from "../ui/square-arrow-right-enter.tsx";
 import { useSetupNudge } from "./useSetupNudge.ts";
@@ -15,6 +16,9 @@ import { SupportTicketForm } from "./SupportTicketForm.tsx";
 import { PatientSupportTicketForm } from "./PatientSupportTicketForm.tsx";
 import { isPatientExperience } from "../../utils/mountContext.ts";
 import { assistantSubject, useAssistantConversation, type AssistantConversation, type Turn } from "./useAssistantConversation.ts";
+import { useAssistantSetupHints } from "./useAssistantSetupHints";
+import { forThisViewer, ownedRead } from "../../utils/ownedRead";
+import { onViewerChange } from "../../utils/writeThroughHold";
 
 /**
  * The assistant's conversation, rendered inside the setup & help widget., slices 4 and 5.
@@ -88,6 +92,14 @@ export const AssistantPanel = ({
   workspaceLabel = isPatientExperience() ? "the patient portal" : "this workspace",
 }: AssistantPanelProps = {}) => {
   const { ask } = useAssistantService();
+  const readSetupHints = useAssistantSetupHints();
+  const { canManage } = useStaffPermissionServiceContext();
+  const pending = useRef(new Set<AbortController>());
+  useEffect(() => {
+    const cancel = () => pending.current.forEach((controller) => controller.abort());
+    const unsubscribe = onViewerChange(cancel);
+    return () => { unsubscribe(); cancel(); };
+  }, []);
   const navigate = useNavigate();
   const location = useLocation();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -131,7 +143,7 @@ export const AssistantPanel = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on a change of owner only
   }, [requestOwner]);
 
-  const { currentOrganization } = useAuthServiceContext();
+  const { currentOrganization, currentUser } = useAuthServiceContext();
   const practiceName = currentOrganization?.name?.trim() ?? "";
   // The crumb row already names the current page; read it once the route has rendered.
   const [pageTitle, setPageTitle] = useState("");
@@ -159,23 +171,29 @@ export const AssistantPanel = ({
     // The question is shown immediately, before the answer exists - otherwise the widget looks frozen
     // for the length of a model call and people press the button again.
     const askedFor = conversation.id;
+    const ownsQuestion = forThisViewer(() => isLive(askedFor));
     update((current) => ({ draft: "", asking: true, turns: [...current.turns, { question }].slice(-MAX_TURNS) }));
 
     try {
-      const reply = await ask({ question, page: routeOf(location.pathname + location.hash) });
-      if (!isLive(askedFor)) return;
+      const reply = await ownedRead(async (request) => {
+        const setupHints = await readSetupHints(request);
+        request.admit();
+        const practiceSetupSteps = canManage("organization") ? readPracticeSetupHints(currentOrganization?.id) : undefined;
+        return ask({ question, page: routeOf(location.pathname + location.hash), setupHints, practiceSetupSteps }, request);
+      }, { deadlineMs: 35000, owns: ownsQuestion, track: pending.current });
+      if (!ownsQuestion()) return;
       update((current) => ({ turns: replaceLast(current.turns, { question, reply }) }), askedFor);
       // AFTER THE ANSWER, AND ONLY AFTER ONE ARRIVED. Nothing about somebody's setup is worth saying to
       // a person still waiting to hear whether we could answer them at all - and a nudge under a failed
       // request reads as a change of subject away from the thing that just broke.
-      void probeSetup();
+      if (currentUser?.fhir?.resourceType === "Patient") void probeSetup();
     } catch {
-      if (!isLive(askedFor)) return;
+      if (!ownsQuestion()) return;
       // The server already turns every failure it can see into a refusal, so reaching here means the
       // request itself did not complete. Saying so plainly beats a spinner that never resolves.
       update((current) => ({ turns: replaceLast(current.turns, { question, failed: true }) }), askedFor);
     } finally {
-      if (isLive(askedFor)) {
+      if (ownsQuestion()) {
         update(() => ({ asking: false }), askedFor);
         inputRef.current?.focus();
       }
@@ -242,7 +260,7 @@ export const AssistantPanel = ({
               )}
               {turn.reply && (
                 <>
-                  {turn.reply.answer}
+                  <span className="whitespace-pre-line">{turn.reply.answer}</span>
                   {/* A refusal carries no destinations, so nothing reads as a suggestion under one. */}
                   {turn.reply.destinations.length > 0 && (
                     <ul className="ahr-assistant-links">
@@ -263,7 +281,7 @@ export const AssistantPanel = ({
         ))}
 
         {/* The setup nudge is chosen from a closed set, never composed, and follows an answer. */}
-        {nudge && turns.some((turn) => turn.reply) && (
+        {currentUser?.fhir?.resourceType === "Patient" && nudge && turns.some((turn) => turn.reply) && (
           <p className="ak-field-help ahr-assistant-nudge">
             {nudge.text}{" "}
             <button type="button" className="ak-link" onClick={() => navigate(nudge.route)}>

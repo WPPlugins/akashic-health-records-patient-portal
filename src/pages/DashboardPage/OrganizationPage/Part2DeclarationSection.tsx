@@ -230,7 +230,7 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
         {read.state === "unavailable" && (
           <>
             <p className="ak-card__description">
-              What is on file could not be read, so a new declaration cannot be saved against it.
+              We could not load the declaration on file, so you cannot save a new one yet.
             </p>
             <Button type="button" variant="outline" className="self-start" onClick={reread}>Try again</Button>
           </>

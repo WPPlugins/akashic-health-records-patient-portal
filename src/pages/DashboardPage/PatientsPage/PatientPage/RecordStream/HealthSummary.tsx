@@ -242,8 +242,8 @@ export const HealthSummary = () => {
                     {sectionStatus[section.key]?.incomplete && !sectionStatus[section.key]?.error && (
                         <p className="ak-notice ak-notice--sm" role="status" data-testid={`health-summary-incomplete-${section.key}`}>
                             {section.rows.length === 0
-                                ? "This section could not be read in full, so what it holds is not known."
-                                : "This section could not be read in full, so it may be incomplete."}
+                                ? "We could not load this section, so we cannot show what is in it."
+                                : "We could not load all of this section, so some items may be missing."}
                         </p>
                     )}
                     {sectionStatus[section.key]?.notCurrent && !sectionStatus[section.key]?.error && (

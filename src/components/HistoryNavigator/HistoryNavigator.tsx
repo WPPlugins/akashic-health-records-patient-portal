@@ -10,6 +10,8 @@ interface HistoryNavigatorProps<T extends Resource> {
     resourceId: string;
     renderHistoryItem?: (item: T, index: number) => React.ReactNode;
     questionnaireResponse?: QuestionnaireResponse;
+    /** Said above the versions, for a record whose screen also shows things that are kept on other records. */
+    note?: React.ReactNode;
     children: (showHistory: () => void) => React.ReactNode;
 }
 
@@ -18,6 +20,7 @@ export const HistoryNavigator = <T extends Resource>({
                                                          resourceId,
                                                          renderHistoryItem,
                                                          questionnaireResponse,
+                                                         note,
                                                          children
                                                      }: HistoryNavigatorProps<T>) => {
     const historyButtonRef = useRef<HTMLButtonElement>(null);
@@ -57,6 +60,8 @@ export const HistoryNavigator = <T extends Resource>({
                     <ChevronLeft className="w-4 h-4" />
                     Back to Details
                 </button>
+
+                {note && <p className="ak-field-help">{note}</p>}
 
                 <FhirHistory<T> resourceType={resourceType}
                                 resourceId={resourceId}

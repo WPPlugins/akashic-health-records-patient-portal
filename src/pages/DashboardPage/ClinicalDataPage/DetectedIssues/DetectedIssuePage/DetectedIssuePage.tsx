@@ -121,7 +121,7 @@ const EditDetectedIssuePage: React.FC = () => {
                 init(fetchedDetectedIssue);
             } catch (err) {
                 console.error('Error loading detected issue:', err);
-                setError('Could not load detected issue. Try again.');
+                setError('We could not load this clinical alert. Try again.');
             } finally {
                 setLoading(false);
             }
@@ -154,11 +154,11 @@ const EditDetectedIssuePage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Detected issue ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Clinical alert ${isNew ? 'created' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} detected issue:`, err);
-            setError(`Failed to ${isNew ? 'create' : 'update'} detected issue. Please try again.`);
+            setError('We could not save this clinical alert. Try again.');
         } finally {
             setSubmitting(false);
         }
@@ -266,7 +266,7 @@ const EditDetectedIssuePage: React.FC = () => {
                             <ArchiveConfirmModal
                                 open={archive.isOpen}
                                 onOpenChange={(o) => { if (!o) archive.close(); }}
-                                resourceLabel="Detected Issue"
+                                resourceLabel="clinical alert"
                                 submitting={archive.submitting}
                                 error={archive.error}
                                 onConfirm={async (reason, note) => {

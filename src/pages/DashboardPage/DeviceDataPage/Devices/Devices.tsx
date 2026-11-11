@@ -93,7 +93,7 @@ const Devices = () => {
           <Radio strokeWidth={1} size={50} className="mx-auto mb-5" />{" "}
           <div>
             <h3 className="text-lg font-semibold mb-3">
-              Could not load Devices
+              We could not load devices.
             </h3>
             <p className="text-muted-foreground">Try again later.</p>
           </div>
@@ -107,11 +107,9 @@ const Devices = () => {
       ) : !loading && devicesList.length === 0 ? (
         <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
           <Radio strokeWidth={1} size={50} className="mx-auto mb-5" />
-          <p className="text-lg font-bold">No Devices Added Yet</p>
+          <p className="text-lg font-bold">No devices yet</p>
           <p>
-            There are currently no medical devices linked to your health record.
-            Devices are added by your healthcare provider and will appear here
-            once assigned.
+            A care team adds devices to the record. They show here once added.
           </p>
         </div>
       ) : loading ? (

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { RECORD_ACTIONS } from '../../../utils/recordActions';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 import type { Encounter, Patient, Practitioner } from 'fhir/r4';
@@ -13,10 +13,11 @@ import type { Condition } from 'fhir/r4';
 import type { RecordProposal } from '../../../utils/recordProposals';
 import type { CataloguedKind } from '../../../utils/recordFieldCatalogue.generated';
 import { EarlierSaveNotice } from '../../../components/EarlierSaveNotice/EarlierSaveNotice';
-import { operationPartiesOf, useObservationOperation, type EarlierOutcome } from '../../../hooks/useObservationOperation';
+import { operationPartiesOf, useObservationOperation, type EarlierOutcome, type OperationRoutes } from '../../../hooks/useObservationOperation';
 import { useObservationServiceContext } from '../../../services/ObservationService';
 import { OPERATION_NOT_SAVED_MESSAGE, OPERATION_REUSED_MESSAGE, OPERATION_UNAVAILABLE_MESSAGE, operationNotYetAdmitted, operationReused, operationUnconfirmed } from '../../../utils/observationOperation';
 import { RecoveryFull, RecoveryUnavailable } from '../../../utils/messaging/sendRecovery';
+import { useVisitNoteWriteAccess, withVisitNoteTransport } from './visitNoteWriteAccess';
 
 /**
  * The one proposed item currently being added, and the write behind it.
@@ -54,6 +55,8 @@ export const FileProposedItem: React.FC<Props> = ({
     const fileRecordItem = useFileRecordItem();
     const signedIn = useAuthServiceContext();
     const { currentUser } = signedIn;
+    const writeAccess = useVisitNoteWriteAccess();
+    const paused = Boolean(writeAccess && !writeAccess.allowed);
 
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string>();
@@ -73,20 +76,31 @@ export const FileProposedItem: React.FC<Props> = ({
         setUnconfirmed(false);
         setUnlinked(undefined);
     });
+    const mayWrite = () => {
+        try {
+            writeAccess?.admit();
+            return true;
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : 'We could not check who can write this visit note. Try again.');
+            return false;
+        }
+    };
 
     // Linking again is safe: a visit that already lists the diagnosis is left as it is.
     const linkToVisit = async (stored: Condition) => {
+        if (!mayWrite()) return;
         const operation = scope.start();
         setSaving(true);
         setError(undefined);
         try {
-            await operation.step(() => linkDiagnosisToItsEncounter(stored, operation.transport), true);
+            const transport = withVisitNoteTransport(operation.transport, writeAccess);
+            await operation.step(() => linkDiagnosisToItsEncounter(stored, transport), true);
             onClose();
         } catch (err) {
             if (isSaveRetired(err) || !operation.belongs()) return;
             console.error('Diagnosis not linked to its encounter:', err);
             setError(outcomeUnknown(err)
-                ? 'Whether the diagnosis was linked to this visit could not be confirmed. Linking again is safe.'
+                ? 'We could not check that the diagnosis was linked to this visit. It is safe to link it again.'
                 : 'The diagnosis could not be linked to this visit. Try linking again.');
         } finally {
             if (operation.belongs()) setSaving(false);
@@ -94,7 +108,17 @@ export const FileProposedItem: React.FC<Props> = ({
     };
     // A reading is filed under one operation id; an earlier filing of it never confirmed is checked when this opens.
     const isReading = proposal.kind === 'observation';
-    const reading = useObservationOperation(`visit-note-item:${proposal.id}`, operationPartiesOf(signedIn, patient?.id), useObservationServiceContext());
+    const observationRoutes: OperationRoutes = useObservationServiceContext();
+    const finishObservation = observationRoutes.finishObservationOperation;
+    const routes = useMemo<OperationRoutes>(() => ({
+        fetchObservationOperation: observationRoutes.fetchObservationOperation,
+        finishObservationOperation: finishObservation ? (operationId, patientId, transport, continuation) => {
+            writeAccess?.admit();
+            return finishObservation(operationId, patientId,
+                transport ? withVisitNoteTransport(transport, writeAccess) : transport, continuation);
+        } : undefined,
+    }), [observationRoutes.fetchObservationOperation, finishObservation, writeAccess]);
+    const reading = useObservationOperation(`visit-note-item:${proposal.id}`, operationPartiesOf(signedIn, patient?.id), routes);
     useEffect(() => {
         if (isReading) void reading.opening();
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -105,12 +129,13 @@ export const FileProposedItem: React.FC<Props> = ({
             onFiled(proposal.id, {});
             onClose();
         } else if (result) {
-            setError('The earlier filing was refused, so nothing was saved from it.');
+            setError('The earlier save was not accepted, so nothing from it was saved.');
         }
     };
     const patientName = patient ? formatFhirHumanName(patient.name) : '';
 
     const save = async (values: Record<string, unknown>) => {
+        if (!mayWrite()) return;
         // Nothing can be filed without a patient to file it against, and this says so rather than
         // posting a resource whose subject would be undefined.
         if (!patient) {
@@ -145,7 +170,7 @@ export const FileProposedItem: React.FC<Props> = ({
                 patient,
                 encounter,
                 practitioner: currentUser?.fhir as Practitioner | undefined,
-                operation,
+                operation: { ...operation, transport: withVisitNoteTransport(operation.transport, writeAccess) },
                 operationId,
             });
             if (operationId) reading.settled(operationId);
@@ -206,8 +231,8 @@ export const FileProposedItem: React.FC<Props> = ({
             onClose={onClose}
             onSave={save}
             saving={saving}
-            held={unconfirmed || (isReading && Boolean(reading.earlier))}
-            locked={Boolean(unlinked)}
+            held={paused || unconfirmed || (isReading && Boolean(reading.earlier))}
+            locked={paused || Boolean(unlinked)}
             saveLabel={unlinked ? 'Link to this visit' : undefined}
             /*
                 SHOWN INSIDE THE OVERLAY, because the overlay deliberately STAYS OPEN on a failure - so
@@ -218,14 +243,22 @@ export const FileProposedItem: React.FC<Props> = ({
                 hides it, so the save appeared to do nothing at all.
             */
             error={error}
-            notice={isReading && reading.earlier ? (
-                <EarlierSaveNotice
-                    earlier={reading.earlier}
-                    onCheck={() => void settleEarlier(reading.check())}
-                    onFinish={() => void settleEarlier(reading.finish())}
-                    onStartNew={() => { setError(undefined); reading.startNew(); }}
-                />
-            ) : undefined}
+            notice={<>
+                {paused && <p role="status" className="ak-field-help">
+                    {writeAccess?.state === 'checking' ? 'Checking who can write this visit note…' : <>
+                        We could not check who can write this visit note.{' '}
+                        <button type="button" className="btn btn-blue-ghost-sm" onClick={writeAccess?.retry}>Try again</button>
+                    </>}
+                </p>}
+                {isReading && reading.earlier ? (
+                    <EarlierSaveNotice
+                        earlier={reading.earlier}
+                        onCheck={() => void settleEarlier(reading.check())}
+                        onFinish={() => { if (mayWrite()) void settleEarlier(reading.finish()); }}
+                        onStartNew={() => { setError(undefined); reading.startNew(); }}
+                    />
+                ) : undefined}
+            </>}
             // Titled by kind, as the deck draws it; the item itself is in the body's first band.
             title={kindLabel}
             closeLabel={`Close ${kindLabel.toLowerCase()} without saving`}

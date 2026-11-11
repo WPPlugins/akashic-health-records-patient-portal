@@ -158,11 +158,11 @@ const EditProcedurePage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Procedure ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Procedure ${isNew ? 'created' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} procedure:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} procedure`));
+            setError(describeWriteFailure(err, 'We could not save this procedure'));
         } finally {
             setSubmitting(false);
         }

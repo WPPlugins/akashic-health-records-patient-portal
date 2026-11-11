@@ -53,9 +53,9 @@ const ParticipantMember: React.FC<{ index: number; disabled: boolean; readonly: 
                                  context={`participant.${index}.member`}
                                  referenceTypes={[
                                      { name: 'Practitioner', key: 'Practitioner' },
-                                     { name: 'RelatedPerson', key: 'RelatedPerson' },
+                                     { name: 'Family member or caregiver', key: 'RelatedPerson' },
                                      { name: 'Patient', key: 'Patient' },
-                                     { name: 'CareTeam', key: 'CareTeam' }
+                                     { name: 'Care team', key: 'CareTeam' }
                                  ]}
                                  getReferenceList={(referenceType: string): FhirResource[] => {
                                      switch (referenceType) {
@@ -178,7 +178,7 @@ export const FhirCareTeam: React.FC<FhirCareTeamProps> = ({ elevated = true, dis
                     {/*<Spacer margin={spacerMargin}/>*/}
 
                     {/* period */}
-                    <FhirPeriod label="Time period team covers"
+                    <FhirPeriod label="When this team is active"
                                 context="period"
                                 disabled={disabled}
                                 readonly={isPatient}/>
@@ -186,7 +186,7 @@ export const FhirCareTeam: React.FC<FhirCareTeamProps> = ({ elevated = true, dis
                     <Spacer margin={spacerMargin}/>
 
                     {/* encounter */}
-                    <FhirReference label="Encounter created as part of"
+                    <FhirReference label="Visit"
                                    context="encounter"
                                    referenceType="Encounter"
                                    referenceList={encountersList}
@@ -282,7 +282,7 @@ export const FhirCareTeam: React.FC<FhirCareTeamProps> = ({ elevated = true, dis
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* participant.period */}
-                                                        <FhirPeriod label="Time period of participant"
+                                                        <FhirPeriod label="When this member is on the team"
                                                                     context={`participant.${index}.period`}
                                                                     disabled={disabled}
                                                                     readonly={isPatient}/>
@@ -354,7 +354,7 @@ export const FhirCareTeam: React.FC<FhirCareTeamProps> = ({ elevated = true, dis
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* telecom */}
-                                        <FhirContactPoint label="A contact detail for the care team (that applies to all members)"
+                                        <FhirContactPoint label="Contact details for the whole team"
                                                           telecoms={telecomFieldArray}
                                                           disabled={disabled}
                                                           readonly={isPatient}/>
@@ -373,7 +373,7 @@ export const FhirCareTeam: React.FC<FhirCareTeamProps> = ({ elevated = true, dis
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* note */}
-                                        <FhirAnnotation label="Comments made about the CareTeam"
+                                        <FhirAnnotation label="Notes about this care team"
                                                         context={`note`}
                                                         disabled={disabled}
                                                         readonly={isPatient}/>

@@ -53,8 +53,7 @@ import { DismissibleAlert } from "./dismissible-alert"
  * rendered. A hand-typed straight quote elsewhere would silently fail to match this string.
  */
 export const RESOURCE_LOAD_FAILURE_DETAIL =
-    "You may not have access to this patient’s record, or the connection failed. " +
-    "This is not a statement that the patient has none on file."
+    "You may not have access to this patient’s record, or the connection failed. Try again later."
 
 /** The bolded lead of the failure sentence: `We couldn't load conditions.` */
 export const resourceLoadFailureHeadline = (resourceLabel: string) =>
@@ -64,7 +63,7 @@ export const resourceLoadFailureHeadline = (resourceLabel: string) =>
 export const resourceRefusedHeadline = (resourceLabel: string) =>
     `${resourceLabel.charAt(0).toUpperCase()}${resourceLabel.slice(1)} are not available to you.`
 
-export const RESOURCE_REFUSED_DETAIL = "This is not a statement that the patient has none on file."
+export const RESOURCE_REFUSED_DETAIL = "The patient may still have some on file."
 
 /** The complete failure sentence, headline + detail, as a clinician reads it. */
 export const resourceLoadFailureMessage = (resourceLabel: string) =>

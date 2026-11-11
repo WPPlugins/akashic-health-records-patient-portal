@@ -536,7 +536,7 @@ const EditLocationPage = ({
       await reloadBaseline({ baseline, operation, readNow: (transport) => fetchLocation(id, true, transport) });
     } catch (reloadError) {
       if (isSaveRetired(reloadError)) return;
-      setError("The record could not be read. Try Reload record again.");
+      setError("We could not load this location. Press Reload record to try again.");
     } finally {
       if (operation.belongs()) setReloading(false);
     }
@@ -814,7 +814,7 @@ const EditLocationPage = ({
       );
 
       if (isModal) {
-        toast.success("Location deleted successfully.", { position: "top-right" });
+        toast.success("Location deleted.", { position: "top-right" });
         onDeleted?.(deleting);
         onRequestClose?.();
       }
@@ -822,7 +822,7 @@ const EditLocationPage = ({
       if (isSaveRetired(error)) return;
       console.error("Failed to delete location:", error);
       // A refusal (staff with no other site) repeats on retry; the server's sentence names the fix.
-      setError(isSaveTimedOut(error) ? ownFailureSentence(error) : describeWriteFailure(error, "Failed to delete location"));
+      setError(isSaveTimedOut(error) ? ownFailureSentence(error) : describeWriteFailure(error, "We could not delete the location"));
     } finally {
       operationStatusToast.dismiss(operationToastId);
       if (operation.belongs()) setSubmitting(false);

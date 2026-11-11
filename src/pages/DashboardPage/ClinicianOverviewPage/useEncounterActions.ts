@@ -44,14 +44,14 @@ const DEFAULT_ENCOUNTER_TYPE = [
 const REUSABLE_ENCOUNTER_STATUSES = ['planned', 'arrived', 'triaged', 'in-progress', 'onleave'];
 
 /** Why a new visit was not created: its start could not be kept safely enough to resend as the same start. */
-export const VISIT_START_NOT_KEPT = 'This visit was not started: this browser could not keep track of the start, so trying again could '
-  + 'create a second visit. Allow this site to store data, then try again.';
-export const VISIT_START_UNREADABLE = 'This visit was not started: an earlier start of it in this tab could not be read. '
-  + 'Refresh the board to find that visit before starting another.';
-export const VISIT_START_SCOPE_UNCONFIRMED = 'The original visit start cannot be confirmed here. It is kept for assistance.';
+export const VISIT_START_NOT_KEPT = 'This visit was not started. This browser cannot save data for this site, so trying again could '
+  + 'start a second visit. Allow this site to store data, then try again.';
+export const VISIT_START_UNREADABLE = 'This visit was not started. We could not read an earlier start of it in this tab. '
+  + 'Refresh the board and look for that visit before starting another.';
+export const VISIT_START_SCOPE_UNCONFIRMED = 'We could not check the first start of this visit here. Akashic support can look it up.';
 
-export const UNCONFIRMED_VISIT_RETRY = 'Starting this visit may already have been saved, though it is not showing yet.'
-  + ' Start it again anyway? Choose Cancel to wait a moment and try again.';
+export const UNCONFIRMED_VISIT_RETRY = 'This visit may already have started, but it is not showing yet.'
+  + ' Start it again anyway? Choose Cancel to wait a moment and check again.';
 
 interface EncounterActionsOptions {
   /**

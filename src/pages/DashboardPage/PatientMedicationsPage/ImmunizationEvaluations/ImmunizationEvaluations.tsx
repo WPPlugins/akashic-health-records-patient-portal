@@ -147,8 +147,8 @@ const ImmunizationEvaluations = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel="immunization evaluations"
-                emptyMessage="No immunization evaluation records found."
+                resourceLabel="vaccine dose checks"
+                emptyMessage="No vaccine dose checks found."
                 onDismissError={clearError}
             />
 

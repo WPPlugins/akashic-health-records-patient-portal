@@ -116,7 +116,7 @@ const ReplyBox: React.FC<{
             return;
         }
         setFailed(result.state === 'not-sent' ? result.reason
-            : result.unsure ? 'That reply was not confirmed. ' + MAY_HAVE_BEEN_SENT
+            : result.unsure ? 'We could not check that your reply was sent. ' + MAY_HAVE_BEEN_SENT
                 : 'That reply did not send. Your text is still here. Check it before sending again.');
     };
 
@@ -230,7 +230,7 @@ export const OwedWorkPanel: React.FC<Props> = ({
                                         {result.patientDisplay || 'Name unavailable'}
                                     </span>
                                     <span className="block truncate text-xs text-muted-foreground">
-                                        {result.test || 'Test unnamed'}
+                                        {result.test || 'Unnamed test'}
                                         {result.kind && ` · ${result.kind === 'imaging' ? 'Imaging' : 'Lab test'}`}
                                     </span>
                                 </span>

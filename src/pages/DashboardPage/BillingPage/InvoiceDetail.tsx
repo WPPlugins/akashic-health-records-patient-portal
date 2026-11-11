@@ -269,7 +269,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             applyUpdate(await setInvoiceStatus(invoice, 'issued'));
         } catch (issueError) {
             console.error('Failed to issue invoice:', issueError);
-            setActionError('Failed to issue the invoice. Please try again.');
+            setActionError('We could not issue the invoice. Try again.');
         } finally {
             setActionSubmitting(false);
         }
@@ -289,7 +289,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             setStatusModal(null);
         } catch (statusError) {
             console.error('Failed to update invoice status:', statusError);
-            setActionError('Failed to update the invoice. Please try again.');
+            setActionError('We could not update the invoice. Try again.');
         } finally {
             setActionSubmitting(false);
         }
@@ -472,7 +472,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             console.error('Could not keep the checkout attempt:', storageError);
             if (current()) {
                 setPaySubmitting(false);
-                setPayError('This device could not prepare the payment for a safe retry. Please try again, or pay at the desk.');
+                setPayError('We could not start the payment. Try again, or pay at the desk.');
             }
         };
 
@@ -647,7 +647,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
                 setPartialPayError('This invoice changed while saving. Nothing was changed; try again.');
                 await refreshInvoice(invoice.id);
             } else {
-                setPartialPayError('Failed to update the partial payment setting. Please try again.');
+                setPartialPayError('We could not update the partial payment setting. Try again.');
             }
         } finally {
             setPartialPaySubmitting(false);
@@ -856,7 +856,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
                 <div role="alert" className="ak-notice ak-notice--error flex flex-col items-start gap-2">
                     <span>
                         {paymentsRead === 'incomplete'
-                            ? 'Payments on this invoice could not be read in full, so the amount still owed is not shown.'
+                            ? 'We could not load all payments on this invoice, so the amount still owed is not shown.'
                             : 'Payments on this invoice could not be loaded, so the amount still owed is not shown.'}
                     </span>
                     <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setPaymentsAttempt((n) => n + 1)}>

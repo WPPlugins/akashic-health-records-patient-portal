@@ -26,7 +26,7 @@ const RECOVERED_NOTES: Record<string, string> = {
     withdrawn: 'Your earlier submission was withdrawn.',
     replaced: 'Your earlier submission was replaced by a newer one.',
     executed: 'Your earlier submission was counter-signed and is now in force.',
-    retired: 'Your earlier submission was retired before it arrived.',
+    retired: 'Your earlier upload was discarded before it arrived.',
     'not-admitted': 'Your earlier submission never arrived. You can send it again.',
 };
 
@@ -102,7 +102,7 @@ const BaaPage: React.FC = () => {
     const reloadStatus = useCallback(() => {
         getBaa()
             .then(setBaaRecord)
-            .catch((err) => setError(relayServerFailure(err, 'Failed to load BAA status.')));
+            .catch((err) => setError(relayServerFailure(err, 'We could not load your BAA status. Try again.')));
     }, [getBaa]);
 
     /**
@@ -152,13 +152,13 @@ const BaaPage: React.FC = () => {
             if (!live()) return;
             clearBaaUploadReference(practiceId, reference.attemptId);
             setOpenAttempt(null);
-            setNote('Your earlier submission was retired. You can send it again.');
+            setNote('Your earlier upload was discarded. You can upload it again.');
             reloadStatus();
         } catch (err) {
             if (!live() || isSaveRetired(err)) return;
             // Admitted first: what it became is read again rather than assumed.
             if (codeOf(err) === 'attempt-has-standing') void checkOpenAttempt();
-            else setNote(relayServerFailure(err, 'That submission could not be retired. Check it again shortly.'));
+            else setNote(relayServerFailure(err, 'We could not discard that upload. Check it again shortly.'));
         } finally {
             setAttemptBusy(false);
         }
@@ -172,7 +172,7 @@ const BaaPage: React.FC = () => {
 
     const openUpload = () => {
         if (openAttempt && openAttempt.kind !== 'unproved') {
-            setNote('Your earlier submission is not settled yet. Check it or retire it before sending another.');
+            setNote('We are not sure your earlier upload arrived. Check it or discard it before you upload another.');
             return;
         }
         setShowUploadModal(true);
@@ -222,7 +222,7 @@ const BaaPage: React.FC = () => {
     useEffect(() => {
         getBaa()
             .then(setBaaRecord)
-            .catch((err) => setError(relayServerFailure(err, 'Failed to load BAA status.')))
+            .catch((err) => setError(relayServerFailure(err, 'We could not load your BAA status. Try again.')))
             .finally(() => setIsLoading(false));
     }, [getBaa]);
 
@@ -283,7 +283,7 @@ const BaaPage: React.FC = () => {
                             <p>We could not confirm your earlier submission. It may still arrive.</p>
                             <p className="mt-2 flex gap-2">
                                 <button type="button" className="btn btn-blue-ghost" disabled={attemptBusy} onClick={() => void checkOpenAttempt()}>Check again</button>
-                                <button type="button" className="btn btn-red-ghost" disabled={attemptBusy} onClick={() => void retireOpenAttempt(openAttempt.reference)}>Retire it</button>
+                                <button type="button" className="btn btn-red-ghost" disabled={attemptBusy} onClick={() => void retireOpenAttempt(openAttempt.reference)}>Discard this upload</button>
                             </p>
                         </>
                     )}
@@ -428,7 +428,7 @@ const BaaPage: React.FC = () => {
                         </p>
                     </div>
                     {baaRecord?.currentUnconfirmed
-                        ? <span className="chip">Current status unconfirmed</span>
+                        ? <span className="chip">Could not check status</span>
                         : status && <StatusBadge status={status} />}
                 </div>
             </div>
@@ -467,7 +467,7 @@ const BaaPage: React.FC = () => {
                                 setIsLoading(true);
                                 getBaa()
                                     .then(setBaaRecord)
-                                    .catch((err) => setError(relayServerFailure(err, 'Failed to load BAA status.')))
+                                    .catch((err) => setError(relayServerFailure(err, 'We could not load your BAA status. Try again.')))
                                     .finally(() => setIsLoading(false));
                             }}
                         >

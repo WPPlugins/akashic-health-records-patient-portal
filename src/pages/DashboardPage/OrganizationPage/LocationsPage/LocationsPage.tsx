@@ -214,7 +214,7 @@ const LocationsPage = () => {
       setDeletingRoom(undefined);
     } catch (err) {
       console.error("Failed to delete room:", err);
-      setDeleteRoomError("Failed to delete this room. Please try again.");
+      setDeleteRoomError("We could not delete this room. Try again.");
     } finally {
       setDeletingRoomBusy(false);
     }
@@ -248,7 +248,7 @@ const LocationsPage = () => {
     } catch (err) {
       console.error("Failed to delete the telehealth location:", err);
       setDeleteVirtualError(
-        "Failed to delete this telehealth location. Please try again.",
+        "We could not delete this telehealth location. Try again.",
       );
     } finally {
       setDeletingVirtualBusy(false);

@@ -204,7 +204,7 @@ export const EncounterCarePlanPanel: React.FC<{ patient?: Patient; listsOtherPra
                         <EmptyState
                             size="compact"
                             title="No shared team"
-                            description="This patient is on no collaboration team you belong to."
+                            description="This patient is not on any of your collaboration teams."
                         />
                     ) : (
                         <select id="care-plan-team" className={field} value={teamId}

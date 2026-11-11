@@ -12,4 +12,4 @@ export function practiceDecisionFollowUp(incomplete: PracticeDecisionConsequence
     return { appointments, teams, other, any: appointments || teams || other };
 }
 
-export const PRACTICE_TEAM_PENDING_COPY = 'Care team updates for this practice are still pending.';
+export const PRACTICE_TEAM_PENDING_COPY = 'We are still removing this practice from your care teams.';

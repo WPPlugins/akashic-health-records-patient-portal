@@ -72,7 +72,7 @@ export const OpenVisitsPanel = ({ visits, failed, onEnter }: OpenVisitsPanelProp
                   <span className="ak-row__detail block">
                     {visit.atISO
                       ? `Open since ${new Date(visit.atISO).toLocaleDateString()}`
-                      : 'Open, with no start recorded'}
+                      : 'Open, start time not recorded'}
                     {visit.status === 'onleave' ? ' · on leave' : ''}
                   </span>
                 </span>

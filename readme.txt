@@ -3,7 +3,7 @@ Contributors: codemonkeys
 Tags: patient portal, appointment booking, ehr, telehealth, hipaa
 Requires at least: 6.6
 Tested up to: 7.1.4
-Stable tag: 1.1.2
+Stable tag: 1.1.3
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -140,10 +140,18 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 
 == Changelog ==
 
+= 1.1.3 =
+* A new practice owner goes straight to sign-in after creating their account.
+* Practice setup opens where you left off after a page reload, including the first clinician step.
+* New schedule periods are saved for the right clinician.
+* Patients see where their imported records are, and each connected record system keeps its own row.
+* Clearer signup and setup wording, including where to find the Accept link.
+
 = 1.1.2 =
-* Onboarding: new practices get their first clinician seat; staff stay signed in after joining.
+* New practices can add their first clinician. Owners can add their own clinician role without signing out, and staff stay signed in after joining.
+* Assistant points people to a support ticket when agreement follow-up is unfinished. AI Notes gives clearer messages when recording minutes run out.
 * Messages, presence and billing fixes; faster message delivery.
-* Patient record import from Epic and Athena runs to the end.
+* Epic connections are easier to find, and a failed connection attempt can be started again. Patient record import from Epic and Athena runs to the end.
 
 = 1.1.1 =
 * The staff portal opens after ownership is confirmed.
@@ -168,6 +176,12 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 * Family and caregiver access with sharing permissions.
 
 == Upgrade Notice ==
+
+= 1.1.3 =
+Back up your website, then update to 1.1.3. Fixes signup and practice setup for new practices.
+
+= 1.1.2 =
+Back up your website, then replace the 1.1.1 plugin using WordPress's upload-and-replace flow.
 
 = 1.1.1 =
 Back up your website, then replace the 1.1 plugin using WordPress's upload-and-replace flow.

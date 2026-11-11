@@ -81,7 +81,7 @@ export const FhirDeviceUseStatement: React.FC<FhirDeviceUseStatementProps> = ({ 
             </CardHeader>
             <CardBody>
                 {/* device */}
-                <FhirReference label='Reference to device used'
+                <FhirReference label='Device used'
                                context={`device`}
                                referenceType='Device'
                                referenceList={devicesList}
@@ -120,7 +120,7 @@ export const FhirDeviceUseStatement: React.FC<FhirDeviceUseStatementProps> = ({ 
                             render={({ field }) => (
                                 <InputControl
                                               {...field}
-                                              label="When statement was recorded"
+                                              label="When this was recorded"
                                               type="datetime-local"/>
                             )}/>
                 <Spacer margin={spacerMargin}/>
@@ -130,12 +130,12 @@ export const FhirDeviceUseStatement: React.FC<FhirDeviceUseStatementProps> = ({ 
                 <Spacer margin={spacerMargin}/>
 
                 {/* timingType */}
-                <TypeSelector label="Timing Information Type"
+                <TypeSelector label="When it was used"
                               context="timingType"
                               options={[
                                   { name: 'Date', key: 'dateTime' },
-                                  { name: 'Period', key: 'period' },
-                                  { name: 'Timing', key: 'timing' }
+                                  { name: 'Date range', key: 'period' },
+                                  { name: 'Repeating schedule', key: 'timing' }
                               ]}
                               required={false}
                               disabled={disabled}/>
@@ -152,7 +152,7 @@ export const FhirDeviceUseStatement: React.FC<FhirDeviceUseStatementProps> = ({ 
                                     render={({ field }) => (
                                         <InputControl
                                                       {...field}
-                                                      label="Date Used"
+                                                      label="Date used"
                                                       type="datetime-local"/>
                                     )}/>
 
@@ -163,7 +163,7 @@ export const FhirDeviceUseStatement: React.FC<FhirDeviceUseStatementProps> = ({ 
                 {timingType === 'period' && (
                     <>
                         {/* timingPeriod */}
-                        <FhirPeriod label="Usage Period"
+                        <FhirPeriod label="Dates used"
                                     context="timingPeriod"
                                     disabled={disabled}/>
 
@@ -186,7 +186,7 @@ export const FhirDeviceUseStatement: React.FC<FhirDeviceUseStatementProps> = ({ 
                 <TabPanel initialTabName="reason"
                           tabs={[
                               { name: 'reason', title: 'Reason' },
-                              { name: 'derivedFrom', title: 'Supporting Information' },
+                              { name: 'derivedFrom', title: 'Supporting records' },
                               { name: 'notes', title: 'Notes' }
                           ]}>
                     {(tab) => {
@@ -207,12 +207,12 @@ export const FhirDeviceUseStatement: React.FC<FhirDeviceUseStatementProps> = ({ 
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* reasonReference */}
-                                    <FhirReferenceCollection label="Reason References"
+                                    <FhirReferenceCollection label="Records that explain the reason"
                                                              references={reasonReferenceFieldArray}
                                                              context="reasonReference"
                                                              referenceTypes={[
                                                                  { name: 'Condition', key: 'Condition' },
-                                                                 { name: 'Observation', key: 'Observation' }
+                                                                 { name: 'Result or reading', key: 'Observation' }
                                                              ]}
                                                              getReferenceList={(referenceType: string): FhirResource[] => {
                                                                  switch (referenceType) {
@@ -239,7 +239,7 @@ export const FhirDeviceUseStatement: React.FC<FhirDeviceUseStatementProps> = ({ 
                                 <div style={{ paddingTop: '16px' }}>
                                     <Spacer margin={spacerMargin}/>
 
-                                    <FhirReferenceCollection label="Supporting Information"
+                                    <FhirReferenceCollection label="Supporting records"
                                                              references={derivedFromFieldArray}
                                                              context="derivedFrom"
                                                              referenceTypes={[
@@ -269,7 +269,7 @@ export const FhirDeviceUseStatement: React.FC<FhirDeviceUseStatementProps> = ({ 
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* note */}
-                                    <FhirAnnotation label="Addition details (comments, instructions)"
+                                    <FhirAnnotation label="Notes"
                                                     context={`note`}
                                                     disabled={disabled}/>
 

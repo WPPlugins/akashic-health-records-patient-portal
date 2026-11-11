@@ -166,11 +166,11 @@ const EditVisionPrescriptionPage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Vision prescription ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Vision prescription ${isNew ? 'created' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} vision prescription:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} vision prescription`));
+            setError(describeWriteFailure(err, 'We could not save this vision prescription'));
         } finally {
             setSubmitting(false);
         }

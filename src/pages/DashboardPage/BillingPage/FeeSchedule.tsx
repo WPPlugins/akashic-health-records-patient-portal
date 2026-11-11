@@ -259,7 +259,7 @@ const FeeSchedule = () => {
                                             </p>
                                         ) : didFail ? (
                                             <p className="ak-field-error">
-                                                Failed to save — try again
+                                                Could not save. Try again.
                                             </p>
                                         ) : null}
                                     </div>

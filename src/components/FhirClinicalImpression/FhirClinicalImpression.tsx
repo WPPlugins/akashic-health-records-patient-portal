@@ -90,7 +90,7 @@ const InvestigationItemReferences: React.FC<{ index: number; disabled: boolean; 
     const { riskAssessmentsList } = useFhirRiskAssessments();
 
     return (
-        <FhirReferenceCollection label="Record of a specific investigation"
+        <FhirReferenceCollection label="Investigation records"
                                  references={itemReferenceFieldArray}
                                  context={`investigation.${index}.item`}
                                  referenceTypes={[
@@ -222,7 +222,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                         empty. Asking somebody to find themselves in a picker to save their own note is
                         friction, not safety - but the field stays, because a scribe writing on somebody
                         else's behalf has to be able to name the clinician who actually assessed. */}
-                    <FhirReference label="The clinician performing the assessment"
+                    <FhirReference label="Assessor"
                                    context="assessor"
                                    referenceType="Practitioner"
                                    referenceList={practitionersList.map(p => p.practitioner)}
@@ -241,7 +241,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                     {/*<Spacer margin={spacerMargin}/>*/}
 
                     {/* code */}
-                    {/*<FhirCodeableConcept label="Clinical Impression Type"*/}
+                    {/*<FhirCodeableConcept label="Assessment type"*/}
                     {/*                     context="code"*/}
                     {/*                     options={clinicalImpressionCodeOptions}*/}
                     {/*                     disabled={submitting}/>*/}
@@ -255,10 +255,10 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                                 disabled={disabled}
                                 render={({ field }) => (
                                     <TextareaControl
-                                                     label="Why/how the assessment was performed"
+                                                     label="Description"
                                                      value={field.value}
                                                      onChange={field.onChange}
-                                                     placeholder="Description of the clinical impression"
+                                                     placeholder="What you assessed and why"
                                                      rows={4}/>
                                 )}/>
 
@@ -272,14 +272,14 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                                 render={({ field }) => (
                                     <InputControl
                                                   {...field}
-                                                  label="When the assessment was documented"
+                                                  label="Date documented"
                                                   type="datetime-local"/>
                                 )}/>
 
                     <Spacer margin={spacerMargin}/>
 
                     {/* effectiveType */}
-                    <TypeSelector label="Time of assessment"
+                    <TypeSelector label="Assessed"
                                   context="effectiveType"
                                   options={[
                                       { name: 'Date', key: 'dateTime' },
@@ -300,7 +300,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                                         render={({ field }) => (
                                             <InputControl
                                                           {...field}
-                                                          label="Time of assessment Date"
+                                                          label="Assessment date"
                                                           type="datetime-local"/>
                                         )}/>
 
@@ -311,7 +311,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                     {watch('effectiveType') === 'period' && (
                         <>
                             {/* effectivePeriod */}
-                            <FhirPeriod label="Time of assessment Period"
+                            <FhirPeriod label="Assessment period"
                                         context="effectivePeriod"
                                         disabled={disabled}
                                         readonly={isPatient}/>
@@ -330,14 +330,14 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                                                      label="Summary"
                                                      value={field.value}
                                                      onChange={field.onChange}
-                                                     placeholder="Summary of the impression"
+                                                     placeholder="Summary"
                                                      rows={4}/>
                                 )}/>
 
                     <Spacer margin={spacerMargin}/>
 
                     {/* encounter */}
-                    <FhirReference label="Encounter created as part of"
+                    <FhirReference label="Visit"
                                    context="encounter"
                                    referenceType="Encounter"
                                    referenceList={encountersList}
@@ -348,7 +348,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                     <Spacer margin={spacerMargin}/>
 
                     {/* previous */}
-                    <FhirReference label="Reference to last assessment"
+                    <FhirReference label="Previous assessment"
                                    context="previous"
                                    referenceType="ClinicalImpression"
                                    referenceList={clinicalImpressionsList}
@@ -376,7 +376,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                                 <Disabled isDisabled={isPatient}>
                                     <div style={{ paddingTop: '16px' }}>
                                         {/* problem */}
-                                        <FhirReferenceCollection label="Relevant impressions of patient state"
+                                        <FhirReferenceCollection label="Problems considered"
                                                                  references={problemFieldArray}
                                                                  context="problem"
                                                                  referenceTypes={[
@@ -578,7 +578,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                                                     </CardHeader>
                                                     <CardBody>
                                                         {/* code */}
-                                                        <FhirCodeableConcept label="Investigation Code"
+                                                        <FhirCodeableConcept label="Investigation"
                                                                              context={`investigation.${index}.code`}
                                                                              options={investigationSets}
                                                                              loading={loading}
@@ -624,7 +624,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* prognosisCodeableConcept */}
-                                        <FhirCodeableConcept label="Estimate of likely outcome"
+                                        <FhirCodeableConcept label="Prognosis"
                                                              context="prognosisCodeableConcept"
                                                              options={clinicalimpressionPrognosis}
                                                              multiple={true}
@@ -634,7 +634,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* priorPrescription */}
-                                        <FhirReference label="RiskAssessment expressing likely outcome"
+                                        <FhirReference label="Risk assessment for the prognosis"
                                                        context="prognosisReference"
                                                        referenceType="RiskAssessment"
                                                        referenceList={riskAssessmentsList}
@@ -661,7 +661,7 @@ export const FhirClinicalImpression: React.FC<FhirClinicalImpressionProps> = ({ 
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* note */}
-                                        <FhirAnnotation label="Comments made about the Clinical Impression"
+                                        <FhirAnnotation label="Notes"
                                                         context={`note`}
                                                         disabled={disabled}
                                                         readonly={isPatient}/>

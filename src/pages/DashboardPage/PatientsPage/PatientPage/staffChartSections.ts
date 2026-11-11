@@ -23,7 +23,7 @@ export const BASE_STAFF_SECTIONS: PatientNavSection[] = [
   // In BASE (not CHART) sections on purpose, for the same reason Access Log is: paperwork is
   // front-desk work before it is clinical work. A receptionist checking whether intake came back is
   // the commonest reader of both.
-  { id: "questionnaire-responses", label: "Questionnaire Answers" },
+  { id: "questionnaire-responses", label: "Form answers" },
   { id: "documents", label: "Documents" },
   { id: "notes", label: "Internal Notes" },
   // - "who has been in this chart". In BASE (not CHART) sections on purpose: the server route
@@ -41,29 +41,29 @@ export const RECORD_SECTION_GROUPS: PatientNavSection[] = [
     { id: "conditions", label: "Conditions" },
     { id: "procedures", label: "Procedures" },
     { id: "adverse-events", label: "Adverse Events" },
-    { id: "clinical-impressions", label: "Clinical Impressions" },
-    { id: "detected-issues", label: "Detected Issues" },
+    { id: "clinical-impressions", label: "Assessments" },
+    { id: "detected-issues", label: "Clinical alerts" },
   ]},
   { id: "diagnostics", label: "Diagnostics", subSections: [
-    { id: "observations", label: "Observations" },
+    { id: "observations", label: "Results and readings" },
     { id: "body-structures", label: "Body Structures" },
     { id: "diagnostics-reports", label: "Diagnostic Reports" },
     { id: "media", label: "Media" },
     { id: "imaging-studies", label: "Imaging" },
   ]},
   { id: "medications", label: "Medications", subSections: [
-    { id: "medication-statements", label: "Medication Statements" },
-    { id: "medication-requests", label: "Medication Requests" },
-    { id: "medication-administrations", label: "Administrations" },
-    { id: "medication-dispenses", label: "Dispenses" },
-    { id: "immunizations", label: "Immunizations" },
-    { id: "immunization-evaluations", label: "Immunization Evaluations" },
-    { id: "immunization-recommendations", label: "Immunization Recommendations" },
+    { id: "medication-statements", label: "Medicines taken" },
+    { id: "medication-requests", label: "Prescriptions" },
+    { id: "medication-administrations", label: "Medicines given" },
+    { id: "medication-dispenses", label: "Medicines dispensed" },
+    { id: "immunizations", label: "Vaccines" },
+    { id: "immunization-evaluations", label: "Vaccine dose checks" },
+    { id: "immunization-recommendations", label: "Vaccines due" },
   ]},
   { id: "device-data", label: "Device Data", subSections: [
     { id: "devices", label: "Devices" },
-    { id: "device-use-statements", label: "Device Use Statements" },
-    { id: "device-requests", label: "Device Requests" },
+    { id: "device-use-statements", label: "Devices in use" },
+    { id: "device-requests", label: "Device orders" },
   ]},
   { id: "care-provision", label: "Care Provision", subSections: [
     { id: "care-plans", label: "Care Plans" },
@@ -71,7 +71,7 @@ export const RECORD_SECTION_GROUPS: PatientNavSection[] = [
     { id: "outside-providers", label: "Outside Providers" },
     { id: "goals", label: "Goals" },
     { id: "diagnostic-orders", label: "Tests & Imaging" },
-    { id: "nutrition-orders", label: "Nutrition Orders" },
+    { id: "nutrition-orders", label: "Diet orders" },
     { id: "referrals", label: "Referrals" },
     { id: "risk-assessments", label: "Risk Assessments" },
     { id: "vision-prescriptions", label: "Vision Prescriptions" },
@@ -84,8 +84,8 @@ export const CHART_SECTIONS: PatientNavSection[] = [
 
 // Encounters/Episodes - practitioner AND receptionist (front-desk starts/arrives encounters).
 export const MANAGEMENT_SECTION: PatientNavSection = { id: "management", label: "Management", subSections: [
-  { id: "encounters", label: "Encounters" },
-  { id: "episodes-of-care", label: "Episodes of Care" },
+  { id: "encounters", label: "Visits" },
+  { id: "episodes-of-care", label: "Care episodes" },
 ]};
 
 const CHART_ROOT = /^\/dashboard\/(?:encounters\/[^/]+\/)?patients\/([^/]+)(?:\/(.*))?$/;

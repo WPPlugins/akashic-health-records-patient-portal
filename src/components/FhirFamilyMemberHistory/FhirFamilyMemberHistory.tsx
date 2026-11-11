@@ -46,7 +46,7 @@ interface FhirFamilyMemberHistoryProps {
 }
 
 // Patient words for FHIR codes whose value-set displays are jargon (08-26 ruling).
-const STATUS_WORDS: Record<string, string> = {
+export const STATUS_WORDS: Record<string, string> = {
     completed: 'All of it',
     partial: 'Some of it',
     'health-unknown': 'None of it',

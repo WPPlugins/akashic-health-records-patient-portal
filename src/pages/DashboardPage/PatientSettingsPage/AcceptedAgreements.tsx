@@ -74,7 +74,7 @@ export const AcceptedAgreements = () => {
             <div className="patient-settings__head flex flex-col gap-2.5 mb-5">
                 <h2 className="patient-settings__label ak-caption ak-caption--md">Akashic agreements</h2>
                 <p className="patient-settings__lede ak-card__description">
-                    What you have accepted from Akashic, and the version you accepted. These are separate from any
+                    What you have accepted from Akashic, and when. These are separate from any
                     agreement with a practice.
                 </p>
             </div>
@@ -117,7 +117,6 @@ export const AcceptedAgreements = () => {
                                                 ? `Accepted by ${row.accepted.acceptedByName}${row.accepted.acceptedByGuardian ? ' as parent or guardian' : ''}`
                                                 : row.accepted.acceptedByGuardian ? 'Accepted for them by a parent or guardian' : 'Accepted'}
                                             {row.accepted.acceptedAt ? ` on ${formatDateForDisplay(row.accepted.acceptedAt)}` : ''}
-                                            {row.accepted.acceptedVersion ? `, version ${row.accepted.acceptedVersion}` : ''}
                                         </p>
 
                                         {/* THE VERSION HAVING MOVED IS NOT A PROBLEM AND MUST NOT READ AS ONE.
@@ -128,8 +127,8 @@ export const AcceptedAgreements = () => {
                                                 {row.accepted.guardianAnswers
                                                     ? 'Because you are under 18, a parent or guardian answers this for you now.'
                                                     : row.accepted.ageUnknown
-                                                        ? 'Your date of birth is needed before this can be answered.'
-                                                        : `The current version is ${row.accepted.currentVersion}. You will be asked about it the next time it matters.`}
+                                                        ? 'Add your date of birth before you answer this.'
+                                                        : 'This has been updated since you accepted it. You will be asked about it the next time it matters.'}
                                             </p>
                                         )}
 
@@ -141,7 +140,7 @@ export const AcceptedAgreements = () => {
                                                     aria-expanded={!!expanded[kind]}
                                                     onClick={() => setExpanded((prev) => ({ ...prev, [kind]: !prev[kind] }))}
                                                 >
-                                                    {expanded[kind] ? 'Hide the text' : `Read version ${row.accepted.acceptedVersion}`}
+                                                    {expanded[kind] ? 'Hide the text' : 'Read what you accepted'}
                                                 </button>
 
                                                 {expanded[kind] && (() => {
@@ -152,7 +151,7 @@ export const AcceptedAgreements = () => {
                                                         </div>
                                                     ) : (
                                                         <p className="ak-card__description mt-0.5">
-                                                            The text of version {row.accepted.acceptedVersion} is not available here.
+                                                            The text you accepted is not available here.
                                                         </p>
                                                     );
                                                 })()}

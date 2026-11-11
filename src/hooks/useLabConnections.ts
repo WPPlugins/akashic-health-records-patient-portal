@@ -179,10 +179,10 @@ const ENDPOINT = `${environment.fhirBaseApi}/lab-connection`;
  */
 export const connectionProblem = (draft: LabConnectionDraft): string | undefined => {
   if (draft.connectionType === AKASHIC_LAB_CONNECTION) {
-    return /^\d{10}$/.test(draft.npi.trim()) ? undefined : "A ten-digit NPI identifies the laboratory";
+    return /^\d{10}$/.test(draft.npi.trim()) ? undefined : "Enter the ten-digit NPI of the laboratory.";
   }
   if (!draft.name.trim()) return "Name the laboratory";
-  if (!/^\d{10}$/.test(draft.npi.trim())) return "A ten-digit NPI identifies the laboratory";
+  if (!/^\d{10}$/.test(draft.npi.trim())) return "Enter the ten-digit NPI of the laboratory.";
   if (!draft.connectionType) return "Choose how this laboratory is connected";
   if (!draft.address.trim()) return "Say where this connection sends";
 

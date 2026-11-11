@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
+import { onViewerChange, viewerEpoch } from "../../utils/writeThroughHold";
 
 import type { AssistantReply } from "../../services/AssistantService.tsx";
 
@@ -33,9 +34,12 @@ export const assistantSubject = ({ pathname, search, hash }: { pathname: string;
 
 // A new subject replaces the conversation before it paints; a write for a replaced one is dropped.
 export const useAssistantConversation = (subject: string): AssistantConversation => {
+  const epoch = useSyncExternalStore(onViewerChange, viewerEpoch, viewerEpoch);
+  const owner = useRef(epoch);
   const [stored, setStored] = useState(() => fresh(subject));
   let conversation = stored;
-  if (stored.subject !== subject) {
+  if (stored.subject !== subject || owner.current !== epoch) {
+    owner.current = epoch;
     conversation = fresh(subject);
     setStored(conversation);
   }

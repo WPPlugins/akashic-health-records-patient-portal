@@ -190,7 +190,7 @@ const BookingRulesPanel = ({ onDirtyChange }: BookingRulesPanelProps) => {
       const fresh = await refreshOrganization(operation.transport);
       if (!operation.belongs()) return;
       if (!fresh) {
-        setError("The practice could not be read. Try Reload record again.");
+        setError("We could not load the practice. Press Reload record to try again.");
         return;
       }
       const known = live.current;
@@ -202,7 +202,7 @@ const BookingRulesPanel = ({ onDirtyChange }: BookingRulesPanelProps) => {
       setError(undefined);
     } catch (err) {
       if (err instanceof SaveRetiredError || !operation.belongs()) return;
-      setError("The practice could not be read. Try Reload record again.");
+      setError("We could not load the practice. Press Reload record to try again.");
     } finally {
       if (operation.belongs()) setReloading(false);
       operation.retire();

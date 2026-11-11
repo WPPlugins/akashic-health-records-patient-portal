@@ -37,7 +37,7 @@ import { DemoVisitRoleContext } from '../../pages/Demo/DemoRoleSwitch';
 const ENDED_TEXT = 'This invitation was to act as a guardian of someone who has since turned 18, so it can no longer be accepted. '
     + 'They can invite you themselves if they want your help.';
 const UNCHECKED_TEXT = 'We couldn\u2019t check whether this invitation can still be accepted. Nothing was changed.';
-const NOT_CONFIRMED_TEXT = 'We couldn\u2019t confirm whether that went through. Nothing more was sent; try again.';
+const NOT_CONFIRMED_TEXT = 'We are not sure that went through. Try again.';
 
 const isEndedRefusal = (error: unknown): boolean => error instanceof HttpError && error.status === 403
     && (error.body as { code?: unknown } | undefined)?.code === 'guardianship-ended';
@@ -194,7 +194,7 @@ const RelatedPersonInvitationNotice: React.FC = () => {
             if (!alive()) return;
             if (decision === 'accept' && isEndedRefusal(err)) settle(invitation.id, 'ended');
             else if (decision === 'accept') await fromStatus(err);
-            else setError(relayServerFailure(err, 'That could not be completed.'));
+            else setError(relayServerFailure(err, 'We could not finish that. Try again.'));
         } finally {
             setBusy((current) => (current === mine ? null : current));
         }

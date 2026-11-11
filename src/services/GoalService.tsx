@@ -467,7 +467,7 @@ export const useGoalService = () => {
 
     const getGoalDisplay = (goal: Goal): string => {
         if (!goal) {
-            return 'Unknown Goal';
+            return 'Goal';
         }
 
         // - this is the site the first sweep MISSED, and why the guard is now shape-based

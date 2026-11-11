@@ -141,7 +141,7 @@ import type { ReceptionistAppointmentStatus } from './receptionistAppointmentSta
 import { useTreatmentAgreements } from './useTreatmentAgreements';
 import { appointmentPatientId } from '../../../utils/appointmentParticipants';
 import { getScheduleBookingFlags, getScheduleLocationReference } from '../../../services/ScheduleService.tsx';
-import { getPractitionerRoleOrganizationCodings, getPractitionerRolePrimaryDisplay, isBookableServiceRole } from '../../../utils/staffRoleCatalog';
+import { getPractitionerRoleOrganizationCodings, getPractitionerRoleVisitDisplay, isBookableServiceRole } from '../../../utils/staffRoleCatalog';
 import { onlySites, onlyVirtual } from '../../../utils/roomLocation';
 import { isOrgWideRole } from '../../../utils/locationAssignments';
 import {
@@ -368,7 +368,7 @@ const getPatientSecondaryText = (patient: Patient) => {
         email,
     ]
         .filter(Boolean)
-        .join(' • ') || 'No demographic/contact summary available';
+        .join(' • ') || 'No contact details on file';
 };
 
 type AvailabilityEvent = {
@@ -891,7 +891,7 @@ const ReceptionistBookAppointment = ({
     deskBooking.onBooked((recovered) => {
         setBookedAppointment(recovered);
         onAppointmentCreated?.(recovered);
-        onSuccess?.('Appointment created successfully.');
+        onSuccess?.('Appointment booked.');
     });
     // Which hat the person is wearing right now, not which groups they belong to. The own-schedule seed
     // below is for a clinician booking onto their own calendar, and that is a question about the active
@@ -1780,7 +1780,7 @@ const ReceptionistBookAppointment = ({
                 const patientId = getReferenceIdFromString(patientReference?.reference);
 
                 if (!patientId) {
-                    throw new Error('The appointment does not include a patient reference.');
+                    throw new Error('This appointment has no patient.');
                 }
 
                 const nextPatient = await fetchPatient(patientId);
@@ -1834,7 +1834,7 @@ const ReceptionistBookAppointment = ({
                     });
 
                     if (!practitionerWithRoles) {
-                        throw new Error('The appointment practitioner is not available for scheduling.');
+                        throw new Error('This clinician is not available for booking.');
                     }
 
                     const roleIds = new Set(
@@ -1856,7 +1856,7 @@ const ReceptionistBookAppointment = ({
                     );
 
                     if (!nextSchedule) {
-                        throw new Error('A schedule could not be found for the appointment practitioner.');
+                        throw new Error("We could not find this clinician's schedule.");
                     }
 
                     const scheduleRoleReference = nextSchedule.actor?.find(
@@ -1870,7 +1870,7 @@ const ReceptionistBookAppointment = ({
                     ) || practitionerWithRoles.roles[0];
 
                     if (!nextPractitionerRole) {
-                        throw new Error('The appointment practitioner role is unavailable.');
+                        throw new Error('This clinician cannot take bookings at this practice.');
                     }
 
                     const nextDate = formatAppointmentDateInput(appointment.start);
@@ -1878,7 +1878,7 @@ const ReceptionistBookAppointment = ({
                     const nextEndTime = formatAppointmentTimeInput(appointment.end) || getEndTime(nextStartTime);
 
                     if (!nextDate || !nextStartTime) {
-                        throw new Error('The appointment date and time are invalid.');
+                        throw new Error('This appointment has no valid date and time.');
                     }
 
                     return {
@@ -2249,7 +2249,7 @@ const ReceptionistBookAppointment = ({
             onAppointmentUpdated?.(fresh);
         } catch (error) {
             if (isSaveRetired(error) || !reading.belongs()) return;
-            setReloadError('The appointment could not be read. Try Reload record again.');
+            setReloadError('We could not load this appointment. Press Reload record to try again.');
         } finally {
             if (reading.belongs()) setReloading(false);
         }
@@ -2524,7 +2524,7 @@ const ReceptionistBookAppointment = ({
         const task = editingExistingTask;
 
         if (!task?.id || getAkashicTaskKind(task) !== 'custom') {
-            throw new Error('The Custom Task could not be loaded for editing.');
+            throw new Error('We could not open this task. Try again.');
         }
 
         if (task.status === 'completed') {
@@ -2642,12 +2642,12 @@ const ReceptionistBookAppointment = ({
                     currentTasks.filter((currentTask) => currentTask.id !== updatedTask.id),
                 );
             }
-            toast.success('Task updated successfully.', {
+            toast.success('Task updated.', {
                 position: 'top-right',
             });
             onTasksChanged?.();
         } catch (error) {
-            const message = `Failed to update task: ${getErrorMessage(error)}`;
+            const message = `We could not update the task. ${getErrorMessage(error)}`;
             setTaskMutationError(message);
             throw new Error(message);
         } finally {
@@ -2662,7 +2662,7 @@ const ReceptionistBookAppointment = ({
         const task = editingExistingTask;
 
         if (!task?.id || getAkashicTaskKind(task) !== 'questionnaire') {
-            throw new Error('The Questionnaire task could not be loaded for editing.');
+            throw new Error('We could not open this questionnaire task. Try again.');
         }
 
         if (task.status === 'completed') {
@@ -2692,12 +2692,12 @@ const ReceptionistBookAppointment = ({
             });
 
             replaceExistingTask(updatedTask);
-            toast.success('Questionnaire task updated successfully.', {
+            toast.success('Questionnaire task updated.', {
                 position: 'top-right',
             });
             onTasksChanged?.();
         } catch (error) {
-            const message = `Failed to update Questionnaire task: ${getErrorMessage(error)}`;
+            const message = `We could not update the questionnaire task. ${getErrorMessage(error)}`;
             setTaskMutationError(message);
             throw new Error(message);
         } finally {
@@ -2727,12 +2727,12 @@ const ReceptionistBookAppointment = ({
             }
 
             setTaskPendingDeletion(undefined);
-            toast.success('Task deleted successfully.', {
+            toast.success('Task deleted.', {
                 position: 'top-right',
             });
             onTasksChanged?.();
         } catch (error) {
-            const message = `Failed to delete task: ${getErrorMessage(error)}`;
+            const message = `We could not delete the task. ${getErrorMessage(error)}`;
             setTaskMutationError(message);
             toast.error(message, {
                 position: 'top-right',
@@ -3014,7 +3014,7 @@ const ReceptionistBookAppointment = ({
         const schedule = schedulesList.find((item) => item.id === scheduleId);
 
         if (!schedule) {
-            toast.error('Schedule not found.', { position: 'top-right' });
+            toast.error('We could not find this schedule.', { position: 'top-right' });
             return;
         }
 
@@ -3039,7 +3039,7 @@ const ReceptionistBookAppointment = ({
         );
 
         if (!practitionerWithRoles) {
-            toast.error('Practitioner not found for this schedule.', { position: 'top-right' });
+            toast.error('We could not find the clinician for this schedule.', { position: 'top-right' });
             return;
         }
 
@@ -3048,7 +3048,7 @@ const ReceptionistBookAppointment = ({
         ) || practitionerWithRoles.roles[0];
 
         if (!nextPractitionerRole) {
-            toast.error('Practitioner role not found.', { position: 'top-right' });
+            toast.error('We could not find this clinician at this practice.', { position: 'top-right' });
             return;
         }
 
@@ -3251,7 +3251,7 @@ const ReceptionistBookAppointment = ({
                 actor: createReferenceObject(
                     'PractitionerRole',
                     practitionerRole.id,
-                    getPractitionerRolePrimaryDisplay(practitionerRole),
+                    getPractitionerRoleVisitDisplay(practitionerRole),
                 ),
                 status: 'accepted',
                 required: 'required',
@@ -3446,7 +3446,7 @@ const ReceptionistBookAppointment = ({
         }
 
         if (!selectedPatient || !selectedSchedule || !practitioner || !selectedDate || !selectedTime || !selectedEndTime) {
-            toast.error('Missing required appointment information.', {
+            toast.error('Some visit details are missing. Fill them in and try again.', {
                 position: 'top-right',
             });
             return;
@@ -3574,7 +3574,7 @@ const ReceptionistBookAppointment = ({
                         const appointmentPayload = createAppointmentPayload();
 
                         if (!appointmentPayload) {
-                            throw new Error('Missing appointment payload data.');
+                            throw new Error('Some visit details are missing. Try again.');
                         }
 
                         // No slot rollback here: Appointment/post.ts frees the orphaned slot itself
@@ -3620,8 +3620,8 @@ const ReceptionistBookAppointment = ({
             }
 
             const successMessage = preparedTasks.length > 0
-                ? 'Appointment created and tasks assigned successfully.'
-                : 'Appointment created successfully.';
+                ? 'Appointment booked and tasks sent.'
+                : 'Appointment booked.';
 
             toast.success(successMessage, {
                 position: 'top-right',
@@ -3641,7 +3641,7 @@ const ReceptionistBookAppointment = ({
             // ON THE SCREEN FIRST. See `bookingRefusal`: the toast below has never arrived on this
             // surface, and this is the half the reader actually sees.
             setBookingRefusal(getErrorMessage(error));
-            toast.error(`Failed to create appointment: ${getErrorMessage(error)}`, {
+            toast.error(`We could not book the appointment. ${getErrorMessage(error)}`, {
                 position: 'top-right',
             });
         } finally {
@@ -3673,7 +3673,7 @@ const ReceptionistBookAppointment = ({
         }
 
         if (!selectedPatient || !selectedSchedule || !practitioner || !selectedDate || !selectedTime || !selectedEndTime) {
-            toast.error('Missing required appointment information.', {
+            toast.error('Some visit details are missing. Fill them in and try again.', {
                 position: 'top-right',
             });
             return;
@@ -3682,7 +3682,7 @@ const ReceptionistBookAppointment = ({
         const appointmentPayload = createAppointmentPayload();
 
         if (!appointmentPayload?.id) {
-            toast.error('The appointment could not be prepared for updating.', {
+            toast.error('We could not open this appointment for changes. Try again.', {
                 position: 'top-right',
             });
             return;
@@ -3768,8 +3768,8 @@ const ReceptionistBookAppointment = ({
             if (followUps.length > 0) return;
 
             const successMessage = preparedTasks.length > 0
-                ? 'Appointment updated and tasks assigned successfully.'
-                : 'Appointment updated successfully.';
+                ? 'Appointment updated and tasks sent.'
+                : 'Appointment updated.';
 
             toast.success(successMessage, {
                 position: 'top-right',
@@ -3795,7 +3795,7 @@ const ReceptionistBookAppointment = ({
                 setBookingRefusal(refusal);
                 void recheckCareAgreements();
             }
-            toast.error(refusal ?? `Failed to update appointment: ${getErrorMessage(error)}`, {
+            toast.error(refusal ?? `We could not update the appointment. ${getErrorMessage(error)}`, {
                 position: 'top-right',
             });
         } finally {
@@ -3839,8 +3839,8 @@ const ReceptionistBookAppointment = ({
 
             setPreparedTasks([]);
             const successMessage = isEditMode
-                ? 'Appointment updated and tasks assigned successfully.'
-                : 'Appointment created and tasks assigned successfully.';
+                ? 'Appointment updated and tasks sent.'
+                : 'Appointment booked and tasks sent.';
 
             toast.success(successMessage, {
                 position: 'top-right',
@@ -4671,7 +4671,7 @@ const ReceptionistBookAppointment = ({
                             )}
                             {selectedDate && !loadingSlots && !slotsFailed && availableTimeOptions.length === 0 && (
                                 <p className="ahr-bk-note" data-testid="booking-no-times">
-                                    No available times for this date. Please select a different date.
+                                    No times on this date. Choose another date.
                                 </p>
                             )}
                         </div>

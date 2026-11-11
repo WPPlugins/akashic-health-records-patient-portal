@@ -56,7 +56,7 @@ export const OverviewEmptyState: React.FC<Props> = ({ loading, items, tier, work
   let icons: React.ReactNode = null;
   let duo = false;
   if (state.kind === 'ready') {
-    message = 'Ready to start your next encounter';
+    message = 'Choose a patient from the list to start.';
     icons = <ClipboardPlus strokeWidth={ICON_STROKE} data-icon="clipboard-plus" />;
   } else if (state.kind === 'caught-up') {
     message = 'You’re all caught up for the day!';

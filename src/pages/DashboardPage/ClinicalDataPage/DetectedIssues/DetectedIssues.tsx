@@ -133,8 +133,8 @@ const DetectedIssues = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel="detected issues"
-                emptyMessage="No detected issues found."
+                resourceLabel="clinical alerts"
+                emptyMessage="No clinical alerts found."
                 onDismissError={clearError}
             />
 

@@ -138,7 +138,7 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                     path="status"
                   />
                   <Field
-                    label="Intent"
+                    label="Plan type"
                     value={
                       carePlan.intent ? (
                         <span className="capitalize">{carePlan.intent}</span>
@@ -166,7 +166,7 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                     value={<FhirPeriodDisplay period={carePlan.period} />}
                   />
                   <Field
-                    label="Encounter created as part of"
+                    label="Visit"
                     value={
                       <FhirReferenceDisplay references={carePlan.encounter} />
                     }
@@ -181,19 +181,19 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                     }
                   />
                   <Field
-                    label="Fulfills Care Plan"
+                    label="Based on another care plan"
                     value={
                       <FhirReferenceDisplay references={carePlan.basedOn} />
                     }
                   />
                   <Field
-                    label="Care Plan Replaced By This Care Plan"
+                    label="Care plan this one replaces"
                     value={
                       <FhirReferenceDisplay references={carePlan.replaces} />
                     }
                   />
                   <Field
-                    label="Part of referenced Care Plan"
+                    label="Part of another care plan"
                     value={
                       <FhirReferenceDisplay references={carePlan.partOf} />
                     }
@@ -291,7 +291,7 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                                     }
                                   />
                                   <Field
-                                    label="Activity details defined in specific resource"
+                                    label="Linked appointment or request"
                                     value={
                                       <FhirReferenceDisplay
                                         references={activity.reference}
@@ -319,11 +319,11 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                                   </p>
                                   <FieldGroup>
                                     <Field
-                                      label="Kind"
+                                      label="Activity type"
                                       value={activity.detail?.kind}
                                     />
                                     <Field
-                                      label="Detail type of activity"
+                                      label="Activity"
                                       value={
                                         <FhirCodeableConceptDisplay
                                           code={activity.detail?.code}
@@ -352,7 +352,7 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                                   </p>
                                   <FieldGroup>
                                     <Field
-                                      label="Do Not Perform"
+                                      label="Do not do this"
                                       value={
                                         activity.detail?.doNotPerform !==
                                         undefined
@@ -363,7 +363,7 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                                       }
                                     />
                                     <Field
-                                      label="Why activity should be done or why activity was prohibited"
+                                      label="Reason"
                                       value={
                                         <FhirCodeableConceptDisplay
                                           code={activity.detail?.reasonCode}
@@ -372,7 +372,7 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                                       }
                                     />
                                     <Field
-                                      label="Why activity is needed (References)"
+                                      label="Records that explain the reason"
                                       value={
                                         <FhirReferenceDisplay
                                           references={
@@ -389,11 +389,11 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                                   </p>
                                   <FieldGroup>
                                     <Field
-                                      label="What is to be administered/supplied"
+                                      label="Medication or product"
                                       value={renderProductValue(activity)}
                                     />
                                     <Field
-                                      label="How to consume/day?"
+                                      label="Amount per day"
                                       value={
                                         <FhirQuantityDisplay
                                           quantity={activity.detail?.dailyAmount}
@@ -401,7 +401,7 @@ export const FhirCarePlanDisplay: React.FC<FhirCarePlanDisplayProps> = ({
                                       }
                                     />
                                     <Field
-                                      label="How much to administer/supply/consume"
+                                      label="Amount"
                                       value={
                                         <FhirQuantityDisplay
                                           quantity={activity.detail?.quantity}

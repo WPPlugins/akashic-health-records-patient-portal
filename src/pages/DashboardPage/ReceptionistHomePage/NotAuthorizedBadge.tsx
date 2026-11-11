@@ -1,5 +1,10 @@
 import { ShieldAlert, ShieldOff } from 'lucide-react';
 import type { OrgAuthorizationStatusValue } from '../../../services/OrgAuthorizationService.tsx';
+import { RECORDS_INSTRUMENT } from '../../../config/consentInstruments.ts';
+import { orgAgreementName } from '../../../components/OrgAgreements/orgAgreements';
+
+// The badge tracks record access only, so it names that one document.
+const RECORDS_NAME = orgAgreementName(RECORDS_INSTRUMENT);
 
 // Phase 2 (clinical-authorization gate), client Task 12 - lightweight front-desk marker on the
 // receptionist appointments overview (spec §7): a listed appointment's patient whose
@@ -37,11 +42,11 @@ const NotAuthorizedBadge = ({ status }: { status?: OrgAuthorizationStatusValue }
         return (
             <span
                 className="ak-pill ml-1.5 gap-1 align-middle"
-                title="The patient was asked and declined to authorize this organization. Do not ask again unless they raise it."
+                title={`The patient declined the ${RECORDS_NAME}. Do not ask again unless they raise it.`}
                 data-testid="org-authorization-declined-badge"
             >
                 <ShieldOff size={13} aria-hidden="true" />
-                Declined
+                {RECORDS_NAME} declined
             </span>
         );
     }
@@ -50,20 +55,20 @@ const NotAuthorizedBadge = ({ status }: { status?: OrgAuthorizationStatusValue }
         return (
             <span
                 className="ak-pill ak-pill--bad ml-1.5 gap-1 align-middle"
-                title="The patient withdrew this organization's authorization. Do not re-capture it unless they ask you to."
+                title={`The patient withdrew the ${RECORDS_NAME}. Do not ask them to agree again unless they ask.`}
             >
                 <ShieldOff size={13} aria-hidden="true" />
-                Access withdrawn
+                {RECORDS_NAME} withdrawn
             </span>
         );
     }
 
-    const label = status === 'proposed' ? 'Auth pending' : 'Not authorized';
+    const label = `${RECORDS_NAME} ${status === 'proposed' ? 'pending' : 'needed'}`;
 
     return (
         <span
             className="ak-pill ak-pill--warn ml-1.5 gap-1 align-middle"
-            title="Organization authorization to treat is not yet active"
+            title={`The patient has not answered the ${RECORDS_NAME}. Check their agreements at check-in.`}
         >
             <ShieldAlert size={13} aria-hidden="true" />
             {label}

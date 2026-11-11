@@ -108,7 +108,7 @@ const RiskAssessments = () => {
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />{" "}
           <div>
             <h3 className="text-lg font-semibold mb-3">
-              Could not load Risk Assessments
+              We could not load risk assessments.
             </h3>
             <p className="text-muted-foreground">Try again later.</p>
           </div>
@@ -123,7 +123,7 @@ const RiskAssessments = () => {
         <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
           <p className="text-lg font-bold">
-            No Risk Assessments found
+            No risk assessments found.
           </p>
           <p>
             {viewerIsPatient

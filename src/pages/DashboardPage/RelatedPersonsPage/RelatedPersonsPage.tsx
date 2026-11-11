@@ -155,12 +155,12 @@ export const RelatedPersonRow = ({
     : "";
 
   // Graceful fallback chain, same as FhirRelatedPersonDisplay: projected name, then relationship
-  // label, then a plain "Name unavailable" once we're sure the projection resolved to nothing
+  // label, then a plain "No name given" once we're sure the projection resolved to nothing
   // (avoid flashing that text while still loading) - never blank or NaN.
   const displayName =
     formatFhirHumanName(projectedName, { emptyText: "" }) ||
     relationshipLabel ||
-    (loading ? "" : "Name unavailable");
+    (loading ? "" : "No name given");
 
   const languages = (relatedPerson?.communication ?? []).map((comm) =>
     comm.language?.text ||
@@ -224,7 +224,7 @@ const proxyLabels = (proxy: MyProxy) => {
   const rawRelationship = formatFhirCodeableConcept(proxy.relationship);
   return {
     relationshipLine: proxyRelationshipLabel(proxy.relationship),
-    subjectLabel: proxy.subjectName || rawRelationship || "Unnamed dependent",
+    subjectLabel: proxy.subjectName || rawRelationship || "No name given",
   };
 };
 
@@ -429,7 +429,7 @@ export const MyProxiesSection = () => {
             <PersonAction
               icon={Receipt}
               label={proxy.allowBillingPay === true ? "Pay their invoices" : "See their invoices"}
-              sub="Only their invoices open. Everything you do is attributed to you, acting on their behalf."
+              sub="Opens only their invoices. Anything you do is recorded as you, acting for them."
               onClick={() => handleSwitchIn(proxy, "billing")}
             />
           )}
@@ -437,7 +437,7 @@ export const MyProxiesSection = () => {
             <PersonAction
               icon={MessageSquare}
               label="Message their providers"
-              sub="Only their messages open. Everything you send is attributed to you, acting on their behalf."
+              sub="Opens only their messages. Anything you send is recorded as you, acting for them."
               onClick={() => handleSwitchIn(proxy, "messaging")}
             />
           )}
@@ -447,7 +447,7 @@ export const MyProxiesSection = () => {
             <PersonAction
               icon={ScanEye}
               label="View their record"
-              sub="You can look, not change anything. What you open is attributed to you, on their behalf."
+              sub="You can look but not change anything. What you open is recorded as you, acting for them."
               onClick={() => handleSwitchIn(proxy)}
             />
           )}
@@ -455,7 +455,7 @@ export const MyProxiesSection = () => {
             <PersonAction
               icon={ArrowLeftRight}
               label="Switch into their account"
-              sub="You see their record. Everything you do is attributed to you, acting on their behalf."
+              sub="You see their record. Anything you do is recorded as you, acting for them."
               onClick={() => handleSwitchIn(proxy)}
             />
           )}
@@ -472,7 +472,7 @@ export const MyProxiesSection = () => {
                 <PersonAction
                   icon={HandHeart}
                   label={checking ? 'Check login setup' : 'Give them their own login'}
-                  sub={checking ? 'Continue the original activation using its original email.' : 'They sign in themselves. You keep access until they turn 18.'}
+                  sub={checking ? 'Finish setting up their login with the email you first used.' : 'They sign in themselves. You keep access until they turn 18.'}
                   onClick={() => { setGuardianAnswer(undefined); open(); }}
                 />
               )}
@@ -901,7 +901,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
       setEditingRelatedPerson(fetchedRelatedPerson);
     } catch (err) {
       console.error("Error loading related person:", err);
-      toast.error("Failed to load related person details.", {
+      toast.error("We could not load their details. Try again.", {
         position: "top-right",
       });
     } finally {
@@ -943,7 +943,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
   const onSubmit = async (data: any) => {
     if (editingKept) return;
     if (!patientState) {
-      toast.error("Patient information is missing. Please try again.", {
+      toast.error("We could not tell whose account this is. Reload the page.", {
         position: "top-right",
       });
       return;
@@ -1101,7 +1101,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
       setEditingRelatedPerson(null);
 
       // After successful delete, refresh the list data without page reload
-      toast.success("Related person Deleted successfully.", {
+      toast.success("Person removed.", {
         position: "top-right",
       });
       setTimeout(() => {
@@ -1109,7 +1109,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
       }, 100);
     } catch (error) {
       console.error("Failed to delete related person:", error);
-      toast.error("Failed to delete related person. Please try again.", {
+      toast.error("We could not remove this person. Try again.", {
         position: "top-right",
       });
     } finally {
@@ -1142,8 +1142,8 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
       const name = pending
         ? "Loading their name…"
         : shownIdentityFailed
-          ? "Their name could not be loaded"
-          : shownDisplayName || person.relationship?.[0]?.text || "Name unavailable";
+          ? "We could not load their name"
+          : shownDisplayName || person.relationship?.[0]?.text || "No name given";
       const grant = grantFor(person.id);
       const photo = person.photo?.[0];
       return (

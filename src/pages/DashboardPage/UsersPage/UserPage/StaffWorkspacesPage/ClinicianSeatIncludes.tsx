@@ -5,7 +5,7 @@ import type { BillingEntitlements } from '../../../../../services/BillingContext
 const PER_CLINICIAN: Array<{ held: (e: Partial<BillingEntitlements>) => boolean; name: string }> = [
     { held: (e) => e.telehealthUnlimitedEnabled === true, name: 'Telehealth unlimited' },
     { held: (e) => e.directPatientPaymentsEnabled === true, name: 'Direct patient payments' },
-    { held: (e) => e.aiNotesEnabled === true, name: 'AI notes transcription' },
+    { held: (e) => e.aiNotesEnabled === true, name: 'AI Notes' },
 ];
 
 const ClinicianSeatIncludes = ({ seated, entitlements }: {

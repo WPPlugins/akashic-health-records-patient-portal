@@ -104,8 +104,8 @@ const ResultBody = ({ event, onOpen }: { event: RecordEvent; onOpen: (path: stri
                 // Read as of a cutoff and not in full: a missing result is unknown, so it is never said to be on its way.
                 <p className="chart-record-sub" data-testid="staff-record-result-incomplete">
                     {detail.named > detail.lines.length
-                        ? "Some of these results could not be read in full, so what else was measured is not known."
-                        : "These results could not be read in full, so this may be incomplete."}
+                        ? "We could not load all of these results, so other measurements may be missing."
+                        : "We could not load all of these results, so some may be missing."}
                 </p>
             ) : detail.named > detail.lines.length ? (
                 <p className="chart-record-sub">

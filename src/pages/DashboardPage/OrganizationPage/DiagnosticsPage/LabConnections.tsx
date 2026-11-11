@@ -46,7 +46,7 @@ const sendWords = (connection: LabConnection): string | undefined => {
     if (!connection.address?.trim()) return "Orders go on paper until it has an address.";
     // No decision in the answer is unknown, never paper.
     if (connection.electronic === undefined || connection.credentialsConfigured === undefined) {
-        return "Whether its orders go electronically could not be read just now.";
+        return "We could not check if its orders go electronically.";
     }
     if (!connection.credentialsConfigured) return "Orders go on paper until a sign-in is saved.";
     return "Orders go on paper.";
@@ -117,7 +117,7 @@ const LabConnections = () => {
 
                 {accountsUnreadable ? (
                     <p className="diagnostics-note" role="alert">
-                        Account numbers and sign-ins could not be read just now, so they are not shown.
+                        We could not load account numbers and sign-ins, so they are not shown.
                     </p>
                 ) : null}
 

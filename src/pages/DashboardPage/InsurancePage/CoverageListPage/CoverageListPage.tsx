@@ -222,7 +222,7 @@ const CoverageListPage = () => {
         } catch (err) {
             // A refusal is relayed in the server's words - "Please try again" is the wrong advice on one;
             // only a gateway's own wording is replaced.
-            setError(describeWriteFailure(err, 'Unable to mark as uninsured'));
+            setError(describeWriteFailure(err, 'Could not mark as uninsured'));
         } finally {
             setLoading(false);
         }

@@ -120,7 +120,7 @@ export const MessageFrontDeskButton: React.FC<Props> = ({
             // SAID OUT LOUD. A silent failure here is the exact defect was raised for on the
             // patient's side: a message that looks sent and never left the browser. The sender is about to
             // walk away believing the desk has been told.
-            console.error('Could not open the front-desk conversation', error);
+            console.error('We could not open the front desk conversation. Try again.', error);
             setFailed(true);
         } finally {
             setBusy(false);

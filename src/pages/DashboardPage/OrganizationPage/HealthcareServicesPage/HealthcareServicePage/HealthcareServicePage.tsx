@@ -190,7 +190,7 @@ const EditHealthcareServicePage = ({
 
     const onSubmit = async (data: any) => {
         if (!wpOrganization.current) {
-            setError('Organization information is missing. Please try again.');
+            setError('We could not find your practice. Try again.');
             return;
         }
 
@@ -298,7 +298,7 @@ const EditHealthcareServicePage = ({
             );
 
             if (isModal) {
-                toast.success('Healthcare service deleted successfully.', { position: 'top-right' });
+                toast.success('Service deleted.', { position: 'top-right' });
                 onDeleted?.(healthcareService);
                 onRequestClose?.();
             }
@@ -308,7 +308,7 @@ const EditHealthcareServicePage = ({
                 setDeleteUnconfirmed(true);
                 setCheckWords(undefined);
             } else {
-                setError('Failed to delete healthcare service. Please try again.');
+                setError('We could not delete the service. Try again.');
             }
         } finally {
             setSubmitting(false);
@@ -323,7 +323,7 @@ const EditHealthcareServicePage = ({
         try {
             const found = await checkHealthcareService(healthcareService.id);
             setCheckWords(found === 'absent'
-                ? 'It is no longer listed, but whether the earlier request finished is still not known.'
+                ? 'It is no longer listed, but we could not check if your earlier change finished.'
                 : 'It is still listed, and the earlier request may still finish. You can delete it again.');
         } catch {
             setCheckWords('We could not check just now. Try again.');

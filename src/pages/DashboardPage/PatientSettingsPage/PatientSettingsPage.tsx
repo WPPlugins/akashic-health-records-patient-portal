@@ -50,8 +50,8 @@ import { olderThan } from '../../../utils/versionOrder';
 const describeSmsRequestError = (err: unknown): string => {
     if (err instanceof HttpError) {
         if (err.status === 429) return 'Too many attempts. Try again later.';
-        if (err.status === 503) return 'Verification is temporarily unavailable. Please try again shortly.';
-        if (err.status === 502) return 'Could not send the verification code. Try again later.';
+        if (err.status === 503) return 'We cannot send codes right now. Try again in a few minutes.';
+        if (err.status === 502) return 'We could not send the code. Try again later.';
 
         // 409 IS THE ONE THAT MUST CARRY THE SERVER'S OWN WORDS, and it is the exception to the line
         // above about never showing them. The others are failures - a rate limit, an outage, a relay
@@ -65,7 +65,7 @@ const describeSmsRequestError = (err: unknown): string => {
         // refusal fell through to "Please try again" and the patient was still invited to retry what
         // cannot succeed. The server's half of that fix reached staging and the browser never showed
         // it - found by pressing the button, not by reading the diff.
-        if (err.status === 409) return describeServerRefusal(err, 'Could not send a verification code');
+        if (err.status === 409) return describeServerRefusal(err, 'We could not send a code');
     }
 
     // AND THE SAME ANSWER WITHOUT THE instanceof, WHICH IS NOT BELT AND BRACES.
@@ -76,9 +76,9 @@ const describeSmsRequestError = (err: unknown): string => {
     // Reading the status off the shape answers the patient either way, and it cannot make any existing
     // branch wrong - nothing above matches unless the status is already the one it names.
     const status = (err as { status?: unknown } | null | undefined)?.status;
-    if (status === 409) return describeServerRefusal(err, 'Could not send a verification code');
+    if (status === 409) return describeServerRefusal(err, 'We could not send a code');
 
-    return 'Could not start verification. Please try again.';
+    return 'We could not send a code. Try again.';
 };
 
 // 409 IS THE ONE TERMINAL VERIFY FAILURE. verifyFlow.ts DELETES the pending record when the selected
@@ -92,11 +92,11 @@ const describeSmsVerifyError = (err: unknown): string => {
     if (err instanceof HttpError) {
         if (err.status === 409) return SMS_NUMBER_CHANGED;
         if (err.status === 429) return 'Too many attempts. Try again later.';
-        if (err.status === 503) return 'Verification is temporarily unavailable. Please try again shortly.';
-        if (err.status === 502) return 'Could not send the verification code. Try again later.';
-        if (err.status === 400) return 'That code is not valid or has expired. Please request a new one.';
+        if (err.status === 503) return 'We could not check that code. Try again in a few minutes.';
+        if (err.status === 502) return 'We could not check that code. Try again later.';
+        if (err.status === 400) return 'That code did not work or has expired. Send a new code.';
     }
-    return 'That code could not be verified. Please try again.';
+    return 'We could not check that code. Try again.';
 };
 
 const isNumberChanged = (err: unknown): boolean => err instanceof HttpError && err.status === 409;
@@ -141,7 +141,7 @@ const carrierBlockedNotice = (disabledAt: string | undefined): string =>
     'Your mobile carrier is blocking text messages to this number' +
     (disabledAt ? `, as of ${formatDate(disabledAt)}` : '') +
     ". This can't be turned back on here. Text START from that phone to ask your carrier to lift this sender's block. " +
-    'START does not record a new agreement. Texts resume only if your original agreement still applies.';
+    'Texts start again only if your earlier agreement to get texts still applies.';
 
 // The SMS-LEG-ONLY counterpart. Shown ALONGSIDE a live checkbox, never in place of one.
 //
@@ -208,7 +208,7 @@ const formatPhoneForDisplay = (digits: string): string =>
 // What each save depends on, compared with the record the choice on screen was made from before it is written.
 const smsOwned = (patient: Patient): string => JSON.stringify(smsSelectionOf(patient));
 const emailOwned = (patient: Patient): string => JSON.stringify(emailSelectionOf(patient, { withVerification: false }));
-const RELOAD_FAILED = 'The record could not be read. Try Reload record again.';
+const RELOAD_FAILED = 'We could not load your settings. Choose Reload settings.';
 
 const currentSmsDigits = (patient: Patient): string | undefined =>
     patient.extension
@@ -332,7 +332,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
     // THE RECORD EACH CHOICE ON SCREEN WAS MADE FROM. The number and address selections above are seeded once, at
     // mount, and a live update of `patient` does not re-seed them - so a save is checked against the record they
     // were seeded from, not against whatever `patient` is when Save is pressed (which would adopt a newer
-    // selection silently and write the old choice over it). Only a save that lands, or the explicit "Reload record"
+    // selection silently and write the old choice over it). Only a save that lands, or the explicit "Try again"
     // below, moves it. A refused, out-of-date or unconfirmed save leaves the choice `stale`: nothing more is saved
     // from it until the record is reloaded.
     const smsOpening = useRef<Patient>(patient);
@@ -391,7 +391,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
             const res = await operation.step(() => putPreference(channel, preference, operation.transport), true);
             if (preferenceRevision.current !== revision) return;
             const raw = res?.preferences;
-            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Could not save your preference. Please try again.');
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('We could not save your choice. Try again.');
             const authoritative = readCommPreference(raw[channel], patient.id, channel);
             const loaded = prefs[channel];
             const retainsCarrier = authoritative && (!loaded?.carrierUnknown || authoritative.carrierUnknown === true)
@@ -404,17 +404,17 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                 || (enabled && (!authoritative.decision.originalConsent
                     || hasCarrierRestriction(setCommPreference(patient, channel, authoritative), channel))));
             if (!authoritative || authoritative.enabled !== enabled || invalidSmsAnswer) {
-                throw new Error('Could not save your preference. Please try again.');
+                throw new Error('We could not save your choice. Try again.');
             }
             const next: Partial<Record<CommChannel, CommPreference>> = {};
             for (const row of CHANNELS) {
                 if (raw[row.key] === undefined) continue;
                 const parsed = readCommPreference(raw[row.key], patient.id, row.key);
-                if (!parsed) throw new Error('Could not save your preference. Please try again.');
+                if (!parsed) throw new Error('We could not save your choice. Try again.');
                 next[row.key] = parsed;
             }
             if (retiredSmsDecisions.current.has(next.sms?.decision?.id ?? null)) {
-                throw new Error('Could not save your preference. Please try again.');
+                throw new Error('We could not save your choice. Try again.');
             }
             installPreferences(next);
             // Keep the shared cached Patient (currentUser.fhir) in sync with the write. `prefs` is seeded from
@@ -436,7 +436,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
             } else if (isCarrierBlockConflict(e)) {
                 setError(CARRIER_BLOCKED_SAVE_ERROR);
             } else {
-                setError(relayServerFailure(e, 'Could not save your preference. Please try again.'));
+                setError(relayServerFailure(e, 'We could not save your choice. Try again.'));
             }
         } finally {
             if (operation.belongs() && preferenceRevision.current === revision) {
@@ -535,7 +535,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
         setError(null);
         try {
             const fresh = await operation.step(() => fetchPatient(patient.id as string, false, undefined, true, operation.transport));
-            if (!fresh) throw new Error('This record could not be read.');
+            if (!fresh) throw new Error('We could not load your settings.');
             operation.admit();
             // A read can lag: the choice is never seeded from an older version than the page holds now, than the
             // opening it replaces, or than a proof read back.
@@ -633,7 +633,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                 setSmsStale(true);
                 return;
             }
-            setSmsError(relayServerFailure(e, 'Could not save your number. Please try again.'));
+            setSmsError(relayServerFailure(e, 'We could not save your number. Try again.'));
         } finally {
             if (operation.belongs()) setSmsSaving(false);
         }
@@ -676,7 +676,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                     return undefined;
                 });
             if (!fresh) {
-                setSmsVerifyError('The code was accepted, but the record could not be read again to show it. Reload the page to see it.');
+                setSmsVerifyError('Your number is verified. Reload the page to see it.');
                 return;
             }
             const adoptedRevision = adoptPreferences(fresh, revision, operation.belongs);
@@ -774,7 +774,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                 setEmailStale(true);
                 return;
             }
-            setEmailError(describeEmailError(e, 'Could not save your email address. Please try again.'));
+            setEmailError(describeEmailError(e, 'We could not save your email address. Try again.'));
         } finally {
             if (operation.belongs()) setEmailSaving(false);
         }
@@ -793,7 +793,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
             setEmailVerifyCode('');
         } catch (e) {
             if (isSaveRetired(e)) return;
-            setEmailVerifyError(isSaveTimedOut(e) ? ownFailureSentence(e) : describeEmailError(e, 'Could not start verification. Please try again.'));
+            setEmailVerifyError(isSaveTimedOut(e) ? ownFailureSentence(e) : describeEmailError(e, 'We could not send a code. Try again.'));
         } finally {
             if (operation.belongs()) setEmailVerifying(false);
         }
@@ -836,7 +836,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
             }
             // Otherwise leave the pending state and the code entry usable - a wrong/expired code, or a
             // transient failure, should let the patient try again without re-requesting.
-            setEmailVerifyError(describeEmailError(e, 'That code could not be verified. Please try again.'));
+            setEmailVerifyError(describeEmailError(e, 'We could not check that code. Try again.'));
         } finally {
             if (operation.belongs()) setEmailVerifying(false);
         }
@@ -1036,7 +1036,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                             <div className="ak-field-help">
                                                 {RELOAD_DISCARDS_MESSAGE}{' '}
                                                 <button type="button" className="btn btn-blue-ghost-sm" disabled={emailSaving} onClick={() => void reloadEmail()}>
-                                                    Reload record
+                                                    Reload settings
                                                 </button>
                                             </div>
                                         )}
@@ -1248,7 +1248,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                             <div className="ak-field-help">
                                                 {RELOAD_DISCARDS_MESSAGE}{' '}
                                                 <button type="button" className="btn btn-blue-ghost-sm" disabled={smsSaving} onClick={() => void reloadSms()}>
-                                                    Reload record
+                                                    Reload settings
                                                 </button>
                                             </div>
                                         )}
@@ -1307,7 +1307,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                                                     }}
                                                                     disabled={smsVerifying || smsControlsBusy}
                                                                     className="w-32"
-                                                                    aria-label="Verification code"
+                                                                    aria-label="Code"
                                                                 />
                                                                 <button
                                                                     type="button"

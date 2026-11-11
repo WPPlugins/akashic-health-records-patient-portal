@@ -145,11 +145,11 @@ const EditAdverseEventPage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Adverse event ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Adverse event ${isNew ? 'created' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} adverse event:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} adverse event`));
+            setError(describeWriteFailure(err, 'We could not save this adverse event'));
         } finally {
             setSubmitting(false);
         }

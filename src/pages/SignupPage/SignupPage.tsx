@@ -17,6 +17,7 @@ import { describeFoundingRefusal } from '../../utils/foundingSignupRefusal';
 import { isPatientExperience } from '../../utils/mountContext';
 import { toE164 } from '../../utils/phoneNumber';
 import { rememberSignupDetails } from '../../utils/signupDetailsHandoff';
+import { rememberFoundingAdmin } from '../../utils/foundingAdminHandoff';
 import PracticeDoorCard from '../LoginPage/PracticeDoorCard';
 import { clearSetupToken, readSetupToken } from '../../utils/wpAdminApi';
 import { rememberSignInEmail, rememberVerifiedEmail } from '../../utils/verifiedEmailHandoff';
@@ -55,7 +56,7 @@ const SignupPage = () => {
     // wait was over. Both are set together at send time so no render shows an enabled "(0s)" button.
     const [resendAvailableAt, setResendAvailableAt] = useState(0);
     const [secondsUntilResend, setSecondsUntilResend] = useState(0);
-    const { createOrganizationAdmin, fetchOrganizationUserCount } = useOrganizationServiceContext();
+    const { createOrganizationAdmin } = useOrganizationServiceContext();
     const navigate = useNavigate();
     const spacerMargin = '24px';
     const context = environment.wpData?.context;
@@ -99,57 +100,6 @@ const SignupPage = () => {
         setSecondsUntilResend(Math.ceil(RESEND_COOLDOWN_MS / 1000));
     };
 
-    const checkUserCount = async (maxAttempts = 8): Promise<boolean> => {
-        let attempts = 0;
-        let consecutiveSuccesses = 0;
-        const requiredConsecutiveSuccesses = 3;
-
-        const checkUsers = () => {
-            return new Promise<boolean>((resolve) => {
-                const attemptCheck = async () => {
-                    attempts++;
-
-                    try {
-                        const total: { total: number } = await fetchOrganizationUserCount(wpOrganization.current as Organization);
-
-                        if (total && total.total > 0) {
-                            consecutiveSuccesses++;
-
-                            if (consecutiveSuccesses >= requiredConsecutiveSuccesses) {
-                                resolve(true);
-                                return;
-                            }
-                        } else {
-                            consecutiveSuccesses = 0;
-                        }
-
-                        if (attempts >= maxAttempts) {
-                            resolve(false);
-                            return;
-                        }
-
-                        setTimeout(attemptCheck, 1000);
-                    } catch (error) {
-                        console.error('Error checking user count:', error);
-
-                        consecutiveSuccesses = 0;
-
-                        if (attempts >= maxAttempts) {
-                            resolve(false);
-                            return;
-                        }
-
-                        setTimeout(attemptCheck, 1000);
-                    }
-                };
-
-                attemptCheck();
-            });
-        };
-
-        return await checkUsers();
-    };
-
     const handleSignUp = async (data: any) => {
         const { email } = data;
 
@@ -191,7 +141,8 @@ const SignupPage = () => {
                     setAskForSetupToken(true);
                     setError(
                         'To add the first administrator, this practice needs its setup code. If a contractor '
-                        + 'set this practice up for you, they were given the code — paste it below. If the '
+                        + 'set this practice up and named you its owner, open the Accept link we emailed you. If they '
+                        + 'gave you a setup code, paste it below. If the '
                         + 'practice was created on this website, sign in to WordPress as an '
                         + 'administrator of this site and open this page again, because that is where the '
                         + 'code is kept. Either way the practice itself is safe and nothing has been lost.',
@@ -200,8 +151,15 @@ const SignupPage = () => {
                     return;
                 }
 
-                const result: { invitationPending?: boolean } | undefined =
+                const result: { invitationPending?: boolean; outcome?: string } | undefined =
                     await createOrganizationAdmin(data, organization, setupToken);
+
+                // 202: the server still owes this setup and keeps the same code, so the filled form stays for another try.
+                if (result?.outcome === 'setup-pending') {
+                    setSuccess(undefined);
+                    setError('Your practice is still being set up. Wait a minute, then select Create administrator account again.');
+                    return;
+                }
 
                 /*
  * BOTH COPIES GO ONLY WHEN THE CODE WAS ACTUALLY SPENT, and that condition is the change.
@@ -240,11 +198,8 @@ const SignupPage = () => {
  * means - so a redirect to sign in would walk them into the refusal this message exists to
  * prevent. They answer it wherever they already have an account.
  *
- * AND IT RETURNS BEFORE `checkUserCount()`, WHICH IS NOT A TIDINESS DECISION. That poll
- * waits for the newly-created admin to show up in the organization's user count - three
- * consecutive non-zero reads, three seconds apart, twenty attempts. On this path there is
- * no admin to wait for and never will be, so it would spin for a FULL MINUTE against a
- * count that cannot move, and only then print the message. The screen would look hung.
+ * AND IT RETURNS BEFORE `rememberFoundingAdmin()`: no administrator was created, so the
+ * sign-in route must not be told one was.
  */
                 if (result?.invitationPending) {
                     setSuccess(undefined);
@@ -272,7 +227,7 @@ const SignupPage = () => {
                     return;
                 }
 
-                await checkUserCount();
+                if (result?.outcome !== 'invitation') rememberFoundingAdmin(organization?.id);
 
                 setSuccess(undefined);
                 setError(undefined);
@@ -322,7 +277,7 @@ const SignupPage = () => {
             rememberVerifiedEmail(signupEmail);
             setError('');
             reset();
-            setSuccess('Account verified successfully! You can now sign in.');
+            setSuccess('Your account is ready. You can sign in now.');
 
             setTimeout(() => {
                 navigate('/login');
@@ -334,7 +289,7 @@ const SignupPage = () => {
             const described = describeAuthError(error);
             const alreadyConfirmed = String(error?.message ?? '').includes('Current status is CONFIRMED');
             setError(alreadyConfirmed || described.kind === 'invalid-code'
-                ? 'That code did not work. If this address is already verified, sign in instead.'
+                ? 'That code did not work. If you already confirmed your email, sign in instead.'
                 : described.message);
         } finally {
             setIsLoading(false);
@@ -378,8 +333,8 @@ const SignupPage = () => {
         startResendCooldown();
         // Absent mail can mean a delay, a throttle or no account, so the copy never infers which.
         setSuccess(
-            `If you still need to verify your signup for ${address}, enter a verification code here or request another. `
-            + 'Already verified? Sign in instead.',
+            `To finish signing up with ${address}, enter the code from your email or send a new one. `
+            + 'Already done? Sign in instead.',
         );
         void resendConfirmationCode(address).catch(() => {
             // Swallowed on purpose - see above. The sentence is already on screen and must not change.
@@ -441,11 +396,11 @@ const SignupPage = () => {
     const renderTitle = () => {
         switch (authMode) {
             case 'signup':
-                return context === 'admin' ? 'Create your administrator account' : 'Sign up as Patient';
+                return context === 'admin' ? 'Create your administrator account' : 'Create your patient account';
             case 'verify':
-                return 'Verify your account';
+                return 'Check your email';
             default:
-                return 'Sign up to create an account';
+                return 'Create an account';
         }
     };
 
@@ -464,7 +419,7 @@ const SignupPage = () => {
                                         <>
                                             <InputControl
                                                           {...field}
-                                                          label="Email Address *"
+                                                          label="Email *"
                                                           aria-invalid={fieldState.error ? true : undefined}
                                                           aria-describedby={fieldState.error ? "signup-email-error" : undefined}/>
                                             {fieldState.error && (
@@ -489,7 +444,7 @@ const SignupPage = () => {
                                         <>
                                             <InputControl
                                                           {...field}
-                                                          label="First Name *"
+                                                          label="First name *"
                                                           aria-invalid={fieldState.error ? true : undefined}
                                                           aria-describedby={fieldState.error ? "signup-firstname-error" : undefined}/>
 
@@ -515,7 +470,7 @@ const SignupPage = () => {
                                         <>
                                             <InputControl
                                                           {...field}
-                                                          label="Last Name *"
+                                                          label="Last name *"
                                                           aria-invalid={fieldState.error ? true : undefined}
                                                           aria-describedby={fieldState.error ? "signup-lastname-error" : undefined}/>
 
@@ -552,7 +507,7 @@ const SignupPage = () => {
                                                                   {...field}
                                                                   type="tel"
                                                                   className="ak-field"
-                                                                  label="Phone Number *"
+                                                                  label="Phone *"
                                                                   aria-invalid={fieldState.error ? true : undefined}
                                                                   aria-describedby={fieldState.error ? "signup-phone-error" : undefined}/>
 
@@ -584,7 +539,7 @@ const SignupPage = () => {
                                                     <InputControl
                                                                   {...field}
                                                                   type="date"
-                                                                  label="Date of Birth *"
+                                                                  label="Date of birth *"
                                                                   aria-invalid={fieldState.error ? true : undefined}
                                                                   aria-describedby={fieldState.error ? "signup-dob-error" : undefined}/>
 
@@ -639,7 +594,7 @@ const SignupPage = () => {
                                         <>
                                             <InputControl
                                                           {...field}
-                                                          label="Verification Code *"
+                                                          label="Code from your email *"
                                                           aria-invalid={fieldState.error ? true : undefined}
                                                           aria-describedby={fieldState.error ? "signup-code-error" : undefined}/>
 
@@ -666,10 +621,10 @@ const SignupPage = () => {
 
         switch (authMode) {
             case 'signup':
-                buttonText = context === 'admin' ? 'Create administrator account' : 'Sign up as Patient';
+                buttonText = context === 'admin' ? 'Create administrator account' : 'Create account';
                 break;
             case 'verify':
-                buttonText = 'Verify Account';
+                buttonText = 'Confirm';
                 break;
         }
 

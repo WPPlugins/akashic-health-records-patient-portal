@@ -241,7 +241,7 @@ export const useEpisodeOfCareService = () => {
 
     const getEpisodeOfCareDisplay = (episodeOfCare: EpisodeOfCare): string => {
         if (!episodeOfCare) {
-            return 'Unknown Episode of Care';
+            return 'Care episode';
         }
 
         const types = episodeOfCare.type && episodeOfCare.type.length > 0

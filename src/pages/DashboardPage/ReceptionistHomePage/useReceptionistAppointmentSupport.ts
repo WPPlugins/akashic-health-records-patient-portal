@@ -9,6 +9,7 @@ import {
   useTaskServiceContext,
 } from "../../../services";
 import type { PatientReadinessSummary } from "../../../services/PatientReadinessService.tsx";
+import { HttpError } from "../../../services/HttpService.tsx";
 import { DISPLAY_APPOINTMENT_TASK_STATUSES } from "../../../utils/appointmentTasks";
 import { readinessCountsTheVisitOnScreen } from "../../../utils/readinessCountsTheVisitOnScreen";
 
@@ -60,7 +61,10 @@ export type ReceptionistAppointmentSupport = {
 
 /** Wording matters here: each says which of the two non-answers it is, and neither implies a malfunction. */
 const READINESS_DENIED_MESSAGE = "You do not have access to this patient's record.";
-const READINESS_UNAVAILABLE_MESSAGE = "Couldn't check this patient's setup just now. Try again.";
+const READINESS_UNAVAILABLE_MESSAGE = "We could not check this patient's setup. Try again.";
+// A refusal is not a load failure: retrying will not help, the agreements or access will.
+const TASKS_REFUSED_MESSAGE = "You cannot see this patient's tasks. They may still need to answer this practice's agreements.";
+const TASKS_UNAVAILABLE_MESSAGE = "We could not load tasks for this appointment. Try again.";
 
 export type ReceptionistPatientAppointments = {
   appointments: Appointment[];
@@ -140,7 +144,7 @@ export const useReceptionistAppointmentSupport = (
       const patientId = getAppointmentPatientId(appointment);
 
       if (!patientId) {
-        taskErrors[appointment.id] = "The appointment does not include a patient reference.";
+        taskErrors[appointment.id] = "This appointment has no patient.";
         return;
       }
 
@@ -206,8 +210,9 @@ export const useReceptionistAppointmentSupport = (
             error,
           );
 
+          const refused = error instanceof HttpError && error.status === 403;
           patientAppointments.forEach((appointment) => {
-            taskErrors[appointment.id] = "Unable to load tasks for this appointment.";
+            taskErrors[appointment.id] = refused ? TASKS_REFUSED_MESSAGE : TASKS_UNAVAILABLE_MESSAGE;
           });
 
           // Readiness is deliberately NOT downgraded here. A Task read failing says nothing about
@@ -335,7 +340,7 @@ export const useReceptionistPatientAppointments = (
         return;
       }
 
-      setRead({ patientId, appointments: [], error: "Unable to load the patient's other appointments." });
+      setRead({ patientId, appointments: [], error: "We could not load this patient's other appointments." });
     } finally {
       if (requestSequence === requestSequenceRef.current) {
         setLoading(false);

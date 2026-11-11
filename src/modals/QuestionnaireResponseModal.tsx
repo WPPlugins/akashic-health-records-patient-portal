@@ -52,7 +52,7 @@ export const QuestionnaireResponseModal: React.FC<QuestionnaireResponseModalProp
     // It now decides which of the two renders below the reader gets, so a narrow
     // predicate would put a proxy into the edit form rather than the record.
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Questionnaire Response`;
+    const modalTitle = title || `${isNew ? 'New' : 'Edit'} form answers`;
 
     const methods = useForm({
         defaultValues: {}
@@ -85,7 +85,7 @@ export const QuestionnaireResponseModal: React.FC<QuestionnaireResponseModalProp
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            const errorMsg = 'Patient information is missing. Please try again.';
+            const errorMsg = 'We could not find this patient. Close this and open the patient again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
@@ -109,7 +109,7 @@ export const QuestionnaireResponseModal: React.FC<QuestionnaireResponseModalProp
                 });
             }
 
-            const successMsg = `Questionnaire response ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = 'Answers saved.';
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -119,7 +119,7 @@ export const QuestionnaireResponseModal: React.FC<QuestionnaireResponseModalProp
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} questionnaire response:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} questionnaire response`);
+            const errorMsg = describeWriteFailure(err, 'We could not save these answers');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {
@@ -151,7 +151,7 @@ export const QuestionnaireResponseModal: React.FC<QuestionnaireResponseModalProp
                                 onClick={handleSubmit(onSubmit, onInvalid)}
                                 disabled={submitting}
                             >
-                                {isNew ? 'Create' : 'Update'}
+                                Save
                             </button>
                         )}
                     </FlexItem>

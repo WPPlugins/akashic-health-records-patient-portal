@@ -33,7 +33,7 @@ export default function FrontDeskPatientQuickView({ patientId, known, onClose, o
     fetchPatient(patientId, false, undefined, true)
       .then((patient) => {
         if (!current || patient?.id !== patientId) {
-          if (current) setLoaded({ id: patientId, error: "Failed to load the patient profile." });
+          if (current) setLoaded({ id: patientId, error: "We could not load this patient. Try again." });
           return;
         }
         setLoaded({ id: patientId, patient });
@@ -43,7 +43,7 @@ export default function FrontDeskPatientQuickView({ patientId, known, onClose, o
       .catch((error) => {
         if (!current) return;
         console.error("Failed to load the patient quick view:", error);
-        setLoaded({ id: patientId, error: "Failed to load the patient profile." });
+        setLoaded({ id: patientId, error: "We could not load this patient. Try again." });
       });
     return () => {
       current = false;

@@ -203,7 +203,7 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
             else exit();
         } catch (err) {
             console.error('Failed to save coverage:', err);
-            setError(relayServerFailure(err, 'Failed to save insurance. Please try again.'));
+            setError(relayServerFailure(err, 'We could not save the insurance. Try again.'));
         } finally {
             setSubmitting(false);
         }

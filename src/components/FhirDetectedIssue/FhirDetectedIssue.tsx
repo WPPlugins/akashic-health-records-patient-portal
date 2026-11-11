@@ -117,7 +117,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
             <Disabled isDisabled={isPatient}>
                 <CardBody>
                     {/* code */}
-                    <FhirCodeableConcept label="Issue Category, e.g. drug-drug, duplicate therapy, etc."
+                    <FhirCodeableConcept label="Type of alert (for example a drug interaction or duplicate therapy)"
                                          context="code"
                                          options={detectedissueCategory}
                                          loading={loading}
@@ -166,7 +166,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                   context="identifiedType"
                                   options={[
                                       { name: 'Date', key: 'dateTime' },
-                                      { name: 'Period', key: 'period' }
+                                      { name: 'Date range', key: 'period' }
                                   ]}
                                   required={false}
                                   disabled={disabled}/>
@@ -183,7 +183,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                         render={({ field }) => (
                                             <InputControl
                                                           {...field}
-                                                          label="When identified date"
+                                                          label="Date identified"
                                                           type="datetime-local"/>
                                         )}/>
 
@@ -194,7 +194,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                     {watch('identifiedType') === 'period' && (
                         <>
                             {/* identifiedPeriod */}
-                            <FhirPeriod label="When identified period"
+                            <FhirPeriod label="Dates identified"
                                         context="identifiedPeriod"
                                         disabled={disabled}
                                         readonly={isPatient}/>
@@ -209,7 +209,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                 <TabPanel initialTabName="evidence"
                           tabs={[
                               { name: 'evidence', title: 'Evidence' },
-                              { name: 'mitigation', title: 'Mitigation' }
+                              { name: 'mitigation', title: 'Actions taken' }
                           ]}>
                     {(tab) => {
                         // evidence
@@ -232,7 +232,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                                                     onClick={addEvidence}
                                                                     disabled={disabled}>
                                                                 <PlusCircle className="w-4 h-4" />
-                                                                Add Evidence
+                                                                Add evidence
                                                             </button>
                                                         )}
                                                     </FlexItem>
@@ -274,7 +274,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* code */}
-                                                        <FhirValueSetSearch label="Manifestation"
+                                                        <FhirValueSetSearch label="Symptom or sign"
                                                                             context={`evidence.${index}.code`}
                                                                             valueSetUrl={valueSetUrls.manifestationOrSymptom}
                                                                             multiple={true}
@@ -297,7 +297,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                                             onClick={addEvidence}
                                                             disabled={disabled}>
                                                         <PlusCircle className="w-4 h-4" />
-                                                        Add Evidence
+                                                        Add evidence
                                                     </button>
                                                 </FlexItem>
                                             </Flex>
@@ -318,7 +318,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                             <>
                                                 <Flex>
                                                     <FlexItem>
-                                                        <Heading level={5}>Mitigation Actions</Heading>
+                                                        <Heading level={5}>Actions taken</Heading>
                                                     </FlexItem>
                                                     <FlexItem>
                                                         {!isPatient && (
@@ -327,7 +327,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                                                     onClick={addMitigation}
                                                                     disabled={disabled}>
                                                                 <PlusCircle className="w-4 h-4" />
-                                                                Add Mitigation
+                                                                Add action
                                                             </button>
                                                         )}
                                                     </FlexItem>
@@ -336,7 +336,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                                 <Spacer margin="8"/>
 
                                                 <DismissibleAlert status="info">
-                                                    No mitigation actions added yet.
+                                                    No actions added yet.
                                                 </DismissibleAlert>
 
                                                 <Spacer margin={spacerMargin}/>
@@ -349,14 +349,14 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                                     <CardHeader>
                                                         <Flex align="center" justify="space-between">
                                                             <FlexItem>
-                                                                <h4>Mitigation {index + 1}</h4>
+                                                                <h4>Action {index + 1}</h4>
                                                             </FlexItem>
                                                             <FlexItem>
                                                                 {!isPatient && (
                                                                     <button type="button"
                                                                             className="btn btn-red-ghost"
-                                                                            title="Remove mitigation"
-                                                                            aria-label="Remove mitigation"
+                                                                            title="Remove this action"
+                                                                            aria-label="Remove this action"
                                                                             onClick={() => removeMitigation(index)}
                                                                             disabled={disabled}>
                                                                         <Trash2 className="w-4 h-4" />
@@ -367,7 +367,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                                     </CardHeader>
                                                     <CardBody>
                                                         {/* action */}
-                                                        <FhirCodeableConcept label="What mitigation?"
+                                                        <FhirCodeableConcept label="Action taken"
                                                                              context={`mitigation.${index}.action`}
                                                                              options={detectedissueMitigationAction}
                                                                              loading={loading}
@@ -409,7 +409,7 @@ export const FhirDetectedIssue: React.FC<FhirDetectedIssueProps> = ({ elevated =
                                                             onClick={addMitigation}
                                                             disabled={disabled}>
                                                         <PlusCircle className="w-4 h-4" />
-                                                        Add Mitigation
+                                                        Add action
                                                     </button>
                                                 </FlexItem>
                                             </Flex>

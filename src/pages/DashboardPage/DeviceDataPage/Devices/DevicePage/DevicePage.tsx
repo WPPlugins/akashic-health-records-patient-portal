@@ -97,7 +97,7 @@ const EditDevicePage: React.FC = () => {
         } else {
             setLoading(true);
             void operation.step(() => fetchDevice(deviceId, operation.transport)).then(install).catch(readError => {
-                if (live && operation.belongs() && !isSaveRetired(readError)) setError('Could not load this equipment record. Try again.');
+                if (live && operation.belongs() && !isSaveRetired(readError)) setError('We could not load this record. Try again.');
             }).finally(() => { if (live && operation.belongs()) setLoading(false); operation.retire(); });
         }
         return () => { live = false; operation.retire(); };
@@ -123,13 +123,13 @@ const EditDevicePage: React.FC = () => {
                 }, transport).catch(failure => { throw asRecordChanged(failure); }) });
                 if ('retired' in outcome) return;
                 if ('refused' in outcome) { if (!outcome.stale) setError(outcome.refused); return; }
-                operation.admit(); setSuccess('Equipment updated.');
+                operation.admit(); setSuccess('Device saved.');
             }
         } catch (failure) {
             if (isSaveRetired(failure) || !operation.belongs()) return;
             if (isNew && outcomeUnknown(failure)) {
                 setCreateHeld(true); setError('Whether it was created could not be confirmed. Check the list before trying again.');
-            } else setError(describeWriteFailure(failure, 'Failed to save equipment'));
+            } else setError(describeWriteFailure(failure, 'We could not save this record'));
         } finally {
             if (operation.belongs()) { saving.current = false; setSubmitting(false); }
             operation.retire();
@@ -144,7 +144,7 @@ const EditDevicePage: React.FC = () => {
                 if (record.id !== id || record.patient?.reference !== `Patient/${patientId}`) throw new Error('The equipment record does not belong to this page.');
                 return record;
             } });
-        } catch (failure) { if (!isSaveRetired(failure) && operation.belongs()) setError('The equipment record could not be reloaded.'); }
+        } catch (failure) { if (!isSaveRetired(failure) && operation.belongs()) setError('We could not load this record. Try again.'); }
         finally { if (operation.belongs()) setReloading(false); operation.retire(); }
     };
     const closeArchive = useCallback(() => {
@@ -169,7 +169,7 @@ const EditDevicePage: React.FC = () => {
             baseline.endSave(token);
             if (isSaveRetired(failure) || !operation.belongs()) return;
             const reason = staleReasonOf(asRecordChanged(failure)); if (reason) baseline.refuse(reason);
-            setArchiveError(describeWriteFailure(failure, 'The equipment archive could not be confirmed'));
+            setArchiveError(describeWriteFailure(failure, 'We are not sure the device was archived'));
         } finally {
             if (operation.belongs()) { archiveSaving.current = false; setArchiving(false); }
             operation.retire();
@@ -186,7 +186,7 @@ const EditDevicePage: React.FC = () => {
                     {!isNew && !proxyCannotAdd && <button type="button" className="btn btn-green" disabled={!canEdit || !bound || archived} onClick={openArchive}>Archive</button>}
                 </AppHeader>
                 {proxyCannotAdd && <p>{describeProxyCannotAddToRecord(undefined)}</p>}
-                {archived && <p>This equipment record is archived. Its history is available.</p>}
+                {archived && <p>This device is archived. Its history is available.</p>}
                 {success && <DismissibleAlert status="success" onDismiss={() => setSuccess(undefined)}>{success}</DismissibleAlert>}
                 {error && <DismissibleAlert status="error" onDismiss={() => setError(undefined)}>{error}</DismissibleAlert>}
                 <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />
@@ -194,7 +194,7 @@ const EditDevicePage: React.FC = () => {
             </form>
             <AlertDialog open={archiveBound} onOpenChange={open => { if (!open) closeArchive(); }}>
                 <AlertDialogContent>
-                    <AlertDialogHeader><AlertDialogTitle>Archive equipment?</AlertDialogTitle><AlertDialogDescription>
+                    <AlertDialogHeader><AlertDialogTitle>Archive device?</AlertDialogTitle><AlertDialogDescription>
                         This files the saved record away and retains its history. Unsaved edits are not saved. Choose a reason.
                     </AlertDialogDescription></AlertDialogHeader>
                     <fieldset disabled={archiving || !canEdit}>

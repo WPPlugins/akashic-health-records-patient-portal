@@ -516,7 +516,7 @@ export const useConditionService = () => {
 
     const getConditionDisplay = (condition: Condition): string => {
         if (!condition) {
-            return 'Unknown Condition';
+            return 'Condition';
         }
 
         // - the status was rendered `Asthma [Remission]`, the clinical fact wearing machine
@@ -535,7 +535,7 @@ export const useConditionService = () => {
         // and not as a side effect of naming a diagnosis.
         const conditionName = formatFhirCodeableConcept(condition.code)
             || getCodeableConceptDisplay(condition.code)
-            || 'Unknown Condition';
+            || 'Condition';
         const clinicalStatus = codeableStatusLabel(condition.clinicalStatus);
         const statusSuffix = clinicalStatus ? ` · ${clinicalStatus}` : '';
         const severity = condition.severity?.coding?.[0]?.display;

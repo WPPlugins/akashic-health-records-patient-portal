@@ -47,7 +47,7 @@ export const FamilyMemberHistoryModal: React.FC<FamilyMemberHistoryModalProps> =
     const [error, setError] = useState<string | undefined>();
 
     const isNew = !familyMemberHistory;
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Family Member History`;
+    const modalTitle = title || `${isNew ? 'New' : 'Edit'} family history`;
 
     const methods = useForm({
         defaultValues: {
@@ -111,7 +111,7 @@ export const FamilyMemberHistoryModal: React.FC<FamilyMemberHistoryModalProps> =
                 });
             }
 
-            const successMsg = `Family member history ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Family history ${isNew ? 'added' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -121,7 +121,7 @@ export const FamilyMemberHistoryModal: React.FC<FamilyMemberHistoryModalProps> =
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} family member history:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} family member history`);
+            const errorMsg = describeWriteFailure(err, 'We could not save this family history');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

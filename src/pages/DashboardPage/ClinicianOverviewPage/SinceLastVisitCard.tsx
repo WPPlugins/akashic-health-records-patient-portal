@@ -70,6 +70,8 @@ export const SinceLastVisit: React.FC<Props> = ({ result, running }) => {
  * reporting "0 invoices unpaid" before admitting there were two.
  */
   const settled = result.loaded && !running;
+  // A first visit has no last visit to count from.
+  const heading = settled && !lastVisitISO ? 'On the record' : 'Since your last visit';
 
   // One derivation per level, all from the same items - see the note above `toCountable`.
   const cardView = selectCounts(groups.flatMap((group) => group.items.map(toCountable)));
@@ -79,9 +81,9 @@ export const SinceLastVisit: React.FC<Props> = ({ result, running }) => {
   }));
 
   return (
-    <section className="ak-card ak-card--panel enc-since" aria-label="Since your last visit">
+    <section className="ak-card ak-card--panel enc-since" aria-label={heading}>
         <p className="enc-since-head">
-          Since your last visit
+          {heading}
           {settled && (
             <span>
               {' '}· {cardView.total} update{cardView.total === 1 ? '' : 's'}
@@ -93,13 +95,13 @@ export const SinceLastVisit: React.FC<Props> = ({ result, running }) => {
           {!settled
             ? <span className="text-ink-muted">Looking up this patient's last visit…</span>
             : lastVisitISO
-              ? <>Last seen <strong>{fmtDate(lastVisitISO)}</strong> — anchored care view.</>
+              ? <>Last seen <strong>{fmtDate(lastVisitISO)}</strong>.</>
               : <>First visit on record.</>}
         </p>
         {!settled && groups.length === 0 && (
           <p className="enc-since-line">Checking what's changed…</p>
         )}
-        {settled && groups.length === 0 && (
+        {settled && lastVisitISO && groups.length === 0 && (
           <p className="enc-since-line">No changes since the last visit.</p>
         )}
         <ul className="enc-since-groups">

@@ -104,10 +104,11 @@ import { laterThan } from '../../../../utils/writeThroughHold';
 import { GENERIC_ENTRY_HELD_NOTE, editDropsSourceNote, releasableOriginOf } from '../../../../utils/releaseOrigin';
 import { VitalsForm } from '../../ClinicianOverviewPage/VitalsForm';
 import { observationPractice } from '../../../../utils/observationPractice';
+import { pickableInterpretations } from '../../../../utils/observationInterpretation';
 
 // Observation profile options
 const OBSERVATION_PROFILES = [
-  { value: "none", label: "No profile selected" },
+  { value: "none", label: "No type selected" },
   { value: "us-core-average-blood-pressure", label: "Average Blood Pressure" },
   {
     value: "us-core-care-experience-preference",
@@ -115,36 +116,36 @@ const OBSERVATION_PROFILES = [
   },
   {
     value: "us-core-observation-adi-documentation",
-    label: "Observation ADI Documentation",
+    label: "Advance Directive",
   },
   {
     value: "us-core-observation-pregnancyintent",
-    label: "Observation Pregnancy Intent",
+    label: "Pregnancy Intent",
   },
   {
     value: "us-core-observation-pregnancystatus",
-    label: "Observation Pregnancy Status",
+    label: "Pregnancy Status",
   },
   {
     value: "us-core-observation-screening-assessment",
-    label: "Observation Screening Assessment",
+    label: "Screening or Assessment",
   },
   {
     value: "us-core-observation-sexual-orientation",
-    label: "Observation Sexual Orientation",
+    label: "Sexual Orientation",
   },
-  { value: "us-core-smokingstatus", label: "Smoking Status Observation" },
+  { value: "us-core-smokingstatus", label: "Smoking Status" },
   {
     value: "us-core-treatment-intervention-preference",
     label: "Treatment Intervention Preference",
   },
   {
     value: "pediatric-bmi-for-age",
-    label: "Pediatric BMI for Age Observation",
+    label: "Pediatric BMI for Age",
   },
   {
     value: "pediatric-weight-for-height",
-    label: "Pediatric Weight for Height Observation",
+    label: "Pediatric Weight for Height",
   },
   { value: "us-core-blood-pressure", label: "Blood Pressure" },
   { value: "us-core-bmi", label: "BMI" },
@@ -383,7 +384,7 @@ const Observations = () => {
 
         setObservationStatus(observationStatusValueSet);
         setObservationCategory(observationCategoryValueSet);
-        setObservationInterpretation(observationInterpretationValueSet);
+        setObservationInterpretation(pickableInterpretations(observationInterpretationValueSet));
       } catch (err) {
         console.error("Error loading value sets:", err);
       } finally {
@@ -697,7 +698,7 @@ const Observations = () => {
     try {
       if (!patientState?.id) {
         throw new Error(
-          "Patient ID is not available. Please ensure a patient is selected.",
+          "Choose a patient first.",
         );
       }
 
@@ -975,7 +976,7 @@ const Observations = () => {
         return;
       }
       setSaveError(
-        relayServerFailure(err, "Failed to save observation. Please try again."),
+        relayServerFailure(err, "We could not save the observation. Try again."),
       );
     } finally {
       if (operation.belongs()) setIsSaving(false);
@@ -984,7 +985,7 @@ const Observations = () => {
 
   const addObservation = () => {
     if (!patientState?.id) {
-      setSaveError("Cannot create observation: No patient selected");
+      setSaveError("Choose a patient first.");
       return;
     }
     newOpening();
@@ -1238,7 +1239,7 @@ const Observations = () => {
       loadObservationForEdit(listed && olderThan(fresh, listed) ? listed : fresh);
     } catch (reloadError) {
       if (isSaveRetired(reloadError) || !operation.belongs()) return;
-      setSaveError("The record could not be read. Try Reload record again.");
+      setSaveError("We could not load this record. Select Reload record to try again.");
     } finally {
       if (operation.belongs()) setReloading(false);
     }
@@ -1363,7 +1364,7 @@ const Observations = () => {
         return;
       }
       setSaveError(
-        relayServerFailure(err, "Could not save your reading. Please try again."),
+        relayServerFailure(err, "We could not save your reading. Try again."),
       );
     } finally {
       if (operation.belongs()) setIsSaving(false);
@@ -1378,7 +1379,7 @@ const Observations = () => {
       setOpenSheet(false);
       if (observationId) navigate("..", { relative: "path" });
     } else if (result) {
-      setSaveError("The earlier save was refused, so nothing was saved from it.");
+      setSaveError("The earlier save was not accepted, so nothing from it was saved.");
     }
   };
 
@@ -1399,10 +1400,12 @@ const Observations = () => {
         <div className="flex justify-between items-center gap-2">
           <div className="mb-2 lg:mb-0 sm:mb-0">
             <h2 className="font-bold text-xl">
-              Readings &amp; measurements
+              {isSimple ? "Readings & measurements" : "Results and readings"}
             </h2>
             <p className="text-sm">
-              Readings and measurements in your record, whoever recorded them
+              {isSimple
+                ? "Readings and measurements in your record, whoever recorded them"
+                : "Results and readings for this patient, whoever recorded them"}
             </p>
           </div>
           {!refused && !proxyCannotAdd && (
@@ -1529,7 +1532,7 @@ const Observations = () => {
 
                     {/* Observation Profile Selection */}
                     <div className="space-y-2">
-                      <Label>Observation Profile</Label>
+                      <Label>Observation Type</Label>
                       <Controller
                         name="observationProfile"
                         control={control}
@@ -1539,7 +1542,7 @@ const Observations = () => {
                             onValueChange={field.onChange}
                           >
                             <SelectTrigger className="w-full">
-                              <SelectValue placeholder="Select observation profile (optional)" />
+                              <SelectValue placeholder="Choose an observation type (optional)" />
                             </SelectTrigger>
                             <SelectContent>
                               {OBSERVATION_PROFILES.map((profile) => (
@@ -1557,8 +1560,7 @@ const Observations = () => {
                       {(!observationProfile ||
                         observationProfile === "none") && (
                         <p className="text-sm text-amber-ink mt-1">
-                          No observation profile selected. Some features may be
-                          limited.
+                          No type chosen. Some fields will not show.
                         </p>
                       )}
                     </div>
@@ -1645,7 +1647,7 @@ const Observations = () => {
                     </div>
 
                     <div className="space-y-2">
-                      <Label>Observation Code/Type *</Label>
+                      <Label>Observation *</Label>
                       <LoincCodeSearch
                         onSelect={(coding) => {
                           // A unit belongs to the concept it was chosen for: another concept starts unchosen.
@@ -1719,8 +1721,7 @@ const Observations = () => {
                         ) : null;
                       })()}
                       <p className="text-xs text-muted-foreground">
-                        Enter a LOINC code and display name for the observation
-                        type
+                        Enter a LOINC code and a name for the observation.
                       </p>
                     </div>
 
@@ -1740,7 +1741,7 @@ const Observations = () => {
                               </SelectTrigger>
                               <SelectContent>
                                 <SelectItem value="dateTime">
-                                  Date/Time
+                                  Date and time
                                 </SelectItem>
                                 <SelectItem value="period">Period</SelectItem>
                                 <SelectItem value="timing">Timing</SelectItem>
@@ -1752,7 +1753,7 @@ const Observations = () => {
 
                       {effectiveType === "dateTime" && (
                         <div className="space-y-2">
-                          <Label>Effective Date/Time</Label>
+                          <Label>Date and time observed</Label>
                           <Controller
                             name="effectiveDateTime"
                             control={control}
@@ -1802,7 +1803,7 @@ const Observations = () => {
                     </div>
 
                     <div className="space-y-2">
-                      <Label>Date/Time Available</Label>
+                      <Label>Date issued</Label>
                       <Controller
                         name="issued"
                         control={control}
@@ -1844,7 +1845,7 @@ const Observations = () => {
                               }}
                             >
                               <SelectTrigger className="w-full">
-                                <SelectValue placeholder="Select encounter (optional)" />
+                                <SelectValue placeholder="Choose a visit (optional)" />
                               </SelectTrigger>
                               <SelectContent>
                                 {encountersList.map((encounter) => (
@@ -1981,20 +1982,20 @@ const Observations = () => {
                                     Quantity
                                   </SelectItem>
                                   <SelectItem value="codeableConcept">
-                                    Codeable Concept
+                                    Coded value
                                   </SelectItem>
-                                  <SelectItem value="string">String</SelectItem>
+                                  <SelectItem value="string">Text</SelectItem>
                                   <SelectItem value="boolean">
-                                    Boolean
+                                    Yes or no
                                   </SelectItem>
                                   <SelectItem value="integer">
-                                    Integer
+                                    Whole number
                                   </SelectItem>
                                   <SelectItem value="range">Range</SelectItem>
                                   <SelectItem value="ratio">Ratio</SelectItem>
                                   <SelectItem value="time">Time</SelectItem>
                                   <SelectItem value="dateTime">
-                                    Date/Time
+                                    Date and time
                                   </SelectItem>
                                   <SelectItem value="period">Period</SelectItem>
                                 </SelectContent>
@@ -2175,8 +2176,7 @@ const Observations = () => {
                         {componentFieldArray.fields.length === 0 && (
                           <Alert>
                             <AlertDescription>
-                              No components added yet. Click "Add Component" to
-                              add measurements.
+                              No components added yet. Select Add Component to add a measurement.
                             </AlertDescription>
                           </Alert>
                         )}
@@ -2267,7 +2267,7 @@ const Observations = () => {
                                       const component = getValues(`component.${index}`);
                                       if (clearsStoredValue(component, stored)) return "Remove this component to remove its reading";
                                       if (numberOverOtherValue(component, stored)) {
-                                        return "This component holds a recorded value that is not a number, so it cannot be changed here";
+                                        return "This component has a value that is not a number, so you cannot change it here";
                                       }
                                       return true;
                                     },
@@ -2365,7 +2365,7 @@ const Observations = () => {
                                   />
                                 )}
                               />
-                              <Label>Is data missing for this component?</Label>
+                              <Label>Is the value missing for this component?</Label>
                             </div>
                           </div>
                         ))}
@@ -2475,7 +2475,7 @@ const Observations = () => {
                         <div>
                           <h3 className="font-semibold text-sm">Performers</h3>
                           <p className="text-sm text-muted-foreground">
-                            Who is responsible for the observation
+                            Performer
                           </p>
                         </div>
 
@@ -2590,14 +2590,14 @@ const Observations = () => {
                         <div>
                           <h3 className="font-semibold text-sm">Based On</h3>
                           <p className="text-sm text-muted-foreground">
-                            Fulfills plan, proposal or order
+                            Order this fulfils
                           </p>
                         </div>
 
                         {basedOnFieldArray.fields.length === 0 && (
                           <Alert>
                             <AlertDescription>
-                              No references added yet.
+                              Nothing added yet.
                             </AlertDescription>
                           </Alert>
                         )}
@@ -2703,14 +2703,14 @@ const Observations = () => {
                         <div>
                           <h3 className="font-semibold text-sm">Part Of</h3>
                           <p className="text-sm text-muted-foreground">
-                            Part of referenced event
+                            Part of
                           </p>
                         </div>
 
                         {partOfFieldArray.fields.length === 0 && (
                           <Alert>
                             <AlertDescription>
-                              No references added yet.
+                              Nothing added yet.
                             </AlertDescription>
                           </Alert>
                         )}
@@ -2816,7 +2816,7 @@ const Observations = () => {
                         <div>
                           <h3 className="font-semibold text-sm">Notes</h3>
                           <p className="text-sm text-muted-foreground">
-                            Comments about the observation
+                            Notes
                           </p>
                         </div>
 
@@ -2890,7 +2890,7 @@ const Observations = () => {
             <div>
               {/* A refusal names itself and offers no retry. */}
               <h3 className="text-lg font-semibold mb-3">
-                {refused ? 'Observations are not available to you' : 'Unable to load Observations'}
+                {refused ? 'Readings are not available to you' : 'We could not load readings'}
               </h3>
               <p className="text-muted-foreground">{error}</p>
             </div>
@@ -2910,8 +2910,7 @@ const Observations = () => {
               No readings or measurements found
             </p>
             <p>
-              There are no personal reading records currently available to
-              display.
+              Nothing has been recorded yet.
             </p>
             {!proxyCannotAdd && (
             <Button className="rounded btn btn-blue" onClick={addObservation}>

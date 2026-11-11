@@ -190,7 +190,7 @@ export const useBodyStructureService = () => {
 
     const getBodyStructureDisplay = (bodyStructure: BodyStructure): string => {
         if (!bodyStructure) {
-            return 'Unknown BodyStructure';
+            return 'Body structure';
         }
 
         return ``;

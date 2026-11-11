@@ -156,12 +156,12 @@ export const FhirGoalDisplay: React.FC<FhirGoalDisplayProps> = ({
               <TabsContent forceMount value="overview" className="space-y-4">
                 <FieldGroup>
                   <Field
-                    label="Lifecycle Status"
+                    label="Status"
                     value={lifecycleStatusPill}
                     path="lifecycleStatus"
                   />
                   <Field
-                    label="Achievement Status"
+                    label="Progress"
                     value={reached ? "Reached" : conceptText(goal.achievementStatus)}
                     path="achievementStatus.coding[0].display"
                   />
@@ -175,11 +175,11 @@ export const FhirGoalDisplay: React.FC<FhirGoalDisplayProps> = ({
                     value={conceptText(goal.category)}
                   />
                   <Field
-                    label="When goal pursuit begins"
+                    label="Start"
                     value={renderGoalStart()}
                   />
                   <Field
-                    label="Status Date"
+                    label="Status changed"
                     value={
                       goal.statusDate
                         ? formatDateForDisplay(goal.statusDate)
@@ -188,18 +188,18 @@ export const FhirGoalDisplay: React.FC<FhirGoalDisplayProps> = ({
                     path="statusDate"
                   />
                   <Field
-                    label="Status Reason"
+                    label="Reason for status"
                     value={goal.statusReason}
                     path="statusReason"
                   />
                   <Field
-                    label="Expressed By"
+                    label="Set by"
                     value={
                       <FhirReferenceDisplay references={goal.expressedBy} />
                     }
                   />
                   <Field
-                    label="Issues addressed by this goal"
+                    label="Conditions this goal addresses"
                     value={
                       <FhirReferenceDisplay references={goal.addresses} />
                     }
@@ -234,17 +234,17 @@ export const FhirGoalDisplay: React.FC<FhirGoalDisplayProps> = ({
               <TabsContent forceMount value="outcomes" className="space-y-4">
                 <FieldGroup>
                   <Field
-                    label="Observation that resulted from goal"
+                    label="Related results"
                     value={
                       <FhirReferenceDisplay references={goal.outcomeReference} />
                     }
                   />
                   <Field
-                    label="What result was achieved regarding the goal"
+                    label="Outcome"
                     value={conceptText(goal.outcomeCode)}
                   />
                   <Field
-                    label="Comments about the goal"
+                    label="Notes"
                     value={
                       <FhirAnnotationDisplay
                         annotation={goal.note}

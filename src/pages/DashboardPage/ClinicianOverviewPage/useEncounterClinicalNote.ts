@@ -6,6 +6,7 @@ import { isRecordChanged } from '../../../utils/recordChanged';
 import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
 import { noteOutcomeUnknown } from '../../../utils/clinicalNoteOutcome';
 import { onViewerChange } from '../../../utils/writeThroughHold';
+import { useVisitNoteWriteAccess, withVisitNoteTransport } from './visitNoteWriteAccess';
 
 /** `conflict` and `unconfirmed`: the last save was refused or went unanswered, and the saved note is reviewed next. */
 export type NoteSaveStatus = 'idle' | 'unsaved' | 'saving' | 'saved' | 'error' | NoteRefusal;
@@ -54,6 +55,7 @@ function statusFor(draft: string, committed: string): NoteSaveStatus {
  */
 export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounter, opening = '') => {
   const notes = useEncounterNotesContext();
+  const writeAccess = useVisitNoteWriteAccess();
   const notesRef = useRef(notes);
   notesRef.current = notes;
 
@@ -252,7 +254,9 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
     const operation = scope.start();
     setStatus('saving');
     try {
-      const result = await operation.step(() => notesRef.current.commit(patientId, encounterId, operation.transport), true);
+      writeAccess?.admit();
+      const transport = withVisitNoteTransport(operation.transport, writeAccess);
+      const result = await operation.step(() => notesRef.current.commit(patientId, encounterId, transport), true);
       if (token !== tokenRef.current) return false;
       const committed = notesRef.current.getEntry(encounterId)?.committedSummary ?? '';
       setStatus(statusFor(notesRef.current.getEntry(encounterId)?.draft ?? '', committed));
@@ -264,7 +268,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
       setStatus(notesRef.current.getEntry(encounterId)?.refused ?? refusalOf(err) ?? 'error');
       return false;
     }
-  }, [patientId, encounterId, scope]);
+  }, [patientId, encounterId, scope, writeAccess]);
 
   // Review the saved note on purpose, after a refused or unconfirmed save; it becomes the basis of the next save.
   const reviewSaved = useCallback(async () => {

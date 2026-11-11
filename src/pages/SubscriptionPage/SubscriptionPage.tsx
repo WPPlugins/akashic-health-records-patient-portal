@@ -663,7 +663,7 @@ const SubscriptionPage: React.FC = () => {
                                 {receipts === null && (
                                     <p className="mt-2 text-sm text-muted-foreground">
                                         {receiptsStatus === 'refused'
-                                            ? 'Your account is not allowed to read this practice’s receipts.'
+                                            ? 'You do not have access to this practice’s receipts.'
                                             : 'We couldn’t load your receipts just now. Nothing has changed.'}
                                     </p>
                                 )}
@@ -671,7 +671,7 @@ const SubscriptionPage: React.FC = () => {
                                 {receiptsStale && (
                                     <p className="mt-2 text-sm text-muted-foreground">
                                         {receiptsStatus === 'refused'
-                                            ? 'Your account is not allowed to read this practice’s receipts, so this list may be out of date.'
+                                            ? 'You do not have access to this practice’s receipts, so this list may be out of date.'
                                             : 'We couldn’t refresh your receipts just now, so this list may be out of date.'}
                                     </p>
                                 )}
@@ -801,7 +801,7 @@ const SubscriptionPage: React.FC = () => {
                                             Working out the new price…
                                         </div>
                                         <p className="text-sm text-muted-foreground">
-                                            A clinician was added or removed. Per-clinician prices are updating and should settle in a moment.
+                                            A clinician was added or removed. Prices per clinician are updating. This takes a moment.
                                         </p>
                                     </>
                                 ) : (
@@ -840,7 +840,7 @@ const SubscriptionPage: React.FC = () => {
                                        that leads to a refusal is the worst of the available options. */
                                     disabled={committing || priceIsSettling || recovery.phase === 'confirming'}
                                     title={priceIsSettling
-                                        ? 'The per-clinician prices are still settling after a seat change. This clears on its own in a moment.'
+                                        ? 'Prices per clinician are still updating after a seat change. Wait a moment.'
                                         : undefined}
                                 >
                                     {committing ? 'Working…' : 'Review & pay'}

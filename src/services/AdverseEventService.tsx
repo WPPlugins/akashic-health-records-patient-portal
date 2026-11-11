@@ -291,10 +291,10 @@ export const useAdverseEventService = () => {
 
     const getAdverseEventDisplay = (adverseEvent: AdverseEvent): string => {
         if (!adverseEvent) {
-            return 'Unknown Adverse Event';
+            return 'Adverse event';
         }
 
-        const eventName = formatFhirCodeableConcept(adverseEvent.event) || 'Adverse Event';
+        const eventName = formatFhirCodeableConcept(adverseEvent.event) || 'Adverse event';
         const actuality = adverseEvent.actuality ? ` [${adverseEvent.actuality}]` : '';
 
         let dateSuffix = '';

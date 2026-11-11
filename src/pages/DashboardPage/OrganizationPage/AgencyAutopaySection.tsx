@@ -52,7 +52,7 @@ const AgencyAutopaySection = ({ arrangements, organizationId, viewerId, canManag
         const known = results[arrangement.contractorId] ?? arrangement.setup;
         if (action === 'accept' && (!mayAccept || held || arrangement.status === 'active' || !arrangement.offerIdentity)) return;
         const operationId = held?.operationId ?? (action === 'accept' ? newAutopayOperationId() : known?.operationId);
-        if (!operationId) { setError('This setup could not be confirmed. Check contractor auto-pay before accepting again.'); return; }
+        if (!operationId) { setError('We could not check this setup. Check contractor auto-pay before you accept again.'); return; }
         const attempt: AutopayHold = { operationId, opening, attempt: newAutopayOperationId(), sent: held?.sent === true || action !== 'accept' };
         writeAutopayHold(holder, attempt);
         working.current = true;
@@ -83,7 +83,7 @@ const AgencyAutopaySection = ({ arrangements, organizationId, viewerId, canManag
                 replaceAutopayHold(holder, attempt, { ...attempt, operationId: result.operationId, sent: true });
             }
             if (result.state === 'ready' && result.url) { operation.admit(); window.location.assign(result.url); }
-            if (result.state === 'pending') setError('This setup could not be confirmed yet. Check the original setup before accepting again.');
+            if (result.state === 'pending') setError('We cannot confirm this setup yet. Check contractor auto-pay before you accept again.');
             if (result.state === 'refused') setError(result.message || 'This offer could not be accepted. Check its current terms before trying again.');
         } catch (failure) {
             if (!operation.belongs() || isSaveRetired(failure)) return;
@@ -91,7 +91,7 @@ const AgencyAutopaySection = ({ arrangements, organizationId, viewerId, canManag
             const refused = action === 'accept' && admitted === false;
             if ((!sent && !attempt.sent) || refused) replaceAutopayHold(holder, attempt, undefined);
             setError(!refused && (sent || attempt.sent)
-                ? 'This setup could not be confirmed. Check the original setup before accepting again.'
+                ? 'We are not sure this setup finished. Check contractor auto-pay before you accept again.'
                 : relayServerFailure(failure, 'The contractor payment page could not be opened.'));
         } finally {
             if (!sent && !attempt.sent) replaceAutopayHold(holder, attempt, undefined);
@@ -102,7 +102,7 @@ const AgencyAutopaySection = ({ arrangements, organizationId, viewerId, canManag
 
     return (
         <div className="flex flex-col gap-3">
-            {!autopayStorageAvailable() && <p role="status">This browser cannot retain the setup reference after reload. Check contractor auto-pay before accepting again.</p>}
+            {!autopayStorageAvailable() && <p role="status">This browser could not keep the setup details. Check contractor auto-pay before you accept again.</p>}
             {error && (
                 <Alert variant="destructive">
                     <AlertDescription>{error}</AlertDescription>

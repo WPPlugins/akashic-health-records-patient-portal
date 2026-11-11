@@ -8,7 +8,7 @@ export const ReferralContactHistory = ({ contacts }: { contacts?: ReferralContac
     <section aria-label="Contact history" className="space-y-2 break-words">
         <h3 className="ak-label" tabIndex={-1} data-contact-history-heading>Contact history</h3>
         {contacts === undefined ? (
-            <p className="ak-field-help">Saved contact history is unavailable. This does not mean no contact was recorded.</p>
+            <p className="ak-field-help">We cannot show the saved contact history right now. Some contact may still be recorded.</p>
         ) : contacts.length === 0 ? (
             <EmptyState size="compact" title="No contact attempts recorded yet." />
         ) : (

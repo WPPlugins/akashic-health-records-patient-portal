@@ -93,13 +93,13 @@ const ERROR_TEXT: Record<string, string> = {
         + 'a new recording replaces this visit\'s scribe draft.',
     // Deliberately does NOT say whether they declined or were never asked - the server keeps those
     // together on purpose, and the action is the same either way: ask, and record the answer above.
-    'consent-refused': 'This visit is not consented to be recorded, so the recording was not sent. Ask the patient '
+    'consent-refused': 'The patient has not agreed to recording for this visit, so the recording was not sent. Ask the patient '
         + 'and record their answer above.',
     'consent-unverifiable': 'We couldn\'t check this patient\'s recording consent, so the recording was not '
         + 'sent. Nothing about their consent has changed — try again in a moment.',
     // A business fact, not a fault. Naming the ceiling is what stops it being read as a bug.
-    'ceiling-reached': 'This clinician has reached the monthly recorded-minute limit for the scribe '
-        + 'add-on, so the recording was not sent. Nothing was transcribed.',
+    'ceiling-reached': 'This clinician has used this month’s recording minutes for AI Notes, '
+        + 'so the recording was not sent. Nothing was transcribed.',
     'visit-finishing': 'This visit is being finished, so recording did not start.',
 };
 
@@ -342,7 +342,7 @@ const RecorderView: React.FC<Props & { session: ScribeRecordingSession }> = ({
                     {!recorder.held.canRetry
                         ? 'It could not be sent in ' + MAX_SEND_ATTEMPTS + ' tries, so it can only be discarded.'
                         : !permitted
-                            ? 'The recording is kept on this page, but it cannot be sent until recording consent is confirmed.'
+                            ? 'The recording is kept on this page. It can be sent once the patient agrees to recording.'
                             : 'The recording is kept on this page until you send it again or discard it. Leaving the page discards it.'}
                 </p>
             )}
@@ -351,7 +351,7 @@ const RecorderView: React.FC<Props & { session: ScribeRecordingSession }> = ({
                 <p className="ak-field-help m-0">
                     {/* An unanswered send may have arrived: discarding removes this copy, not that one. */}
                     {!running && recorder.held?.mayHaveArrived
-                        ? 'Discard this device\'s copy of the recording? An earlier upload may already have arrived, and discarding cannot undo it.'
+                        ? 'Discard the recording on this device? An earlier send may already have reached us, and discarding does not undo that.'
                         : 'Discard this recording? It cannot be recovered.'}
                 </p>
             )}

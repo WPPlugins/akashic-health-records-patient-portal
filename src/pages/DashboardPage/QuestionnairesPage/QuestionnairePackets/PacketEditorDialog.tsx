@@ -103,7 +103,7 @@ const PacketEditorDialog = ({
             }
             const match = list.packets.find((each) => !known.includes(each.id) && sameAsSent(each, sent));
             setCheckNote(match
-                ? `A packet named "${match.title}" with these settings is now in your list. It may be this one or another author's: close this and check it there before creating another.`
+                ? `A packet named "${match.title}" with these settings is now in your list. It may be this one or one that another person made. Close this and check the list before you make another.`
                 : 'It is not in your packets yet. It may still appear, so it has not been sent again. Check again before creating it a second time.');
         } catch (caught) {
             if (isSaveRetired(caught)) return;
@@ -117,7 +117,7 @@ const PacketEditorDialog = ({
         if (savingRef.current || uncertain) return;
         // An existing packet is only ever updated: without its version it must be read again, never re-created.
         if (packet && !packet.version) {
-            setError('This packet could not be saved because its version is unknown. Close it and open it again.');
+            setError('We could not save this packet. Close it, open it again, then make your changes.');
             return;
         }
         savingRef.current = true;
@@ -140,9 +140,9 @@ const PacketEditorDialog = ({
                 onUnconfirmed();
                 if (packet) {
                     // A repeated edit names the same version, so if the first landed the server refuses the second.
-                    setError('We could not confirm the save. Your changes are still here; the list has been refreshed so you can check it before saving again.');
+                    setError('We are not sure the save worked. Your changes are still here. Check the list before you save again.');
                 } else {
-                    setError('We could not confirm the packet was saved, so it will not be sent again from here. Checking your packets for it.');
+                    setError('We are not sure the packet was saved, so we will not send it again. We are checking your packets for it.');
                     const known = [...knownPacketIds];
                     setUncertain({ sent, known });
                     void reconcile(sent, known);

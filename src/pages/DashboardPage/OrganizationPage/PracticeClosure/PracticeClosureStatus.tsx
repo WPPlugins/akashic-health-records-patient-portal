@@ -73,7 +73,7 @@ const REOPEN_OUTCOMES: Record<string, Outcome> = {
       + " nothing will be charged again.",
   },
   "reopen-not-started": { tone: "stop", title: "Reopening did not start", text: STILL_CLOSED },
-  "quote-unavailable": { tone: "stop", title: "The current price could not be read", text: STILL_CLOSED },
+  "quote-unavailable": { tone: "stop", title: "We could not load the current price", text: STILL_CLOSED },
   "billing-unavailable": {
     tone: "stop",
     title: "Billing could not be checked",

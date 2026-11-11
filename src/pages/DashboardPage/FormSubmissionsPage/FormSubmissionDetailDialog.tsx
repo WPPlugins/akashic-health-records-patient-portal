@@ -496,7 +496,7 @@ const SubmissionOverlay = ({
                     {answers}
                     {history}
                     <p className="ahr-form-submissions__note">
-                        Information entered on a public form is not verified patient identity.
+                        Anyone can fill in a public form, so check who this person is.
                     </p>
                     {status === 'converted' && !attachedName && (
                         <p className="ahr-form-submissions__note">These answers are on the patient&rsquo;s record.</p>

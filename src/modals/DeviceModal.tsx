@@ -115,7 +115,7 @@ export const DeviceModal: React.FC<DeviceModalProps> = ({
 
     const onSubmit = async (data: any) => {
         if (!isOpen || !patientState || (device && device.patient?.reference !== `Patient/${patientState.id}`)) {
-            const errorMsg = 'Patient information is missing. Please try again.';
+            const errorMsg = 'We could not find this patient. Close this and open the patient again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
@@ -157,7 +157,7 @@ export const DeviceModal: React.FC<DeviceModalProps> = ({
             }
 
             if (isNew) setCreated(true);
-            const successMsg = `Device ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `Device ${isNew ? 'added' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -186,7 +186,7 @@ export const DeviceModal: React.FC<DeviceModalProps> = ({
             console.error(`Error ${isNew ? 'creating' : 'updating'} device:`, err);
             const errorMsg = describeWriteFailure(
                 err,
-                `Failed to ${isNew ? 'create' : 'update'} device`,
+                'We could not save this record',
             );
             setError(errorMsg);
             onError?.(errorMsg);

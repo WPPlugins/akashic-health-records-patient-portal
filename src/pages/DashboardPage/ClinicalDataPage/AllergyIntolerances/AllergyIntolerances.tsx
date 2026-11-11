@@ -312,7 +312,7 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
             <Flex align="center" justify="space-between">
                 <FlexBlock>
                     {isHomePage && (
-                        <Heading level={3}>Allergies & Intolerances</Heading>
+                        <Heading level={3}>Allergies</Heading>
                     )}
                 </FlexBlock>
                 

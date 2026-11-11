@@ -65,7 +65,7 @@ export const AcceptCareTeamInvitePage = () => {
   return (
     <div className="p-6 flex justify-center">
       <Card className="p-6 max-w-lg">
-        <h1 className="text-lg font-bold">Join a patient's care team</h1>
+        <h1 className="text-lg font-bold">Join a patient's collaboration team</h1>
         {status === "invalid" && <div className="space-y-2">
           <p>This invitation link is not valid. It may have already been used, or it may have expired.</p>
           <p className="text-sm">Ask whoever invited you to send a new one — invitations can be re-sent.</p>

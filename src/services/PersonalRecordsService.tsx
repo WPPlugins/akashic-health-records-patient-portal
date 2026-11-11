@@ -3,6 +3,7 @@ import { environment } from '../environments/environment';
 import { HttpError, useHttpService } from './HttpService';
 import type { RecordsCallScope } from './RecordsService';
 import type { CataloguePage, CatalogueOffer, CompletedConnection, RecordsConnection, RecordsIssuer, RecordsIssuerOffer, RetrievableType } from './RecordsConnectionsService';
+import { personalConnectionIssuer, type PersonalConnectionIssuer } from '../utils/connectionReturn';
 
 export type PersonalEventEvidence = { state: 'unconfirmed' } | {
     events: Array<{ step: string; state: 'owed' | 'handed-off'; transport?: 'queue' | 'outbox' }>; more?: boolean;
@@ -73,7 +74,7 @@ export const decodeIdentityStop = (failure: unknown, sent: { operationId: string
     if (!source || !local) return undefined;
     return { ...binding, kind: 'review', code, review: { evidenceDigest: review.evidenceDigest, outcome: REVIEW_OUTCOMES[code], source, local } };
 };
-export interface PersonalAttempt { attemptId: string; status: string; eventEvidence?: PersonalEventEvidence; connection?: PersonalConnection }
+export interface PersonalAttempt { attemptId: string; status: string; eventEvidence?: PersonalEventEvidence; connection?: PersonalConnection; issuer?: PersonalConnectionIssuer }
 const root = environment.orgAuthorizationApi + '/records/personal';
 const id = (value: string) => {
     if (!/^[A-Za-z0-9_-]{16,80}$/.test(value)) throw new Error('Invalid personal operation identifier');
@@ -115,6 +116,7 @@ export const usePersonalRecordsService = () => {
             if (!answer || answer.attemptId !== attemptId || !['unconfirmed', 'awaiting-completion', 'awaiting-vendor', 'connected', 'refused', 'expired', 'disconnected', 'needs-reconnect', 'adoption-failed'].includes(answer.status)) {
                 throw new Error('The connection attempt observation could not be confirmed');
             }
+            if (answer.issuer !== undefined && !personalConnectionIssuer(answer.issuer)) throw new Error('The health system could not be confirmed');
             if ((!['unconfirmed', 'awaiting-completion', 'awaiting-vendor', 'refused', 'expired'].includes(answer.status) && !answer.connection)
                 || (answer.connection && (answer.connection.status !== answer.status || answer.connection.audience !== 'patient'
                     || answer.connection.owner !== 'Patient/' + answer.connection.localPatient || !answer.connection.connectionId))) {

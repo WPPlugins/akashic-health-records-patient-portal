@@ -145,7 +145,7 @@ export const useClinicalImpressionService = () => {
         }
 
         const read = await get<ClinicalImpression>(`${API_URL}/ClinicalImpression/${id}`, fresh ? { cache: 'no-store', ...transport } : { ...transport });
-        transport?.admit();
+        transport?.admit('answer');
         return read;
     }, [get, clinicalImpressionsList]);
 
@@ -161,7 +161,7 @@ export const useClinicalImpressionService = () => {
         params.append('subject', extractReferenceId(clinicalImpression.subject) as string);
 
         const created = await post<ClinicalImpression>(`${API_URL}/ClinicalImpression?${params.toString()}`, clinicalImpression, { ...transport });
-        transport?.admit();
+        transport?.admit('answer');
         return created;
     }, [post, extractReferenceId]);
 
@@ -172,7 +172,7 @@ export const useClinicalImpressionService = () => {
         if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
         const saved = await put<ClinicalImpression>(`${API_URL}/ClinicalImpression/${clinicalImpression.id}`, clinicalImpression, { headers: ifMatch(basedOn), ...transport })
             .catch((error: unknown) => { throw asRecordChanged(error); });
-        transport?.admit();
+        transport?.admit('answer');
         return saved;
     }, [put]);
 
@@ -187,7 +187,7 @@ export const useClinicalImpressionService = () => {
             if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
             const archived = await put<ClinicalImpression>(`${API_URL}/ClinicalImpression/${clinicalImpression.id}`, applyArchive(clinicalImpression, reason, note), { headers: ifMatch(basedOn), ...transport })
                 .catch((error: unknown) => { throw asRecordChanged(error); });
-            transport?.admit();
+            transport?.admit('answer');
             return archived;
         },
         [put],
@@ -339,10 +339,10 @@ export const useClinicalImpressionService = () => {
 
     const getClinicalImpressionDisplay = (clinicalImpression: ClinicalImpression): string => {
         if (!clinicalImpression) {
-            return 'Unknown Clinical Impression';
+            return 'Assessment';
         }
 
-        const impressionCode = formatFhirCodeableConcept(clinicalImpression.code) || 'Clinical Impression';
+        const impressionCode = formatFhirCodeableConcept(clinicalImpression.code) || 'Assessment';
         // - the human label, never the code. `statusLabel` returns `undefined` for a code we
         // have no words for, and this omits the status entirely in that case rather than falling back to
         // the raw value - the fallback IS the defect. `utils/fhirStatusVocabulary.ts`

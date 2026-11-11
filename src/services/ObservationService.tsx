@@ -943,10 +943,10 @@ export const useObservationService = () => {
 
     const getObservationDisplay = (observation: Observation): string => {
         if (!observation) {
-            return 'Unknown Observation';
+            return 'Result or reading';
         }
 
-        const observationName = formatFhirCodeableConcept(observation.code) || 'Observation';
+        const observationName = formatFhirCodeableConcept(observation.code) || 'Result or reading';
         // - the human label, never the code. `statusLabel` returns `undefined` for a code we
         // have no words for, and this omits the status entirely in that case rather than falling back to
         // the raw value - the fallback IS the defect. `utils/fhirStatusVocabulary.ts`

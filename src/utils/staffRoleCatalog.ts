@@ -1293,6 +1293,13 @@ export const getPractitionerRolePrimaryDisplay = (
         fallback;
 };
 
+// A visit names the clinical job the role is booked for, not a desk job it also holds.
+export const getPractitionerRoleVisitDisplay = (practitionerRole?: PractitionerRole) => {
+    const clinical = getPractitionerRoleOrganizationCodings(practitionerRole)
+        .find((coding) => isClinicalOrganizationRole({ code: coding.code || '' }));
+    return clinical?.display || getPractitionerRolePrimaryDisplay(practitionerRole);
+};
+
 const normalizeWorkspaceValue = (value?: string): StaffWorkspace | undefined => {
     if (!value) return undefined;
 

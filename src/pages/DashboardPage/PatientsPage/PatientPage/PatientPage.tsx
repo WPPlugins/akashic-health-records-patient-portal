@@ -369,7 +369,7 @@ const PatientPage = () => {
         setEncounterState(fhirEncounter);
       } catch (error) {
         console.error("Failed to load encounter:", error);
-        setError("Failed to load encounter context.");
+        setError("We could not load this visit. Try again.");
       } finally {
         setLoading(false);
       }
@@ -405,7 +405,7 @@ const PatientPage = () => {
         const practitioner = currentUser?.fhir;
 
         if (practitioner?.resourceType !== "Practitioner") {
-          throw new Error("Practitioner information is not available.");
+          throw new Error("We could not load the practitioner details.");
         }
 
         updatedFlag = await createFlag(

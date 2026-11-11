@@ -28,5 +28,5 @@ export const relatedPersonOption = (input: {
 
   if (input.loading) return { label: "Loading…", selectable: false };
 
-  return { label: "Name unavailable", selectable: false };
+  return { label: "No name given", selectable: false };
 };

@@ -10,9 +10,11 @@ import { startAddOnCheckout } from '../../lib/billingCheckout';
 import { clinicianSeatScopeDigest } from '../../utils/clinicianSeatCreate';
 import { scopeDigest } from '../../utils/messaging/sendRecovery';
 import { claimSavedClinicianCheckout } from '../../utils/savedClinicianCheckout';
-import { setClinicianEnabled } from '../../utils/clinicianEnabled';
+import { isClinicianEnabled, setClinicianEnabled } from '../../utils/clinicianEnabled';
+import { STAFF_WORKSPACES, getPractitionerRoleWorkspaces } from '../../utils/staffRoleCatalog';
 import { describeClinicianSeatCharge } from '../../utils/clinicianSeatCharge';
 import { describeWriteFailure } from '../../utils/fetchFailureMessage';
+import { isSaveTimedOut } from '../../utils/saveOperation';
 import { ClinicianSeatConfirmDialog } from './ClinicianSeatField';
 import { viewerEpoch } from '../../utils/writeThroughHold';
 import { StripeCheckoutModal } from '../../pages/SubscriptionPage/StripeCheckoutModal';
@@ -24,7 +26,15 @@ export interface SavedClinicianSeatActionsProps {
     beginSave(): ClinicianSeatSave;
     onRole(role: PractitionerRole, owner: ClinicianSeatSave): void | Promise<void>;
     disabled?: boolean;
+    /** The saved role as this screen holds it. */
+    role?: PractitionerRole;
 }
+
+const COGNITO_GROUP_TAG_SYSTEM = 'https://akashichealthrecords.com/fhir/tags/cognitoGroup';
+// Mirrors the api: only a role that opens the Practitioner workspace can hold a seat.
+const opensPractitioner = (role: PractitionerRole) => getPractitionerRoleWorkspaces(role,
+    role.meta?.tag?.find((tag) => tag.system === COGNITO_GROUP_TAG_SYSTEM)?.code).includes(STAFF_WORKSPACES.PRACTITIONER);
+export const NEEDS_PRACTITIONER_WORKSPACE = 'To make this person a clinician, give them the Practitioner workspace and turn on their clinician seat on the Workspaces tab.';
 type Billing = NonNullable<ReturnType<typeof useOptionalBillingContext>>;
 
 export const SavedClinicianSeatActions = (props: SavedClinicianSeatActionsProps) => {
@@ -37,6 +47,8 @@ export const SavedClinicianSeatActions = (props: SavedClinicianSeatActionsProps)
         || billing.addOnPricing?.unitPriceCents?.clinicianSeats === undefined
         || billing.billingOwner.viewerId !== auth.currentUser?.fhir?.id) return null;
     if (billing.billingStatus === 'free_basic' && billing.clinicianCount > 0 && !isAdmin) return null;
+    if (props.role && isClinicianEnabled(props.role)) return null;
+    if (props.role && !opensPractitioner(props.role)) return <p className="text-sm">{NEEDS_PRACTITIONER_WORKSPACE}</p>;
     return <SavedSeatAction key={JSON.stringify([props.roleId, props.ownerKey, billing.billingOwner, viewerEpoch()])} {...props} billing={billing} />;
 };
 
@@ -83,6 +95,7 @@ const SavedSeatAction = (props: SavedClinicianSeatActionsProps & { billing: Bill
                 await owner.step(async () => { await props.onRole(result.role!, owner); }); owned(owner); setMessage('This saved role already has an enabled clinician seat.'); return;
             }
             if (result.standing !== 'disabled' || !result.role?.meta?.versionId) throw new Error('Check this saved role again before enabling it.');
+            if (!opensPractitioner(result.role)) { setMessage(NEEDS_PRACTITIONER_WORKSPACE); return; }
             if ((paid === scopeKey(owner) || checkoutRequested === scopeKey(owner)) && charge.startsSubscription) {
                 setMessage('The checkout result is not confirmed here. Check billing before another purchase or enabling this saved role.'); return;
             }
@@ -90,18 +103,22 @@ const SavedSeatAction = (props: SavedClinicianSeatActionsProps & { billing: Bill
                 || result.role.practitioner?.reference !== `Practitioner/${owner.clientScope.practitionerId}`) throw new Error('The saved role does not match this staff record.');
             setPrepared({ owner, role: structuredClone(result.role), money: moneyNow() });
         } catch (error: unknown) {
-            if (owner.belongs()) setMessage(describeWriteFailure(error, 'Could not check this saved role'));
+            if (owner.belongs()) setMessage(isSaveTimedOut(error) ? error.message : describeWriteFailure(error, 'Could not check this saved role'));
         } finally {
             if (owner.belongs()) setBusy(false);
         }
     };
     const confirm = async () => {
         if (!prepared) return;
-        const { owner, role, money } = prepared;
+        const { role, money } = prepared;
+        // The check's deadline ran while the dialog was read, and the dialog's close retires it: write on a fresh save.
+        prepared.owner.retire();
+        const owner = props.beginSave(); live.current = owner;
+        setBusy(true); setPrepared(undefined);
         try {
             owned(owner);
+            if (scopeKey(owner) !== scopeKey(prepared.owner)) throw new Error('Check this saved role again before enabling it.');
             if (money !== moneyNow()) throw new Error('The billing details changed. Check this saved role and confirm the current price again.');
-            setBusy(true); setPrepared(undefined);
             const transport = { ...owner.transport, admit: () => {
                 owned(owner);
                 if (money !== moneyNow()) throw new Error('The billing details changed. Confirm the current price again.');
@@ -130,7 +147,8 @@ const SavedSeatAction = (props: SavedClinicianSeatActionsProps & { billing: Bill
                 owned(owner); await owner.step(async () => { await props.onRole(result, owner); }); owned(owner); setMessage('The saved role has an enabled clinician seat.');
             }
         } catch (error: unknown) {
-            if (owner.belongs()) setMessage(describeWriteFailure(error, 'The result is not confirmed. Check the saved role before trying again.'));
+            if (owner.belongs()) setMessage(isSaveTimedOut(error) ? error.message
+                : describeWriteFailure(error, 'The result is not confirmed. Check the saved role before trying again.'));
         } finally {
             if (owner.belongs()) setBusy(false);
             owner.retire();

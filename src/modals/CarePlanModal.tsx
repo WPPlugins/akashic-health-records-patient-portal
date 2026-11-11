@@ -169,14 +169,14 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
         if (isNew) {
             try {
                 const result = await operation.step(() => createCarePlan(transformToFhirCarePlan(data, patientState, encounterState, currentUser?.fhir), operation.transport), true);
-                setSuccess('Care plan created successfully.');
+                setSuccess('Care plan created.');
                 onSuccess?.(result);
                 closeAfterSuccess(operation);
             } catch (err) {
                 if (isSaveRetired(err) || !operation.belongs()) return;
                 console.error('Error creating care plan:', err);
                 // Sent with no answer of ours: it may be on record, so it is not sent again from here.
-                const errorMsg = outcomeUnknown(err) ? TIMED_OUT_MAY_HAVE_SAVED : describeWriteFailure(err, 'Failed to create care plan');
+                const errorMsg = outcomeUnknown(err) ? TIMED_OUT_MAY_HAVE_SAVED : describeWriteFailure(err, 'We could not create this care plan');
                 if (outcomeUnknown(err)) setCreateUnconfirmed(true);
                 setError(errorMsg);
                 onError?.(errorMsg);
@@ -204,7 +204,7 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
                 return;
             }
 
-            setSuccess('Care plan updated successfully.');
+            setSuccess('Care plan saved.');
             onSuccess?.(outcome.saved);
             closeAfterSuccess(operation);
         } catch (err) {
@@ -217,7 +217,7 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
                 errorMsg = TASKS_LEFT_MESSAGE;
             } else {
                 console.error('Error updating care plan:', err);
-                errorMsg = describeWriteFailure(err, 'Failed to update care plan');
+                errorMsg = describeWriteFailure(err, 'We could not save this care plan');
             }
             setError(errorMsg);
             onError?.(errorMsg);

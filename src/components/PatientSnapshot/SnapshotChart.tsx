@@ -36,7 +36,7 @@ import { cn } from '../../lib/utils';
 import type { SnapshotItem, SnapshotTypeResult } from '../../hooks/usePatientSnapshot';
 import { SNAPSHOT_SECTION_ORDER, SNAPSHOT_TYPES } from './snapshotRegistry';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
-import { resourceLoadFailureMessage } from '../ui/resource-list-status';
+import { RESOURCE_LOAD_FAILURE_DETAIL, resourceLoadFailureHeadline } from '../ui/resource-list-status';
 import type { VisitNoteSource } from '../FhirEncounterDisplay/useEncounterVisitNote';
 import { Sheet, SheetContent } from '../ui/sheet';
 import { SHEET_BODY_TYPES } from '../../utils/sheetBodyDisplays';
@@ -277,7 +277,7 @@ export function SnapshotChart({
                   */}
                 {result.status === 'error' && (
                     <p className="text-xs text-muted-foreground">
-                        {resourceLoadFailureMessage(result.label.toLowerCase())}
+                        {resourceLoadFailureHeadline(result.label.toLowerCase())}
                     </p>
                 )}
 
@@ -344,6 +344,10 @@ export function SnapshotChart({
                     <CardTitle className="text-base">{section}</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
+                    {/* The reason is said once per section; each type keeps its own headline. */}
+                    {sectionResults.some((r) => r.status === 'error') && (
+                        <p className="text-xs text-muted-foreground">{RESOURCE_LOAD_FAILURE_DETAIL}</p>
+                    )}
                     {hasContent ? (
                         sectionResults.map(renderTypeResult)
                     ) : (

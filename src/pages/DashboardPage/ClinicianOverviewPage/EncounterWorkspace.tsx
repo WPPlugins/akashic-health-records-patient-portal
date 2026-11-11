@@ -55,7 +55,7 @@ const WITHHELD_START: Record<string, string> = {
   'agreements-outstanding': "The visit has not started: this patient's agreements are not all in place.",
   'agreements-unreadable': "The visit has not started: the patient's agreements could not be checked.",
   'agreements-changed': "The visit has not started: the patient's agreements changed as it was starting.",
-  'basis-not-retained': 'The visit has not started on its own.',
+  'basis-not-retained': 'The visit has not started yet. Check agreements to start it.',
 };
 const SESSION_REREAD_MS = 15_000;
 

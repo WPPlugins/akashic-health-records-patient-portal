@@ -29,7 +29,7 @@ const invoiceWhen = (invoice: Invoice) => invoice.date ?? invoice.meta?.lastUpda
 const StatCard = ({ label, value, accent, onClick }: { label: string; value: number | null; accent?: boolean; onClick: () => void }) => (
     <button type="button" onClick={onClick} className="ak-card ak-card--panel w-full text-left">
         <span className={`ak-metric__value${accent && (value ?? 0) > 0 ? ' ak-metric__value--bad' : ''}`}>
-            {value === null ? 'Could not be read' : value}
+            {value === null ? 'Could not load' : value}
         </span>
         <span className="ak-metric__label">{label}</span>
     </button>
@@ -106,7 +106,7 @@ const BillingOverviewPage = () => {
             } catch (err) {
                 if (!active) return;
                 console.error('Error loading billing overview:', err);
-                setError(relayServerFailure(err, 'Failed to load billing overview.'));
+                setError(relayServerFailure(err, 'We could not load the billing overview. Try again.'));
             } finally {
                 if (active) setLoading(false);
             }
@@ -194,19 +194,19 @@ const BillingOverviewPage = () => {
                                 <div className="ak-row">
                                     <span className="ak-row__detail">Sent</span>
                                     <span className="ak-row__state">
-                                        {owed.sent === null ? 'Could not be read' : owed.sent}
+                                        {owed.sent === null ? 'Could not load' : owed.sent}
                                     </span>
                                 </div>
                                 <div className="ak-row">
                                     <span className="ak-row__detail">Past due</span>
                                     <span className={`ak-row__state${(owed.pastDue ?? 0) > 0 ? ' ak-row__state--bad' : ''}`}>
-                                        {owed.pastDue === null ? 'Could not be read' : owed.pastDue}
+                                        {owed.pastDue === null ? 'Could not load' : owed.pastDue}
                                     </span>
                                 </div>
                                 <div className="ak-row">
                                     <span className="ak-row__name">Total</span>
                                     {owed.outstandingCents === null ? (
-                                        <span className="ak-row__state">Could not be read</span>
+                                        <span className="ak-row__state">Could not load</span>
                                     ) : (
                                         <span className="ak-metric__value billing-overview-total ml-auto">{formatMoney(owed.outstandingCents)}</span>
                                     )}

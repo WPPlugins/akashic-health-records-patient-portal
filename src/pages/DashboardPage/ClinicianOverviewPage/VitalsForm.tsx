@@ -255,9 +255,9 @@ export const VitalsForm: React.FC<Props> = ({ patient, encounter, rowKey, askWhe
             <span className="inline-flex flex-wrap items-center gap-1 text-destructive">
               <TriangleAlert className="w-3 h-3" />
               {status.saved > 0 && <>Saved {status.saved} · </>}
-              {status.unconfirmed} could not be confirmed — check the vitals list before entering {status.unconfirmed === 1 ? 'it' : 'them'} again
+              {status.unconfirmed} may not have saved — check the vitals list before entering {status.unconfirmed === 1 ? 'it' : 'them'} again
               {status.failed > 0 && <> · {status.failed} not saved</>}
-              <button type="button" className="underline" onClick={clearUnconfirmed}>Clear unconfirmed</button>
+              <button type="button" className="underline" onClick={clearUnconfirmed}>Clear these readings</button>
             </span>
           )}
           {status.kind === 'badTime' && (

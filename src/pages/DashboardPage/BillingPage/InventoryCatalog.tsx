@@ -157,7 +157,7 @@ const InventoryCatalog = () => {
             setModal(undefined);
         } catch (err) {
             console.error('Failed to save inventory item:', err);
-            setFormError('Failed to save this item. Please try again.');
+            setFormError('We could not save this item. Try again.');
         } finally {
             setSaving(false);
         }
@@ -175,7 +175,7 @@ const InventoryCatalog = () => {
             setDeletingCid(undefined);
         } catch (err) {
             console.error('Failed to delete inventory item:', err);
-            setDeleteError('Failed to delete this item. Please try again.');
+            setDeleteError('We could not delete this item. Try again.');
         } finally {
             setDeleting(false);
         }

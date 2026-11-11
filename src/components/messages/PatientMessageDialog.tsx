@@ -249,7 +249,7 @@ const Conversation = ({ request }: { request: CommunicationRequest }) => {
       <div className="space-y-2">
         {(readFailed || (pending?.sends.length ?? 0) > 0) && (
           <div role={failed ? "status" : "alert"} className="text-sm text-destructive">
-            {readFailed ? "Earlier replies could not be checked. Close and reopen this conversation to try again." : "An earlier reply is unconfirmed. Check it before sending another."}
+            {readFailed ? "Earlier replies could not be checked. Close and reopen this conversation to try again." : "We are not sure an earlier reply was sent. Check it before sending another."}
             {!readFailed && <button type="button" onClick={() => void checkReplies()} disabled={checking}>{checking ? "Checking…" : "Check it"}</button>}
           </div>
         )}
@@ -268,7 +268,7 @@ const Conversation = ({ request }: { request: CommunicationRequest }) => {
         {failed && (
           <p role="alert" className="text-sm text-destructive">
             {unsure
-              ? "Your reply was not confirmed. " + MAY_HAVE_BEEN_SENT
+              ? "We are not sure your reply was sent. " + MAY_HAVE_BEEN_SENT
               : refusal}
           </p>
         )}

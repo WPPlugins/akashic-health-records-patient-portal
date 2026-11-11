@@ -263,7 +263,7 @@ const EditDiagnosticReportPage: React.FC = () => {
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not tell which patient this is. Open it from the patient’s chart and try again.');
             return;
         }
 
@@ -527,7 +527,7 @@ const EditDiagnosticReportPage: React.FC = () => {
             else if (isRecordChanged(error)) baseline.refuse(error.outOfDate ? 'outOfDate' : 'changed');
             // Deleting is a clinical write too - it archives and writes a Provenance - so a refusal
             // here has to read as one for the same reason the save does.
-            else setError(describeWriteFailure(error, 'Failed to delete diagnostic report'));
+            else setError(describeWriteFailure(error, 'We could not delete this report'));
         } finally {
             if (operation.belongs()) setShowDeleteModal(false);
         }
@@ -550,7 +550,7 @@ const EditDiagnosticReportPage: React.FC = () => {
             setInterpretationEdits({});
         } catch (reloadError) {
             if (isSaveRetired(reloadError) || !operation.belongs()) return;
-            setError('The record could not be read. Try Reload record again.');
+            setError('We could not load this record. Select Reload record to try again.');
         } finally {
             if (operation.belongs()) setReloading(false);
         }
@@ -660,8 +660,8 @@ const EditDiagnosticReportPage: React.FC = () => {
                                             <CheckboxControl
                                                 label="The earlier version held another patient's results"
                                                 help={(diagnosticReport?.presentedForm?.length ?? 0) > 0
-                                                    ? "That version is never shown to this patient, who sees a neutral reason instead of these words. Its lab report file is withdrawn with it."
-                                                    : "That version is never shown to this patient, who sees a neutral reason instead of these words."}
+                                                    ? "The patient never sees that version. They see a general reason instead of these words. Its lab report file is removed with it."
+                                                    : "The patient never sees that version. They see a general reason instead of these words."}
                                                 checked={Boolean(field.value)}
                                                 onChange={field.onChange}/>
                                         )}/>
@@ -765,7 +765,7 @@ const EditDiagnosticReportPage: React.FC = () => {
 
                                     return (
                                     <div className="space-y-2">
-                                        <Label>Name/Code for this diagnostic report *</Label>
+                                        <Label>Report name or code *</Label>
 
                                         {selected?.code ? (
                                             <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm">
@@ -794,7 +794,7 @@ const EditDiagnosticReportPage: React.FC = () => {
 
                                         {fieldState.error && (
                                             <DismissibleAlert status="error">
-                                                A name or code for this report is required
+                                                Enter a report name or code.
                                             </DismissibleAlert>
                                         )}
                                     </div>
@@ -860,7 +860,7 @@ const EditDiagnosticReportPage: React.FC = () => {
                                                                     render={({ field }) => (
                                                                         <InputControl
                                                                                       {...field}
-                                                                                      label="Effective Date Time"
+                                                                                      label="Date and time of the results"
                                                                                       type="datetime-local"/>
                                                                     )}/>
                                                         <Spacer margin={spacerMargin}/>
@@ -1096,7 +1096,7 @@ const EditDiagnosticReportPage: React.FC = () => {
                                                                                 <InputControl
                                                                                               {...field}
                                                                                               label="Comment"
-                                                                                              placeholder="Comment about the media"/>
+                                                                                              placeholder="Comment"/>
                                                                             )}/>
 
                                                                 <Spacer margin={spacerMargin}/>
@@ -1142,14 +1142,14 @@ const EditDiagnosticReportPage: React.FC = () => {
                                                                                  label="Conclusion"
                                                                                  value={field.value}
                                                                                  onChange={field.onChange}
-                                                                                 placeholder="Clinical conclusion (interpretation) of test results"
+                                                                                 placeholder="Conclusion"
                                                                                  rows={4}/>
                                                             )}/>
 
                                                 <Spacer margin={spacerMargin}/>
 
                                                 {/* conclusionCode */}
-                                                <FhirValueSetSearch label="Codes for the clinical conclusion of test results"
+                                                <FhirValueSetSearch label="Conclusion codes"
                                                                     context="conclusionCode"
                                                                     valueSetUrl={valueSetUrls.clinicalFindings}
                                                                     placeholder="Search for clinical findings..."
@@ -1231,7 +1231,7 @@ const EditDiagnosticReportPage: React.FC = () => {
                                                                                 <InputControl
                                                                                               {...field}
                                                                                               label="Title"
-                                                                                              placeholder="Title of the attachment"/>
+                                                                                              placeholder="Title"/>
                                                                             )}/>
 
                                                                 <Spacer margin={spacerMargin}/>
@@ -1242,7 +1242,7 @@ const EditDiagnosticReportPage: React.FC = () => {
                                                                                 <InputControl
                                                                                               {...field}
                                                                                               label="URL"
-                                                                                              placeholder="URL to the attachment"/>
+                                                                                              placeholder="Web address"/>
                                                                             )}/>
 
                                                                 <Spacer margin={spacerMargin}/>
@@ -1253,7 +1253,7 @@ const EditDiagnosticReportPage: React.FC = () => {
                                                                                 <InputControl
                                                                                               {...field}
                                                                                               label="Content Type"
-                                                                                              placeholder="MIME type (e.g., application/pdf)"/>
+                                                                                              placeholder="File type, for example application/pdf"/>
                                                                             )}/>
                                                             </CardBody>
                                                         </Card>
@@ -1437,7 +1437,7 @@ const EditDiagnosticReportPage: React.FC = () => {
                                                         <Spacer margin="8"/>
 
                                                         <DismissibleAlert status="info">
-                                                            No based on references added yet.
+                                                            Nothing added yet.
                                                         </DismissibleAlert>
 
                                                         <Spacer margin={spacerMargin}/>
@@ -1584,10 +1584,10 @@ const EditDiagnosticReportPage: React.FC = () => {
 
                 {/* Delete Confirmation Modal */}
                 {showDeleteModal && (
-                    <Modal title="Delete Diagnostic Report"
+                    <Modal title="Delete report"
                            onRequestClose={() => setShowDeleteModal(false)}>
                         <Text>
-                            Are you sure you want to delete this diagnostic report?
+                            Delete this report?
                         </Text>
 
                         <Flex justify="end" style={{ marginTop: 32 }}>

@@ -223,7 +223,7 @@ const AgreementEditor = ({
             console.error('Error saving the signed-form requirement:', err);
             setToggleError(outcomeUnknown(err)
                 ? 'Whether this setting was saved could not be confirmed. Reload the page to check.'
-                : relayServerFailure(err, 'Failed to save this setting. Please try again.'));
+                : relayServerFailure(err, 'We could not save this setting. Try again.'));
         } finally {
             release();
             if (operation.belongs()) setToggleSaving(false);
@@ -269,7 +269,7 @@ const AgreementEditor = ({
             }
             settleUnconfirmedAgreementSave(organizationId, instrument);
             console.error('Error saving the agreement:', err);
-            setError(relayServerFailure(err, 'Failed to save the agreement. Please try again.'));
+            setError(relayServerFailure(err, 'We could not save the agreement. Try again.'));
             return;
         } finally {
             release();

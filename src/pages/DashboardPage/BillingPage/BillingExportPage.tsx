@@ -141,8 +141,8 @@ const BillingExportPage = () => {
             if (!operation.belongs() || pending.current !== operation || isSaveRetired(err)) return;
             try { admit(); } catch (retired) { if (isSaveRetired(retired)) return; }
             setError(isSaveTimedOut(err)
-                ? 'The billing export took too long. Please try again.'
-                : relayServerFailure(err, 'Failed to download the export. Please try again.'));
+                ? 'The billing export took too long. Try again.'
+                : relayServerFailure(err, 'We could not download the export. Try again.'));
         } finally {
             if (operation.belongs() && pending.current === operation) {
                 pending.current = undefined;

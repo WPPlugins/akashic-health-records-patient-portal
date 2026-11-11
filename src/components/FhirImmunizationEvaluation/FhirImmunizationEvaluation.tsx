@@ -120,7 +120,7 @@ export const FhirImmunizationEvaluation: React.FC<FhirImmunizationEvaluationProp
                     <Spacer margin={spacerMargin}/>
 
                     {/* doseStatus */}
-                    <FhirCodeableConcept label="Status of the dose relative to published recommendations"
+                    <FhirCodeableConcept label="Dose status against the schedule"
                                          context="doseStatus"
                                          options={immunizationEvaluationDoseStatus}
                                          required={true}

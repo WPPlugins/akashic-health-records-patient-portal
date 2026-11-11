@@ -223,7 +223,7 @@ const FirstSignInGate = () => {
             setAttempt((n) => n + 1);
         } else if (outcome === 'unconfirmed') {
             // It may have been recorded, so the server is asked before anything is sent again.
-            setBirthDateError('We could not confirm your date of birth was saved. If you are still asked for it, save it again.');
+            setBirthDateError('We are not sure your date of birth was saved. If we ask for it again, save it again.');
             setRecovering(true);
             setAttempt((n) => n + 1);
         } else if (outcome === 'failed') {
@@ -412,7 +412,7 @@ const FirstSignInGate = () => {
                 } catch (reloadErr) {
                     if (!owns()) return;
                     console.error('Failed to reload the current agreement:', reloadErr);
-                    setError('Could not record your acceptance. Try again.');
+                    setError('We could not save your answer. Try again.');
                 }
                 return;
             }
@@ -423,17 +423,17 @@ const FirstSignInGate = () => {
                     const stillOwed = response.outstanding.some((item) => answers(item, attempt));
                     setOutstanding(response.outstanding);
                     // Recorded already, under a slow or dropped answer: nothing to retry, and no failure to show.
-                    if (stillOwed) setError('We could not confirm your acceptance yet. Please try again.');
+                    if (stillOwed) setError('We are not sure your answer was saved. Try again.');
                 } catch (reloadErr) {
                     if (!owns()) return;
                     // Can't say either way - stay unresolved rather than mark it clear or call it a failure.
                     console.error('Failed to confirm agreement acceptance:', reloadErr);
-                    setError('We could not confirm your acceptance yet. Please try again.');
+                    setError('We are not sure your answer was saved. Try again.');
                 }
                 return;
             }
             console.error('Failed to record agreement acceptance:', err);
-            setError('Could not record your acceptance. Try again.');
+            setError('We could not save your answer. Try again.');
         } finally {
             if (owns()) { setSubmitting(false); decisionRef.current = null; }
         }
@@ -598,7 +598,7 @@ const FirstSignInGate = () => {
                     <p className="text-sm text-foreground" data-testid="agreement-answer-unavailable">
                         {answerUnavailable === 'guardian-only'
                             ? 'Only a parent or guardian can answer this privacy consent for a child. You can read it here.'
-                            : 'We could not confirm who may answer this just now. You can read it here; try again in a moment.'}
+                            : 'We could not check who can answer this. You can read it here. Try again in a moment.'}
                     </p>
                 )}
                 {guardianAccepts && !isPrivacy ? null : copy ? (

@@ -86,7 +86,7 @@ const DeviceRequests = () => {
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
           <h2 className="font-bold text-xl">
-            {isPatientOrProxy ? "Devices ordered for you" : "Devices"}
+            {isPatientOrProxy ? "Devices ordered for you" : "Device orders"}
           </h2>
           <p className="text-sm">
             View and manage medical devices, implants, and associated
@@ -114,7 +114,7 @@ const DeviceRequests = () => {
           <Radio strokeWidth={1} size={50} className="mx-auto mb-5" />{" "}
           <div>
             <h3 className="text-lg font-semibold mb-3">
-              Could not load Devices requests
+              We could not load device orders.
             </h3>
             <p className="text-muted-foreground">Try again later.</p>
           </div>
@@ -129,12 +129,10 @@ const DeviceRequests = () => {
         <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
           <Radio strokeWidth={1} size={50} className="mx-auto mb-5" />
           <p className="text-lg font-bold">
-            No device requests found.
+            No device orders yet.
           </p>
           <p>
-            There are currently No device requests found to your health record.
-            Devices are added by your healthcare provider and will appear here
-            once assigned.
+            A care team adds device orders to the record. They show here once added.
           </p>
         </div>
       ) : loading ? (

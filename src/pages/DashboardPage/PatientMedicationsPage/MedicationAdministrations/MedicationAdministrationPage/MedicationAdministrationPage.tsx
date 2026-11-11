@@ -108,7 +108,7 @@ const EditMedicationAdministrationPage: React.FC = () => {
                 init(fetchedMedicationAdministration);
             } catch (err) {
                 console.error('Error loading medication administration:', err);
-                setError('Could not load medication administration. Try again.');
+                setError('We could not load this record. Try again.');
             } finally {
                 setLoading(false);
             }
@@ -121,7 +121,7 @@ const EditMedicationAdministrationPage: React.FC = () => {
         if (isPatient) return;
 
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not find this patient. Close this and open the patient again.');
             return;
         }
 
@@ -141,11 +141,11 @@ const EditMedicationAdministrationPage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Medication administration ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Medicine given ${isNew ? 'added' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} medication administration:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} medication administration`));
+            setError(describeWriteFailure(err, 'We could not save this record'));
         } finally {
             setSubmitting(false);
         }
@@ -246,7 +246,7 @@ const EditMedicationAdministrationPage: React.FC = () => {
                         <ArchiveConfirmModal
                             open={archive.isOpen}
                             onOpenChange={(o) => { if (!o) archive.close(); }}
-                            resourceLabel="Medication Administration"
+                            resourceLabel="medicine given"
                             submitting={archive.submitting}
                             error={archive.error}
                             onConfirm={async (reason, note) => {

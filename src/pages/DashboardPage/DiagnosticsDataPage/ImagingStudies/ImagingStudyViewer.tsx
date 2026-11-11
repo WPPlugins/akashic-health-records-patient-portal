@@ -173,7 +173,7 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
             } catch (loadError) {
                 // The raw error can carry the study id in a url - log the message only, show nothing.
                 console.error('Failed to load imaging study:', loadError instanceof Error ? loadError.message : loadError);
-                if (!cancelled) setError('This imaging study could not be loaded.');
+                if (!cancelled) setError('We could not load this imaging study.');
             } finally {
                 if (!cancelled) setLoading(false);
             }
@@ -241,7 +241,7 @@ export const ImagingStudyViewer = ({ studyId: givenStudyId, embedded = false, mo
                 // `frames`. Losing the pictures because scratch-work measurements failed to load
                 // would be a far worse trade than showing the images without them.
                 console.error('Failed to load annotations:', annotationError instanceof Error ? annotationError.message : annotationError);
-                annotationsMessage = 'Measurements could not be loaded for this study, so new measurements are not being saved.';
+                annotationsMessage = 'We could not load measurements for this study, so new ones will not be saved.';
             }
 
             if (!belongs()) return;

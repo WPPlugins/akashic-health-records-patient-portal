@@ -48,7 +48,7 @@ const OPTION_DETAIL: Record<StaffPermissionSection, Partial<Record<StaffPermissi
     messages: { none: NO_ACCESS, view: "Read the front desk's shared patient inbox. Their own conversations are not affected.", manage: "Reply to and claim conversations in the front desk's shared inbox. Their own conversations are not affected." },
     records: { none: NO_ACCESS, view: 'See records requests and their history.', manage: 'Log and work records requests, ask for outside records, and file what arrives.' },
     'records-release': { none: 'Cannot release records.', manage: 'May approve and send a records packet. Also needs Records requests: Manage.' },
-    diagnostics: { none: NO_ACCESS, view: 'See the lab and imaging queue. Who may order a test is not affected.', manage: 'Work the lab and imaging queue: collection, despatch and results. Who may order a test is not affected.' },
+    diagnostics: { none: NO_ACCESS, view: 'See the lab and imaging queue. Who may order a test is not affected.', manage: 'Work the lab and imaging queue: collection, dispatch and results. Who may order a test is not affected.' },
 };
 
 const RANK: Record<StaffPermissionLevel, number> = { none: 0, view: 1, manage: 2 };
@@ -223,7 +223,7 @@ const RolePermissionsPage = () => {
         queue.current = queue.current.then(async () => {
             const base = confirmedOrganization.current;
             try {
-                if (!base?.id) throw new Error('The organization is not loaded.');
+                if (!base?.id) throw new Error('Your practice did not load. Try again.');
                 const next = setOrganizationRolePermissionProfile(base, nextRoleProfile(base, row.coding, change));
                 // Judged at its turn, on the last confirmed practice and a staff read begun now that holds everyone.
                 if (change.kind === 'practitionerWorkspace' && !change.value) {
@@ -232,7 +232,7 @@ const RolePermissionsPage = () => {
                     if (!roster?.complete || stranded.length > 0) {
                         setRefusal(roster?.complete
                             ? `${stranded.join(', ')} would have no workspace to open, because Practitioner is the only one they hold. Give them another workspace first. Nothing was changed.`
-                            : 'The staff list could not be read, so nobody can be checked before this workspace is turned off. Try again in a moment. Nothing was changed.');
+                            : 'We could not load the staff list, so we cannot turn this workspace off yet. Nothing was changed. Try again in a moment.');
                         clearStatus(cellKey);
                         return;
                     }
@@ -329,7 +329,7 @@ const RolePermissionsPage = () => {
                     tone={cellTone(workspaceOpen ? 'view' : 'none', false)}
                     options={[{ value: 'no', label: 'None' }, { value: 'yes', label: 'Access' }]}
                     current={workspaceOpen ? 'yes' : 'no'}
-                    note="A user without a clinician seat can prepare patients, but does not get the “seeing patients” section or its functionality."
+                    note="A user without a clinician seat can prepare patients, but cannot open the “seeing patients” section."
                     status={status[workspaceKey]}
                     onChoose={(next) => requestChange(row, workspaceKey, { kind: 'practitionerWorkspace', value: next === 'yes' })}
                 />

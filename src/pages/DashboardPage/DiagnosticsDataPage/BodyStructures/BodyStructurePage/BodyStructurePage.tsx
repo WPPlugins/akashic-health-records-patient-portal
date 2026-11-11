@@ -96,7 +96,7 @@ export const EditBodyStructurePage = () => {
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not tell which patient this is. Open it from the patient’s chart and try again.');
             return;
         }
 
@@ -135,7 +135,7 @@ export const EditBodyStructurePage = () => {
             console.error('Failed to delete body structure:', error);
             // The save path above already reads a refusal correctly; the delete was left behind by
             // that sweep and is the same clinical write.
-            setError(describeWriteFailure(error, 'Failed to delete body structure'));
+            setError(describeWriteFailure(error, 'We could not delete this body structure'));
         } finally {
             setShowDeleteModal(false);
         }
@@ -213,7 +213,7 @@ export const EditBodyStructurePage = () => {
 
                         {/* Delete Confirmation Modal */}
                         {showDeleteModal && (
-                            <Modal title="Delete Body Structure?"
+                            <Modal title="Delete this body structure?"
                                    onRequestClose={() => setShowDeleteModal(false)}>
                                 <Text>
                                     Are you sure you want to delete the body structure for {formatFhirCodeableConcept(bodyStructure?.morphology)}?

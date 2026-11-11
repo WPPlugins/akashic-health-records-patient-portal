@@ -5,6 +5,7 @@ import { ClinicianSeatConfirmDialog } from "../../../components/ClinicianSeat/Cl
 import { usePractitionerRoleServiceContext } from "../../../services/PractitionerRoleService";
 import { useBillingContext } from "../../../services/BillingContext.tsx";
 import { isClinicianEnabled, setClinicianEnabled } from "../../../utils/clinicianEnabled";
+import { notifyPractitionerRolesChanged } from "../../../utils/practitionerRolesChanged";
 import { HttpError } from "../../../services/HttpService";
 import { useOptionalStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
 import { describeClinicianSeatCharge, isSeatPriceChanged } from "../../../utils/clinicianSeatCharge";
@@ -51,7 +52,9 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
     setSaving(true);
     try {
       const role = await readPractitionerRole(practitionerRoleId);
-      await updatePractitionerRole(setClinicianEnabled(role, true), included ? { expectIncludedSeat: true } : {});
+      const saved = await updatePractitionerRole(setClinicianEnabled(role, true), included ? { expectIncludedSeat: true } : {});
+      // Your own seat opens Seeing patients in this session once a renewed token carries it.
+      notifyPractitionerRolesChanged(saved);
       void refreshBilling({ seatChanged: true });
       onAssigned();
     } catch (error) {
@@ -61,7 +64,10 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
         setIncludedTaken(true);
         await Promise.resolve(refreshBilling({ seatChanged: true })).catch(() => undefined);
         setProblem("Your included clinician seat is already in use, so this seat is paid. Review the price below before you confirm.");
-      } else if (!(error instanceof HttpError) && await readPractitionerRole(practitionerRoleId).then(isClinicianEnabled, () => false)) {
+      } else if (!(error instanceof HttpError) && await readPractitionerRole(practitionerRoleId).then((read) => {
+        if (isClinicianEnabled(read)) notifyPractitionerRolesChanged(read);
+        return isClinicianEnabled(read);
+      }, () => false)) {
         // No answer, but the seat is on the role: it is assigned, not retried or re-priced.
         void refreshBilling({ seatChanged: true });
         onAssigned();

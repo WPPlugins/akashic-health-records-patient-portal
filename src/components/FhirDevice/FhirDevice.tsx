@@ -172,8 +172,8 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
             <CardBody>
                 <TabPanel initialTabName="details"
                           tabs={[
-                              { name: 'details', title: 'Device Details' },
-                              { name: 'udi', title: 'UDI Information' },
+                              { name: 'details', title: 'Device details' },
+                              { name: 'udi', title: 'UDI (device label)' },
                               { name: 'identifiers', title: 'Identifiers' }
                           ]}>
                     {(tab) => {
@@ -204,7 +204,7 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                                 render={({ field }) => (
                                                     <InputControl
                                                                   {...field}
-                                                                  label="Model Number"
+                                                                  label="Model number"
                                                                   placeholder="Device model number"/>
                                                 )}/>
                                     <Spacer margin={spacerMargin}/>
@@ -217,7 +217,7 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                                 render={({ field }) => (
                                                     <InputControl
                                                                   {...field}
-                                                                  label="Part Number"
+                                                                  label="Part number"
                                                                   placeholder="The part number of the device"/>
                                                 )}/>
                                     <Spacer margin={spacerMargin}/>
@@ -230,8 +230,8 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                                 render={({ field }) => (
                                                     <InputControl
                                                                   {...field}
-                                                                  label="Distinct Identifier"
-                                                                  placeholder="The distinct identification string"/>
+                                                                  label="Distinct ID"
+                                                                  placeholder="Distinct ID"/>
                                                 )}/>
                                     <Spacer margin={spacerMargin}/>
 
@@ -242,7 +242,7 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                                 render={({ field }) => (
                                                     <InputControl
                                                                   {...field}
-                                                                  label="Serial Number"
+                                                                  label="Serial number"
                                                                   placeholder="Device serial number"/>
                                                 )}/>
                                     <Spacer margin={spacerMargin}/>
@@ -255,7 +255,7 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                                 render={({ field }) => (
                                                     <InputControl
                                                                   {...field}
-                                                                  label="Lot Number"
+                                                                  label="Lot number"
                                                                   placeholder="Device lot number"/>
                                                 )}/>
                                     <Spacer margin={spacerMargin}/>
@@ -268,7 +268,7 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                                 render={({ field }) => (
                                                     <InputControl
                                                                   {...field}
-                                                                  label="Date when the device was made"
+                                                                  label="Date made"
                                                                   type="date"/>
                                                 )}/>
                                     <Spacer margin={spacerMargin}/>
@@ -281,7 +281,7 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                                 render={({ field }) => (
                                                     <InputControl
                                                                   {...field}
-                                                                  label="Date and time of expiry of this device (if applicable)"
+                                                                  label="Expiry date (if any)"
                                                                   type="date"/>
                                                 )}/>
                                     <Spacer margin={spacerMargin}/>
@@ -327,7 +327,7 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                                                 render={({ field }) => (
                                                                     <InputControl
                                                                                   {...field}
-                                                                                  label="Device Identifier"
+                                                                                  label="Device ID (UDI)"
                                                                                   placeholder="UDI device identifier"/>
                                                                 )}/>
                                                     <Spacer margin={spacerMargin}/>
@@ -340,13 +340,13 @@ export const FhirDevice: React.FC<FhirDeviceProps> = ({ elevated = true, disable
                                                                 render={({ field }) => (
                                                                     <InputControl
                                                                                   {...field}
-                                                                                  label="Carrier HRF"
-                                                                                  placeholder="UDI Human Readable Barcode String"/>
+                                                                                  label="Barcode text"
+                                                                                  placeholder="The text printed under the barcode"/>
                                                                 )}/>
                                                     <Spacer margin={spacerMargin}/>
 
                                                     {/* status */}
-                                                    <FhirCode label="UDI Entry Type"
+                                                    <FhirCode label="How the UDI was entered"
                                                               context={`udiCarrier.${index}.entryType`}
                                                               options={udiEntryType}
                                                               loading={loading}

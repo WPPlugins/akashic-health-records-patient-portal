@@ -327,7 +327,7 @@ export const StaffInvitationSheet = ({
               ? "The link has expired. Send it again to give them a new one."
               : `The link works until ${new Date(invitation.expiresAt).toLocaleDateString()}.`}
           </p>
-          <p>Nothing is added to your practice until they accept, and they get no access before then.</p>
+          {open && <p>Nothing is added to your practice until they accept, and they get no access before then.</p>}
           {stuck && (
             <p>
               They accepted, but joining did not finish. Opening the invitation link again may finish it. If they still

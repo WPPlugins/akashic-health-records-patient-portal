@@ -649,7 +649,7 @@ export const useEncounterService = () => {
  */
     const getEncounterDisplay = (encounter: Encounter): string => {
         if (!encounter) {
-            return 'Unknown Encounter';
+            return 'Visit';
         }
 
         const parts: string[] = [];

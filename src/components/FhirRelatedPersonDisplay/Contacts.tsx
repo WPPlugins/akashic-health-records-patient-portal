@@ -203,10 +203,10 @@ const Contacts = ({
 
       toast.success(
         mode === "add"
-          ? "Contact added successfully!"
+          ? "Contact added."
           : mode === "edit"
-          ? "Contact updated successfully!"
-          : "Contact deleted successfully!",
+          ? "Contact updated."
+          : "Contact deleted.",
         { position: "top-right" },
       );
 
@@ -215,7 +215,7 @@ const Contacts = ({
     } catch (error: unknown) {
       console.error("Failed to update contact:", error);
 
-      let errorMessage = "An unknown error occurred";
+      let errorMessage = "We could not save this contact. Try again.";
       if (error instanceof Error) {
         errorMessage = error.message;
       } else if (typeof error === "string") {
@@ -257,7 +257,7 @@ const Contacts = ({
       {hasData && (
         <CardHeader className="px-2 gap-0 mb-1">
           <CardTitle className="flex justify-between items-center">
-            <p className="flex gap-2 items-center">Contact Details</p>
+            <p className="flex gap-2 items-center">Contact details</p>
             {!readOnly && (
               <Button
                 className="bg-white hover:bg-white flex gap-2 font-bold cursor-pointer"
@@ -362,16 +362,16 @@ const Contacts = ({
               <div className="flex items-center gap-2">
                 <Phone size={20} />
                 {mode === "add"
-                  ? "Add New Contact"
+                  ? "Add a contact"
                   : mode === "edit"
                   ? "Edit Contact"
-                  : "Delete Contact"}
+                  : "Delete contact"}
               </div>
             </DialogTitle>
             <DialogDescription className="text-start">
               {mode === "delete"
-                ? "Are you sure? You can't undo this action afterwards."
-                : "Please fill in all the required contact information."}
+                ? "Delete this contact? You cannot undo this."
+                : "Fill in all required fields."}
             </DialogDescription>
           </DialogHeader>
 
@@ -416,7 +416,7 @@ const Contacts = ({
                     }
                   >
                     <SelectTrigger className="w-full rounded">
-                      <SelectValue placeholder="Select system" />
+                      <SelectValue placeholder="Phone or email" />
                     </SelectTrigger>
                     <SelectContent className="bg-white">
                       <SelectItem value="phone">Phone</SelectItem>
@@ -455,7 +455,7 @@ const Contacts = ({
                   {formData.system === "phone"
                     ? "Phone Number"
                     : formData.system === "email"
-                    ? "Email Address"
+                    ? "Email address"
                     : formData.system === "url"
                     ? "URL"
                     : "Value"}
@@ -509,7 +509,7 @@ const Contacts = ({
               }
             >
               {submitting
-                ? "Processing..."
+                ? "Saving..."
                 : mode === "add"
                 ? "Add"
                 : mode === "edit"

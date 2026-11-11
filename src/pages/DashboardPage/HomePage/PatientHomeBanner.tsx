@@ -14,7 +14,7 @@ import { usePatientSetupSummary } from "./usePatientSetupSummary.ts";
 import PatientTaskDialog from "../../../components/tasks/PatientTaskDialog.tsx";
 import { useMountedFirstSignInGateStatus } from "../../../components/FirstSignInGate/firstSignInGateStatus.tsx";
 import { isOrglessPatientsHost } from "../../../utils/hostedMount";
-import { RecordImportOfferSlot } from "./RecordImportOffer.tsx";
+import { CONNECTIONS_PATH, RecordImportOfferSlot } from "./RecordImportOffer.tsx";
 import "./PatientHomeBanner.css";
 
 /**
@@ -49,10 +49,12 @@ const SetupBanner = ({
   tasks,
   completedCount,
   totalCount,
+  recordsLink = false,
 }: {
   tasks: PatientSystemTaskDefinition[];
   completedCount: number;
   totalCount: number;
+  recordsLink?: boolean;
 }) => {
   const navigate = useNavigate();
   const next = tasks.find((task) => !task.completed);
@@ -130,6 +132,14 @@ const SetupBanner = ({
             </li>
           ))}
         </ul>
+      )}
+      {recordsLink && (
+        <p className="border-t border-border px-3 py-2 text-[13px] text-ink-muted sm:px-4">
+          Use another health system's patient portal?{" "}
+          <button type="button" className="text-primary underline" onClick={() => navigate(CONNECTIONS_PATH)}>
+            Bring your records into Akashic
+          </button>
+        </p>
       )}
     </section>
   );
@@ -258,6 +268,7 @@ export const PatientHomeBanner = ({ canMessage = true }: { canMessage?: boolean 
         tasks={occupant.summary.tasks}
         completedCount={occupant.summary.completedCount}
         totalCount={occupant.summary.totalCount}
+        recordsLink={isOrglessPatientsHost()}
       />
     );
   }

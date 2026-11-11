@@ -10,6 +10,7 @@ const OWNERSHIP_OUTCOME: Record<AdminGrantOutcome, string> = {
 };
 import { useOrganizationOwnerService, type OwnerState } from '../../services/OrganizationOwnerService.tsx';
 import { ownerNotice, nomineeNotifiedMessage } from './organizationOwnerCopy';
+import { OwnershipResponsibilities } from './OwnershipResponsibilities';
 import { relayServerFailure } from '../../utils/fetchFailureMessage';
 import { referencesPractitioner } from './ownerReference';
 import { useRefreshSessionOrganization } from '../../hooks/useRefreshSessionOrganization';
@@ -538,6 +539,7 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
                         ? 'This finishes setting up the practice. You confirm as the authorized representative of the organization that owns it, and you get administrator access.'
                         : 'This finishes setting up your practice. Confirming makes you its owner and gives you administrator access.'}
                 </span>
+                <OwnershipResponsibilities accepting />
                 {error && <p role="alert" className="mt-2 text-sm font-medium text-destructive">{error}</p>}
                 {outcome && <p className="mt-2 text-sm text-ink-strong">{outcome}</p>}
                 {staleNotice}
@@ -562,11 +564,12 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
     const nominatingSelf = chosen !== '' && chosen === practitionerId;
     // The owner is offered a HAND-OVER, never a nomination: a practice with an owner already has one,
     // and the server refuses a nomination over a sitting owner precisely so an agency cannot re-nominate.
-    const offeringTransfer = info && viewerIsOwner;
+    const offeringTransfer = info && viewerIsOwner && canNominate
+        && candidates.some(candidate => !referencesPractitioner(candidate.id, practitionerId));
     // The staff member with nobody to ask. Computed here rather than read off the notice's wording,
     // for the same reason `offeringTransfer` is: a string comparison against copy is a gate that
     // breaks silently the first time somebody improves a sentence.
-    const offeringClaim = Boolean(state?.needsOwner) && !canNominate;
+    const offeringClaim = !action && Boolean(state?.needsOwner) && !canNominate;
 
     const tint = action
         ? 'border-[var(--blue-line)] bg-[var(--blue-soft)]'
@@ -617,6 +620,8 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
                             ))}
                     </select>
 
+                    <OwnershipResponsibilities />
+
                     {/* 🚨 The sentence that stops an owner believing they are done. They remain the
                         owner — and the only person who cannot be removed — until the other person acts. */}
                     <p className="mt-2 text-sm text-muted-foreground">
@@ -652,6 +657,8 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
                             <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
                         ))}
                     </select>
+
+                    <OwnershipResponsibilities />
 
                     {/* ⭐ WHICH SENTENCE APPEARS DEPENDS ON WHO IS BEING NAMED — two attestations, by
                         two different people, and each person only ever sees their own.
@@ -714,6 +721,7 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
                 screen would mean the record proves agreement to words they never read. */}
             {action && expanded && state?.attestation && (
                 <div className="ak-card ak-card--panel mt-3">
+                    <OwnershipResponsibilities accepting />
                     <label className="flex items-start gap-2 text-sm">
                         <Checkbox
                             className="mt-0.5"
@@ -799,9 +807,7 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
                                 </label>
                             )}
 
-                            <span className="mt-2 block text-sm text-muted-foreground">
-                                Taking ownership also gives you administrator access to manage this practice.
-                            </span>
+                            <OwnershipResponsibilities accepting />
 
                             <div className="mt-3 flex items-center justify-between">
                                 {/* A code that expired needs another one, and the only control that
@@ -829,7 +835,7 @@ const OrganizationOwnerNotice: React.FC<Props> = ({
                 </div>
             )}
 
-            {notice.action && !expanded && (
+            {notice.action && !expanded && (!info || offeringTransfer) && (
                 <button
                     type="button"
                     className={`btn ${action ? 'btn-blue' : 'btn-blue-ghost'} mt-3`}

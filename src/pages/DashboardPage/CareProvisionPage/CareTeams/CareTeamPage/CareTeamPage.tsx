@@ -148,11 +148,11 @@ const EditCareTeamPage: React.FC = () => {
                 if (isLive(opening)) init(saved);
             }
 
-            setSuccess(`Care team ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Care team ${isNew ? 'created' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} care team:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} care team`));
+            setError(describeWriteFailure(err, 'We could not save this care team'));
         } finally {
             setSubmitting(false);
         }

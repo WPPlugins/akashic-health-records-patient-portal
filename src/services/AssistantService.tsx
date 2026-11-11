@@ -2,6 +2,9 @@ import { useCallback } from "react";
 
 import { environment } from "../environments/environment.ts";
 import { useHttpService } from "./HttpService.tsx";
+import type { AssistantSetupHints } from "../utils/assistantSetupHints";
+import type { ReadRequest } from "../utils/ownedRead";
+import type { SetupStep } from "../utils/practiceSetupSteps";
 
 /**
  * The in-product help assistant., slices 4 and 5.
@@ -59,14 +62,16 @@ export interface AssistantReply {
 export interface AssistantQuestion {
     question: string;
     page?: string;
+    setupHints?: AssistantSetupHints;
+    practiceSetupSteps?: readonly SetupStep[];
 }
 
 export const useAssistantService = () => {
     const { post } = useHttpService();
 
     const ask = useCallback(
-        (input: AssistantQuestion): Promise<AssistantReply> =>
-            post<AssistantReply>(`${API_URL}/assistant/ask`, input),
+        (input: AssistantQuestion, request?: ReadRequest): Promise<AssistantReply> =>
+            post<AssistantReply>(`${API_URL}/assistant/ask`, input, request),
         [post],
     );
 

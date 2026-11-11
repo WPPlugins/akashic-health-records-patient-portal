@@ -81,7 +81,7 @@ export const PracticesWaitingOnYouList = ({
               )}
               <span className="ak-card__description block">
                 {agreementsUnknown(organization)
-                  ? "We could not check which of its agreements are still needed."
+                  ? "We could not check which agreements this practice still needs from you."
                   : actingFor
                     ? name + " has not been given access to " + actingFor + "\u2019s record yet."
                     : checkAgain?.failed && !checkAgain.checking

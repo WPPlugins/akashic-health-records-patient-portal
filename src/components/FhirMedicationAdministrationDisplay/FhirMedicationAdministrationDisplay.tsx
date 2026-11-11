@@ -143,12 +143,12 @@ export const FhirMedicationAdministrationDisplay: React.FC<FhirMedicationAdminis
                         <FieldGroup>
                             {renderField('What was administered', renderMedicationValue(), medicationAdministration.medicationCodeableConcept ? 'medicationCodeableConcept.coding[0].display' : undefined)}
                             {renderField('Status', <FhirCodeDisplay code={medicationAdministration.status} />, 'status')}
-                            {renderField('Reason administration not performed', <FhirCodeableConceptDisplay code={medicationAdministration.statusReason} multiple={true} />)}
-                            {renderField('Type of medication usage', <FhirCodeableConceptDisplay code={medicationAdministration.category} />, 'category.coding[0].display')}
-                            {renderField('Start and end time of administration', renderEffectiveValue(), medicationAdministration.effectiveDateTime ? 'effectiveDateTime' : undefined)}
-                            {renderField('Request administration performed against', <FhirReferenceDisplay references={medicationAdministration.request} />)}
+                            {renderField('Reason it was not given', <FhirCodeableConceptDisplay code={medicationAdministration.statusReason} multiple={true} />)}
+                            {renderField('Medication category', <FhirCodeableConceptDisplay code={medicationAdministration.category} />, 'category.coding[0].display')}
+                            {renderField('When it was given', renderEffectiveValue(), medicationAdministration.effectiveDateTime ? 'effectiveDateTime' : undefined)}
+                            {renderField('Prescription it follows', <FhirReferenceDisplay references={medicationAdministration.request} />)}
                             {renderField('Device used to administer', <FhirReferenceDisplay references={medicationAdministration.device} />)}
-                            {renderField('Encounter or Episode of Care administered as part of', <FhirReferenceDisplay references={medicationAdministration.context} />)}
+                            {renderField('Visit or care episode', <FhirReferenceDisplay references={medicationAdministration.context} />)}
                         </FieldGroup>
 
                         <Section title="Dosage">
@@ -157,8 +157,8 @@ export const FhirMedicationAdministrationDisplay: React.FC<FhirMedicationAdminis
 
                         <Section title="Reasons">
                             <FieldGroup>
-                                {renderField('Reason administration performed', <FhirCodeableConceptDisplay code={medicationAdministration.reasonCode} multiple={true} />)}
-                                {renderField('Condition or observation that supports why the medication was administered', <FhirReferenceDisplay references={medicationAdministration.reasonReference} />)}
+                                {renderField('Reason it was given', <FhirCodeableConceptDisplay code={medicationAdministration.reasonCode} multiple={true} />)}
+                                {renderField('Records that explain the reason', <FhirReferenceDisplay references={medicationAdministration.reasonReference} />)}
                             </FieldGroup>
                         </Section>
 
@@ -166,15 +166,15 @@ export const FhirMedicationAdministrationDisplay: React.FC<FhirMedicationAdminis
                             {renderPerformers()}
                         </Section>
 
-                        <Section title="Part Of">
+                        <Section title="Part of">
                             <FieldGroup>
-                                {renderField('Part of referenced event', <FhirReferenceDisplay references={medicationAdministration.partOf} />)}
+                                {renderField('Linked record', <FhirReferenceDisplay references={medicationAdministration.partOf} />)}
                             </FieldGroup>
                         </Section>
 
                         <Section title="Notes">
                             <FieldGroup>
-                                {renderField('Information about the administration', <FhirAnnotationDisplay annotation={medicationAdministration.note} multiple={true} />)}
+                                {renderField('Notes', <FhirAnnotationDisplay annotation={medicationAdministration.note} multiple={true} />)}
                             </FieldGroup>
                         </Section>
                     </FieldHistoryScope>

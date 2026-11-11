@@ -30,6 +30,7 @@ import {
     useStaffPermissionServiceContext
 } from '../../../services';
 import { onlyVirtual } from '../../../utils/roomLocation';
+import { sharedZoneSite } from '../../../utils/booking/physicalSite';
 import {
     useFhirLocations,
     useFhirPractitionerRoleBroadcast,
@@ -322,7 +323,7 @@ const SchedulesPage = () => {
                 .filter((reference): reference is string => Boolean(reference?.startsWith('Location/')))
                 .map((reference) => reference.slice('Location/'.length));
             const site = (locationsList ?? []).find((location) => location.id && siteIds.includes(location.id)
-                && location.id !== virtualLocationId);
+                && location.id !== virtualLocationId) ?? sharedZoneSite(locationsList);
             return resolveBookingTimeZone({ site, organization: currentOrganization });
         }),
         [visibleRange, visibleRecords, locationsList, virtualLocationId, currentOrganization],

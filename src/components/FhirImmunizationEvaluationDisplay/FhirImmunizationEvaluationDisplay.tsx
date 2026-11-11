@@ -49,7 +49,7 @@ export const FhirImmunizationEvaluationDisplay: React.FC<FhirImmunizationEvaluat
                             {renderField('Immunization being evaluated', <FhirReferenceDisplay references={immunizationEvaluation.immunizationEvent} />)}
                             {renderField('Evaluation target disease', <FhirCodeableConceptDisplay code={immunizationEvaluation.targetDisease} />, 'targetDisease.coding[0].display')}
                             {renderField('Status', immunizationEvaluation.status, 'status')}
-                            {renderField('Status of the dose relative to published recommendations', <FhirCodeableConceptDisplay code={immunizationEvaluation.doseStatus} />, 'doseStatus.coding[0].display')}
+                            {renderField('Dose status against the schedule', <FhirCodeableConceptDisplay code={immunizationEvaluation.doseStatus} />, 'doseStatus.coding[0].display')}
                             {renderField('Reason for the dose status', <FhirCodeableConceptDisplay code={immunizationEvaluation.doseStatusReason} multiple={true} />)}
                             {renderField('Date evaluation was performed', formatDateTime(immunizationEvaluation.date), 'date')}
                         </FieldGroup>

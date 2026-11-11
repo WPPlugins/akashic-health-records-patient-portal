@@ -205,7 +205,7 @@ export const LogPatientContactDialog = ({
                 {closed
                   ? linkedSender
                     ? 'Closed. The practice that sent this referral can see the reason. No notice was sent from here.'
-                    : 'Closed. Sender access to this reason is not confirmed. No notice was sent from here; contact the sender separately if needed.'
+                    : 'Closed. We are not sure the practice that sent this referral can see the reason. No notice was sent from here, so contact them yourself if needed.'
                   : 'Recorded against this referral. It stays in the queue until the patient has an appointment.'}
               </AlertDescription>
             </Alert>

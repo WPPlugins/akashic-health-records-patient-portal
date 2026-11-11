@@ -11,7 +11,7 @@ interface FhirReferenceDisplayProps {
 
 export const FhirReferenceDisplay: React.FC<FhirReferenceDisplayProps> = ({
                                                                               references,
-                                                                              emptyMessage = 'No references recorded',
+                                                                              emptyMessage = 'None recorded',
                                                                               className
                                                                           }) => {
     const { extractReferenceType } = useFhirServiceContext();
@@ -51,6 +51,6 @@ export const FhirReferenceDisplay: React.FC<FhirReferenceDisplayProps> = ({
     );
 };
 
-export const renderFhirReferences = (references: Reference | Reference[] | undefined | null, emptyMessage: string = 'No references recorded'): React.ReactNode => {
+export const renderFhirReferences = (references: Reference | Reference[] | undefined | null, emptyMessage: string = 'None recorded'): React.ReactNode => {
     return <FhirReferenceDisplay references={references} emptyMessage={emptyMessage} />;
 };

@@ -213,7 +213,7 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
   const upload = async (file: File | undefined) => {
     if (fileInput.current) fileInput.current.value = "";
     if (!file) return;
-    if (file.type !== "application/pdf") { setNotice("Originals are filed as PDF."); return; }
+    if (file.type !== "application/pdf") { setNotice("Files must be PDFs."); return; }
     const attempt = actionScope();
     try {
       const opened = await step("upload", (write, scope) => uploadOriginal(request.requestId, write, file, scope), request, attempt);

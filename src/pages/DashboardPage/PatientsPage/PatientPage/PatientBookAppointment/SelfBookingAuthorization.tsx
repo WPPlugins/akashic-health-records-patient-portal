@@ -137,7 +137,7 @@ const SelfBookingAuthorization = forwardRef<SelfBookingAuthorizationHandle, Self
           setLoadErrorBy({ generation: forGeneration, value: denied
             ? { message: DENIED_MESSAGE, retryable: false }
             : {
-              message: "We have to know which agreements are still needed before the appointment is booked, so booking is paused until this loads.",
+              message: "We could not check which agreements you still need. Booking waits until they load. Try again.",
               retryable: true,
             } });
         }
@@ -268,12 +268,12 @@ const SelfBookingAuthorization = forwardRef<SelfBookingAuthorizationHandle, Self
           announceAgreementRecorded(instrument, forOwner);
         } catch (error) {
           if (isAgreementAuthorityLost(error)) {
-            throw new SelfBookingAuthorizationRefusal("authorization-record-failed", "This appointment was not booked. Your access could not be confirmed to answer these agreements for them. Contact the practice for help.", error);
+            throw new SelfBookingAuthorizationRefusal("authorization-record-failed", "This appointment was not booked. We could not confirm that you can answer these agreements for them. Contact the practice for help.", error);
           }
           if (isSaveRetired(error)) {
             throw new SelfBookingAuthorizationRefusal(
               "authorization-record-failed",
-              "This appointment was not booked. What it was being booked for changed before its agreements were answered.",
+              "This appointment was not booked. The visit details changed before the agreements were answered. Check your choices and try again.",
               error,
             );
           }

@@ -9,7 +9,7 @@ import { authSessionId, credentials } from "../../../services/authStorage";
 import { HttpError } from "../../../services/HttpService.tsx";
 import type { RecordsCallScope } from "../../../services/RecordsService.tsx";
 import { environment } from "../../../environments/environment";
-import { CONNECTION_START_LIFETIME_MS, rememberConnectionStart, sessionOriginOf, personalConnectionAttempts, retirePersonalConnectionAttempt, type PersonalConnectionBinding, type PersonalConnectionStart } from "../../../utils/connectionReturn";
+import { CONNECTION_START_LIFETIME_MS, capturedConnectionReturn, rememberConnectionStart, sessionOriginOf, personalConnectionAttempts, retirePersonalConnectionAttempt, type PersonalConnectionBinding, type PersonalConnectionStart } from "../../../utils/connectionReturn";
 import { PersonalConnectionUnconfirmed, personalOperationId, type PersonalAttempt, type PersonalConnection } from "../../../services/PersonalRecordsService";
 import type { CatalogueOffer, CataloguePage, RecordsConnection, RecordsIssuer, RecordsIssuerOffer, SwitchedOff } from "../../../services/RecordsConnectionsService.tsx";
 import { markPracticeLinkDecision, practiceLinkDecision, retirePracticeLinkDecision, type LinkFacts, type PracticeLinkAnswer, type PracticeLinkRequest, type PracticeLinkReview } from "../../../services/PatientConnectionsService.tsx";
@@ -18,28 +18,28 @@ import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { TIMED_OUT_MAY_HAVE_SAVED, isSaveRetired, isSaveTimedOut, useSaveScope, type SaveOperation } from "../../../utils/saveOperation";
 import {
   REPLACED_IN_USE, REPLACES_EARLIER, REVOCATION_WORDS, SWITCH_OFF_UNCONFIRMED, TOKENS_DELETED, TOKENS_NOT_DELETED, connectionStateLabel, connectionRecoveryWords, readableTypes, replacedInUse,
-  systemName, unusableGrantLine, withdrawalOwed,
+  attemptWords, issuerLine, systemName, unusableGrantLine, withdrawalOwed,
 } from "./connectionWords.ts";
 import "./RecordsPage.css";
 
-const NOT_STARTED = "That system could not be connected. Nothing was started.";
+const NOT_STARTED = "We could not connect to that health system. Try again later.";
 const CATALOGUE_CHANGED = "The list of health systems changed since it was shown. Choose your health system again.";
 const codeOf = (failure: unknown) => failure instanceof HttpError ? (failure.body as { code?: unknown } | undefined)?.code : undefined;
-const STALE_LINK = "The link between this connection and you needs to be made again. Connect again before reading records.";
-const NOT_KEPT = "This browser could not keep track of the connection, so nothing was started. Allow site storage and try again.";
-const LINKED = "This connection is linked to you.";
+const STALE_LINK = "Confirm it is you again. Connect again before reading records.";
+const NOT_KEPT = "Your browser blocked saving this step, so nothing started. Allow site storage and try again.";
+const LINKED = "This connection is confirmed as yours.";
 const LINK_CHANGED = "These details changed since you looked. Review them again before confirming.";
-const LINK_UNCONFIRMED = "The link result is unconfirmed. Check the link before confirming again.";
-const LINK_NOT_KEPT = "This browser could not keep track of the link, so nothing was sent. Allow site storage and try again.";
-const LINK_REFUSED = "This connection could not be linked.";
+const LINK_UNCONFIRMED = "We are not sure this was confirmed. Check again before you confirm.";
+const LINK_NOT_KEPT = "Your browser blocked saving this step, so nothing was sent. Allow site storage and try again.";
+const LINK_REFUSED = "We could not confirm this connection is yours.";
 const LINK_HOLDS = {
   "reconnect-required": STALE_LINK,
-  "identity-conflict": "The other system's person does not match your record here, so this connection cannot be linked.",
-  "facts-missing": "The other system did not return enough to compare, so this connection cannot be linked yet.",
+  "identity-conflict": "The person at the other health system does not match your record here, so we cannot confirm it is you.",
+  "facts-missing": "The other health system did not send enough to check it is you.",
 } as const;
 // Refusals that settle the decision: another one already holds the link, or its write lost to another.
 const SETTLED_REFUSALS = ["already-linked", "link-conflict"];
-const factsLine = (facts: LinkFacts) => (facts.names.join(", ") || "No name returned") + " · born " + (facts.birthDate || "not returned");
+const factsLine = (facts: LinkFacts) => (facts.names.join(", ") || "No name sent") + " · born " + (facts.birthDate || "not returned");
 
 // The server answers a start from a page whose sign-in cannot come back here with its own portal entry instead.
 const handoffOf = (failure: unknown): string | undefined => {
@@ -107,9 +107,10 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   const advance = (connectionId: string) => generations.current.set(connectionId, (generations.current.get(connectionId) ?? 0) + 1);
 
   const [cursor, setCursor] = useState<string>();
-  const [pendingAttempt, setPendingAttempt] = useState<string>();
-  const [leavable, setLeavable] = useState<string>();
-  const [attemptNote, setAttemptNote] = useState<string>();
+  const [shownAttempts, setShownAttempts] = useState<PersonalConnectionStart[]>([]);
+  const [attemptNotes, setAttemptNotes] = useState<Record<string, { text?: string; leavable?: boolean; checking?: boolean; settled?: boolean }>>({});
+  const pendingAttempts = shownAttempts.filter(start => !attemptNotes[start.attemptId]?.settled);
+  const attemptReads = useRef(new Map<string, SaveOperation>());
   const [connections, setConnections] = useState<RecordsConnection[]>([]);
   const [issuers, setIssuers] = useState<RecordsIssuer[]>([]);
   const [issuerSearch, setIssuerSearch] = useState("");
@@ -160,7 +161,10 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     setConnections([]); setIssuers([]); setIssuerSearch(""); setCatalogue(undefined); setFound(undefined); setStarting(undefined); setStartError(undefined); setHandoff(undefined);
     setConfirming(undefined); setSwitching(undefined); setSwitchNotes({}); showLink(undefined);
     generations.current.clear(); pendingRows.current.clear();
-    setCursor(undefined); setPendingAttempt(ownedAttempts()[0]?.attemptId); setAttemptNote(undefined);
+    const restored = ownedAttempts();
+    setCursor(undefined); setShownAttempts(restored); setAttemptNotes({});
+    attemptReads.current.clear();
+    restored.filter(start => !start.issuer).forEach(start => void checkAttempt(start));
   }, [owner]);
 
   const reload = useCallback(async (pageCursor?: string) => {
@@ -201,7 +205,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     } catch (failure) {
       if (run.current !== mine || isSaveRetired(failure)) return;
       console.error("Error loading records connections:", failure);
-      setError(relayServerFailure(failure, "Connections could not be loaded."));
+      setError(relayServerFailure(failure, "We could not load your connections. Try again."));
     } finally {
       if (life.belongs() && run.current === mine) setLoading(false);
     }
@@ -219,6 +223,8 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   }, [audience.changed, reload]);
 
   const connect = async (issuer: RecordsIssuer, replacing?: RecordsConnection) => {
+    const retained = ownedAttempts().map(start => pendingAttempts.find(each => each.attemptId === start.attemptId) ?? start);
+    if (audience.personal && retained.some(start => !start.issuer || start.issuer.issuerId === issuer.issuerId)) return;
     const life = lives.start();
     setStarting(replacing ? "row:" + replacing.connectionId : issuer.issuerId);
     setStartError(undefined);
@@ -231,10 +237,12 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
       if (audience.personal) {
         const binding = personalBinding();
         if (!binding) { setStarting(undefined); setStartError(NOT_KEPT); return; }
-        prepared = { ...binding, schema: 2, attemptId: personalOperationId(), opening: owner + '#' + String(++openings.current), expiresAt: Date.now() + CONNECTION_START_LIFETIME_MS };
+        prepared = { ...binding, schema: 2, attemptId: personalOperationId(), issuer: { ...issuer },
+          opening: owner + '#' + String(++openings.current), expiresAt: Date.now() + CONNECTION_START_LIFETIME_MS };
         life.admit();
         if (!rememberConnectionStart(prepared)) { setStarting(undefined); setStartError(NOT_KEPT); return; }
-        setPendingAttempt(prepared.attemptId);
+        const held = prepared;
+        setShownAttempts(now => [held, ...now.filter(start => start.issuer?.issuerId !== issuer.issuerId)]);
       }
       const scope = { admit: life.admit, signal: life.transport.signal, organizationId };
       const { authorizeUrl, attemptId } = await life.step(() => audience.personal
@@ -264,13 +272,20 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
       if (isSaveRetired(failure)) return;
       setStarting(undefined);
       if (failure instanceof PersonalConnectionUnconfirmed) {
-        setPendingAttempt(failure.attemptId); setStartError(failure.message); return;
+        if (prepared) setAttemptNotes(now => ({ ...now, [prepared!.attemptId]: { text: 'We could not check this sign-in. Check again before trying it again.' } }));
+        return;
       }
+      const release = () => {
+        if (prepared) releaseAttempt(prepared);
+      };
       // The offer this choice came from was replaced: the person chooses again from a fresh search.
       // The server refuses it before any attempt is written, so the held start is released.
       if (codeOf(failure) === "catalogue-changed") {
-        if (prepared) { const released = prepared; retirePersonalConnectionAttempt(released); setPendingAttempt(now => now === released.attemptId ? ownedAttempts()[0]?.attemptId : now); }
-        setStartError(CATALOGUE_CHANGED); setSearchRun(n => n + 1); return;
+        release(); setStartError(CATALOGUE_CHANGED); setSearchRun(n => n + 1); return;
+      }
+      // The health system could not be reached or used: the server recorded the attempt as refused.
+      if (codeOf(failure) === "issuer-unreachable" || codeOf(failure) === "issuer-unusable") {
+        release(); setStartError(relayServerFailure(failure, NOT_STARTED)); return;
       }
       const entry = handoffOf(failure);
       if (entry) {
@@ -303,7 +318,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
       if (isSaveRetired(failure) || latestFor.current.get(connection.connectionId) !== op) return;
       advance(connection.connectionId);
       pendingRows.current.delete(connection.connectionId);
-      const text = isSaveTimedOut(failure) ? TIMED_OUT_MAY_HAVE_SAVED : relayServerFailure(failure, "This connection could not be switched off.");
+      const text = isSaveTimedOut(failure) ? TIMED_OUT_MAY_HAVE_SAVED : relayServerFailure(failure, "We could not switch off this connection. Try again.");
       // A failure settles nothing: a result still unconfirmed from before keeps its Check again.
       setSwitchNotes((now) => ({ ...now, [connection.connectionId]: { text, ...(now[connection.connectionId]?.recheck ? { recheck: true } : {}) } }));
     } finally {
@@ -379,32 +394,58 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     }
   };
 
-  const checkAttempt = async () => {
-    if (!pendingAttempt || !audience.checkAttempt) return;
+  const releaseAttempt = (start: PersonalConnectionStart) => {
+    retirePersonalConnectionAttempt(start);
+    if (ownedAttempts().some(each => each.attemptId === start.attemptId)) {
+      setAttemptNotes(now => ({ ...now, [start.attemptId]: { text: 'Your browser could not save this change. Allow site storage and check again.' } }));
+      return;
+    }
+    setAttemptNotes(now => ({ ...now, [start.attemptId]: { ...now[start.attemptId], settled: true, checking: false, leavable: false } }));
+  };
+  const checkAttempt = async (start: PersonalConnectionStart) => {
+    if (!audience.checkAttempt) return;
+    const held = ownedAttempts().find(each => each.attemptId === start.attemptId && each.opening === start.opening);
+    if (!held) return;
+    const attempt = start.attemptId;
+    attemptReads.current.get(attempt)?.retire();
     const life = lives.start();
+    attemptReads.current.set(attempt, life);
+    setAttemptNotes(now => ({ ...now, [attempt]: { checking: true } }));
     try {
-      const attempt = pendingAttempt; const held = ownedAttempts().find(start => start.attemptId === attempt);
       const answer = await life.step(() => audience.checkAttempt!(attempt, { admit: life.admit, signal: life.transport.signal, organizationId }));
-      if (held && answer.connection && (answer.connection.owner !== held.actor || answer.connection.localPatient !== held.scope.patientId)) throw new Error('The attempt answer belongs to another patient');
-      setAttemptNote('Connection attempt: ' + answer.status + '. Checking does not contact the other system again.');
-      setLeavable(answer.attemptId === attempt && answer.status === 'awaiting-vendor' ? attempt : undefined);
-      if (answer.attemptId === attempt && ['connected', 'refused', 'expired', 'disconnected', 'needs-reconnect', 'adoption-failed'].includes(answer.status)) {
-        if (held) retirePersonalConnectionAttempt(held);
-        setPendingAttempt(now => now === attempt ? ownedAttempts()[0]?.attemptId : now); void reload();
+      if (answer.attemptId !== attempt || (start.issuer && answer.issuer && start.issuer.issuerId !== answer.issuer.issuerId)
+        || (answer.connection && (answer.connection.owner !== held.actor || answer.connection.localPatient !== held.scope.patientId
+          || (start.issuer && answer.connection.issuerId !== start.issuer.issuerId)))) throw new Error('We could not check this sign-in. Try again.');
+      setAttemptNotes(now => ({ ...now, [attempt]: { text: attemptWords(answer.status), leavable: answer.status === 'awaiting-vendor' } }));
+      if (answer.issuer && !start.issuer) setShownAttempts(now => now.map(each => each.attemptId === attempt ? { ...each, issuer: answer.issuer } : each));
+      if (['connected', 'refused', 'expired', 'disconnected', 'needs-reconnect', 'adoption-failed'].includes(answer.status)) {
+        releaseAttempt(held); void reload();
       }
-    } catch (error) { if (!isSaveRetired(error)) setAttemptNote(relayServerFailure(error, 'The connection attempt is still unconfirmed.')); }
+    } catch (error) { if (!isSaveRetired(error)) setAttemptNotes(now => ({ ...now, [attempt]: { text: relayServerFailure(error, 'We could not check this connection yet. Try again.') } })); }
   };
   // The other system never answered this attempt, so leaving it asks nothing of anyone; Connect may start another.
-  const stopWaiting = () => {
-    const attempt = pendingAttempt;
-    if (!attempt || leavable !== attempt) return;
-    const held = ownedAttempts().find(start => start.attemptId === attempt);
-    if (held) retirePersonalConnectionAttempt(held);
-    setLeavable(undefined);
-    setPendingAttempt(now => now === attempt ? ownedAttempts()[0]?.attemptId : now);
-    setAttemptNote('Stopped waiting for that sign-in. You can connect again.');
+  const stopWaiting = (start: PersonalConnectionStart) => {
+    const attempt = start.attemptId;
+    if (!attemptNotes[attempt]?.leavable || attemptNotes[attempt]?.checking) return;
+    const held = ownedAttempts().find(each => each.attemptId === attempt && each.opening === start.opening);
+    setAttemptNotes(now => ({ ...now, [attempt]: { text: 'Stopped waiting for that sign-in. You can connect again.' } }));
+    if (held) releaseAttempt(held);
+    attemptReads.current.get(attempt)?.retire();
   };
-  const mayStartAny = mayWork && !starting && !pendingAttempt;
+  const returned = capturedConnectionReturn()?.start;
+  const returnHeld = returned?.schema === 2 && pendingAttempts.some(start => start.attemptId === returned.attemptId);
+  const mayStartAny = mayWork && !starting && !returnHeld && !pendingAttempts.some(start => !start.issuer);
+  const waitingFor = (issuerId: string) => pendingAttempts.filter(start => start.issuer?.issuerId === issuerId);
+  const attemptControls = (start: PersonalConnectionStart) => {
+    const note = attemptNotes[start.attemptId];
+    return <div className="records-row__meta" key={start.attemptId}>
+      <p role="status">{note?.text ?? (note?.settled ? 'This sign-in ended. You can connect again.' : 'This sign-in has not finished. Check its status.')}</p>
+      {audience.checkAttempt && !note?.settled && <Button className="btn btn-blue-ghost" disabled={note?.checking} onClick={() => void checkAttempt(start)}>
+        {note?.checking ? 'Checking…' : 'Check this connection'}
+      </Button>}
+      {note?.leavable && <Button className="btn btn-blue-ghost" onClick={() => stopWaiting(start)}>Stop waiting for this sign-in</Button>}
+    </div>;
+  };
   const search = audience.searchIssuers ? issuerSearch.trim().toLowerCase() : "";
   const shownIssuers = search ? issuers.filter(issuer =>
     [issuer.vendorDisplay, issuer.environmentLabel, issuer.issuerDisplay].some(label => label.toLowerCase().includes(search))) : issuers;
@@ -424,7 +465,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
       if (code === "catalogue-unavailable") { setCatalogue("unavailable"); setFound(undefined); return; }
       // A page from a replaced edition is never joined to the old ones; the search starts again.
       if (code === "catalogue-changed" && more) { void searchPage(term); return; }
-      setFound({ term, providers: more?.providers ?? [], cursor: more?.cursor, busy: false, note: relayServerFailure(failure, "Health systems could not be searched.") });
+      setFound({ term, providers: more?.providers ?? [], cursor: more?.cursor, busy: false, note: relayServerFailure(failure, "We could not search health systems. Try again.") });
     }
   };
   useEffect(() => {
@@ -492,11 +533,12 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                   {offered.map((issuer) => (
                     <li key={issuer.issuerId} className="records-row ak-card">
                       <span className="records-row__who">{systemName(issuer)}</span>
-                      <Button className="btn btn-blue" disabled={!mayStartAny} aria-label={"Connect to " + systemName(issuer)}
+                      <Button className="btn btn-blue" disabled={!mayStartAny || waitingFor(issuer.issuerId).length > 0} aria-label={"Connect to " + systemName(issuer)}
                         onClick={() => void connect(issuer)}>
                         {starting === issuer.issuerId ? "Opening sign-in…" : "Connect"}
                       </Button>
-                      <span className="records-row__meta">{issuer.issuerDisplay}</span>
+                      {issuerLine(issuer.issuerDisplay) && <span className="records-row__meta">{issuer.issuerDisplay}</span>}
+                      {shownAttempts.filter(start => start.issuer?.issuerId === issuer.issuerId).map(attemptControls)}
                     </li>
                   ))}
                 </ul>
@@ -509,13 +551,23 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                 <AlertDescription>{startError}</AlertDescription>
               </Alert>
             )}
-            {pendingAttempt && audience.checkAttempt && <Button className="btn btn-blue-ghost" onClick={() => void checkAttempt()}>Check connection attempt</Button>}
-            {pendingAttempt && leavable === pendingAttempt && <Button className="btn btn-blue-ghost" onClick={stopWaiting}>Stop waiting for this sign-in</Button>}
-            {attemptNote && <p role="status">{attemptNote}</p>}
+            {shownAttempts.some(start => !offered.some(issuer => issuer.issuerId === start.issuer?.issuerId)) && (
+              <ul className="records-list ak-card-list" aria-label="Health system sign-ins">
+                {shownAttempts.filter(start => !offered.some(issuer => issuer.issuerId === start.issuer?.issuerId)).map(start => (
+                  <li key={start.attemptId} className="records-row ak-card">
+                    <span className="records-row__who">{start.issuer?.vendorDisplay
+                      ? [start.issuer.vendorDisplay, start.issuer.environmentLabel].filter(Boolean).join(' · ')
+                      : 'Earlier health system sign-in'}</span>
+                    {start.issuer?.issuerDisplay && issuerLine(start.issuer.issuerDisplay) && <span className="records-row__meta">{start.issuer.issuerDisplay}</span>}
+                    {attemptControls(start)}
+                  </li>
+                ))}
+              </ul>
+            )}
             {cursor && <Button className="btn btn-blue-ghost" onClick={() => void reload(cursor)}>More connections</Button>}
             {handoff && (
               <div className="records-note" role="status">
-                <p>Connecting another system starts at your practice&apos;s portal, where the sign-in can come back to finish it. Nothing was started here. Sign in there and press Connect again.</p>
+                <p>Connect other health systems from your practice&apos;s portal. Sign in there and press Connect.</p>
                 <p><a className="btn btn-blue" href={handoff}>Continue at your practice&apos;s portal</a></p>
               </div>
             )}
@@ -547,11 +599,11 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                   return (
                     <li key={connection.connectionId} className="records-row ak-card">
                       <span className="records-row__who">{systemName(connection)}</span>
-                      <span className="records-row__state">{replaced ? "Replaced, not switched off yet" : connectionStateLabel(connection)}</span>
+                      <span className="records-row__state">{replaced ? "Replaced, still on" : connectionStateLabel(connection)}</span>
                       {recovery && <span className="records-row__meta" role="status">{recovery}</span>}
                       {connection.replaces && <span className="records-row__meta">{REPLACES_EARLIER}</span>}
-                      <span className="records-row__meta">{connection.issuerDisplay}</span>
-                      {types.length > 0 && <span className="records-row__meta">{(connection.status === "connected" && !connection.renewing && !connection.standing ? "Can read: " : "Granted record types: ") + types.join(", ")}</span>}
+                      {issuerLine(connection.issuerDisplay) && <span className="records-row__meta">{connection.issuerDisplay}</span>}
+                      {types.length > 0 && <span className="records-row__meta">{(connection.status === "connected" && !connection.renewing && !connection.standing ? "Can read: " : "Shared: ") + types.join(", ")}</span>}
                       {unusableGrantLine(connection.grantedScopes) && <span className="records-row__meta">{unusableGrantLine(connection.grantedScopes)}</span>}
                       <span className="records-row__meta">
                         {(connection.owner === me ? "Connected by you" : "Connected by someone else at this practice")
@@ -571,7 +623,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                       )}
                       {again && (
                         <span className="records-row__meta">
-                          <Button className="btn btn-blue" disabled={!mayStartAny} aria-label={"Connect again to " + systemName(connection)}
+                          <Button className="btn btn-blue" disabled={!mayStartAny || waitingFor(again.issuerId).length > 0} aria-label={"Connect again to " + systemName(connection)}
                             onClick={() => void connect(again, connection)}>
                             {starting === "row:" + connection.connectionId ? "Opening sign-in…" : "Connect again"}
                           </Button>
@@ -589,12 +641,12 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                         <span className="records-row__meta">
                           <Button className="btn btn-blue" disabled={Boolean(link?.sending)} aria-label={"Confirm it is you at " + systemName(connection)}
                             onClick={() => void sendLink(connection)}>
-                            {link?.sending ? "Checking…" : link?.unknown ? "Check the link again" : "Confirm it is you"}
+                            {link?.sending ? "Checking…" : link?.unknown ? "Check again" : "Confirm it is you"}
                           </Button>
                         </span>
                       )}
                       {mayLink && link?.review && (
-                        <section className="records-row__meta" aria-label="Identity check before linking">
+                        <section className="records-row__meta" aria-label="Confirm it is you">
                           {link.changed && <p role="status">{LINK_CHANGED}</p>}
                           <p>The other system names this person: {factsLine(link.review.source)}</p>
                           <p>Your record here: {factsLine(link.review.local)}</p>

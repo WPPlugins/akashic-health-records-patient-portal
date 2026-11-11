@@ -44,7 +44,7 @@ const OutsideProviders = () => {
             const message = err instanceof Error ? err.message : String(err);
             setRemoveError(isRecordChanged(err) ? message : message.includes('403') || /forbidden|not authorized/i.test(message)
                 ? "Your account can't save this yet — please contact support."
-                : 'Failed to remove. Please try again.');
+                : 'We could not remove this. Try again.');
         }
     };
 

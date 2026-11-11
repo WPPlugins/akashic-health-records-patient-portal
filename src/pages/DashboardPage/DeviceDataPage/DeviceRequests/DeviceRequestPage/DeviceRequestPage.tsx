@@ -121,7 +121,7 @@ const EditDeviceRequestPage: React.FC = () => {
                 init(fetchedDeviceRequest);
             } catch (err) {
                 console.error('Error loading device request:', err);
-                setError('Could not load device request. Try again.');
+                setError('We could not load this record. Try again.');
             } finally {
                 setLoading(false);
             }
@@ -133,7 +133,7 @@ const EditDeviceRequestPage: React.FC = () => {
         if (isPatient) return;
 
         if (!patientState) {
-            setError('Patient information is missing. Please try again.');
+            setError('We could not find this patient. Close this and open the patient again.');
             return;
         }
 
@@ -153,11 +153,11 @@ const EditDeviceRequestPage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Allergy/intolerance ${isNew ? 'created' : 'updated'} successfully.`);
+            setSuccess(`Device order ${isNew ? 'added' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} device request:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} device request`));
+            setError(describeWriteFailure(err, 'We could not save this record'));
         } finally {
             setSubmitting(false);
         }
@@ -266,7 +266,7 @@ const EditDeviceRequestPage: React.FC = () => {
                             <ArchiveConfirmModal
                                 open={archive.isOpen}
                                 onOpenChange={(o) => { if (!o) archive.close(); }}
-                                resourceLabel="Device Request"
+                                resourceLabel="Device order"
                                 submitting={archive.submitting}
                                 error={archive.error}
                                 onConfirm={async (reason, note) => {

@@ -13,7 +13,7 @@ const RecordsConnections = () => {
     <ConnectionsScreen audience={{
       me: currentUser?.fhir?.id ? "Practitioner/" + currentUser.fhir.id : undefined,
       mayWork: canManage("records"),
-      refusal: "Connections need the Records manage permission.",
+      refusal: "You need permission to manage records to change connections. Ask your practice administrator.",
       mayOffOthers: Boolean(USER_ROLES?.ADMIN) && userRole === USER_ROLES.ADMIN,
       title: "Connections",
       sub: "Other systems this practice reads records from, through your own account there.",
