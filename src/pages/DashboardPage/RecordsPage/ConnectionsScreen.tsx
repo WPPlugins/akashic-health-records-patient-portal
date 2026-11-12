@@ -18,7 +18,7 @@ import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { TIMED_OUT_MAY_HAVE_SAVED, isSaveRetired, isSaveTimedOut, useSaveScope, type SaveOperation } from "../../../utils/saveOperation";
 import {
   REPLACED_IN_USE, REPLACES_EARLIER, REVOCATION_WORDS, SWITCH_OFF_UNCONFIRMED, TOKENS_DELETED, TOKENS_NOT_DELETED, connectionStateLabel, connectionRecoveryWords, readableTypes, replacedInUse,
-  attemptWords, issuerLine, systemName, unusableGrantLine, withdrawalOwed,
+  attemptWords, foundAs, issuerLine, offerKey, systemName, unusableGrantLine, withdrawalOwed,
 } from "./connectionWords.ts";
 import "./RecordsPage.css";
 
@@ -226,7 +226,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     const retained = ownedAttempts().map(start => pendingAttempts.find(each => each.attemptId === start.attemptId) ?? start);
     if (audience.personal && retained.some(start => !start.issuer || start.issuer.issuerId === issuer.issuerId)) return;
     const life = lives.start();
-    setStarting(replacing ? "row:" + replacing.connectionId : issuer.issuerId);
+    setStarting(replacing ? "row:" + replacing.connectionId : offerKey(issuer));
     setStartError(undefined);
     setHandoff(undefined);
     // The session and opening this start belongs to, captured before the request; the return is held against it.
@@ -458,7 +458,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
       const page = await life.step(() => audience.searchCatalogue!(term, { admit: life.admit, signal: life.transport.signal, organizationId }, more?.cursor));
       if (searches.current !== mine || !life.belongs()) return;
       const before = more?.providers ?? [];
-      setFound({ term, providers: [...before, ...page.providers.filter(p => !before.some(shown => shown.issuerId === p.issuerId))], cursor: page.cursor, busy: false });
+      setFound({ term, providers: [...before, ...page.providers.filter(p => !before.some(shown => offerKey(shown) === offerKey(p)))], cursor: page.cursor, busy: false });
     } catch (failure) {
       if (searches.current !== mine || isSaveRetired(failure)) return;
       const code = codeOf(failure);
@@ -476,7 +476,9 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   const offersCatalogue = Boolean(audience.searchCatalogue && audience.searchIssuers) && (catalogue === "available" || catalogue === "unavailable");
   const current = found && found.term === catalogueTerm ? found : undefined;
   const searching = catalogueTerm.length >= 2 && (!current || current.busy);
-  const offered = [...shownIssuers, ...(current?.providers ?? []).filter(p => !shownIssuers.some(shown => shown.issuerId === p.issuerId))];
+  const matched = [...shownIssuers, ...(current?.providers ?? []).filter(p => !shownIssuers.some(shown => offerKey(shown) === offerKey(p)))];
+  // A sign-in that serves any practice follows the matches as a way in when none of its practices was found.
+  const offered = [...matched, ...(search ? issuers.filter(issuer => issuer.anyPractice && !matched.some(shown => shown.issuerId === issuer.issuerId)) : [])];
 
   return (
     <div>
@@ -509,7 +511,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                 {audience.searchIssuers && (
                   <div role="search" aria-label="Find a health system" className="records-form mb-3">
                     <label className="records-field" htmlFor="records-issuer-search">
-                      Find your health system
+                      Find your practice or health system
                       <Input id="records-issuer-search" type="search" value={issuerSearch} placeholder="Search by name"
                         onChange={event => setIssuerSearch(event.target.value)} />
                     </label>
@@ -528,19 +530,21 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                 {catalogue === "available" && offersCatalogue && issuerSearch.trim().length < 2 && <p className="records-note">Type at least two letters of a name to find more health systems.</p>}
                 {searching && <p className="records-loading" role="status"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Searching health systems</p>}
                 {current?.note && <p className="records-note" role="alert">{current.note}</p>}
-                {search && !searching && !current?.note && offered.length === 0 && !(offersCatalogue && catalogue === "unavailable") && <p className="records-note" role="status">No health systems match your search. Try another name or clear your search.</p>}
+                {search && !searching && !current?.note && matched.length === 0 && !(offersCatalogue && catalogue === "unavailable") && <p className="records-note" role="status">We could not find that name. Try the name of the practice, hospital or health system, or the town it is in.</p>}
                 <ul className="records-list ak-card-list" aria-label={audience.issuersLabel}>
-                  {offered.map((issuer) => (
-                    <li key={issuer.issuerId} className="records-row ak-card">
-                      <span className="records-row__who">{systemName(issuer)}</span>
-                      <Button className="btn btn-blue" disabled={!mayStartAny || waitingFor(issuer.issuerId).length > 0} aria-label={"Connect to " + systemName(issuer)}
+                  {offered.map((issuer, index) => { const found = foundAs(issuer); return (
+                    <li key={offerKey(issuer)} className="records-row ak-card">
+                      <span className="records-row__who">{found.title}</span>
+                      <Button className="btn btn-blue" disabled={!mayStartAny || waitingFor(issuer.issuerId).length > 0} aria-label={"Connect to " + found.title}
                         onClick={() => void connect(issuer)}>
-                        {starting === issuer.issuerId ? "Opening sign-in…" : "Connect"}
+                        {starting === offerKey(issuer) ? "Opening sign-in…" : "Connect"}
                       </Button>
+                      {found.lines.map(line => <span key={line} className="records-row__meta">{line}</span>)}
                       {issuerLine(issuer.issuerDisplay) && <span className="records-row__meta">{issuer.issuerDisplay}</span>}
-                      {shownAttempts.filter(start => start.issuer?.issuerId === issuer.issuerId).map(attemptControls)}
+                      {offered.findIndex(other => other.issuerId === issuer.issuerId) === index
+                        && shownAttempts.filter(start => start.issuer?.issuerId === issuer.issuerId).map(attemptControls)}
                     </li>
-                  ))}
+                  ); })}
                 </ul>
                 {current?.cursor && <Button type="button" className="btn btn-blue-ghost" disabled={current.busy} onClick={() => void searchPage(current.term, current)}>Show more health systems</Button>}
               </>

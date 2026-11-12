@@ -50,12 +50,19 @@ export interface RecordsIssuer {
     issuerDisplay: string;
     /** The catalogue edition a directory provider was offered from; a start names it back. */
     editionId?: string;
+    /** One sign-in for every practice on this system: the person picks their practice after signing in. */
+    anyPractice?: boolean;
 }
 
 /** Whether the offer has a provider catalogue: none here, searchable, or unreadable for now. */
 export type CatalogueOffer = 'none' | 'available' | 'unavailable';
 export type RecordsIssuerOffer = RecordsIssuer[] & { catalogue?: CatalogueOffer };
-export interface CataloguePage { providers: RecordsIssuer[]; cursor?: string }
+/**
+ * What a search result was found by: its own name, another name of the same health system, or a clinic listed under it.
+ * partOf is the clinic brand and portal the patient portal it signs in to, each absent where it is the name itself.
+ */
+export interface CatalogueMatch { name: string; place?: string; partOf?: string; portal?: string; sharedSignIn?: boolean; suggested?: boolean }
+export interface CataloguePage { providers: Array<RecordsIssuer & { match?: CatalogueMatch }>; cursor?: string }
 
 /** Only 'connected' is usable: 'pending' is an adoption not yet confirmed, 'adoption-failed' one that was not. */
 export type RecordsConnectionStatus = 'pending' | 'connected' | 'disconnected' | 'needs-reconnect' | 'adoption-failed';

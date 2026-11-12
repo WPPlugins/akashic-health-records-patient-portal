@@ -1,4 +1,4 @@
-import { categorySystemOf, unsupportedScopes, type RecordsConnection, type ReplacementOutcome } from "../../../services/RecordsConnectionsService.tsx";
+import { categorySystemOf, unsupportedScopes, type CatalogueMatch, type RecordsConnection, type ReplacementOutcome } from "../../../services/RecordsConnectionsService.tsx";
 import { categoryWords } from "./retrievalWords.ts";
 
 /** Renewal state comes from the server, never from the browser's clock. */
@@ -32,6 +32,29 @@ export const connectionRecoveryWords = (connection: RecordsConnection): string |
 
 export const systemName = (named: { vendorDisplay: string; environmentLabel: string }): string =>
   named.vendorDisplay + " · " + named.environmentLabel;
+
+/**
+ * How a search result reads: a clinic found under its health system is named first, then where it is and whose
+ * patient portal it uses, so a person sees why a different name is the one they sign in to.
+ */
+export const foundAs = (issuer: { vendorDisplay: string; environmentLabel: string; anyPractice?: boolean; match?: CatalogueMatch }): { title: string; lines: string[] } => {
+  const match = issuer.match;
+  const slip = match?.suggested ? ["Closest match to what you typed."] : [];
+  if (!match && issuer.anyPractice) return { title: systemName(issuer), lines: ["For practices that use " + issuer.vendorDisplay + ". You choose your practice after you sign in."] };
+  // A practice under a shared sign-in: the person signs in once, then picks this practice there.
+  if (match?.sharedSignIn) return { title: match.name, lines: [...(match.place ? [match.place] : []),
+    "Sign in with your " + (match.portal ?? issuer.vendorDisplay) + " patient portal account, then choose this practice.", ...slip] };
+  if (!match || (!match.partOf && !match.portal)) return { title: systemName(issuer), lines: slip };
+  return { title: match.name, lines: [
+    ...(match.place ? [match.place] : []),
+    (match.partOf ? "Part of " + match.partOf + ". " : "") + "Sign in with your " + (match.portal ?? match.partOf) + " patient portal account.",
+    ...slip,
+  ] };
+};
+
+/** One row per search result: the practices under a shared sign-in share its issuer, so each is told apart by name and place. */
+export const offerKey = (issuer: { issuerId: string; match?: CatalogueMatch }): string =>
+  issuer.match?.sharedSignIn ? issuer.issuerId + "|" + issuer.match.name + "|" + (issuer.match.place ?? "") : issuer.issuerId;
 
 /**
  * The record types a grant reads, as the scopes name them; scopes that read nothing are not listed. A type read only in

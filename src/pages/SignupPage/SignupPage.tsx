@@ -140,9 +140,9 @@ const SignupPage = () => {
  */
                     setAskForSetupToken(true);
                     setError(
-                        'To add the first administrator, this practice needs its setup code. If a contractor '
-                        + 'set this practice up and named you its owner, open the Accept link we emailed you. If they '
-                        + 'gave you a setup code, paste it below. If the '
+                        'If a contractor set this practice up and named you its owner, open the Accept link we '
+                        + 'emailed you. Otherwise this practice needs its setup code to add its first administrator. '
+                        + 'If a contractor gave you a setup code, paste it below. If the '
                         + 'practice was created on this website, sign in to WordPress as an '
                         + 'administrator of this site and open this page again, because that is where the '
                         + 'code is kept. Either way the practice itself is safe and nothing has been lost.',

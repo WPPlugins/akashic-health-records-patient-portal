@@ -3,7 +3,7 @@ Contributors: codemonkeys
 Tags: patient portal, appointment booking, ehr, telehealth, hipaa
 Requires at least: 6.6
 Tested up to: 7.1.4
-Stable tag: 1.1.3
+Stable tag: 1.1.4
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -140,6 +140,11 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 
 == Changelog ==
 
+= 1.1.4 =
+* Patients can find their hospital, clinic or practice by name when connecting records, then go straight to its sign-in.
+* After connecting records from a practice's website, patients come back to that page still signed in.
+* The signup email step now starts with where to find the Accept link.
+
 = 1.1.3 =
 * A new practice owner goes straight to sign-in after creating their account.
 * Practice setup opens where you left off after a page reload, including the first clinician step.
@@ -176,6 +181,9 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 * Family and caregiver access with sharing permissions.
 
 == Upgrade Notice ==
+
+= 1.1.4 =
+Back up your website, then update to 1.1.4. Patients can find their clinic by name when connecting records.
 
 = 1.1.3 =
 Back up your website, then update to 1.1.3. Fixes signup and practice setup for new practices.
