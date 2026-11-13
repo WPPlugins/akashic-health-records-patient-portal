@@ -386,6 +386,7 @@ export const FinishedVisitReference = ({ results, running, encounterId, patientI
         observations: snapshotResources<Observation>(results, 'Observation'),
         episodes: snapshotResources<EpisodeOfCare>(results, 'EpisodeOfCare'),
         prescriptions: snapshotResources<Prescription>(results, 'MedicationRequest'),
+        conditions: snapshotResources<Condition>(results, 'Condition'),
     }), [results]);
     const showPractice = useMemo(() => practiceIsWorthShowing(events), [events]);
 

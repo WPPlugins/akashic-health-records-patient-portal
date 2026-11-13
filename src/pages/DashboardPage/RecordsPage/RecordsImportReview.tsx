@@ -11,6 +11,7 @@ import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { isSaveRetired, isSaveTimedOut, SAVE_DEADLINE_MS, useSaveScope } from "../../../utils/saveOperation";
 import ImportCandidateRow from "./ImportCandidateRow.tsx";
 import { leftOut } from "./recordsImportWords.ts";
+import { useSubjectBirthDate } from "../../../services/PatientService.tsx";
 
 interface Props {
   request: RecordsRequest;
@@ -26,6 +27,15 @@ const READ_DEADLINE_MS = 20_000;
 const WAIT_FOR_READING_MS = 10 * 60 * 1000;
 
 type Waiting = "polling" | "hidden" | "stopped";
+
+// A refusal says who can do it, so the person knows whom to ask. Adding needs clinical authority and the patient's permission.
+const ADD_REFUSED = "Only a clinician at this practice, with the patient's current permission, can add records to this chart.";
+const MANAGE_REFUSED = "Only staff with the Records requests permission at this practice can do this.";
+// A refusal written by the gateway (awsErrorType set) carries policy text, never a reason a person can use.
+const refusalWords = (failure: HttpError, who: string): string => {
+  const said = failure.awsErrorType ? undefined : (failure.body as { message?: unknown } | undefined)?.message;
+  return typeof said === "string" && said.trim() ? said.trim().replace(/\.?$/, ". ") + who : who;
+};
 
 /**
  * One opening of one original's reading. Every request it sends is admitted by this opening, pinned to the request's
@@ -44,9 +54,13 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
   const [itemsOf, setItemsOf] = useState<string>();
   const readingOf = (r: RecordsImport) => r.importId + "#" + r.attempt;
   const [loaded, setLoaded] = useState(false);
+  // Only the matched patient's own birth date, and only while that patient is the one open here.
+  const birthDate = useSubjectBirthDate(request.patient ? { subject: { reference: `Patient/${request.patient.id}` } } : undefined);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
+  // A refused decision is said in its own item's row, where the person pressed the button.
+  const [refusedOn, setRefusedOn] = useState<Record<string, string>>({});
   const [waiting, setWaiting] = useState<Waiting>("polling");
   const readingSince = useRef<number>();
   // A retried step keeps its operation id, so a lost answer is replayed rather than applied twice.
@@ -87,7 +101,8 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
   }, [getImport, owned, request.requestId]);
 
   const failed = (failure: unknown, fallback: string) => {
-    if (isSaveTimedOut(failure)) setError(failure.message);
+    if (failure instanceof HttpError && failure.status === 403) setError(refusalWords(failure, MANAGE_REFUSED));
+    else if (isSaveTimedOut(failure)) setError(failure.message);
     else setError(relayServerFailure(failure, fallback));
   };
 
@@ -202,6 +217,7 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
     setBusy(candidate.candidateId);
     setError(undefined);
     setNotice(undefined);
+    setRefusedOn(({ [candidate.candidateId]: _earlier, ...rest }) => rest);
     // A decision's answer is the candidate alone; what the review read of the chart stays with it until the next read.
     const replace = (next: ImportCandidate) =>
       setCandidates((all) => all.map((c) => (c.candidateId === next.candidateId
@@ -225,7 +241,10 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
         const found = body.alreadyImported;
         setCandidates((all) => all.map((c) => (c.candidateId === candidate.candidateId ? { ...c, alreadyImported: found } : c)));
       }
-      if (failure instanceof HttpError && failure.status < 500 && body?.message) setNotice(body.message);
+      if (failure instanceof HttpError && failure.status === 403) {
+        const words = refusalWords(failure, choice.decision === "accept" || choice.decision === "retry" ? ADD_REFUSED : MANAGE_REFUSED);
+        setRefusedOn((now) => ({ ...now, [candidate.candidateId]: words }));
+      } else if (failure instanceof HttpError && failure.status < 500 && !failure.awsErrorType && body?.message) setNotice(body.message);
       else failed(failure, "That item was not confirmed. Try again; it will not be added twice.");
     } finally {
       setBusy(undefined);
@@ -298,7 +317,7 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
           )}
           <ul className="records-import__list">
             {candidates.map((candidate) => (
-              <ImportCandidateRow key={candidate.candidateId} candidate={candidate} blocked={blocked} mayDecide={mayWork}
+              <ImportCandidateRow key={candidate.candidateId} candidate={candidate} blocked={blocked} refused={refusedOn[candidate.candidateId]} birthDate={birthDate} mayDecide={mayWork}
                 busy={busy === candidate.candidateId} onDecide={(choice) => void decide(candidate, choice)} />
             ))}
           </ul>

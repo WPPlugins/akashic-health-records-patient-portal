@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Dialog,
   DialogClose,
@@ -11,6 +11,7 @@ import {
 } from "../ui/dialog";
 import { Button } from "../ui/button";
 import { useAuthServiceContext } from "../../services";
+import { abandonThen, hasUnsavedWork } from "../../hooks/useLeaveGuard";
 
 interface LogOutConfirmationProps {
   /**
@@ -45,9 +46,11 @@ export const LogOutConfirmation = ({
   onOpenChange,
 }: LogOutConfirmationProps) => {
   const { logout } = useAuthServiceContext();
-
+  // Signing out with unsaved choices on the page asks once, here in front, before the session ends.
+  const [warned, setWarned] = useState(false);
+  const logOut = () => (hasUnsavedWork() && !warned ? setWarned(true) : abandonThen(logout));
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) setWarned(false); onOpenChange?.(next); }}>
       {children === undefined ? null : (
         <DialogTrigger className={className}>{children}</DialogTrigger>
       )}
@@ -58,6 +61,7 @@ export const LogOutConfirmation = ({
           <DialogDescription>
             You&rsquo;ll be signed out on this site. Any other Akashic site you are signed in to stays signed in.
           </DialogDescription>
+          {warned ? <p role="alert">Your choices on this page are not saved. If you log out now, they will be lost.</p> : null}
         </DialogHeader>
 
         <DialogFooter>
@@ -71,8 +75,8 @@ export const LogOutConfirmation = ({
                 the standard calls amber "a state or a non-primary act", which is exactly this. */}
             <Button className="btn btn-amber">Stay Logged In</Button>
           </DialogClose>
-          <Button className="btn btn-red-ghost" onClick={logout}>
-            Log Out
+          <Button className="btn btn-red-ghost" onClick={logOut}>
+            {warned ? "Log out without saving" : "Log Out"}
           </Button>
         </DialogFooter>
       </DialogContent>

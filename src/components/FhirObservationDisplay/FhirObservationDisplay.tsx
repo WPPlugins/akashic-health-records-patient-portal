@@ -26,6 +26,10 @@ import { StatusBadge } from "../ui/status";
 import { ObservationResultPanel, isLaboratoryResult, resultName } from "./ObservationResultPanel";
 import { bloodPressureReading, componentReadings } from "../../utils/observationPanelValue";
 import { namedPerformers } from "../../utils/observationPerformer";
+import { shownUnit } from "../../utils/plainUnit";
+import { DATE_NOT_GIVEN, isDateNotGiven } from "../../utils/placeholderDate";
+import { readingTakenAt, readingWhenWords } from "../../utils/observationEdit";
+import { useSubjectBirthDate } from "../../services/PatientService";
 
 // A coded flag such as High often has no text; its coding's display is the words to show.
 const conceptText = (concept: CodeableConcept): string =>
@@ -36,7 +40,7 @@ const conceptWords = (concept?: CodeableConcept): string => (concept && conceptT
 
 const rangeText = (range: ObservationReferenceRange): string => {
   if (range.text) return range.text;
-  const unit = range.high?.unit ?? range.low?.unit ?? "";
+  const unit = shownUnit(range.high) || shownUnit(range.low);
   const { low, high } = { low: range.low?.value, high: range.high?.value };
   const span = low !== undefined && high !== undefined ? `${low}–${high}` : low !== undefined ? `${low} or above` : high !== undefined ? `up to ${high}` : "";
   return span ? `${span}${unit ? ` ${unit}` : ""}` : "";
@@ -61,6 +65,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
   history,
   showReportedSource = false,
 }) => {
+  const birthDate = useSubjectBirthDate(observation);
   // A closed detail, or one with no reading (a host mounts it while closing, or with another record selected), draws
   // nothing and asks nothing of the reading: nothing below may read a reading that is not there.
   if (!isOpen || !observation) return null;
@@ -184,7 +189,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
           <SheetDescription asChild className="ak-overlay__body min-h-0 flex-1 overflow-y-auto space-y-4 thin-scrollbar">
             {/* A blood pressure reads from its halves on every path, whatever category it carries. */}
             {isLaboratoryResult(observation) && !pressure ? (
-              <div><ObservationResultPanel observation={observation} history={history} /></div>
+              <div><ObservationResultPanel observation={observation} history={history} birthDate={birthDate} /></div>
             ) : (
             <div>
             <div className="rounded mb-3">
@@ -200,8 +205,11 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                   </p>
                   <span className="flex items-center gap-2 text-sm">
                     <Calendar size={16} className="text-secondary" />{" "}
-                    {observation.meta?.lastUpdated &&
-                      formatDateForDisplay(observation.meta.lastUpdated)}
+                    {/* The reading's own date, never when this copy was saved. */}
+                    {isDateNotGiven(observation, readingTakenAt(observation), birthDate)
+                      ? DATE_NOT_GIVEN
+                      : readingTakenAt(observation) ? readingWhenWords(observation, formatDateForDisplay)
+                        : observation.issued && formatDateForDisplay(observation.issued)}
                   </span>
                 </div>
               </div>
@@ -240,10 +248,17 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     </p>
                     <p className="font-semibold text-sm flex gap-1 items-center">
                       <Calendar size={14} className="text-secondary" />
-                      {observation?.effectiveDateTime &&
-                        formatDateForDisplay(observation?.effectiveDateTime)}{" "}
-                      {observation?.effectiveDateTime &&
-                        formatTimeForDisplay(observation?.effectiveDateTime)}
+                      {isDateNotGiven(observation, observation?.effectiveDateTime ?? observation?.effectivePeriod?.start, birthDate)
+                        ? DATE_NOT_GIVEN
+                        : observation?.effectiveDateTime
+                          ? <>
+                              {formatDateForDisplay(observation.effectiveDateTime)}{" "}
+                              {formatTimeForDisplay(observation.effectiveDateTime)}
+                            </>
+                          : observation?.effectivePeriod?.start
+                            ? [observation.effectivePeriod.start, observation.effectivePeriod.end].filter(Boolean)
+                                .map((when) => formatDateForDisplay(when as string)).join(" to ")
+                            : "Not recorded"}
                     </p>
                   </div>
                 </div>

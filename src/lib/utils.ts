@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
+import { partialDateWords } from "../utils/dateUtils"
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -19,7 +20,9 @@ export function cn(...inputs: ClassValue[]) {
 // live hazard. The practice's timezone now lives in `src/utils/practiceTimezone.ts`; use that.
 export const formatDateForDisplay = (dateString: string): string => {
   if (!dateString) return "";
-  
+  const partial = partialDateWords(dateString, "long");
+  if (partial) return partial;
+
   const [year, month, day] = dateString.split("-").map(Number);
   let date = new Date(year, month - 1, day);
 
@@ -35,7 +38,8 @@ export const formatDateForDisplay = (dateString: string): string => {
 };
 
 export const formatTimeForDisplay = (dateString: string): string => {
-  if (!dateString) return "";
+  // A date with no time has no time to show; reading it as midnight UTC invents one.
+  if (!dateString || !dateString.includes("T")) return "";
 
   const date = new Date(dateString);
   const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;

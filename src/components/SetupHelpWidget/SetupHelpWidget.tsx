@@ -13,6 +13,7 @@ import { getAkashicPortalContainer, hasAkashicPortalHost } from "../../lib/getAk
 import { useOptionalVideoServiceContext } from "../../services/VideoService";
 import { Tooltip } from "../ui/tooltip";
 import "./SetupHelpWidget.css";
+import { LEAVE_ASKED } from "../../hooks/useLeaveGuard";
 
 /*
  * `APP_ROOT_ID` AND `ASSISTANT_PANEL_WIDTH` WERE REMOVED HERE, 2026-09-09. Both were declared and
@@ -165,6 +166,13 @@ export const SetupHelpWidget = ({
     else if (!openNow.current) onOpenRefused?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- answered once per request
   }, [openRequests]);
+
+  // A page asking whether to leave unsaved work needs to be seen, so the panel steps aside (not during a call).
+  useEffect(() => {
+    const stepAside = () => { if (!callLiveNow.current) setOpen(false); };
+    window.addEventListener(LEAVE_ASKED, stepAside);
+    return () => window.removeEventListener(LEAVE_ASKED, stepAside);
+  }, []);
 
   /**
  * - A PANEL THAT IGNORED EVERY WAY OF CLOSING A PANEL.

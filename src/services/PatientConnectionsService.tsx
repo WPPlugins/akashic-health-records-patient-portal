@@ -169,5 +169,6 @@ export const usePatientConnectionsService = ({ personal = false }: { personal?: 
         [post, personal],
     );
 
-    return { listOwnConnections, listPatientIssuers, startPatientConnection, searchPatientCatalogue, completePatientConnection, switchOffOwnConnection, confirmPatientLink, personalAttempt: own.attempt, personalConnectionsPage: own.connections };
+    return { listOwnConnections, listPatientIssuers, startPatientConnection, searchPatientCatalogue, completePatientConnection, switchOffOwnConnection, confirmPatientLink,
+        personalAttempt: own.attempt, personalCancelAttempt: own.cancelAttempt, personalConnectionsPage: own.connections };
 };

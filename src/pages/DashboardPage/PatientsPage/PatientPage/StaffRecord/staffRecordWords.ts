@@ -1,12 +1,15 @@
-import type { RecordEvent } from "../../../../../utils/patientRecordStream";
+import { readingsDayQuery, type RecordEvent } from "../../../../../utils/patientRecordStream";
 
 const KIND_WORD: Record<RecordEvent["kind"], string> = {
     visit: "Visit",
     care: "Course of care",
     results: "Results",
     prescription: "Prescription",
-    "imported-medication": "Imported medication request",
+    "imported-medication": "Prescription from another health system",
+    "outside-medicine": "Medicine from another health system",
     imaging: "Imaging",
+    condition: "Condition",
+    readings: "Readings",
 };
 
 // Where each kind of event opens in the staff chart, relative to the Record section.
@@ -19,6 +22,9 @@ const CHART_PATHS: Record<string, string> = {
 
 export const chartPathOf = (event: RecordEvent): string | undefined => {
     const [type, id] = event.id.split("/");
+    // A day of readings opens the readings list on that day; a condition opens the conditions list, not an edit form.
+    if (event.kind === "readings" && id) return `../diagnostics/observations?${readingsDayQuery(id, (event.memberIds ?? []).map((member) => ({ id: member })))}`;
+    if (event.kind === "condition") return "../clinical/conditions";
     const base = type ? CHART_PATHS[type] : undefined;
     return base && id ? `${base}/${id}` : undefined;
 };

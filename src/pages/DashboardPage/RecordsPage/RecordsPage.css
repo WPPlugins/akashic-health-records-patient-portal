@@ -273,3 +273,9 @@
     color: var(--ink);
     cursor: pointer;
 }
+
+/* The search keeps one way to clear it: the Clear search button, which every browser shows. */
+#records-issuer-search::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    display: none;
+}

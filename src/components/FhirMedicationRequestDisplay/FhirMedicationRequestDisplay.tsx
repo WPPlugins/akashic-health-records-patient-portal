@@ -22,6 +22,7 @@ import { Field } from "../FieldHistory/Field";
 import { FieldGroup } from "../FieldHistory/FieldLayout";
 import { StatusBadge } from "../ui/status";
 import { medicationNameOf } from "../../utils/medicationName";
+import { isFormalOrder } from "../../utils/medicationMeaning";
 
 interface FhirMedicationRequestDisplayProps {
   medicationRequest: MedicationRequest;
@@ -29,6 +30,24 @@ interface FhirMedicationRequestDisplayProps {
   onClose: () => void;
   title?: string;
 }
+
+// What kind of order this is, in plain words; an unlisted code shows as sent.
+const INTENT_WORDS: Record<string, string> = {
+  order: "Prescription", "original-order": "Prescription", "reflex-order": "Prescription", "filler-order": "Prescription",
+  "instance-order": "Prescription", proposal: "Proposed", plan: "Planned", option: "An option",
+};
+
+// How soon it is needed, in plain words; an unlisted code shows as sent.
+const PRIORITY_WORDS: Record<string, string> = {
+  routine: "Routine", urgent: "Urgent", asap: "As soon as possible", stat: "Right away",
+};
+
+// A detail row, or a section of rows, shows only when the record holds something for it.
+const has = (value: unknown): boolean =>
+  Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && value !== "";
+
+const Row: React.FC<React.ComponentProps<typeof Field> & { when: unknown }> = ({ when, ...field }) =>
+  has(when) ? <Field {...field} /> : null;
 
 export const FhirMedicationRequestDisplay: React.FC<
   FhirMedicationRequestDisplayProps
@@ -95,7 +114,8 @@ export const FhirMedicationRequestDisplay: React.FC<
           <SheetHeader className="ak-overlay__header flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2">
               <span className="text-secondary">
-                {title || "Medication Request Details"}
+                {/* A proposal, plan or option is not a prescription, here or from another health system. */}
+                {title || (isFormalOrder(medicationRequest.intent) ? "Prescription details" : "Medicine details")}
               </span>
               <RecordEditedMarker resource={medicationRequest} />
             </div>
@@ -126,19 +146,15 @@ export const FhirMedicationRequestDisplay: React.FC<
               <TabsContent forceMount value="overview" className="space-y-4">
                 <FieldGroup>
                   <Field label="Status" value={statusPill} path="status" />
-                  <Field
-                    label="Intent"
-                    value={
-                      medicationRequest.intent ? (
-                        <span className="capitalize">
-                          {medicationRequest.intent}
-                        </span>
-                      ) : undefined
-                    }
+                  <Row
+                    when={medicationRequest.intent}
+                    label="Type"
+                    value={medicationRequest.intent ? INTENT_WORDS[medicationRequest.intent] ?? medicationRequest.intent : undefined}
                     path="intent"
                   />
-                  <Field
-                    label="Status Reason"
+                  <Row
+                    when={medicationRequest.statusReason}
+                    label="Why the status changed"
                     value={
                       <FhirCodeableConceptDisplay
                         code={medicationRequest.statusReason}
@@ -146,15 +162,17 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                     path="statusReason.coding[0].display"
                   />
-                  <Field
-                    label="Prior Prescription"
+                  <Row
+                    when={medicationRequest.priorPrescription}
+                    label="Replaces an earlier prescription"
                     value={
                       <FhirReferenceDisplay
                         references={medicationRequest.priorPrescription}
                       />
                     }
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.category}
                     label="Medication category"
                     value={
                       <FhirCodeableConceptDisplay
@@ -163,18 +181,18 @@ export const FhirMedicationRequestDisplay: React.FC<
                       />
                     }
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.priority}
                     label="Priority"
                     value={
-                      medicationRequest.priority ? (
-                        <span className="capitalize">
-                          {medicationRequest.priority}
-                        </span>
-                      ) : undefined
+                      medicationRequest.priority
+                        ? PRIORITY_WORDS[medicationRequest.priority] ?? medicationRequest.priority
+                        : undefined
                     }
                     path="priority"
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.courseOfTherapyType}
                     label="Course of treatment"
                     value={
                       <FhirCodeableConceptDisplay
@@ -183,7 +201,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                     path="courseOfTherapyType.coding[0].display"
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.authoredOn}
                     label="Date written"
                     value={
                       medicationRequest.authoredOn
@@ -192,7 +211,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                     path="authoredOn"
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.encounter}
                     label="Visit"
                     value={
                       <FhirReferenceDisplay
@@ -200,15 +220,17 @@ export const FhirMedicationRequestDisplay: React.FC<
                       />
                     }
                   />
-                  <Field
-                    label="Clinical issue with action"
+                  <Row
+                    when={medicationRequest.detectedIssue}
+                    label="Safety warning"
                     value={
                       <FhirReferenceDisplay
                         references={medicationRequest.detectedIssue}
                       />
                     }
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.requester}
                     label="Who ordered it"
                     value={
                       <FhirReferenceDisplay
@@ -216,8 +238,9 @@ export const FhirMedicationRequestDisplay: React.FC<
                       />
                     }
                   />
-                  <Field
-                    label="Do not give"
+                  <Row
+                    when={medicationRequest.doNotPerform || undefined}
+                    label={isFormalOrder(medicationRequest.intent) ? "Order not to use this medicine" : "Says not to use this medicine"}
                     value={
                       medicationRequest.doNotPerform !== undefined
                         ? medicationRequest.doNotPerform
@@ -227,18 +250,21 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                     path="doNotPerform"
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.reportedBoolean ?? medicationRequest.reportedReference}
                     label="Reported, not recorded first-hand"
                     value={renderReported()}
                   />
                 </FieldGroup>
               </TabsContent>
               <TabsContent forceMount value="dosageDetails" className="space-y-4">
+                {(has(medicationRequest.reasonCode) || has(medicationRequest.reasonReference)) && (
                 <div className="space-y-2">
                   <p className="text-sm font-bold">Reason</p>
                   <FieldGroup>
-                    <Field
-                      label="Reason for Medication"
+                    <Row
+                      when={medicationRequest.reasonCode}
+                      label="Why it was prescribed"
                       value={
                         <FhirCodeableConceptDisplay
                           code={medicationRequest.reasonCode}
@@ -246,7 +272,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                         />
                       }
                     />
-                    <Field
+                    <Row
+                      when={medicationRequest.reasonReference}
                       label="Records that explain the reason"
                       value={
                         <FhirReferenceDisplay
@@ -256,6 +283,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     />
                   </FieldGroup>
                 </div>
+                )}
                 <div className="space-y-3">
                   <p className="text-sm font-bold">Dosages</p>
                   {medicationRequest.dosageInstruction &&
@@ -309,9 +337,10 @@ export const FhirMedicationRequestDisplay: React.FC<
                             </div>
                           </div>
                           <FieldGroup>
-                            <Field label="Instructions" value={dos.text} />
-                            <Field
-                              label="Additional Instructions"
+                            <Row when={dos.text} label="Instructions" value={dos.text} />
+                            <Row
+                              when={dos.additionalInstruction}
+                              label="Additional instructions"
                               value={
                                 <FhirCodeableConceptDisplay
                                   code={dos.additionalInstruction}
@@ -319,29 +348,34 @@ export const FhirMedicationRequestDisplay: React.FC<
                                 />
                               }
                             />
-                            <Field
-                              label="Patient Instructions"
+                            <Row
+                              when={dos.patientInstruction}
+                              label="Instructions for the patient"
                               value={dos.patientInstruction}
                             />
-                            <Field
+                            <Row
+                              when={dos.method}
                               label="Method"
                               value={
                                 <FhirCodeableConceptDisplay code={dos.method} />
                               }
                             />
-                            <Field
-                              label="Body Site"
+                            <Row
+                              when={dos.site}
+                              label="Body part"
                               value={
                                 <FhirCodeableConceptDisplay code={dos.site} />
                               }
                             />
                           </FieldGroup>
+                          {(has(dos.maxDosePerPeriod) || has(dos.maxDosePerAdministration) || has(dos.maxDosePerLifetime)) && (
                           <div className="space-y-2">
                             <p className="text-destructive flex gap-2 text-lg items-center">
-                              <TriangleAlert size={18} /> Maximum Dose Limits
+                              <TriangleAlert size={18} /> Maximum dose
                             </p>
                             <FieldGroup>
-                              <Field
+                              <Row
+                                when={dos.maxDosePerPeriod}
                                 label="Per period"
                                 value={
                                   <FhirRatioDisplay
@@ -349,15 +383,17 @@ export const FhirMedicationRequestDisplay: React.FC<
                                   />
                                 }
                               />
-                              <Field
-                                label="Per Administration"
+                              <Row
+                                when={dos.maxDosePerAdministration}
+                                label="Per dose"
                                 value={
                                   <FhirQuantityDisplay
                                     quantity={dos.maxDosePerAdministration}
                                   />
                                 }
                               />
-                              <Field
+                              <Row
+                                when={dos.maxDosePerLifetime}
                                 label="Lifetime"
                                 value={
                                   <FhirQuantityDisplay
@@ -367,6 +403,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                               />
                             </FieldGroup>
                           </div>
+                          )}
                         </CardContent>
                       </Card>
                     ))
@@ -376,15 +413,18 @@ export const FhirMedicationRequestDisplay: React.FC<
                     </p>
                   )}
                 </div>
+                {medicationRequest.substitution && (
                 <div className="space-y-2">
                   <p className="font-bold text-sm">Substitution</p>
                   <FieldGroup>
-                    <Field
-                      label="Allow Substitution"
+                    <Row
+                      when={medicationRequest.substitution?.allowedBoolean ?? medicationRequest.substitution?.allowedCodeableConcept}
+                      label="Substitute allowed"
                       value={renderSubstitutionAllowed()}
                     />
-                    <Field
-                      label="Substitution Reason"
+                    <Row
+                      when={medicationRequest.substitution?.reason}
+                      label="Substitution reason"
                       value={
                         <FhirCodeableConceptDisplay
                           code={medicationRequest.substitution?.reason}
@@ -394,12 +434,15 @@ export const FhirMedicationRequestDisplay: React.FC<
                     />
                   </FieldGroup>
                 </div>
+                )}
+                {dispenseRequest && (
                 <div className="space-y-2">
                   <p className="font-bold text-sm">
-                    Dispense Request
+                    Pharmacy supply
                   </p>
                   <FieldGroup>
-                    <Field
+                    <Row
+                      when={dispenseRequest?.quantity}
                       label="Amount to supply per dispense"
                       value={
                         <FhirQuantityDisplay
@@ -407,7 +450,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                         />
                       }
                     />
-                    <Field
+                    <Row
+                      when={dispenseRequest?.expectedSupplyDuration}
                       label="Days supply per dispense"
                       value={
                         <FhirQuantityDisplay
@@ -415,7 +459,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                         />
                       }
                     />
-                    <Field
+                    <Row
+                      when={dispenseRequest?.dispenseInterval}
                       label="Minimum period between dispenses"
                       value={
                         <FhirQuantityDisplay
@@ -423,7 +468,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                         />
                       }
                     />
-                    <Field
+                    <Row
+                      when={dispenseRequest?.numberOfRepeatsAllowed}
                       label="Number of refills authorized"
                       value={
                         dispenseRequest?.numberOfRepeatsAllowed !== undefined
@@ -432,7 +478,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                       }
                       path="dispenseRequest.numberOfRepeatsAllowed"
                     />
-                    <Field
+                    <Row
+                      when={dispenseRequest?.validityPeriod}
                       label="Dates the prescription is valid"
                       value={
                         <FhirPeriodDisplay
@@ -440,7 +487,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                         />
                       }
                     />
-                    <Field
+                    <Row
+                      when={dispenseRequest?.initialFill?.quantity}
                       label="Initial fill quantity"
                       value={
                         <FhirQuantityDisplay
@@ -448,7 +496,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                         />
                       }
                     />
-                    <Field
+                    <Row
+                      when={dispenseRequest?.initialFill?.duration}
                       label="Initial fill duration"
                       value={
                         <FhirQuantityDisplay
@@ -456,7 +505,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                         />
                       }
                     />
-                    <Field
+                    <Row
+                      when={dispenseRequest?.performer}
                       label="Intended dispenser"
                       value={
                         <FhirReferenceDisplay
@@ -466,16 +516,19 @@ export const FhirMedicationRequestDisplay: React.FC<
                     />
                   </FieldGroup>
                 </div>
+                )}
                 <FieldGroup>
-                  <Field
-                    label="Based On"
+                  <Row
+                    when={medicationRequest.basedOn}
+                    label="Based on"
                     value={
                       <FhirReferenceDisplay
                         references={medicationRequest.basedOn}
                       />
                     }
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.performerType}
                     label="Type of person who should give it"
                     value={
                       <FhirCodeableConceptDisplay
@@ -484,7 +537,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                     path="performerType.coding[0].display"
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.performer}
                     label="Who should give it"
                     value={
                       <FhirReferenceDisplay
@@ -492,7 +546,8 @@ export const FhirMedicationRequestDisplay: React.FC<
                       />
                     }
                   />
-                  <Field
+                  <Row
+                    when={medicationRequest.note}
                     label="Notes"
                     value={
                       <FhirAnnotationDisplay

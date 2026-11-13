@@ -1,4 +1,4 @@
-import { dayKeyOf, type RecordEvent, type RecordEventKind } from "./patientRecordStream";
+import { dayKeyOf, isAtPractice, narrowToPractice, type RecordEvent, type RecordEventKind } from "./patientRecordStream";
 
 /**
  * FACETS INSTEAD OF FOLDERS -, step 3.
@@ -87,12 +87,16 @@ const withinRange = (event: RecordEvent, from?: string, to?: string): boolean =>
     return true;
 };
 
+// Prescriptions includes those from other health systems; their own option still picks out only those.
+const kindMatches = (kind: RecordEventKind, what: RecordEventKind): boolean =>
+    kind === what || (what === "prescription" && kind === "imported-medication");
+
 /** Does this event survive every filter EXCEPT the one named? The basis of an honest count. */
 const matchesExcept = (event: RecordEvent, filters: RecordFilters, except?: FacetKey): boolean => {
     if (except !== "when" && !withinRange(event, filters.from, filters.to)) return false;
-    if (except !== "where" && filters.where && event.organizationId !== filters.where) return false;
+    if (except !== "where" && filters.where && !isAtPractice(event, filters.where)) return false;
     if (except !== "who" && filters.who && event.clinicianId !== filters.who) return false;
-    if (except !== "what" && filters.what && event.kind !== filters.what) return false;
+    if (except !== "what" && filters.what && !kindMatches(event.kind, filters.what)) return false;
     if (except !== "about" && filters.about && !(event.about ?? []).some((s) => s.id === filters.about)) {
         return false;
     }
@@ -102,7 +106,12 @@ const matchesExcept = (event: RecordEvent, filters: RecordFilters, except?: Face
 export const applyRecordFilters = (
     events: readonly RecordEvent[],
     filters: RecordFilters,
-): RecordEvent[] => events.filter((event) => matchesExcept(event, filters));
+): RecordEvent[] => {
+    const kept = events.filter((event) => matchesExcept(event, filters));
+    const where = filters.where;
+    // A day of readings from several places keeps only those from the chosen practice, so its count stays true.
+    return where ? kept.flatMap((event) => narrowToPractice(event, where) ?? []) : kept;
+};
 
 /** How many facets are set - the number on the Filters button. When counts as ONE however it was set. */
 export const activeFilterCount = (filters: RecordFilters): number =>
@@ -119,8 +128,11 @@ const KIND_LABELS: Record<RecordEventKind, string> = {
     care: "Courses of care",
     results: "Results",
     prescription: "Prescriptions",
-    "imported-medication": "Imported medication requests",
+    "imported-medication": "Prescriptions from other health systems",
+    "outside-medicine": "Other medicines from other health systems",
     imaging: "Imaging",
+    condition: "Conditions",
+    readings: "Readings & measurements",
 };
 
 /**
@@ -183,7 +195,9 @@ interface FacetDefinition {
     partitions?: boolean;
 }
 
-const KIND_READER: FacetReader = (event) => [{ value: event.kind, label: KIND_LABELS[event.kind] }];
+const KIND_READER: FacetReader = (event) => event.kind === "imported-medication"
+    ? [{ value: "prescription", label: KIND_LABELS.prescription }, { value: event.kind, label: KIND_LABELS[event.kind] }]
+    : [{ value: event.kind, label: KIND_LABELS[event.kind] }];
 
 const DEFINITIONS: FacetDefinition[] = [
     {
@@ -191,10 +205,11 @@ const DEFINITIONS: FacetDefinition[] = [
         label: "Where",
         anything: "All practices",
         find: "practice",
-        read: (event) =>
-            event.organizationId && event.organizationName
-                ? [{ value: event.organizationId, label: event.organizationName }]
-                : [],
+        read: (event) => {
+            const named = (event.members ?? [event]).flatMap((each) =>
+                each.organizationId && each.organizationName ? [{ value: each.organizationId, label: each.organizationName }] : []);
+            return [...new Map(named.map((option) => [option.value, option])).values()];
+        },
     },
     {
         key: "who",
@@ -507,6 +522,7 @@ export const eventMatchesSearch = (event: RecordEvent, query: string): boolean =
         event.organizationName,
         event.clinicianName,
         ...(event.about ?? []).map((subject) => subject.label),
+        ...(event.alsoMatches ?? []),
     ]
         .filter((field): field is string => Boolean(field))
         .some((field) => field.toLowerCase().includes(needle));

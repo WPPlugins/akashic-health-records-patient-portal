@@ -2733,7 +2733,10 @@ const DashboardPage = () => {
                     <BreadcrumbPage className="text-sm font-bold">{item.label}</BreadcrumbPage>
                   ) : (
                     <BreadcrumbLink asChild>
-                      <Link className="text-sm" to={item.path}>{item.label}</Link>
+                      <Link className="text-sm" to={item.path}
+                        state={item.path === "/dashboard/patient" ? { history: (location.state as { historyReturn?: unknown } | null)?.historyReturn } : undefined}>
+                        {item.label}
+                      </Link>
                     </BreadcrumbLink>
                   )}
                 </BreadcrumbItem>

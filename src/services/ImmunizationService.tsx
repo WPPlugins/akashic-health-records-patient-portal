@@ -19,7 +19,7 @@ import { useHttpService } from './HttpService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
-import { formatFhirCodeableConcept } from '../utils/fhirCodeableConcept.tsx';
+import { formatFhirCodeableConcept, getCodeableConceptDisplay } from '../utils/fhirCodeableConcept.tsx';
 import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedResource';
 import { statusLabel } from '../utils/fhirStatusVocabulary';
 import { formatDate as formatDisplayDate, formatTimeOfDay } from '../utils/dateUtils';
@@ -390,7 +390,10 @@ export const useImmunizationService = () => {
             return 'Vaccine';
         }
 
-        const vaccineName = formatFhirCodeableConcept(immunization.vaccineCode) || 'Unknown Vaccine';
+        // A coded record with no text still names itself through its coding, as conditions do.
+        const vaccineName = formatFhirCodeableConcept(immunization.vaccineCode)
+            || getCodeableConceptDisplay(immunization.vaccineCode)
+            || 'Unknown Vaccine';
         // - the human label, never the code. `statusLabel` returns `undefined` for a code we
         // have no words for, and this omits the status entirely in that case rather than falling back to
         // the raw value - the fallback IS the defect. `utils/fhirStatusVocabulary.ts`

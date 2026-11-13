@@ -1,6 +1,7 @@
 import type { Observation, ObservationComponent, Quantity } from 'fhir/r4';
 import { BLOOD_PRESSURE } from './pairedObservation';
 import { keepStoredQuantity, unitChoice } from './observationEdit';
+import { shownUnit } from './plainUnit';
 
 // A LOINC term (8480-6); Parts (LP...) and answers (LA...) cannot code an observation.
 const LOINC_TERM = /^[0-9]{1,7}-[0-9]$/;
@@ -60,7 +61,7 @@ export const isBloodPressurePanel = (observation: Observation): boolean =>
 /** A quantity as recorded, its comparator kept: "<128 mm[Hg]". */
 export const quantityText = (quantity: Quantity | undefined, withUnit = true): string | undefined => {
     if (quantity?.value === undefined || quantity.value === null) return undefined;
-    const unit = quantity.unit || quantity.code || '';
+    const unit = shownUnit(quantity);
     return `${quantity.comparator ?? ''}${quantity.value}${withUnit && unit ? ` ${unit}` : ''}`;
 };
 
@@ -75,7 +76,13 @@ export const componentValueText = (component: ObservationComponent): string | un
     if (component.valueBoolean !== undefined) return component.valueBoolean ? 'Yes' : 'No';
     if (component.valueInteger !== undefined) return String(component.valueInteger);
     if (component.valueRange) return `${quantityText(component.valueRange.low) ?? ''} to ${quantityText(component.valueRange.high) ?? ''}`.trim();
-    if (component.valueRatio) return `${quantityText(component.valueRatio.numerator, false) ?? ''}:${quantityText(component.valueRatio.denominator, false) ?? ''}`;
+    if (component.valueRatio) {
+        const { numerator, denominator } = component.valueRatio;
+        // With units it reads "5 mg / 1 mL"; a bare ratio stays "1:10".
+        return shownUnit(numerator) || shownUnit(denominator)
+            ? `${quantityText(numerator) ?? ''} / ${quantityText(denominator) ?? ''}`
+            : `${quantityText(numerator, false) ?? ''}:${quantityText(denominator, false) ?? ''}`;
+    }
     if (component.valueTime !== undefined) return component.valueTime;
     if (component.valueDateTime !== undefined) return component.valueDateTime;
     if (component.valuePeriod) return `${component.valuePeriod.start ?? ''} to ${component.valuePeriod.end ?? ''}`;
@@ -118,8 +125,8 @@ export const bloodPressureReading = (observation: Observation): string | undefin
     const others = (observation.component ?? []).filter((component) => !claimed.has(component)).map(describeOther);
     const said = halves.map((list) => [...new Set(list.map(componentStatus))].sort());
     const [high, low] = halves.map((list, index) => (said[index].length === 1 ? list[0]?.valueQuantity : undefined));
-    const highUnit = high?.unit || high?.code || '';
-    const lowUnit = low?.unit || low?.code || '';
+    const highUnit = shownUnit(high);
+    const lowUnit = shownUnit(low);
     let pair: string;
     if (quantityText(high) && quantityText(low)) {
         pair = highUnit === lowUnit

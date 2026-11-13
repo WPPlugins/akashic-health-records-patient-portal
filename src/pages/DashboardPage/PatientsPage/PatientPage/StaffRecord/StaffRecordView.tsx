@@ -65,10 +65,10 @@ const todayKeyOf = (): string => {
 export const StaffRecordView = ({ sections = [] }: StaffRecordViewProps) => {
   const { patientState } = usePatientServiceContext();
   // Keyed by patient: nothing chosen, searched or filtered on one record survives onto the next.
-  return <PatientRecordView key={patientState?.id ?? "none"} sections={sections} patientId={patientState?.id} />;
+  return <PatientRecordView key={patientState?.id ?? "none"} sections={sections} patientId={patientState?.id} birthDate={patientState?.birthDate} />;
 };
 
-const PatientRecordView = ({ sections = [], patientId }: StaffRecordViewProps & { patientId?: string }) => {
+const PatientRecordView = ({ sections = [], patientId, birthDate }: StaffRecordViewProps & { patientId?: string; birthDate?: string }) => {
   const navigate = useNavigate();
   // A visit opens its workspace only for somebody seeing patients - the workspace is theirs.
   const { userRole, USER_ROLES } = useAuthServiceContext();
@@ -114,11 +114,11 @@ const PatientRecordView = ({ sections = [], patientId }: StaffRecordViewProps & 
       const detail = buildResultDetail(report, observationsList);
       if (detail.lines.length !== 1 || !report.id) continue;
       const line = detail.lines[0];
-      const trend = resultTrend(observationsList.find((o) => o.id === line.id), observationsList);
+      const trend = resultTrend(observationsList.find((o) => o.id === line.id), observationsList, birthDate);
       words.set(`DiagnosticReport/${report.id}`, { label: line.label, headline: `${line.label} ${line.value}`, sub: trend?.change });
     }
     return words;
-  }, [diagnosticReportsList, observationsList]);
+  }, [diagnosticReportsList, observationsList, birthDate]);
 
   // Each practice keeps one dot colour down the list.
   const practiceTone = useMemo(() => {
@@ -192,8 +192,8 @@ const PatientRecordView = ({ sections = [], patientId }: StaffRecordViewProps & 
       This practice can't read this patient's {listed(refusedParts)}.
     </p>
   );
-  // Measurements only count results in the list, so ones read beside refused reads are named here.
-  const measurementsNote = partlyRefused && measurementCount > 0 && (
+  // Measurements only count results in the list, so ones read beside refused reads, or with no events at all, are named here.
+  const measurementsNote = measurementCount > 0 && (
     <p className="chart-record-partial" data-testid="staff-record-measurements-read">
       {measurementCount === 1 ? "1 measurement was read." : `${measurementCount} measurements were read.`}{" "}
       <button type="button" className="chart-record-link" onClick={() => open("../diagnostics/observations")}>
@@ -248,12 +248,15 @@ const PatientRecordView = ({ sections = [], patientId }: StaffRecordViewProps & 
         )}
       </>
     ) : (
-      <EmptyState
-        className="ak-empty--boxed chart-record-note"
-        title="Nothing in this record yet"
-        description="Visits, results and prescriptions appear here as they happen, from every practice this patient sees."
-        data-testid="staff-record-empty"
-      />
+      <>
+        <EmptyState
+          className="ak-empty--boxed chart-record-note"
+          title={measurementCount > 0 ? "No visits or results yet" : "Nothing in this record yet"}
+          description="Visits, results and prescriptions appear here as they happen, from every practice this patient sees."
+          data-testid="staff-record-empty"
+        />
+        {measurementsNote}
+      </>
     )
   ) : (
     <>

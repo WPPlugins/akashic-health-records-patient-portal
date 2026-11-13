@@ -39,3 +39,8 @@ export const keepStoredInstant = (stored: string | undefined, edited: string | u
 /** When a reading was taken. meta.lastUpdated is when it was last written, which any edit moves. */
 export const readingTakenAt = (observation: Observation): string =>
     observation.effectiveDateTime ?? observation.effectivePeriod?.start ?? observation.effectiveInstant ?? '';
+/** When a reading was taken, in words: a span reads "start to end" rather than as its first moment. */
+export const readingWhenWords = (observation: Observation, format: (when: string) => string): string => {
+    const span = observation.effectiveDateTime ? undefined : observation.effectivePeriod;
+    return span?.start && span.end ? `${format(span.start)} to ${format(span.end)}` : format(readingTakenAt(observation));
+};

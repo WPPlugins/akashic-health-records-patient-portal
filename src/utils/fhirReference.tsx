@@ -1,7 +1,7 @@
 import React from 'react';
 import { Reference } from 'fhir/r4';
 import { Text } from '../components/ui/text';
-import { useFhirServiceContext } from '../services';
+
 
 interface FhirReferenceDisplayProps {
     references: Reference | Reference[] | undefined | null;
@@ -14,7 +14,6 @@ export const FhirReferenceDisplay: React.FC<FhirReferenceDisplayProps> = ({
                                                                               emptyMessage = 'None recorded',
                                                                               className
                                                                           }) => {
-    const { extractReferenceType } = useFhirServiceContext();
 
     if (!references) {
         return (
@@ -44,7 +43,8 @@ export const FhirReferenceDisplay: React.FC<FhirReferenceDisplayProps> = ({
                     borderRadius: '6px',
                     border: '1px solid #e0e0e0'
                 }}>
-                    <Text>{extractReferenceType(ref)} - {ref.display || ref.reference || '-'}</Text>
+                    {/* The linked record's name only: its record type and address are internal. */}
+                    <Text>{ref.display || 'No name recorded'}</Text>
                 </div>
             ))}
         </div>

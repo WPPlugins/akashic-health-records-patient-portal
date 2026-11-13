@@ -17,6 +17,7 @@ import RecordsIncomingMatch from "./RecordsIncomingMatch.tsx";
 import RecordsOriginals from "./RecordsOriginals.tsx";
 import RecordsReleasePanel from "./RecordsReleasePanel.tsx";
 import { BASIS_LABEL, SCOPE_LABEL, basisAvailability, claimedByOther, stateLabel } from "./recordsWords.ts";
+import { FINISH_OWED, historyWords, owedStepWords, owedWords } from "./recordsImportWords.ts";
 
 interface Props {
   requestId: string;
@@ -289,7 +290,7 @@ const RecordsRequestDialog = ({ requestId, organizationId, me, mayWork, onClose,
       if (run.current !== mine || !stillOpen(scope)) return;
       setRequest(answer.request);
       onChanged(answer.request);
-      if (answer.evidence !== "settled") setNotice(answer.message ?? "Not recorded yet. Try again to finish recording it.");
+      if (answer.evidence !== "settled") setNotice(answer.message ?? "We still couldn't confirm the note. Try again.");
     } catch (failure) {
       // A retired settlement says nothing: its debt stays on the server for whoever works the request now.
       if (run.current !== mine || isSaveRetired(failure) || !stillOpen(scope)) return;
@@ -297,7 +298,7 @@ const RecordsRequestDialog = ({ requestId, organizationId, me, mayWork, onClose,
       if (conflict) setNotice(conflict.message);
       else {
         console.error("Error finishing a records request's record:", failure);
-        setError(relayServerFailure(failure, "That record was not confirmed. Try again; it is recorded once."));
+        setError(relayServerFailure(failure, "That was not confirmed. Try again; it is done only once."));
       }
     } finally {
       if (settleBy.current === scope) {
@@ -389,17 +390,15 @@ const RecordsRequestDialog = ({ requestId, organizationId, me, mayWork, onClose,
             )}
             {heldByOther && mayWork && open && <p className="records-note">Someone else is working this request. It frees up when their hold lapses.</p>}
             {request.evidenceOwed && request.evidenceOwed.length > 0 && (
-              <div className="records-owed" role="group" aria-label="Records still to finish">
-                <p className="records-note">
-                  This request has not finished recording {request.evidenceOwed.length === 1 ? "one step" : request.evidenceOwed.length + " steps"}.
-                </p>
+              <div className="records-owed" role="group" aria-label="Activity log notes to save">
+                <p className="records-note">{owedWords(request.evidenceOwed.map((owed) => owed.step))}</p>
                 <ul className="records-list">
                   {request.evidenceOwed.map((owed) => (
                     <li key={owed.step + ":" + owed.operationId} className="records-row">
-                      <span className="records-row__who">{owed.step === "provenance" ? "The record of a filed original" : "The record of a step on this request"}</span>
-                      <span className="records-row__meta">Owed since {formatDateTime(owed.since)}</span>
+                      <span className="records-row__who">{owedStepWords(owed.step)}</span>
+                      <span className="records-row__meta">Made {formatDateTime(owed.since)}</span>
                       {mayWork && (
-                        <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void settle(owed)}>Finish recording</Button>
+                        <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void settle(owed)}>{FINISH_OWED}</Button>
                       )}
                     </li>
                   ))}
@@ -429,7 +428,7 @@ const RecordsRequestDialog = ({ requestId, organizationId, me, mayWork, onClose,
             <ol className="records-history">
               {history.map((entry) => (
                 <li key={entry.version}>
-                  <span>{formatDateTime(entry.at)}</span> <span>{entry.action.replace(/-/g, " ")}</span> <span>{stateLabel(entry.state, shownMethod)}</span>
+                  <span>{formatDateTime(entry.at)}</span> <span>{historyWords(entry.action)}</span> <span>{stateLabel(entry.state, shownMethod)}</span>
                 </li>
               ))}
             </ol>

@@ -11,7 +11,7 @@ import ConnectionsScreen from "../RecordsPage/ConnectionsScreen.tsx";
 const MyRecordsConnections = () => {
   const { currentUser, currentOrganization } = useAuthServiceContext();
   const personal = isOrglessPatientsHost();
-  const { listOwnConnections, listPatientIssuers, startPatientConnection, searchPatientCatalogue, switchOffOwnConnection, confirmPatientLink, personalAttempt, personalConnectionsPage } = usePatientConnectionsService({ personal });
+  const { listOwnConnections, listPatientIssuers, startPatientConnection, searchPatientCatalogue, switchOffOwnConnection, confirmPatientLink, personalAttempt, personalCancelAttempt, personalConnectionsPage } = usePatientConnectionsService({ personal });
   const isPatient = currentUser?.fhir?.resourceType === "Patient" && Boolean(currentUser?.fhir?.id);
   const practice = currentOrganization?.name?.trim() || "your practice";
   const practiceName = currentOrganization?.name?.trim() || "Your practice";
@@ -24,7 +24,7 @@ const MyRecordsConnections = () => {
       personal,
       searchIssuers: personal,
       ...(personal ? { searchCatalogue: searchPatientCatalogue } : {}),
-      ...(personal ? { checkAttempt: personalAttempt, connectionPage: personalConnectionsPage } : { confirmLink: confirmPatientLink }),
+      ...(personal ? { checkAttempt: personalAttempt, cancelAttempt: personalCancelAttempt, connectionPage: personalConnectionsPage } : { confirmLink: confirmPatientLink }),
       mayWork: isPatient && (personal || Boolean(currentOrganization?.id)),
       refusal: !isPatient
         ? "Only the patient can connect their own records from another health system."

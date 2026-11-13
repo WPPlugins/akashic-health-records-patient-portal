@@ -20,7 +20,7 @@ import { FieldHistoryProvider } from "../../../../../components/FieldHistory/Fie
 import { ShowFieldHistoryToggle } from "../../../../../components/FieldHistory/ShowFieldHistoryToggle";
 import { BoundValue } from "./BoundValue";
 import { medicationNameOf } from "../../../../../utils/medicationName";
-import { hasPersonalRecordSource } from "../../../../../utils/personalRecordSource";
+import { isFromAnotherHealthSystem } from "../../../../../utils/personalRecordSource";
 import type { MedicationRequest } from "fhir/r4";
 import "./RecordStream.css";
 
@@ -28,7 +28,7 @@ export const visitMedicines = (medicationRequestsList: MedicationRequest[] | und
     (medicationRequestsList ?? [])
         .filter((request) => request.encounter?.reference?.split("/").pop() === visitId)
         // An imported request is what another system recorded, not a medicine this visit changed.
-        .filter((request) => !hasPersonalRecordSource(request))
+        .filter((request) => !isFromAnotherHealthSystem(request))
         .filter((request) => !["draft", "entered-in-error", "cancelled"].includes(request.status ?? ""))
         .map((request) => ({
             id: request.id ?? "",

@@ -3,7 +3,7 @@ import { formatDate, formatMonthYear, formatShortDate } from "../../../../utils/
 import { createdAtOrganization } from "../../../../utils/createdAtOrganization";
 import { fhirCalendarDate } from "../../../../utils/practiceTimezone";
 import { medicationNameOf } from "../../../../utils/medicationName";
-import { hasPersonalRecordSource } from "../../../../utils/personalRecordSource";
+import { isFromAnotherHealthSystem } from "../../../../utils/personalRecordSource";
 import { requestMeaning, statementMeaning, statementSource, unnamedRequest, type MedicationMeaning } from "../../../../utils/medicationMeaning";
 
 /**
@@ -32,7 +32,7 @@ export type MedicationRow = {
   /** True when the patient (or someone acting for them) declared it themselves. */
   own: boolean;
   /** Current, another record kept with its own words, or past. */
-  group: "current" | "other" | "past";
+  group: "current" | "elsewhere" | "other" | "past";
   /** For a current row: a recorded prescription or reported use. */
   kind?: "prescription" | "reported-use";
   /** For a current statement: who reported it, from its own source. */
@@ -44,12 +44,14 @@ export type MedicationRow = {
    * about how much medicine is left, so it is never shown as days left.
    */
   validUntil?: string;
-  /** An imported request, kept so its row can name where it came from. */
-  imported?: MedicationRequest;
+  /** An imported record, kept so its row can name where it came from. */
+  imported?: MedicationRequest | MedicationStatement;
 };
 
 export type MedicationLists = {
   current: MedicationRow[];
+  /** Imported prescriptions their own health system still lists as active. */
+  elsewhere: MedicationRow[];
   other: MedicationRow[];
   past: MedicationRow[];
   prescribedCount: number;
@@ -88,13 +90,13 @@ const requestRow = (request: MedicationRequest, index: number): MedicationRow | 
     name: medicationNameOf(request) ?? unnamedRequest(request),
     schedule: pastTense(request.dosageInstruction?.[0]?.text?.trim(), past),
     provenance,
-    organization: createdAtOrganization(request).name,
-    organizationId: createdAtOrganization(request).id,
+    // A practice that brought it in did not prescribe it; the source line names that practice as who added it.
+    ...(isFromAnotherHealthSystem(request) ? {} : { organization: createdAtOrganization(request).name, organizationId: createdAtOrganization(request).id }),
     own: false,
     group: groupOf(meaning),
     ...(meaning.group === "current" ? { kind: meaning.kind } : {}),
     validUntil: request.dispenseRequest?.validityPeriod?.end,
-    ...(hasPersonalRecordSource(request) ? { imported: request } : {}),
+    ...(isFromAnotherHealthSystem(request) ? { imported: request } : {}),
   };
 };
 
@@ -132,10 +134,11 @@ const statementRow = (statement: MedicationStatement, index: number): Medication
     name: medicationNameOf(statement) ?? (own ? "A medicine you added" : "A medicine"),
     schedule: pastTense(statement.dosage?.[0]?.text?.trim(), past),
     provenance,
-    organization: createdAtOrganization(statement).name,
+    ...(isFromAnotherHealthSystem(statement) ? {} : { organization: createdAtOrganization(statement).name }),
     own,
     group: groupOf(meaning),
     ...(meaning.group === "current" ? { kind: meaning.kind, source: source.who } : {}),
+    ...(isFromAnotherHealthSystem(statement) ? { imported: statement } : {}),
   };
 };
 
@@ -158,6 +161,7 @@ export const buildMedicationLists = (
 
   return {
     current,
+    elsewhere: rows.filter((row) => row.group === "elsewhere"),
     other: rows.filter((row) => row.group === "other"),
     past: rows.filter((row) => row.group === "past"),
     prescribedCount: current.filter((row) => row.kind === "prescription").length,
@@ -170,7 +174,7 @@ export const buildMedicationLists = (
 
 /** "4 · 2 prescribed, 2 you added" - the count line beside the heading, by where each current row came from. */
 export const currentSummary = ({ current, prescribedCount, ownCount, helperCount, clinicianCount, unsourcedCount }: MedicationLists): string =>
-  `${current.length} · ${prescribedCount} prescribed, ${ownCount} you added`
+  current.length === 0 ? "None" : `${current.length} · ${prescribedCount} prescribed, ${ownCount} you added`
   + (helperCount > 0 ? `, ${helperCount} added by someone caring for you` : "")
   + (clinicianCount > 0 ? `, ${clinicianCount} recorded by a clinician` : "")
   + (unsourcedCount > 0 ? `, ${unsourcedCount} with no recorded source` : "");

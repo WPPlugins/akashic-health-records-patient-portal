@@ -24,8 +24,11 @@ const KIND_WORD: Record<RecordEvent["kind"], string> = {
     care: "Course of care",
     results: "Results",
     prescription: "Prescription",
-    "imported-medication": "Imported medication request",
+    "imported-medication": "Prescription from another health system",
+    "outside-medicine": "Medicine from another health system",
     imaging: "Imaging",
+    condition: "Condition",
+    readings: "Readings",
 };
 
 /**
@@ -56,12 +59,15 @@ export const RecordEventRow = ({
     event,
     showPractice,
     selected = false,
+    onOpen,
 }: {
     event: RecordEvent;
     /** True whenever any event names a practice - the org is named with whoever is named. */
     showPractice: boolean;
     /** The event open in the pane beside the list, where there is room for one. */
     selected?: boolean;
+    /** Opens the row in place of a plain navigation, so the list can remember where it was. */
+    onOpen?: (to: string) => void;
 }) => {
     const navigate = useNavigate();
     const day = dayOf(event.when);
@@ -71,7 +77,7 @@ export const RecordEventRow = ({
         <button
             type="button"
             disabled={!event.to}
-            onClick={() => event.to && navigate(event.to)}
+            onClick={() => event.to && (onOpen ? onOpen(event.to) : navigate(event.to))}
             aria-current={selected ? "true" : undefined}
             className={`ak-card ahr-rs-ev${selected ? " ahr-rs-ev--sel" : ""}`}
         >

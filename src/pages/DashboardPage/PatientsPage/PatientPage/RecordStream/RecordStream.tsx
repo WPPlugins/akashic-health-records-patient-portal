@@ -21,8 +21,11 @@ import HealthSummary from "./HealthSummary";
 import RecordFilterSheet from "./RecordFilterSheet";
 import RecordDetailOverlay, { opensInPane, useRecordDetailOpen, useTwoPanes } from "./RecordDetailOverlay";
 import PatientRecordNav from "../PatientRecordNav";
+import { PATIENT_RECORD_DESTINATIONS } from "../../../patientRecordNav";
 import { RecordPracticeNote, useGovernedPage, useRecordPractice, useRetireOnPracticeChange, viewForPractice } from "../../../../../contexts/RecordPracticeContext";
 import "./RecordStream.css";
+
+const READINGS_PATH = PATIENT_RECORD_DESTINATIONS.find((destination) => destination.id === "personal-readings")?.to;
 
 /**
  * MY VISITS & RESULTS - the stream, the two lenses over it, and the facets., steps 2 and 3.
@@ -47,11 +50,13 @@ const todayKeyOf = (): string => {
 };
 
 export const RecordStream = () => {
-    const { events, showPractice, loading, error, partialError } = usePatientRecordStream();
+    const { events, showPractice, loading, error, partialError, measurementCount } = usePatientRecordStream();
     const [searchParams, setSearchParams] = useSearchParams();
     // Medications sends vaccinations here with `?lens=now`: they live on the Now lens.
     const [lens, setLens] = useState<Lens>(() => (searchParams.get("lens") === "now" ? "now" : "history"));
-    const [ownFilters, setFilters] = useState<RecordFilters>({});
+    // Back from a page History opened returns its filters and search, which this entry kept when the page opened.
+    const returned = (useLocation().state as { history?: { filters: RecordFilters; query: string } } | null)?.history;
+    const [ownFilters, setFilters] = useState<RecordFilters>(() => returned?.filters ?? {});
     // Under a record shell, Where IS the shell's practice: one choice, never two that can disagree. Every Where the
     // sheet offers goes to the shell, a practice from the record that is no longer one of the patient's included.
     const { governed, practice, choose } = useRecordPractice();
@@ -68,7 +73,7 @@ export const RecordStream = () => {
         choose(next.where ? { id: next.where, name: named ?? "A practice" } : undefined);
         setFilters({ ...next, where: undefined, whereLabel: undefined });
     }, [governed, choose, events]);
-    const [query, setQuery] = useState("");
+    const [query, setQuery] = useState(() => returned?.query ?? "");
     const [filtersOpen, setFiltersOpen] = useState(false);
     const navigate = useNavigate();
     const location = useLocation();
@@ -120,6 +125,19 @@ export const RecordStream = () => {
         if (detailOpen) navigate(location.pathname.replace(/\/(visit|result)\/[^/]+\/?$/, ""), { replace: true });
     });
     const facets = useMemo(() => deriveFacets(events, filters), [events, filters]);
+    const openRow = useCallback((to: string) => {
+        const kept = { filters: ownFilters, query };
+        navigate(location.pathname + location.search, { replace: true, state: { ...(location.state as object | null), history: kept } });
+        // The opened page carries them too, so its breadcrumb back to History can return them.
+        navigate(to, { state: { historyReturn: kept } });
+    }, [navigate, location, ownFilters, query]);
+    // History stays mounted across a condition view on this same page, so Back to a kept entry restores it here too.
+    useEffect(() => {
+        if (!returned) return;
+        setFilters(returned.filters);
+        setQuery(returned.query);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [location.key]);
     const chips = useMemo(() => appliedChips(facets, filters), [facets, filters]);
     const setCount = activeFilterCount(filters);
     // The name the About chip is showing - derived once rather than looked up twice, so the header
@@ -300,11 +318,21 @@ export const RecordStream = () => {
                     <EmptyState
                         icon={FileClock}
                         title="No visits or results yet"
-                        description="Visits, results and prescriptions appear here as they happen, from every practice you see. Your conditions, allergies and medicines are under Now."
+                        description={(measurementCount > 0 && READINGS_PATH
+                            ? "Your readings and measurements are on their own page. "
+                            : "") + "Visits, results, prescriptions, conditions and readings appear here as they happen, from every practice you see. Your allergies and the medicines you take now are under Now."}
                         action={
-                            <button type="button" onClick={() => setLens("now")} className="btn btn-blue-ghost-sm">
-                                Show Now
-                            </button>
+                            <div className="flex flex-wrap justify-center gap-2">
+                                {/* Readings that belong to no visit or result are not History events, and Now does not list them. */}
+                                {measurementCount > 0 && READINGS_PATH && (
+                                    <button type="button" onClick={() => navigate(READINGS_PATH)} className="btn btn-blue-ghost-sm">
+                                        Show readings
+                                    </button>
+                                )}
+                                <button type="button" onClick={() => setLens("now")} className="btn btn-blue-ghost-sm">
+                                    Show Now
+                                </button>
+                            </div>
                         }
                     />
                 )
@@ -325,6 +353,15 @@ export const RecordStream = () => {
                             events={shown}
                         />
                     )}
+                    {/* Allergies and what is taken now are not events; say where they are. */}
+                    {!narrowed && (
+                        <p className="mb-3">
+                            Your allergies and the medicines you take now are under Now.{" "}
+                            <button type="button" onClick={() => setLens("now")} className="btn btn-blue-ghost-sm">
+                                Show Now
+                            </button>
+                        </p>
+                    )}
                     {months.map((month) => (
                         <section key={month.key} aria-label={month.label}>
                             <p className="ahr-rs-month">{month.label}</p>
@@ -334,6 +371,7 @@ export const RecordStream = () => {
                                     event={event}
                                     showPractice={showPractice}
                                     selected={paneMode && event.to === location.pathname}
+                                    onOpen={openRow}
                                 />
                             ))}
                         </section>

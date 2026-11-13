@@ -5,3 +5,9 @@
     overflow-wrap: anywhere;
     color: var(--ink-muted);
 }
+/* Left-aligned like the row it sits in; the shared org line centers its items, and its rule is scoped to the portal root. */
+.personal-record-source,
+#akashic-health-records-patient-portal-root .personal-record-source {
+    align-items: flex-start;
+    text-align: left;
+}

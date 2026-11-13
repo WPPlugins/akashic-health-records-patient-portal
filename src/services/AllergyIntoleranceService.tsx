@@ -30,9 +30,10 @@ import { useHttpService } from './HttpService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
-import { formatFhirCodeableConcept } from '../utils/fhirCodeableConcept.tsx';
+import { formatFhirCodeableConcept, getCodeableConceptDisplay } from '../utils/fhirCodeableConcept.tsx';
 import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedResource';
 import { codeableStatusLabel } from '../utils/fhirStatusVocabulary.ts';
+import { ALLERGY_VERIFICATION_WORDS, allergyVerificationCode } from '../utils/allergyVerification.ts';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
@@ -621,9 +622,18 @@ export const useAllergyIntoleranceService = () => {
         // - was ` [${...}]`. It also used `formatFhirCodeableConcept`, which falls back to the
         // raw CODE when the terminology supplies no display, so an allergy could read `[resolved]`.
         // `codeableStatusLabel` omits rather than leaking a code `utils/fhirStatusVocabulary.ts`.
-        const allergyName = formatFhirCodeableConcept(allergyIntolerance.code) || 'Unknown Substance';
+        // A coded record with no text still names itself through its coding, as conditions do.
+        const allergyName = formatFhirCodeableConcept(allergyIntolerance.code)
+            || getCodeableConceptDisplay(allergyIntolerance.code)
+            || 'Unknown Substance';
         const clinicalStatus = codeableStatusLabel(allergyIntolerance.clinicalStatus);
         const statusSuffix = clinicalStatus ? ` · ${clinicalStatus}` : '';
+        // A ruled-out or unconfirmed allergy says so; confirmed is the unremarkable case and stays unsaid.
+        const verificationStatus = allergyVerificationCode(allergyIntolerance);
+        const verificationLabel = verificationStatus
+            ? ALLERGY_VERIFICATION_WORDS[verificationStatus] ?? codeableStatusLabel(allergyIntolerance.verificationStatus)
+            : undefined;
+        const verificationSuffix = verificationLabel ? ` · ${verificationLabel}` : '';
         const criticalitySuffix = allergyIntolerance.criticality === 'high' ? ' HIGH CRITICALITY' : '';
         const reactionCount = allergyIntolerance.reaction?.length || 0;
         const reactionSuffix = reactionCount > 0 ? ` · ${reactionCount} reaction${reactionCount !== 1 ? 's' : ''}` : '';
@@ -632,7 +642,7 @@ export const useAllergyIntoleranceService = () => {
             ? ` (${allergyIntolerance.category.join(', ')})`
             : '';
 
-        return `${allergyName}${statusSuffix}${criticalitySuffix}${reactionSuffix}${categorySuffix}`;
+        return `${allergyName}${statusSuffix}${verificationSuffix}${criticalitySuffix}${reactionSuffix}${categorySuffix}`;
     };
 
     const getAllergyIntoleranceSeverityInfo = (allergyIntolerance: AllergyIntolerance): { hasCritical: boolean, hasHigh: boolean, text: string } => {

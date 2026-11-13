@@ -3,8 +3,9 @@ import type { Attachment, DiagnosticReport, Observation } from "fhir/r4";
 import { vitalValue } from "./patientVisitDetail";
 import { reportTextAsOne } from "./reportText";
 import { isSignedReport, readAddenda, type ReportAddendum } from "./reportAddendum";
-import { CHANGED_HERE_TEXT, changedHere, returnedResultWithheld } from "./returnedPublication";
+import { CHANGED_HERE_TEXT, changedHere, isReturnedResult, returnedResultWithheld, withheldText, WITHHELD_RESULT_TEXT } from "./returnedPublication";
 import { isBloodPressurePanel } from './observationPanelValue';
+import { pointsAt, referenceTarget } from "./referenceTarget";
 
 /**
  * ONE SET OF RESULTS, OPENED - the second container in the approved record.
@@ -123,17 +124,40 @@ export const buildResultDetail = (
     report: DiagnosticReport,
     observations: readonly Observation[],
 ): ResultDetail => {
-    const named = (report.result ?? [])
-        .map((reference) => reference.reference?.split("/").pop())
-        .filter((id): id is string => Boolean(id));
+    const named = (report.result ?? []).map((reference) => reference.reference);
+    const held = (reference: string | undefined) => observations.find((observation) => pointsAt(reference, "Observation", observation));
+    const visited = new Set<string>();
+    const missing = new Set<string>();
+    const members: Observation[] = [];
+    let memberWithheld: string | undefined;
+    const expand = (reference: string | undefined): void => {
+        const target = referenceTarget(reference, "Observation");
+        if (!target) return;
+        const observation = held(reference);
+        if (!observation) {
+            missing.add(`${target.id}/${target.version ?? ""}`);
+            return;
+        }
+        if (visited.has(target.id)) return;
+        visited.add(target.id);
+        memberWithheld ??= withheldText(observation);
+        if (observation.status === "entered-in-error") return;
+        const ownValue = Object.keys(observation).some((key) => key.startsWith("value"))
+            || Boolean(observation.component?.length);
+        if (observation.hasMember?.length && !ownValue) {
+            // A returned publication proves its direct members, not a panel's descendants.
+            if (isReturnedResult(report)) {
+                memberWithheld ??= WITHHELD_RESULT_TEXT;
+                return;
+            }
+            observation.hasMember.forEach((member) => expand(member.reference));
+        } else {
+            members.push(observation);
+        }
+    };
+    named.forEach(expand);
 
-    const byId = new Map(
-        observations.filter((observation) => observation.id).map((observation) => [observation.id!, observation]),
-    );
-
-    const lines = named
-        .map((id) => byId.get(id))
-        .filter((observation): observation is Observation => Boolean(observation) && observation!.status !== "entered-in-error")
+    const lines = members
         .map((observation) => {
             const { text, reassuring } = interpretationOf(observation);
             return {
@@ -154,7 +178,7 @@ export const buildResultDetail = (
         // ⛔ A line with no value is a hole with a border, not a result. Unlike a medicine, a result with
         // no number says nothing at all — there is no dosage underneath it to act on.
         .filter((line) => line.value.length > 0);
-    const withheld = returnedResultWithheld(report, observations);
+    const withheld = returnedResultWithheld(report, observations) ?? memberWithheld;
 
     return {
         id: report.id ?? "",
@@ -167,7 +191,7 @@ export const buildResultDetail = (
         addenda: readAddenda(report),
         lines,
         // A value withdrawn here is not one still to arrive.
-        named: named.filter((id) => byId.get(id)?.status !== "entered-in-error").length,
+        named: members.length + missing.size,
         ...(withheld ? { conclusion: undefined, signer: undefined, reports: [], addenda: [], lines: [], named: 0, withheld } : {}),
     };
 };

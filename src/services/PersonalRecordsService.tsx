@@ -40,7 +40,13 @@ export interface PersonalAcceptance {
 /** A run that accepts every offered record on every page on the server; it goes on without this page. */
 export interface PersonalAcceptAllRun {
     operationId: string; runId: string; state: 'running' | 'done' | 'stopped' | 'halted'; haltCode?: string; page: number; startedAt: string; updatedAt: string; rowVersion: number;
-    pendingAcceptanceId?: string; tally: { pages: number; accepted: number; alreadyImported: number; held: number; refused: number; skipped: number };
+    pendingAcceptanceId?: string; tally: { pages: number; accepted: number; alreadyImported: number; held: number; refused: number; skipped: number;
+        /** Skipped because already in the chart, and skipped because it could not be checked; skipped is their sum. Absent on older runs. */
+        alreadyPresent?: number; unavailable?: number };
+    /** How many records the run decides in all, and how many in the download cannot be offered. Absent on older runs. */
+    total?: number; excluded?: number;
+    /** When the tally last changed; updatedAt also moves when the run is only handed on. Absent on older runs. */
+    progressAt?: string;
 }
 export type PersonalImportRequest = { operationId: string; connectionId: string; types: RetrievableType[]; supersedes?: { operationId: string; expectedVersion: number } };
 export type PersonalIdentityLink = { evidenceDigest: string; confirm: 'self' | 'self-name-reviewed' };
@@ -99,6 +105,18 @@ const owned = async <T extends { operationId: string }>(answer: Promise<T>, oper
     if (value.operationId !== operationId) throw new Error('Personal operation answer changed');
     return value;
 };
+const observedAttempt = (answer: PersonalAttempt, attemptId: string): PersonalAttempt => {
+    if (!answer || answer.attemptId !== attemptId || !['unconfirmed', 'awaiting-completion', 'awaiting-vendor', 'connected', 'refused', 'expired', 'disconnected', 'needs-reconnect', 'adoption-failed'].includes(answer.status)) {
+        throw new Error('The connection attempt observation could not be confirmed');
+    }
+    if (answer.issuer !== undefined && !personalConnectionIssuer(answer.issuer)) throw new Error('The health system could not be confirmed');
+    if ((!['unconfirmed', 'awaiting-completion', 'awaiting-vendor', 'refused', 'expired'].includes(answer.status) && !answer.connection)
+        || (answer.connection && (answer.connection.status !== answer.status || answer.connection.audience !== 'patient'
+            || answer.connection.owner !== 'Patient/' + answer.connection.localPatient || !answer.connection.connectionId))) {
+        throw new Error('The connection attempt standing could not be confirmed');
+    }
+    return answer;
+};
 export const usePersonalRecordsService = () => {
     const { get, post } = useHttpService();
     return useMemo(() => ({
@@ -111,19 +129,12 @@ export const usePersonalRecordsService = () => {
             return post<{ attemptId: string; authorizeUrl: string }>(root + '/connections/authorize', body, options(scope));
         },
         complete: (claim: string, attemptId: string, scope: RecordsCallScope) => post<CompletedConnection>(root + '/connections/complete', { claim, attemptId: id(attemptId) }, options(scope)),
-        attempt: async (attemptId: string, scope: RecordsCallScope) => {
-            const answer = await get<PersonalAttempt>(root + '/connections/attempts/' + id(attemptId), options(scope));
-            if (!answer || answer.attemptId !== attemptId || !['unconfirmed', 'awaiting-completion', 'awaiting-vendor', 'connected', 'refused', 'expired', 'disconnected', 'needs-reconnect', 'adoption-failed'].includes(answer.status)) {
-                throw new Error('The connection attempt observation could not be confirmed');
-            }
-            if (answer.issuer !== undefined && !personalConnectionIssuer(answer.issuer)) throw new Error('The health system could not be confirmed');
-            if ((!['unconfirmed', 'awaiting-completion', 'awaiting-vendor', 'refused', 'expired'].includes(answer.status) && !answer.connection)
-                || (answer.connection && (answer.connection.status !== answer.status || answer.connection.audience !== 'patient'
-                    || answer.connection.owner !== 'Patient/' + answer.connection.localPatient || !answer.connection.connectionId))) {
-                throw new Error('The connection attempt standing could not be confirmed');
-            }
-            return answer;
-        },
+        attempt: async (attemptId: string, scope: RecordsCallScope) => observedAttempt(
+            await get<PersonalAttempt>(root + '/connections/attempts/' + id(attemptId), options(scope)), attemptId,
+        ),
+        cancelAttempt: async (attemptId: string, scope: RecordsCallScope) => observedAttempt(
+            await post<PersonalAttempt>(root + '/connections/attempts/' + id(attemptId) + '/cancel', {}, options(scope)), attemptId,
+        ),
         disconnect: (connectionId: string, operationId: string, scope: RecordsCallScope) => post<{ connection?: PersonalConnection; operationId: string; status?: string; evidence?: unknown }>(root + '/connections/' + id(connectionId) + '/disconnect', { operationId: id(operationId) }, options(scope)),
         startImport: async (body: PersonalImportRequest & { link?: PersonalIdentityLink }, scope: RecordsCallScope): Promise<PersonalImportStart> => {
             try { return { ...(await post<{ status: string; operationId: string; continue?: boolean }>(root + '/imports', body, options(scope))), kind: 'started' }; }

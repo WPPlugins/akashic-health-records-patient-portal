@@ -18,7 +18,7 @@ const RecordsConnections = () => {
       title: "Connections",
       sub: "Other systems this practice reads records from, through your own account there.",
       aside: <Link to="/dashboard/records">Records requests</Link>,
-      noIssuers: "Akashic is not registered with any other system yet.",
+      noIssuers: "No outside health systems are set up for this practice yet. Contact Akashic support to add one. That health system's Epic team must also approve Akashic Staff.",
       issuersLabel: "Systems you can connect",
       connectionsLabel: "This practice's connections",
       confirmOff: "Switch off this connection? Akashic stops reading through it; what was already retrieved stays.",

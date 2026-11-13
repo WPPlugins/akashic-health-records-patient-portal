@@ -5,12 +5,18 @@ import { Input } from "../../../components/ui/input.tsx";
 import { Label } from "../../../components/ui/label.tsx";
 import { ToggleGroupControl, ToggleGroupControlOption } from "../../../components/ui/toggle-group-control.tsx";
 import type { CandidateDecision, ImportCandidate, ImportCandidateFields, UncertainMark } from "../../../services/RecordsService.tsx";
-import { absentNote, FIELD_LABEL, KIND_LABEL, leaveOutLabel, limitLabel, MARK_LABEL, quoted, restrictionNote, SEPARATOR, structuredSource, unmatchedNote } from "./recordsImportWords.ts";
+import { absentNote, FIELD_LABEL, KIND_LABEL, leaveOutLabel, limitLabel, MARK_LABEL, quoted, restrictionNote, SEPARATOR, shownDate, structuredSource, unmatchedNote } from "./recordsImportWords.ts";
+import { isNotOnFileText } from "../../../utils/allergyPlaceholder.ts";
+import { DATE_NOT_GIVEN, isPlaceholderDate } from "../../../utils/placeholderDate.ts";
 
 interface Props {
   candidate: ImportCandidate;
   /** Why adding to the chart is not possible yet, shown instead of the Add and Try adding again buttons. */
   blocked?: string;
+  /** Why the server refused this person's last decision on this item, said beside its buttons. */
+  refused?: string;
+  /** The matched patient's birth date: an imported date before it reads as Date not given. */
+  birthDate?: string;
   mayDecide: boolean;
   busy: boolean;
   onDecide: (decision: Pick<CandidateDecision, "decision" | "edits" | "confirmed" | "acknowledged">) => void;
@@ -18,7 +24,7 @@ interface Props {
 
 const EDITABLE = ["text", "date", "dosage", "value", "reaction"] as const;
 
-const ImportCandidateRow = ({ candidate, blocked, mayDecide, busy, onDecide }: Props) => {
+const ImportCandidateRow = ({ candidate, blocked, refused, birthDate, mayDecide, busy, onDecide }: Props) => {
   const [editing, setEditing] = useState(false);
   const [edits, setEdits] = useState<Partial<ImportCandidateFields>>({});
   const [confirmed, setConfirmed] = useState<UncertainMark[]>([]);
@@ -33,13 +39,19 @@ const ImportCandidateRow = ({ candidate, blocked, mayDecide, busy, onDecide }: P
     setConfirmed([]);
   }
   const fields = { ...candidate.fields, ...edits };
+  // Only a free-text item can be corrected here; a structured one can only be declined, so the note names what the row offers.
+  const uncertainNote = !candidate.structured
+    ? "Say whether the original records this as present or not: choose Correct."
+    : candidate.kind === "AllergyIntolerance" && isNotOnFileText(fields.text)
+      ? "The other health system has no allergies on file. This is not an allergy, so it cannot be added. Choose Decline."
+      : "The original does not say whether this is present, so it cannot be added. Choose Decline.";
   const edited = new Set(Object.keys(edits));
   const open = candidate.uncertain.filter((mark) => !edited.has(mark) && !confirmed.includes(mark));
   const checks = open.filter((mark) => mark !== "assertion");
   // A value the reader could not tie to this item is not offered; staff enter it, or leave it out of the entry.
   const unassigned = (mark: UncertainMark) => (EDITABLE as readonly string[]).includes(mark) && fields[mark as typeof EDITABLE[number]] === undefined;
   const id = "import-" + candidate.candidateId;
-  const facts = [KIND_LABEL[candidate.kind], fields.date, fields.dosage, fields.value, fields.reaction].filter(Boolean).join(SEPARATOR);
+  const facts = [KIND_LABEL[candidate.kind], isPlaceholderDate(fields.date, birthDate) ? DATE_NOT_GIVEN : shownDate(fields.date), fields.dosage, fields.value, fields.reaction].filter(Boolean).join(SEPARATOR);
   const commit = candidate.commit;
   // What the chart already holds from an earlier import of this source item: the same version unchanged is declined, and
   // a copy changed here is looked at, at the version it is now, before this one is added beside it.
@@ -52,7 +64,7 @@ const ImportCandidateRow = ({ candidate, blocked, mayDecide, busy, onDecide }: P
   const seen = changedHere.length > 0 && seenFor === seenKey;
   const acknowledged = seen ? changedHere.map((found) => ({ resource: found.resource, version: found.localVersion! })) : undefined;
   const addable = !sameCopy && unreadable.length === 0 && (changedHere.length === 0 || seen);
-  const source = candidate.structured ? structuredSource(candidate.source.item, candidate.source.version) : undefined;
+  const source = candidate.structured ? structuredSource(candidate.source.item) : undefined;
   const pending = candidate.decision === "pending" && mayDecide;
   const resumable = candidate.decision === "accepted" && (commit?.state === "committing" || commit?.state === "evidence-owed");
   // A refused item the server lets be tried again is held to the same chart checks as adding it.
@@ -77,7 +89,7 @@ const ImportCandidateRow = ({ candidate, blocked, mayDecide, busy, onDecide }: P
           {candidate.possibleDuplicates?.length ? <small className="records-import-item__warn">May already be on this chart</small> : null}
           {sameCopy && (
             <small className="records-import-item__warn">
-              Already in this chart from an earlier import of this same version ({sameCopy.resource}). Decline this copy.
+              Already in this chart from an earlier import of this same version. Decline this copy.
             </small>
           )}
           {prior.some((found) => found.missingRestrictions === true) && (
@@ -87,14 +99,14 @@ const ImportCandidateRow = ({ candidate, blocked, mayDecide, busy, onDecide }: P
           )}
           {prior.filter((found) => !found.sameVersion && !found.editedHere).map((found) => (
             <small key={found.resource} className="records-import-item__warn">
-              An earlier version of this item is already in this chart from an earlier import ({found.resource}).
+              An earlier version of this item is already in this chart from an earlier import.
             </small>
           ))}
           {changedHere.map((found) => (
             <small key={found.resource} className="records-import-item__warn">
               {found.localVersion
-                ? "An earlier import of this item was changed in this chart since: " + found.resource + ", now version " + found.localVersion + "."
-                : "An earlier import of this item was changed in this chart since, and " + found.resource + " could not be read as it is now. Try again later."}
+                ? "An earlier import of this item has since been changed in this chart."
+                : "An earlier import of this item has since been changed in this chart and could not be read. Try again later."}
             </small>
           ))}
           {candidate.priorCheck === "unknown" && (
@@ -142,6 +154,7 @@ const ImportCandidateRow = ({ candidate, blocked, mayDecide, busy, onDecide }: P
       </div>
 
       {(pending || retrying) && blocked && <p className="records-note">{blocked}</p>}
+      {refused && <p className="records-note" role="alert">{refused}</p>}
 
       {pending && editing && (
         <div className="records-import-item__edit">
@@ -183,7 +196,7 @@ const ImportCandidateRow = ({ candidate, blocked, mayDecide, busy, onDecide }: P
         </div>
       )}
       {pending && fields.assertion === "uncertain" && !editing && (
-        <p className="records-note">Say whether the original records this as present or not: choose Correct.</p>
+        <p className="records-note">{uncertainNote}</p>
       )}
     </li>
   );

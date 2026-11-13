@@ -1,6 +1,7 @@
 import { useProxyCannotAddToRecord } from '../../../../hooks/useProxyCannotAddToRecord';
 import { useState, useEffect, useMemo, useRef } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { dayKeyOf } from "../../../../utils/patientRecordStream";
 import { Observation } from "fhir/r4";
 import {
   useForm,
@@ -92,10 +93,10 @@ import { readingName, readingsSavedSoFar } from "../../../../utils/readingSave";
 import { staleReasonOf } from "../../../../utils/saveOverBaseline";
 import { olderThan } from "../../../../utils/versionOrder";
 import { describeEncounterForPicker } from '../../../../utils/encounterPickerLabel';
-import { keepStoredCode, keepStoredInstant, keepStoredQuantity, readingTakenAt, unitChoice } from '../../../../utils/observationEdit';
+import { keepStoredCode, keepStoredInstant, keepStoredQuantity, readingTakenAt, readingWhenWords, unitChoice } from '../../../../utils/observationEdit';
 import {
-  bloodPressureFormStart, bloodPressureReading, clearsStoredValue, componentLabel, componentReadings, componentsForSave, componentsWithoutUnit,
-  enteredNumber, hasComponentValue, isBloodPressurePanel, MEASUREMENT_CHANGE_REFUSED, numberOverOtherValue, patientPairEdit,
+  bloodPressureFormStart, bloodPressureReading, clearsStoredValue, componentLabel, componentReadings, componentsForSave, componentValueText, componentsWithoutUnit,
+  enteredNumber, hasComponentValue, isBloodPressurePanel, MEASUREMENT_CHANGE_REFUSED, numberOverOtherValue, patientPairEdit, quantityText,
 } from '../../../../utils/observationPanelValue';
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
@@ -105,6 +106,8 @@ import { GENERIC_ENTRY_HELD_NOTE, editDropsSourceNote, releasableOriginOf } from
 import { VitalsForm } from '../../ClinicianOverviewPage/VitalsForm';
 import { observationPractice } from '../../../../utils/observationPractice';
 import { pickableInterpretations } from '../../../../utils/observationInterpretation';
+import { shownUnit } from "../../../../utils/plainUnit";
+import { DATE_NOT_GIVEN, datedFirst, isDateNotGiven, newestFirst } from "../../../../utils/placeholderDate";
 
 // Observation profile options
 const OBSERVATION_PROFILES = [
@@ -172,6 +175,10 @@ export const mayOpenObservationRecord = (
 
 const Observations = () => {
   const navigate = useNavigate();
+  // A History row for one day of readings opens this list on that day (item 49).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const day = searchParams.get("day") ?? undefined;
+  const dayIds = searchParams.get("ids")?.split(",").filter(Boolean);
   /**
  * THE OBSERVATION BEING EDITED, and it was reading the PATIENT.
  *
@@ -236,6 +243,9 @@ const Observations = () => {
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
   // The record's practice context: its own readings under a named practice; the empty state speaks for the whole record.
   const practiceView = useRecordPracticeView(observationsList, recordPracticeId);
+  // A day link lists the readings it names that are still on that day; any that moved or went are counted, not shown.
+  const onDay = (each: Observation) => dayKeyOf(readingTakenAt(each)) === day && (!dayIds?.length || Boolean(each.id && dayIds.includes(each.id)));
+  const dayMissing = day && dayIds?.length ? dayIds.length - observationsList.filter(onDay).length : 0;
   useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedObservation(null); });
   const [openSheet, setOpenSheet] = useState(false);
   // Staff recording vital signs they took: the typed native route that asks where they came from.
@@ -1082,10 +1092,9 @@ const Observations = () => {
     // A blood pressure is its two halves, whatever else the stored panel carries.
     const pressure = bloodPressureReading(observation);
     if (pressure) return pressure;
+    // Comparison signs and zeros are part of a result: "<0.1", "0 - 5", "0/10".
     if (observation.valueQuantity) {
-      return `${observation.valueQuantity.value} ${
-        observation.valueQuantity.unit || ""
-      }`;
+      return quantityText(observation.valueQuantity) ?? "";
     } else if (observation.valueCodeableConcept) {
       return formatFhirCodeableConcept(observation.valueCodeableConcept);
     } else if (observation.valueString) {
@@ -1095,17 +1104,11 @@ const Observations = () => {
     } else if (observation.valueInteger !== undefined) {
       return observation.valueInteger.toString();
     } else if (observation.valueRange) {
-      const low = observation.valueRange.low?.value;
-      const high = observation.valueRange.high?.value;
-      const unit =
-        observation.valueRange.low?.unit ||
-        observation.valueRange.high?.unit ||
-        "";
-      return `${low || ""} - ${high || ""} ${unit}`;
+      const unit = shownUnit(observation.valueRange.low) || shownUnit(observation.valueRange.high);
+      return `${quantityText(observation.valueRange.low, false) ?? ""} - ${quantityText(observation.valueRange.high, false) ?? ""} ${unit}`.trim();
     } else if (observation.valueRatio) {
-      return `${observation.valueRatio.numerator?.value || ""}/${
-        observation.valueRatio.denominator?.value || ""
-      }`;
+      // The shared ratio words, so the list and the detail read alike: "5 mg / 1 mL", or "1:10" without units.
+      return componentValueText({ code: observation.code, valueRatio: observation.valueRatio }) ?? "";
     } else if (observation.valueTime) {
       return observation.valueTime;
     } else if (observation.valueDateTime) {
@@ -2924,7 +2927,18 @@ const Observations = () => {
           observationsList.length !== 0 && (
             <div className="gap-3 grid grid-cols-12">
               <div className="col-span-12"><RecordPracticeNote view={practiceView} /></div>
-              {practiceView.shown.map((observation: Observation) => {
+              {day && (
+                <div className="col-span-12 flex flex-wrap items-center gap-2">
+                  <p>Readings on {formatDate(day)}</p>
+                  {dayMissing > 0 && (
+                    <p>{dayMissing === 1
+                      ? "1 reading from History is no longer on this day. It may have been changed or removed."
+                      : `${dayMissing} readings from History are no longer on this day. They may have been changed or removed.`}</p>
+                  )}
+                  <Button type="button" variant="outline" onClick={() => setSearchParams({})}>Show all readings</Button>
+                </div>
+              )}
+              {datedFirst(newestFirst(day ? practiceView.shown.filter(onDay) : practiceView.shown), (each) => isDateNotGiven(each, readingTakenAt(each), patientState?.birthDate)).map((observation: Observation) => {
                 const { text: statusText } = getStatusDisplay(observation);
                 const observationValue = getObservationValue(observation);
                 const category = getCategoryDisplay(observation);
@@ -2968,16 +2982,16 @@ const Observations = () => {
                       <div className="flex gap-4 items-center text-secondary">
                         <span className="text-xs flex gap-1 items-center">
                           <Calendar size={15} />{" "}
-                          {formatDateForDisplay(
-                            readingTakenAt(observation),
-                          )}
+                          {isDateNotGiven(observation, readingTakenAt(observation), patientState?.birthDate)
+                            ? DATE_NOT_GIVEN
+                            : readingWhenWords(observation, formatDateForDisplay)}
                         </span>
-                        <span className="text-xs flex gap-1 items-center">
-                          <Clock size={15} />{" "}
-                          {formatTimeForDisplay(
-                            readingTakenAt(observation),
-                          )}
-                        </span>
+                        {!isDateNotGiven(observation, readingTakenAt(observation), patientState?.birthDate) && formatTimeForDisplay(readingTakenAt(observation)) && (
+                          <span className="text-xs flex gap-1 items-center">
+                            <Clock size={15} />{" "}
+                            {formatTimeForDisplay(readingTakenAt(observation))}
+                          </span>
+                        )}
                       </div>
                       {recordedBy && (
                         <span className="text-xs flex gap-1 items-center pt-1">

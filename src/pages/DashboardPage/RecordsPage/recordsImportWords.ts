@@ -1,4 +1,5 @@
 import type { ImportKind, ImportLimit, UncertainMark } from "../../../services/RecordsService.tsx";
+import { formatDate, formatDateTime } from "../../../utils/dateUtils";
 
 export const KIND_LABEL: Record<ImportKind, string> = {
   AllergyIntolerance: "Allergy",
@@ -90,8 +91,52 @@ export function leftOut(counts: { skipped: Record<string, number>; droppedUngrou
   return notes;
 }
 
-/** A structured item's address at the system it came from, as host and kind/id, with that system's version when given. */
-export function structuredSource(item: string | undefined, version?: string): string | undefined {
-  const match = item ? /^https:\/\/([^/?#\s]+)\/(?:[^?#\s]*\/)?([A-Z][A-Za-z]+\/[A-Za-z0-9\-.]{1,64})$/.exec(item) : null;
-  return match ? "From " + match[1] + ": " + match[2] + (version ? ", version " + version : "") : undefined;
+/** The system a structured item came from, by its host; the item's own record number means nothing to staff. */
+export function structuredSource(item: string | undefined): string | undefined {
+  const match = item ? /^https:\/\/([^/?#\s]+)\/(?:[^?#\s]*\/)?[A-Z][A-Za-z]+\/[A-Za-z0-9\-.]{1,64}$/.exec(item) : null;
+  return match ? "From " + match[1] : undefined;
 }
+
+/** A recorded date as people read it, with its time when it has one. A year or year and month stays as given. */
+export function shownDate(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDate(value);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(value) && !Number.isNaN(Date.parse(value))) return formatDateTime(value);
+  return value;
+}
+
+/**
+ * A saved change whose activity log note (or, for filed records, the note of where they came from) was not confirmed.
+ * The note may have saved anyway; the change itself is saved and shows in History, and only the note is retried.
+ */
+export const owedWords = (steps: readonly string[]): string => {
+  const logNotes = steps.filter((step) => step !== "provenance").length;
+  const what = logNotes === steps.length
+    ? (logNotes === 1 ? "We couldn't confirm its note in the activity log." : "We couldn't confirm " + logNotes + " notes in the activity log.")
+    : "We couldn't confirm the note of where these records came from.";
+  return (steps.length === 1 ? "Your change is saved. " : "Your changes are saved. ") + what + " Try again so the log is complete.";
+};
+
+export const owedStepWords = (step: string): string => step === "provenance" ? "Where these records came from" : "Activity log note";
+
+export const FINISH_OWED = "Try again";
+
+const HISTORY_WORDS: Record<string, string> = {
+  create: "Request logged",
+  claim: "Started working it",
+  "release-claim": "Stopped working it",
+  "update-details": "Details changed",
+  "match-patient": "Patient matched",
+  start: "Work started",
+  cancel: "Cancelled",
+  "pin-manifest": "Records to send chosen",
+  approve: "Approved to send",
+  dispatch: "Sent",
+  "record-delivery": "Delivery recorded",
+  "send-request": "Marked as sent",
+  "attach-intake": "Records received",
+  file: "Filed to the chart",
+};
+
+/** A step in a request's history, in words. */
+export const historyWords = (action: string): string => HISTORY_WORDS[action] ?? action.replace(/-/g, " ");

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Range } from 'fhir/r4';
+import { shownUnit } from './plainUnit';
 
 interface FhirRangeDisplayProps {
     range: Range | undefined | null;
@@ -15,7 +16,7 @@ export const formatFhirRange = (range: Range | undefined | null, separator: stri
 
     const low = range.low?.value;
     const high = range.high?.value;
-    const unit = range.low?.unit || range.high?.unit || range.low?.code || range.high?.code || '';
+    const unit = shownUnit(range.low) || shownUnit(range.high);
 
     if (low === undefined && high === undefined) {
         return '';

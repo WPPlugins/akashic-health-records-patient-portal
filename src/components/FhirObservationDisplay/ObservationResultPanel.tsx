@@ -3,6 +3,9 @@ import { formatDateForDisplay } from "../../lib/utils";
 import { StatusBadge } from "../ui/status";
 import { CHANGED_HERE_TEXT, changedHere, withheldText } from "../../utils/returnedPublication";
 import "./ObservationResultPanel.css";
+import { shownUnit } from "../../utils/plainUnit";
+import { DATE_NOT_GIVEN, isDateNotGiven } from "../../utils/placeholderDate";
+import { componentReadings, componentValueText } from "../../utils/observationPanelValue";
 
 const ABOVE = new Set(["H", "HH", "HU", ">"]);
 const BELOW = new Set(["L", "LL", "LU", "<"]);
@@ -18,7 +21,7 @@ const conceptText = (concept: CodeableConcept): string =>
 
 const rangeText = (range: ObservationReferenceRange): string => {
   if (range.text) return range.text;
-  const unit = range.high?.unit ?? range.low?.unit ?? "";
+  const unit = shownUnit(range.high) || shownUnit(range.low);
   const { low, high } = { low: range.low?.value, high: range.high?.value };
   const span = low !== undefined && high !== undefined ? `${low}–${high}` : low !== undefined ? `${low} or above` : high !== undefined ? `up to ${high}` : "";
   return span ? `${span}${unit ? ` ${unit}` : ""}` : "";
@@ -36,8 +39,11 @@ const flagOf = (observation: Observation): { words: string; tone: "bad" | "warn"
   return words ? { words, tone: "warn" } : undefined;
 };
 
-const whenOf = (observation: Observation): string | undefined =>
-  observation.effectiveDateTime ?? observation.effectivePeriod?.start ?? observation.issued;
+// A reading whose date was not given has no place on a timeline, so it is left out of the trend.
+const whenOf = (observation: Observation, birthDate?: string): string | undefined => {
+  const when = observation.effectiveDateTime ?? observation.effectivePeriod?.start ?? observation.issued;
+  return isDateNotGiven(observation, when, birthDate) ? undefined : when;
+};
 
 // Results filed against an order carry only the test's name, so the name is the key when no code is.
 const codeKey = (observation: Observation): string | undefined => {
@@ -51,17 +57,19 @@ const authorOf = (note: Annotation): string | undefined => note.authorString ?? 
 interface Point { value: number; when: string; current: boolean }
 
 // Earlier numeric values of the same coded test, oldest first, ending with this one.
-const trendOf = (observation: Observation, history: Observation[]): Point[] => {
+const trendOf = (observation: Observation, history: Observation[], birthDate?: string): Point[] => {
   const key = codeKey(observation);
-  if (!key || observation.valueQuantity?.value === undefined) return [];
+  const at = whenOf(observation, birthDate);
+  // Without a known date this reading cannot be placed after the others, so it has no trend.
+  if (!key || observation.valueQuantity?.value === undefined || !at) return [];
   const points = history
-    .filter((each) => each.id !== observation.id && codeKey(each) === key && each.valueQuantity?.value !== undefined && whenOf(each))
+    .filter((each) => each.id !== observation.id && codeKey(each) === key && each.valueQuantity?.value !== undefined && whenOf(each, birthDate))
     .filter((each) => each.status !== "entered-in-error" && each.status !== "cancelled")
-    .map((each) => ({ value: each.valueQuantity!.value!, when: whenOf(each)!, current: false }))
-    .filter((each) => !whenOf(observation) || each.when <= whenOf(observation)!)
-    .sort((a, b) => a.when.localeCompare(b.when))
+    .map((each) => ({ value: each.valueQuantity!.value!, when: whenOf(each, birthDate)!, current: false }))
+    .filter((each) => Date.parse(each.when) <= Date.parse(at))
+    .sort((a, b) => Date.parse(a.when) - Date.parse(b.when))
     .slice(-4);
-  return points.length ? [...points, { value: observation.valueQuantity.value, when: whenOf(observation) ?? "", current: true }] : [];
+  return points.length ? [...points, { value: observation.valueQuantity.value, when: at, current: true }] : [];
 };
 
 const Spark = ({ points }: { points: Point[] }) => {
@@ -92,29 +100,31 @@ const Spark = ({ points }: { points: Point[] }) => {
 interface ObservationResultPanelProps {
   observation: Observation;
   history?: Observation[];
+  /** The patient's birth date: an imported reading dated before it reads as Date not given. */
+  birthDate?: string;
 }
 
-export const ObservationResultPanel = ({ observation, history = [] }: ObservationResultPanelProps) => {
+export const ObservationResultPanel = ({ observation, history = [], birthDate }: ObservationResultPanelProps) => {
   const performer = observation.performer?.find((each) => each.display)?.display;
-  const when = whenOf(observation);
+  const when = whenOf(observation, birthDate);
   const quantity = observation.valueQuantity;
-  const value = quantity?.value !== undefined ? String(quantity.value)
-    : observation.valueString ?? (observation.valueCodeableConcept ? conceptText(observation.valueCodeableConcept) : undefined);
+  const unit = shownUnit(quantity);
+  const value = quantity?.value !== undefined ? `${quantity.comparator ?? ""}${quantity.value}` : componentValueText(observation) ?? componentReadings(observation);
   const range = observation.referenceRange?.map(rangeText).find(Boolean);
   const flag = flagOf(observation);
-  const trend = trendOf(observation, history);
+  const trend = trendOf(observation, history, birthDate);
   const notes = (observation.note ?? []).filter((note) => note.text);
 
   return (
     <div className="observation-result">
-      {performer || when ? (
-        <p className="observation-result__who">{[performer, when && formatDateForDisplay(when)].filter(Boolean).join(" · ")}</p>
+      {performer || when || isDateNotGiven(observation, observation.effectiveDateTime, birthDate) ? (
+        <p className="observation-result__who">{[performer, when ? formatDateForDisplay(when) : isDateNotGiven(observation, observation.effectiveDateTime, birthDate) && DATE_NOT_GIVEN].filter(Boolean).join(" · ")}</p>
       ) : null}
       {observation.status !== "final" ? <StatusBadge status={observation.status} /> : null}
       <div className="ak-card ak-card--panel observation-result__value">
         <span className="ak-metric__value">
           {value ?? withheldText(observation) ?? "No value recorded"}
-          {value !== undefined && quantity?.unit ? <span className="observation-result__unit">{quantity.unit}</span> : null}
+          {value !== undefined && quantity && unit ? <span className="observation-result__unit">{unit}</span> : null}
         </span>
         {range ? <span className="ak-metric__label">Usual range {range}</span> : null}
         {value !== undefined && changedHere(observation) ? <span className="ak-metric__label" data-testid="observation-changed-here">{CHANGED_HERE_TEXT}</span> : null}

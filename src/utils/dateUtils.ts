@@ -1,19 +1,29 @@
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const PARTIAL_DATE_PATTERN = /^(\d{4})(?:-(\d{2}))?$/;
 
 // Parse a FHIR date/datetime string. Date-only values (FHIR `date`, e.g. birthDate "1967-11-20")
 // are parsed as LOCAL midnight so they render on the same calendar day in any timezone -
 // `new Date("YYYY-MM-DD")` parses as UTC and shifts a day west of UTC. Datetime strings (with a
 // time and/or zone) keep their explicit instant.
-const parseFhirDate = (dateString: string): Date => {
-    const match = DATE_ONLY_PATTERN.exec(dateString);
+export const parseFhirDate = (dateString: string): Date => {
+    const match = DATE_ONLY_PATTERN.exec(dateString) ?? PARTIAL_DATE_PATTERN.exec(dateString);
     if (match) {
-        return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+        return new Date(Number(match[1]), Number(match[2] ?? 1) - 1, Number(match[3] ?? 1));
     }
     return new Date(dateString);
 };
 
+/** A year or a month names no day, so it is said as written: "1998", "Jan 1998". Anything else gives undefined. */
+export const partialDateWords = (dateString: string, month: 'short' | 'long' = 'short'): string | undefined => {
+    const match = PARTIAL_DATE_PATTERN.exec(dateString);
+    if (!match) return undefined;
+    return match[2] ? new Intl.DateTimeFormat('en-US', { year: 'numeric', month }).format(parseFhirDate(dateString)) : match[1];
+};
+
 export const formatDate = (dateString: string | undefined): string => {
     if (!dateString) return '';
+    const partial = partialDateWords(dateString);
+    if (partial) return partial;
 
     try {
         const date = parseFhirDate(dateString);
@@ -38,6 +48,8 @@ export const formatDate = (dateString: string | undefined): string => {
  */
 export const formatShortDate = (dateString: string | undefined): string => {
     if (!dateString) return '';
+    const partial = partialDateWords(dateString);
+    if (partial) return partial;
 
     try {
         return new Intl.DateTimeFormat('en-US', {
@@ -53,6 +65,8 @@ export const formatShortDate = (dateString: string | undefined): string => {
 /** The month written out - "March 4, 1978". A value that is not a date is shown as stored. */
 export const formatLongDate = (dateString: string | undefined): string => {
     if (!dateString) return '';
+    const partial = partialDateWords(dateString, 'long');
+    if (partial) return partial;
 
     const date = parseFhirDate(dateString);
     return Number.isNaN(date.getTime())
@@ -82,6 +96,8 @@ export const formatTimeOfDay = (dateString: string | undefined): string => {
 
 export const formatDateTime =(dateString: string | undefined): string => {
     if (!dateString) return '';
+    // A date with no time is shown without one, never as midnight.
+    if (!dateString.includes('T')) return formatDate(dateString);
 
     try {
         const date = parseFhirDate(dateString);

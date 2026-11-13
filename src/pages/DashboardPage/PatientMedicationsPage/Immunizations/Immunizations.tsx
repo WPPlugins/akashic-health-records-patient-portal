@@ -12,6 +12,7 @@ import { AppSpinner, FhirImmunizationDisplay, ScrollableTab } from '../../../../
 import { ResourceListStatus } from '../../../../components/ui/resource-list-status';
 import { formatFhirCodeableConcept } from '../../../../utils/fhirCodeableConcept.tsx';
 import { formatDate } from '../../../../utils/dateUtils.ts';
+import { immunizationsNewestFirst } from '../../../../utils/immunizationOrder';
 import {
     useFhirImmunizationBroadcast,
     useFhirImmunizations,
@@ -122,7 +123,7 @@ const Immunizations = () => {
                         <RecordPracticeNote view={practiceView} />
                         {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {practiceView.shown.map((immunization: Immunization) => {
+                                {immunizationsNewestFirst(practiceView.shown).map((immunization: Immunization) => {
                                     const displayTitle = getImmunizationDisplay(immunization);
                                     const { text: statusText, color: statusColor } = getStatusDisplay(immunization);
                                     const site = formatFhirCodeableConcept(immunization.site);

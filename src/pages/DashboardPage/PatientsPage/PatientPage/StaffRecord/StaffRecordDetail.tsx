@@ -14,11 +14,14 @@ import PatientNotes from "../../../../../components/PatientNotes/PatientNotes";
 import { formatDateTime } from "../../../../../utils/dateUtils";
 import { buildResultDetail, whoSaid, type ResultLine } from "../../../../../utils/patientResultDetail";
 import { createdAtOrganization } from "../../../../../utils/createdAtOrganization";
-import { buildVisitDetail } from "../../../../../utils/patientVisitDetail";
+import { buildVisitDetail, vitalValue } from "../../../../../utils/patientVisitDetail";
 import type { RecordEvent } from "../../../../../utils/patientRecordStream";
 import { resultTrend } from "../../../../../utils/staffResultTrend";
 import ResultTrendChart from "./ResultTrendChart";
 import { chartPathOf, headlineOf, stampOf, whenLineOf } from "./staffRecordWords";
+import { useSubjectBirthDate } from "../../../../../services/PatientService";
+import type { Observation } from "fhir/r4";
+import { getCodeableConceptDisplay } from "../../../../../utils/fhirCodeableConcept";
 
 // Where a result's repeat is ordered: the patient's own Tests & Imaging list.
 const ORDER_PATH = "../care-provision/diagnostic-orders";
@@ -58,14 +61,15 @@ const ResultBody = ({ event, onOpen }: { event: RecordEvent; onOpen: (path: stri
         () => diagnosticReportsList.find((candidate) => candidate.id === idOf(event)),
         [diagnosticReportsList, event],
     );
+    const birthDate = useSubjectBirthDate(report);
     const detail = useMemo(
         () => (report ? buildResultDetail(report, observationsList) : undefined),
         [report, observationsList],
     );
     const single = detail?.lines.length === 1 ? detail.lines[0] : undefined;
     const trend = useMemo(
-        () => (single ? resultTrend(observationsList.find((o) => o.id === single.id), observationsList) : undefined),
-        [single, observationsList],
+        () => (single ? resultTrend(observationsList.find((o) => o.id === single.id), observationsList, birthDate) : undefined),
+        [single, observationsList, birthDate],
     );
 
     if (!detail) {
@@ -162,6 +166,29 @@ const ResultBody = ({ event, onOpen }: { event: RecordEvent; onOpen: (path: stri
                 </>
             )}
         </>
+    );
+};
+
+// A day of readings lists exactly the readings its row counted, each with its value and time.
+const ReadingsDayBody = ({ event }: { event: RecordEvent }) => {
+    const observations = useFhirObservations({ autoLoad: false });
+    const { list: observationsList, error } = ownedRead(observations, observations.observationsList);
+    const members = useMemo(
+        () => (event.memberIds ?? []).map((id) => observationsList.find((observation) => observation.id === id))
+            .filter((observation): observation is Observation => Boolean(observation)),
+        [event.memberIds, observationsList],
+    );
+    if (error) return <p className="chart-record-sub">These readings could not be loaded just now.</p>;
+    return (
+        <div className="chart-record-lines" data-testid="staff-record-readings">
+            {members.map((reading) => (
+                <div key={reading.id} className="chart-record-line">
+                    <span>{reading.code?.text?.trim() || getCodeableConceptDisplay(reading.code) || "Reading"}</span>
+                    <b>{vitalValue(reading) ?? "No value recorded"}</b>
+                    <span>{reading.effectiveDateTime ? formatDateTime(reading.effectiveDateTime) : undefined}</span>
+                </div>
+            ))}
+        </div>
     );
 };
 
@@ -343,6 +370,8 @@ export const StaffRecordDetail = ({ event, title, tone, patientId, onOpen, onSel
                 <ResultBody key={event.id} event={event} onOpen={onOpen} />
             ) : event.kind === "visit" ? (
                 <VisitBody key={event.id} event={event} patientId={patientId} onSelect={onSelect} />
+            ) : event.kind === "readings" ? (
+                <ReadingsDayBody key={event.id} event={event} />
             ) : null}
 
             {patientId && (

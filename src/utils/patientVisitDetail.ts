@@ -1,5 +1,6 @@
 import type { ClinicalImpression, Condition, DiagnosticReport, DocumentReference, Encounter, Observation } from "fhir/r4";
-import { bloodPressureReading, isBloodPressurePanel } from './observationPanelValue';
+import { bloodPressureReading, componentReadings, componentValueText, isBloodPressurePanel, quantityText } from './observationPanelValue';
+import { referenceTarget } from "./referenceTarget";
 
 /**
  * WHAT ONE VISIT PRODUCED - the container half of the approved record.
@@ -87,7 +88,7 @@ export interface VisitDetail {
 
 /** Does this resource point AT this encounter? The only join this module accepts. */
 const belongsTo = (encounterId: string, reference?: { reference?: string }): boolean =>
-    reference?.reference?.split("/").pop() === encounterId;
+    referenceTarget(reference?.reference, "Encounter")?.id === encounterId;
 
 /**
  * The value, assembled once so no component does unit arithmetic.
@@ -100,21 +101,15 @@ export const vitalValue = (observation: Observation): string | undefined => {
     // A blood pressure reads from its halves, never from a panel-level number stored beside them.
     const pressure = bloodPressureReading(observation);
     if (pressure) return pressure;
-    const quantity = observation.valueQuantity;
-    if (quantity?.value !== undefined) {
-        return `${quantity.value}${quantity.unit ? ` ${quantity.unit}` : ""}`.trim();
-    }
-
-    const parts = (observation.component ?? [])
-        .map((component) => component.valueQuantity?.value)
-        .filter((value): value is number => value !== undefined);
-
-    if (parts.length >= 2) {
-        const unit = observation.component?.[0]?.valueQuantity?.unit;
-        return `${parts[0]}/${parts[1]}${unit ? ` ${unit}` : ""}`.trim();
-    }
-
-    return observation.valueString?.trim() || undefined;
+    // Through the shared quantity text, so a comparison sign ("<0.1") or a zero is never dropped.
+    const single = quantityText(observation.valueQuantity);
+    if (single !== undefined) return single;
+    // Any other recorded answer (range, ratio, coded, yes/no, whole number, text) through the same shared helper.
+    const own = componentValueText(observation)?.trim();
+    if (own) return own;
+    // Components are each named with their own value and unit; only a blood pressure reads as a pair.
+    if (observation.component?.length) return componentReadings(observation);
+    return undefined;
 };
 
 /** Green is reserved for reassurance. Anything else keeps the quiet treatment. */

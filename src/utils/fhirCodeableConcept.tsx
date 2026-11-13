@@ -18,14 +18,18 @@ export const formatFhirCodeableConcept = (value: CodeableConcept | CodeableConce
         }
 
         const texts = value
-            .map(concept => concept?.text ?? '')
+            .map(concept => conceptWords(concept))
             .filter(text => text);
 
         return texts.join(', ');
     }
 
-    return value.text ?? '';
+    return conceptWords(value);
 };
+
+// A concept's own text, or else its first coding's readable name; never a bare code.
+const conceptWords = (concept: CodeableConcept | undefined | null): string =>
+    concept?.text?.trim() || getCodeableConceptDisplay(concept);
 
 export const useFhirCodeableConcept = (
     value: CodeableConcept | CodeableConcept[] | undefined | null
@@ -40,7 +44,8 @@ export const getCodeableConceptDisplay = (
         return '';
     }
 
-    return value.coding[0].display ?? '';
+    // The first readable name, wherever it sits: a coding with only a code says nothing a person can read.
+    return value.coding.find(coding => coding.display?.trim())?.display?.trim() ?? '';
 };
 
 export const getCodeableConceptCode = (
@@ -60,7 +65,7 @@ export const FhirCodeableConceptDisplay: React.FC<FHIRCodeableConceptDisplayProp
                                                                                           multiple = false
                                                                                       }) => {
     if (!code || (Array.isArray(code) && code.length === 0)) {
-        return <span className={className}>{emptyText || 'Qualifications not provided'}</span>;
+        return <span className={className}>{emptyText || 'Not recorded'}</span>;
     }
 
     if (multiple && Array.isArray(code)) {

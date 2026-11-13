@@ -84,7 +84,7 @@ const MedicationsOverview = () => {
     );
   };
   // Nothing current is not nothing recorded: other and past records may still be on the list below.
-  const anyRecorded = wholeRecord.current.length + wholeRecord.other.length + wholeRecord.past.length > 0;
+  const anyRecorded = wholeRecord.current.length + wholeRecord.elsewhere.length + wholeRecord.other.length + wholeRecord.past.length > 0;
 
   const addButton = (
     <button type="button" className="ak-link ak-meds__add" onClick={() => navigate("medication-statements/new")}>
@@ -123,7 +123,7 @@ const MedicationsOverview = () => {
               <Skeleton className="h-5 w-56" />
               <Skeleton className="mt-2 h-4 w-40" />
             </div>
-          ) : wholeRecord.current.length === 0 && (
+          ) : wholeRecord.current.length === 0 && wholeRecord.elsewhere.length === 0 && (
             <EmptyState
               size="compact"
               className="ak-card ak-meds__empty"
@@ -135,6 +135,16 @@ const MedicationsOverview = () => {
           )}
           {addButton}
         </div>
+
+        {lists.elsewhere.length > 0 && (
+          <>
+            <div className="ak-section-head ak-meds__h3">
+              <h2 className="ak-section-title">Still active at another health system</h2>
+              <span className="ak-section-head__count">{lists.elsewhere.length}</span>
+            </div>
+            <div>{lists.elsewhere.map(rowButton)}</div>
+          </>
+        )}
 
         {lists.other.length > 0 && (
           <>

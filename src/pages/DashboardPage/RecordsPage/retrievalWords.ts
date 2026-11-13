@@ -28,9 +28,22 @@ export const retrievableWords = (type: RetrievableType, scopes: readonly string[
   return RETRIEVABLE_WORDS[type] + (categories.length ? " (" + categoryWords(categories) + ")" : "");
 };
 
+// The health system as named when connecting; an older retrieval kept no name, so its host stands in.
+const hostOf = (issuer: string): string => {
+  try {
+    return new URL(issuer).host || issuer;
+  } catch {
+    return issuer;
+  }
+};
+
 /** Where a retrieved original came from and how much was read. */
-export const retrievalLine = (retrieval: RecordsRetrievalSummary): string =>
-  `From ${retrieval.issuer} · ${retrieval.pages} ${retrieval.pages === 1 ? "page" : "pages"} · ${retrieval.resources} records`;
+export const retrievalLine = (retrieval: RecordsRetrievalSummary): string => {
+  const from = retrieval.vendorDisplay && retrieval.environmentLabel
+    ? retrieval.vendorDisplay + " · " + retrieval.environmentLabel
+    : hostOf(retrieval.issuer);
+  return `From ${from} · ${retrieval.resources} records`;
+};
 
 /** The kinds kept in the original that the review will not offer as items, with how many of each; none says nothing. */
 export const notOfferedLine = (retrieval: RecordsRetrievalSummary): string | undefined => {

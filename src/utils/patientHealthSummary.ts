@@ -8,7 +8,12 @@ import type {
     MedicationStatement,
 } from "fhir/r4";
 import { medicationNameOf } from "./medicationName";
+import { ALLERGY_VERIFICATION_WORDS, allergyVerificationCode } from "./allergyVerification";
+import { isAllergyPlaceholder } from "./allergyPlaceholder";
 import { requestMeaning, statementMeaning, statementSource } from "./medicationMeaning";
+import { twinKindWords } from "./conditionKind";
+import { partialDateWords } from "./dateUtils";
+import { immunizationsNewestFirst } from "./immunizationOrder";
 
 /**
  * WHAT IS TRUE NOW - the `Now` lens, and the state half of the approved record (, step 5).
@@ -93,7 +98,8 @@ const monthAndYear = (when?: string): string | undefined => {
  */
 export const allergyRows = (allergies: readonly AllergyIntolerance[]): SummaryRow[] =>
     allergies
-        .filter(isCurrent)
+        // Another system's "Not on File" note says nothing was recorded; it is never an allergy here.
+        .filter((allergy) => isCurrent(allergy) && !isAllergyPlaceholder(allergy))
         .map((allergy) => {
             const reaction = allergy.reaction?.[0];
             const severity =
@@ -106,29 +112,34 @@ export const allergyRows = (allergies: readonly AllergyIntolerance[]): SummaryRo
                 ?.map((entry) => textOf(entry))
                 .filter(Boolean)
                 .join(" and ");
+            // The source's own doubt travels with the row: a ruled-out allergy is shown as ruled out, never as current.
+            const verification = allergyVerificationCode(allergy);
+            const doubted = verification === "refuted" || verification === "entered-in-error";
 
             return {
                 id: allergy.id ?? "",
                 title: textOf(allergy.code) ?? "Allergy",
-                detail: [severity, manifestation].filter(Boolean).join(" · ") || undefined,
+                detail: [verification && ALLERGY_VERIFICATION_WORDS[verification], severity, manifestation].filter(Boolean).join(" · ") || undefined,
                 // Red is reserved for the two things that change what somebody does: a high criticality,
                 // or a severe reaction. A moderate rash is real and is not this.
-                critical: allergy.criticality === "high" || reaction?.severity === "severe",
+                critical: !doubted && (allergy.criticality === "high" || reaction?.severity === "severe"),
             };
         });
 
 /** Conditions a patient still has. They OPEN - a condition is the `About` facet's own subject. */
-export const conditionRows = (conditions: readonly Condition[]): SummaryRow[] =>
-    conditions
-        .filter(isCurrent)
+export const conditionRows = (conditions: readonly Condition[]): SummaryRow[] => {
+    const current = conditions.filter(isCurrent);
+    return current
         .map((condition) => {
             const since = monthAndYear(condition.onsetDateTime ?? condition.recordedDate);
             const who = condition.recorder?.display?.trim() || condition.asserter?.display?.trim();
+            // Two current conditions with one name (a problem-list entry and its visit diagnosis) say which is which.
+            const kind = twinKindWords(condition, current, (each) => textOf(each.code));
 
             return {
                 id: condition.id ?? "",
                 title: textOf(condition.code) ?? "Condition",
-                detail: [since && `Since ${since}`, who].filter(Boolean).join(" · ") || undefined,
+                detail: [kind, since && `Since ${since}`, who].filter(Boolean).join(" · ") || undefined,
                 // The NAME travels with the id. The stream matches on the id, and shows the name on
                 // the chip - including when the record holds nothing about this condition yet, which is
                 // exactly when a raw id would otherwise be all the reader got.
@@ -137,12 +148,14 @@ export const conditionRows = (conditions: readonly Condition[]): SummaryRow[] =>
                     : undefined,
             };
         });
+};
 
 /**
  * CURRENT PRESCRIPTIONS AND REPORTED USE, each saying which it is.
  *
  * Only what the shared classifier calls current: an active formal order is a recorded prescription, an active
- * statement is reported use. A proposal, a plan, an unknown status or a stopped one is not printed here as now;
+ * statement is reported use. An imported order still active at its own health system is listed and named as that,
+ * never as taken. A proposal, a plan, an unknown status or a stopped one is not printed here as now;
  * it stays in the full medication views with its own words. A prescription is never said to be taken.
  */
 export const medicationRows = (
@@ -150,11 +163,15 @@ export const medicationRows = (
     statements: readonly MedicationStatement[] = [],
 ): SummaryRow[] => [
     ...requests
-        .filter((request) => requestMeaning(request).group === "current")
+        .filter((request) => ["current", "elsewhere"].includes(requestMeaning(request).group))
         .map((request, index) => ({
             id: request.id ? `MedicationRequest/${request.id}` : `MedicationRequest#unidentified-${index}`,
             title: medicationNameOf(request) ?? "Medicine",
-            detail: ["Prescription", request.dosageInstruction?.[0]?.text?.trim(), request.requester?.display?.trim()]
+            detail: [
+                requestMeaning(request).group === "elsewhere" ? "Prescription still active at another health system" : "Prescription",
+                request.dosageInstruction?.[0]?.text?.trim(),
+                request.requester?.display?.trim(),
+            ]
                 .filter(Boolean)
                 .join(" · "),
         })),
@@ -182,15 +199,14 @@ export const medicationRows = (
  * the opposite of what this list means.
  */
 export const immunizationRows = (immunizations: readonly Immunization[]): SummaryRow[] =>
-    immunizations
+    immunizationsNewestFirst(immunizations)
         .filter((immunization) => immunization.status === "completed")
         .map((immunization) => ({
             id: immunization.id ?? "",
             title: textOf(immunization.vaccineCode) ?? "Vaccination",
-            detail: monthAndYear(immunization.occurrenceDateTime),
-        }))
-        // Most recent first: the question a patient is answering is "when did I last have one".
-        .reverse();
+            detail: partialDateWords(immunization.occurrenceDateTime ?? "", "long")
+                ?? monthAndYear(immunization.occurrenceDateTime),
+        }));
 
 /**
  * DEVICES - what is fitted or in use now, the deck's "Pacemaker · Medtronic Azure XT DR".

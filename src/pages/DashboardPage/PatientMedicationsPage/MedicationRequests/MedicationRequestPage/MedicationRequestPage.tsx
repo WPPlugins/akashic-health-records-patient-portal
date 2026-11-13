@@ -19,7 +19,7 @@ import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
 import { mayEditRecord } from '../../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../../utils/seatStanding';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
-import { hasPersonalRecordSource } from '../../../../../utils/personalRecordSource';
+import { isFromAnotherHealthSystem } from '../../../../../utils/personalRecordSource';
 import { medicationNameOf } from '../../../../../utils/medicationName';
 import { unnamedRequest } from '../../../../../utils/medicationMeaning';
 import { PersonalRecordSource } from '../../../../../components/ui/personal-record-source';
@@ -257,7 +257,7 @@ const EditMedicationRequestPage: React.FC = () => {
                                 {!mayWrite && medicationRequest ? (
                                     <PrintableRegion>
                                         {/* An imported request names where it came from: its source, edition and the retained original. */}
-                                        {hasPersonalRecordSource(medicationRequest) && <PersonalRecordSource resource={medicationRequest} />}
+                                        {isFromAnotherHealthSystem(medicationRequest) && <PersonalRecordSource resource={medicationRequest} />}
                                         <FhirMedicationRequestDisplay medicationRequest={medicationRequest}
                                                                    isOpen={true}
                                                                    onClose={() => undefined}/>

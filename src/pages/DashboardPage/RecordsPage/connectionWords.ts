@@ -1,4 +1,4 @@
-import { categorySystemOf, unsupportedScopes, type CatalogueMatch, type RecordsConnection, type ReplacementOutcome } from "../../../services/RecordsConnectionsService.tsx";
+import { grantedCategories, grantedTypes, RETRIEVABLE_TYPES, unsupportedScopes, type CatalogueMatch, type RecordsConnection, type ReplacementOutcome } from "../../../services/RecordsConnectionsService.tsx";
 import { categoryWords } from "./retrievalWords.ts";
 
 /** Renewal state comes from the server, never from the browser's clock. */
@@ -34,8 +34,9 @@ export const systemName = (named: { vendorDisplay: string; environmentLabel: str
   named.vendorDisplay + " · " + named.environmentLabel;
 
 /**
- * How a search result reads: a clinic found under its health system is named first, then where it is and whose
- * patient portal it uses, so a person sees why a different name is the one they sign in to.
+ * How a search result reads: a clinic found under its health system is named first, then where it is and the system it
+ * is part of. Only a shared sign-in names a portal account; nothing else in the directory says which account a clinic
+ * uses, so a portal sent for any other result is not shown.
  */
 export const foundAs = (issuer: { vendorDisplay: string; environmentLabel: string; anyPractice?: boolean; match?: CatalogueMatch }): { title: string; lines: string[] } => {
   const match = issuer.match;
@@ -44,10 +45,12 @@ export const foundAs = (issuer: { vendorDisplay: string; environmentLabel: strin
   // A practice under a shared sign-in: the person signs in once, then picks this practice there.
   if (match?.sharedSignIn) return { title: match.name, lines: [...(match.place ? [match.place] : []),
     "Sign in with your " + (match.portal ?? issuer.vendorDisplay) + " patient portal account, then choose this practice.", ...slip] };
-  if (!match || (!match.partOf && !match.portal)) return { title: systemName(issuer), lines: slip };
+  if (!match || (!match.partOf && !match.place && match.name === issuer.environmentLabel)) return { title: systemName(issuer), lines: slip };
   return { title: match.name, lines: [
     ...(match.place ? [match.place] : []),
-    (match.partOf ? "Part of " + match.partOf + ". " : "") + "Sign in with your " + (match.portal ?? match.partOf) + " patient portal account.",
+    ...(match.partOf ? ["Part of " + match.partOf + "."] : []),
+    // A practice titled by its own name does not show the vendor in its title, so the line names it.
+    "Records system: " + issuer.vendorDisplay,
     ...slip,
   ] };
 };
@@ -57,55 +60,35 @@ export const offerKey = (issuer: { issuerId: string; match?: CatalogueMatch }): 
   issuer.match?.sharedSignIn ? issuer.issuerId + "|" + issuer.match.name + "|" + (issuer.match.place ?? "") : issuer.issuerId;
 
 /**
- * The record types a grant reads, as the scopes name them; scopes that read nothing are not listed. A type read only in
- * some categories is listed with them, never as the whole type.
+ * The record types a grant lets Akashic bring in, read exactly as a retrieval reads them. A type brought in only in some
+ * categories is listed with them, never as the whole type.
  */
-export const readableTypes = (scopes: readonly string[]): string[] => {
-  const types: string[] = [];
-  const limited = new Map<string, Set<string>>();
-  for (const scope of scopes) {
-    if (unsupportedScopes([scope]).length) continue;
-    const found = /^(?:patient|user)\/([A-Za-z*]+)\.(?:read|r|rs|\*)$/.exec(scope);
-    if (found) {
-      const type = found[1] === "*" ? "Everything shared" : kindWords(found[1]);
-      if (!types.includes(type)) types.push(type);
-      continue;
-    }
-    const category = /^(?:patient|user)\/(Observation|Condition)\.(?:read|r|rs|\*)\?category=(.+)$/.exec(scope);
-    const code = category ? safeDecode(category[2]) : undefined;
-    const system = category ? categorySystemOf(category[1]) : undefined;
-    if (category && system && code?.startsWith(system + "|")) {
-      limited.set(category[1], (limited.get(category[1]) ?? new Set()).add(code.slice(system.length + 1)));
-    }
-  }
-  for (const [type, codes] of limited) {
-    if (!types.includes(kindWords(type))) types.push(kindWords(type) + " (" + categoryWords([...codes].sort()) + ")");
-  }
-  return types;
-};
-
-const safeDecode = (value: string): string | undefined => {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return undefined;
-  }
-};
+export const readableTypes = (scopes: readonly string[]): string[] =>
+  grantedTypes(scopes).map((type) => {
+    const categories = grantedCategories(scopes, type);
+    return categories.length ? kindWords(type) + " (" + categoryWords(categories) + ")" : kindWords(type);
+  });
 
 /** Access granted in a form Akashic cannot use yet, named so its absence is not mistaken for a refusal. */
 export const unusableGrantLine = (scopes: readonly string[]): string | undefined => {
-  const kinds = unsupportedScopes(scopes);
+  // A type brought in whole (its own grant, or every type) loses nothing to an extra grant Akashic cannot use; a type
+  // brought in only in some categories is partly unreadable, and says so.
+  const read = new Set<string>(grantedTypes(scopes));
+  const wholeType = (kind: string) => read.has(kind) && grantedCategories(scopes, kind).length === 0;
+  // An extra grant for every type ("*") loses nothing when every type Akashic reads is already brought in whole.
+  const whole = (kind: string) => (kind === "*" ? RETRIEVABLE_TYPES.every(wholeType) : wholeType(kind));
+  const kinds = unsupportedScopes(scopes).filter((kind) => !whole(kind));
   if (!kinds.length) return undefined;
   return kinds.every((kind) => kind in KIND_WORDS)
-    ? "Shared in a way Akashic cannot read yet: " + kinds.map(kindWords).join(", ")
+    ? "Shared in a way Akashic cannot read yet: " + kinds.map((kind) => kindWords(kind) + (read.has(kind) ? " (some of them)" : "")).join(", ")
     : "Some shared records use a format Akashic cannot read yet.";
 };
 
 export const REVOCATION_WORDS: Record<NonNullable<RecordsConnection["revocation"]>, string> = {
-  pending: "Switched off. We do not know yet if the other health system ended access.",
-  revoked: "Switched off. The other health system ended access.",
+  pending: "Switched off. Waiting for the other health system to confirm access has ended.",
+  revoked: "Switched off. The other health system confirmed access has ended.",
   "not-supported": "Switched off. To end access there too, use that health system’s own portal.",
-  "could-not-confirm": "Switched off. The other health system did not say it ended access.",
+  "could-not-confirm": "Switched off. The other health system did not confirm access has ended.",
 };
 
 export const TOKENS_NOT_DELETED = "Akashic could not delete its saved access, but will not use it.";

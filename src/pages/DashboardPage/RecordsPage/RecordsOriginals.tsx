@@ -16,6 +16,7 @@ import { useRecordsConnectionsService, type RetrievalChoice } from "../../../ser
 import RecordsImportReview from "./RecordsImportReview.tsx";
 import RecordsRetrievePanel from "./RecordsRetrievePanel.tsx";
 import { notOfferedLine, retrievalLine } from "./retrievalWords.ts";
+import { FINISH_OWED } from "./recordsImportWords.ts";
 
 interface Props {
   request: RecordsRequest;
@@ -27,6 +28,8 @@ interface Props {
   me?: string;
   onRequest: (request: RecordsRequest) => void;
 }
+
+const OWED_RETRIEVAL = "The records are saved. We couldn't confirm their note in the activity log. Choose " + FINISH_OWED + " so the log is complete.";
 
 const STATE_WORDS: Record<RecordsIntake["state"], string> = {
   "awaiting-upload": "Not received yet: uploading, or still being checked for safety",
@@ -254,7 +257,9 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
   const retrieve = async (choice: RetrievalChoice) => {
     const at = certifiedAt;
     if (at === undefined) {
-      setNotice("The originals are being read again before another retrieval. Try once the list is complete.");
+      // Retrieving again needs the full list of what already arrived; read it again so the next try can go ahead.
+      setNotice("Still checking what has already arrived. Try again in a moment.");
+      void reload();
       return;
     }
     const attempt = actionScope();
@@ -268,7 +273,7 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
       }, { ...request, version: at }, attempt);
       if (!kept || !stillOpen(attempt)) return;
       setRetrievingOpen(false);
-      setOwed(kept.evidence === "owed" && sent ? { body: sent, message: kept.message ?? "Kept, but its record is not finished. Send it again to finish it." } : undefined);
+      setOwed(kept.evidence === "owed" && sent ? { body: sent, message: kept.message ?? OWED_RETRIEVAL } : undefined);
       await check(kept.intake.intakeId, kept.request, attempt);
     } finally {
       attempt.retire();
@@ -287,7 +292,7 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
     try {
       const kept = await step("replay-" + intake.intakeId, (_write, scope) => startRetrieval(request.requestId, body, scope), request, attempt);
       if (!kept || !stillOpen(attempt)) return;
-      setOwed(kept.evidence === "owed" ? { body, message: kept.message ?? "Kept, but its record is not finished. Send it again to finish it." } : undefined);
+      setOwed(kept.evidence === "owed" ? { body, message: kept.message ?? OWED_RETRIEVAL } : undefined);
       await check(kept.intake.intakeId, kept.request, attempt);
     } finally {
       attempt.retire();
@@ -401,7 +406,7 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
       {!intakes && !error && <p className="records-loading"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading originals</p>}
       {intakes && intakes.length === 0 && <p className="records-note">Nothing received yet.</p>}
       {listing && !listing.complete && (
-        <p className="records-note">The originals could not all be listed, so no new retrieval is offered until they are read whole.</p>
+        <p className="records-note">Not everything received could be listed. Close and open the request to check again.</p>
       )}
       {intakes && intakes.length > 0 && (
         <ul className="records-list ak-card-list">
@@ -453,11 +458,9 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
           <Button className="btn btn-blue-tonal" disabled={!!busy} onClick={() => fileInput.current?.click()}>
             {busy === "upload" ? "Uploading" : "Upload an original"}
           </Button>
-          {certifiedAt !== undefined && (
-            <Button className="btn btn-blue-ghost" disabled={!!busy} aria-expanded={retrievingOpen} onClick={() => setRetrievingOpen((now) => !now)}>
-              {unresolved.length ? "Retrieve again" : "Retrieve from a connection"}
-            </Button>
-          )}
+          <Button className="btn btn-blue-ghost" disabled={!!busy} aria-expanded={retrievingOpen} onClick={() => setRetrievingOpen((now) => !now)}>
+            {unresolved.length ? "Retrieve again" : "Retrieve from a connection"}
+          </Button>
         </div>
       )}
       {canStep && accepting && certifiedAt !== undefined && unresolved.length > 0 && (
@@ -467,7 +470,7 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
       {owed && canStep && (
         <div className="records-actions">
           <p className="records-note">{owed.message}</p>
-          <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void finishOwed()}>Finish recording it</Button>
+          <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void finishOwed()}>{FINISH_OWED}</Button>
         </div>
       )}
 

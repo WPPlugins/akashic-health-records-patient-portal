@@ -1,6 +1,6 @@
 import type { Condition, MedicationRequest } from "fhir/r4";
 
-import type { RecordEvent } from "./patientRecordStream";
+import { diagnosisDateOf, type RecordEvent } from "./patientRecordStream";
 import { medicationNameOf } from "./medicationName";
 
 /**
@@ -32,7 +32,7 @@ export interface ConditionOverview {
 
 const dayLabel = (when?: string): string | undefined => {
     if (!when) return undefined;
-    const parts = /^(\d{4})-(\d{2})-(\d{2})/.exec(when);
+    const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(when);
     // Read from the digits when it is date-only: re-parsed as a UTC instant it lands a day earlier in
     // Iowa, which on a diagnosis date is the wrong day of somebody's life.
     const at = parts
@@ -82,7 +82,9 @@ export const buildConditionOverview = (input: {
 }): ConditionOverview => {
     const { name, condition, events, medications, conditionId } = input;
 
-    const diagnosedOn = dayLabel(condition?.onsetDateTime ?? condition?.recordedDate);
+    // The same day History files it under, from the condition row itself when History has one.
+    const diagnosedOn = dayLabel(events.find((event) => event.kind === "condition" && event.id === `Condition/${condition?.id}`)?.when
+        ?? (condition ? diagnosisDateOf(condition) : undefined));
     const diagnosedBy = condition?.recorder?.display?.trim() || condition?.asserter?.display?.trim();
     // The deck also names the PRACTICE on this line. A Condition has no service provider, and the
     // encounter it references is a visit rather than an organisation - so the only way to fill it would

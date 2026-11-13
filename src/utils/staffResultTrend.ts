@@ -1,5 +1,6 @@
 import type { Observation } from "fhir/r4";
 import { isBloodPressurePanel } from './observationPanelValue';
+import { isDateNotGiven } from "./placeholderDate";
 
 // One measurement over time, for the staff Record's opened result (patient-chart deck, "Over time").
 // A reading joins the series only when it carries the same coded test AND the same unit: a loose match
@@ -41,9 +42,9 @@ const codesOf = (observation: Observation): string[] =>
         .filter((coding) => coding.system && coding.code)
         .map((coding) => `${coding.system}|${coding.code}`);
 
-const dayOf = (observation: Observation): string | undefined => {
+const dayOf = (observation: Observation, birthDate?: string): string | undefined => {
     const when = observation.effectiveDateTime ?? observation.effectivePeriod?.start ?? observation.issued;
-    return when && !Number.isNaN(Date.parse(when)) ? when : undefined;
+    return when && !isDateNotGiven(observation, when, birthDate) && !Number.isNaN(Date.parse(when)) ? when : undefined;
 };
 
 const figureOf = (value: number): string => value.toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -58,12 +59,13 @@ const monthOf = (when: string, against: string): string => {
 export const resultTrend = (
     observation: Observation | undefined,
     observations: readonly Observation[],
+    birthDate?: string,
 ): ResultTrend | undefined => {
     // A blood pressure is two numbers; a panel-level number stored beside them is not its trend.
     if (!observation?.id || isBloodPressurePanel(observation)) return undefined;
     const codes = new Set(codesOf(observation));
     const unit = observation.valueQuantity?.unit;
-    const end = dayOf(observation);
+    const end = dayOf(observation, birthDate);
     if (codes.size === 0 || observation.valueQuantity?.value === undefined || !end) return undefined;
 
     const byId = new Map<string, { id: string; on: string; value: number }>();
@@ -72,7 +74,7 @@ export const resultTrend = (
         if (!codesOf(candidate).some((code) => codes.has(code))) continue;
         if (candidate.valueQuantity?.unit !== unit) continue;
         const value = candidate.valueQuantity?.value;
-        const on = dayOf(candidate);
+        const on = dayOf(candidate, birthDate);
         if (value === undefined || !on || Date.parse(on) > Date.parse(end)) continue;
         byId.set(candidate.id, { id: candidate.id, on, value });
     }

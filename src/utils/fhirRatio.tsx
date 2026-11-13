@@ -1,5 +1,6 @@
 import React from 'react';
 import { Ratio } from 'fhir/r4';
+import { shownUnit } from './plainUnit';
 
 interface FhirRatioDisplayProps {
     ratio: Ratio | undefined | null;
@@ -13,27 +14,30 @@ export const formatFhirRatio = (ratio: Ratio | undefined | null, separator: stri
         return '';
     }
 
+    // A recorded zero is a value, so presence is the number itself, never its truthiness.
+    const hasNumerator = typeof ratio.numerator?.value === 'number';
+    const hasDenominator = typeof ratio.denominator?.value === 'number';
     const numerator = ratio.numerator?.value ?? '';
     const denominator = ratio.denominator?.value ?? '';
-    const numeratorUnit = ratio.numerator?.code || ratio.numerator?.unit || '';
-    const denominatorUnit = ratio.denominator?.code || ratio.denominator?.unit || '';
+    const numeratorUnit = shownUnit(ratio.numerator);
+    const denominatorUnit = shownUnit(ratio.denominator);
 
-    if (!numerator && !denominator) {
+    if (!hasNumerator && !hasDenominator) {
         return '';
     }
 
     const numeratorStr = `${numerator}${numeratorUnit ? ` ${numeratorUnit}` : ''}`;
     const denominatorStr = `${denominator}${denominatorUnit ? ` ${denominatorUnit}` : ''}`;
 
-    if (numerator && denominator) {
+    if (hasNumerator && hasDenominator) {
         return `${numeratorStr}${separator}${denominatorStr}`;
     }
 
-    if (numerator) {
+    if (hasNumerator) {
         return numeratorStr;
     }
 
-    if (denominator) {
+    if (hasDenominator) {
         return denominatorStr;
     }
 

@@ -56,6 +56,7 @@ export interface ConnectionsAudience {
   personal?: boolean;
   searchIssuers?: boolean;
   checkAttempt?: (attemptId: string, scope: RecordsCallScope) => Promise<PersonalAttempt>;
+  cancelAttempt?: (attemptId: string, scope: RecordsCallScope) => Promise<PersonalAttempt>;
   connectionPage?: (scope: RecordsCallScope, cursor?: string) => Promise<{ connections: PersonalConnection[]; cursor?: string }>;
   /** Raised elsewhere on the page when a connection may have changed under it; each new value reloads the list. */
   changed?: number;
@@ -116,7 +117,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   const [issuerSearch, setIssuerSearch] = useState("");
   const [catalogue, setCatalogue] = useState<CatalogueOffer>();
   // One catalogue search and the pages it has shown; only the newest search may change it.
-  type Found = { term: string; providers: RecordsIssuer[]; cursor?: string; busy: boolean; note?: string };
+  type Found = { term: string; providers: CataloguePage["providers"]; cursor?: string; busy: boolean; note?: string };
   const [found, setFound] = useState<Found>();
   const [searchRun, setSearchRun] = useState(0);
   const searches = useRef(0);
@@ -402,35 +403,39 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     }
     setAttemptNotes(now => ({ ...now, [start.attemptId]: { ...now[start.attemptId], settled: true, checking: false, leavable: false } }));
   };
-  const checkAttempt = async (start: PersonalConnectionStart) => {
-    if (!audience.checkAttempt) return;
+  const observeAttempt = async (start: PersonalConnectionStart, cancel = false) => {
+    const request = cancel ? audience.cancelAttempt : audience.checkAttempt;
+    if (!request || (cancel && !audience.personal)) return;
     const held = ownedAttempts().find(each => each.attemptId === start.attemptId && each.opening === start.opening);
     if (!held) return;
     const attempt = start.attemptId;
     attemptReads.current.get(attempt)?.retire();
     const life = lives.start();
     attemptReads.current.set(attempt, life);
-    setAttemptNotes(now => ({ ...now, [attempt]: { checking: true } }));
+    setAttemptNotes(now => ({ ...now, [attempt]: { ...now[attempt], checking: true } }));
     try {
-      const answer = await life.step(() => audience.checkAttempt!(attempt, { admit: life.admit, signal: life.transport.signal, organizationId }));
+      const answer = await life.step(() => request(attempt, { admit: life.admit, signal: life.transport.signal, organizationId }), cancel);
       if (answer.attemptId !== attempt || (start.issuer && answer.issuer && start.issuer.issuerId !== answer.issuer.issuerId)
         || (answer.connection && (answer.connection.owner !== held.actor || answer.connection.localPatient !== held.scope.patientId
           || (start.issuer && answer.connection.issuerId !== start.issuer.issuerId)))) throw new Error('We could not check this sign-in. Try again.');
-      setAttemptNotes(now => ({ ...now, [attempt]: { text: attemptWords(answer.status), leavable: answer.status === 'awaiting-vendor' } }));
+      setAttemptNotes(now => ({ ...now, [attempt]: { text: attemptWords(answer.status),
+        leavable: ['awaiting-vendor', 'awaiting-completion'].includes(answer.status) } }));
       if (answer.issuer && !start.issuer) setShownAttempts(now => now.map(each => each.attemptId === attempt ? { ...each, issuer: answer.issuer } : each));
       if (['connected', 'refused', 'expired', 'disconnected', 'needs-reconnect', 'adoption-failed'].includes(answer.status)) {
         releaseAttempt(held); void reload();
       }
-    } catch (error) { if (!isSaveRetired(error)) setAttemptNotes(now => ({ ...now, [attempt]: { text: relayServerFailure(error, 'We could not check this connection yet. Try again.') } })); }
+    } catch (error) {
+      if (!isSaveRetired(error)) {
+        const fallback = cancel ? 'We could not check whether this sign-in ended. Check this connection.' : 'We could not check this connection yet. Try again.';
+        setAttemptNotes(now => ({ ...now, [attempt]: { text: error instanceof HttpError ? relayServerFailure(error, fallback) : fallback } }));
+      }
+    }
   };
-  // The other system never answered this attempt, so leaving it asks nothing of anyone; Connect may start another.
-  const stopWaiting = (start: PersonalConnectionStart) => {
+  const checkAttempt = (start: PersonalConnectionStart) => observeAttempt(start);
+  const restartAttempt = (start: PersonalConnectionStart) => {
     const attempt = start.attemptId;
     if (!attemptNotes[attempt]?.leavable || attemptNotes[attempt]?.checking) return;
-    const held = ownedAttempts().find(each => each.attemptId === attempt && each.opening === start.opening);
-    setAttemptNotes(now => ({ ...now, [attempt]: { text: 'Stopped waiting for that sign-in. You can connect again.' } }));
-    if (held) releaseAttempt(held);
-    attemptReads.current.get(attempt)?.retire();
+    return observeAttempt(start, true);
   };
   const returned = capturedConnectionReturn()?.start;
   const returnHeld = returned?.schema === 2 && pendingAttempts.some(start => start.attemptId === returned.attemptId);
@@ -443,7 +448,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
       {audience.checkAttempt && !note?.settled && <Button className="btn btn-blue-ghost" disabled={note?.checking} onClick={() => void checkAttempt(start)}>
         {note?.checking ? 'Checking…' : 'Check this connection'}
       </Button>}
-      {note?.leavable && <Button className="btn btn-blue-ghost" onClick={() => stopWaiting(start)}>Stop waiting for this sign-in</Button>}
+      {audience.personal && audience.cancelAttempt && note?.leavable && <Button className="btn btn-blue-ghost" disabled={note.checking} onClick={() => void restartAttempt(start)}>Start again</Button>}
     </div>;
   };
   const search = audience.searchIssuers ? issuerSearch.trim().toLowerCase() : "";
@@ -474,6 +479,10 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     return () => window.clearTimeout(wait);
   }, [catalogueTerm, searchRun]);
   const offersCatalogue = Boolean(audience.searchCatalogue && audience.searchIssuers) && (catalogue === "available" || catalogue === "unavailable");
+  // Only the person's own connection that works now counts, read as its own label reads it (so an expired one does not),
+  // with no link check owed. A colleague's connection never counts.
+  const usableByMe = (issuerId: string) => connections.some((connection) => connection.issuerId === issuerId && connection.owner === me
+    && connectionStateLabel(connection) === "Connected" && (connection.identity?.action ?? "none") === "none");
   const current = found && found.term === catalogueTerm ? found : undefined;
   const searching = catalogueTerm.length >= 2 && (!current || current.busy);
   const matched = [...shownIssuers, ...(current?.providers ?? []).filter(p => !shownIssuers.some(shown => offerKey(shown) === offerKey(p)))];
@@ -531,14 +540,19 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                 {searching && <p className="records-loading" role="status"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Searching health systems</p>}
                 {current?.note && <p className="records-note" role="alert">{current.note}</p>}
                 {search && !searching && !current?.note && matched.length === 0 && !(offersCatalogue && catalogue === "unavailable") && <p className="records-note" role="status">We could not find that name. Try the name of the practice, hospital or health system, or the town it is in.</p>}
+                {search && !searching && current && current.providers.length > 0 && current.providers.every(p => p.match?.suggested)
+                  && <p className="records-note" role="status">We could not find that exact name. These are the closest matches.</p>}
                 <ul className="records-list ak-card-list" aria-label={audience.issuersLabel}>
-                  {offered.map((issuer, index) => { const found = foundAs(issuer); return (
+                  {offered.map((issuer, index) => { const found = foundAs(issuer); const already = usableByMe(issuer.issuerId); return (
                     <li key={offerKey(issuer)} className="records-row ak-card">
                       <span className="records-row__who">{found.title}</span>
-                      <Button className="btn btn-blue" disabled={!mayStartAny || waitingFor(issuer.issuerId).length > 0} aria-label={"Connect to " + found.title}
+                      {/* Connected already stays connectable: another account, or this one again, is still the person's call. */}
+                      <Button className={already ? "btn btn-blue-ghost" : "btn btn-blue"} disabled={!mayStartAny || waitingFor(issuer.issuerId).length > 0}
+                        aria-label={(already ? "Connect a different account to " : "Connect to ") + found.title}
                         onClick={() => void connect(issuer)}>
-                        {starting === offerKey(issuer) ? "Opening sign-in…" : "Connect"}
+                        {starting === offerKey(issuer) ? "Opening sign-in…" : already ? "Connect a different account" : "Connect"}
                       </Button>
+                      {already && <span className="records-row__meta">You are already connected. Your connection is listed below.</span>}
                       {found.lines.map(line => <span key={line} className="records-row__meta">{line}</span>)}
                       {issuerLine(issuer.issuerDisplay) && <span className="records-row__meta">{issuer.issuerDisplay}</span>}
                       {offered.findIndex(other => other.issuerId === issuer.issuerId) === index

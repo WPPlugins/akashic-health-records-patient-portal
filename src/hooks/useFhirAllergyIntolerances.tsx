@@ -1,6 +1,7 @@
 import { useChartRecordStanding, useFreshAfterReauthorization, type RecordAccessStanding, type RecordFreshness } from './useRecordAccessStanding';
 import { isAsOfIncomplete, isServedAtCutoff } from '../utils/searchTruncation';
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
+import { isAllergyPlaceholder } from '../utils/allergyPlaceholder';
 import { usePatientServiceContext, useAllergyIntoleranceServiceContext } from '../services';
 
 import { describeFetchFailure, isRefusedRead } from '../utils/fetchFailureMessage';
@@ -107,6 +108,9 @@ export const useFhirAllergyIntolerances = (options: UseFhirAllergyIntolerancesOp
 
     // The cache outlives a change of patient: hand out only the patient asked about.
     const guard = patientCacheGuard(cachedForPatientId, patientState?.id);
+    const ownList = guard.list(allergyIntolerancesList);
+    // Every screen reading allergies through here (the list, Now, the chart header) leaves the placeholder out.
+    const allergies = useMemo(() => ownList.filter(allergy => !isAllergyPlaceholder(allergy)), [ownList]);
 
     return {
         freshness,
@@ -122,6 +126,6 @@ export const useFhirAllergyIntolerances = (options: UseFhirAllergyIntolerancesOp
         // Served as of a cutoff and not in full: what it left out is unknown, never none.
         incomplete: isAsOfIncomplete(guard.bundle(allergyIntolerancesBundle, null)),
         allergyIntolerancesBundle: guard.bundle(allergyIntolerancesBundle, null),
-        allergyIntolerancesList: guard.list(allergyIntolerancesList)
+        allergyIntolerancesList: allergies
     };
 };

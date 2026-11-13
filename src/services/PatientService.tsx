@@ -932,6 +932,23 @@ export const usePatientServiceContext = () => {
     return context;
 };
 
+/** The open patient's birth date, or undefined where no patient is open; it never throws. */
+export const useOpenPatientBirthDate = (): string | undefined => useContext(PatientServiceContext)?.patientState?.birthDate;
+
+const subjectIdOf = (record: unknown): string | undefined => {
+    const reference = (record as { subject?: { reference?: unknown } } | undefined)?.subject?.reference;
+    return typeof reference === 'string' ? reference.split('/').pop() : undefined;
+};
+
+/**
+ * The birth date of the patient a record belongs to, only when that patient is the one open here. Otherwise
+ * undefined, so a record is never judged by another person's birth date (a previewed patient, another chart).
+ */
+export const useSubjectBirthDate = (record: unknown): string | undefined => {
+    const patient = useContext(PatientServiceContext)?.patientState;
+    return patient?.id && subjectIdOf(record) === patient.id ? patient.birthDate : undefined;
+};
+
 /**
  * - HOW A SURFACE SHOULD DECLARE ITS PATIENT. Use this rather than the two context functions.
  *

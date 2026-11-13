@@ -172,6 +172,9 @@ export interface ExternalPatientMatch { id: string; name?: string; birthDate?: s
 /** What one retrieval read and kept, as the intake carries it. */
 export interface RecordsRetrievalSummary {
     issuer: string;
+    /** The health system as named when the connection was made; absent on retrievals kept before it was recorded. */
+    vendorDisplay?: string;
+    environmentLabel?: string;
     externalPatient: string;
     types: RetrievableType[];
     pages: number;

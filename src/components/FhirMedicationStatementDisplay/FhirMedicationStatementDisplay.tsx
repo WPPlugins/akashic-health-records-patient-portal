@@ -1,6 +1,6 @@
 import React from "react";
 import { Dosage, MedicationStatement } from "fhir/r4";
-import { SheetDescription, SheetHeader } from "../ui/sheet";
+import { SheetBody, SheetHeader } from "../ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { Card, CardContent, CardHeader } from "../ui/card";
 import { Clock, Syringe, TriangleAlert, Zap } from "lucide-react";
@@ -86,7 +86,7 @@ export const FhirMedicationStatementDisplay: React.FC<
             </div>
             <ShowFieldHistoryToggle />
           </SheetHeader>
-          <SheetDescription className="ak-overlay__body space-y-3 overflow-y-auto thin-scrollbar max-h-[calc(100vh-100px)] md:max-h-[calc(100vh-180px)] lg:max-h-[calc(100vh-60px)] py-1">
+          <SheetBody className="ak-overlay__body space-y-3 overflow-y-auto thin-scrollbar max-h-[calc(100vh-100px)] md:max-h-[calc(100vh-180px)] lg:max-h-[calc(100vh-60px)] py-1">
             <div className="space-y-1">
               <p className="font-bold text-lg break-words">
                 {medicationNameOf(medicationStatement) ?? "No name provided"}
@@ -119,15 +119,17 @@ export const FhirMedicationStatementDisplay: React.FC<
                     }
                     path="category.coding[0].display"
                   />
-                  <Field
-                    label="Status Reason"
-                    value={
-                      <FhirCodeableConceptDisplay
-                        code={medicationStatement.statusReason}
-                        multiple={true}
-                      />
-                    }
-                  />
+                  {medicationStatement.statusReason?.length ? (
+                    <Field
+                      label="Why the status changed"
+                      value={
+                        <FhirCodeableConceptDisplay
+                          code={medicationStatement.statusReason}
+                          multiple={true}
+                        />
+                      }
+                    />
+                  ) : null}
                   <Field
                     label={effectiveField.label}
                     value={effectiveField.value}
@@ -332,7 +334,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                 </FieldGroup>
               </TabsContent>
             </Tabs>
-          </SheetDescription>
+          </SheetBody>
         </div>
       </FieldHistoryScope>
     </FieldHistoryProvider>

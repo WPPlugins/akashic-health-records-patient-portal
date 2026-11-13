@@ -1,5 +1,6 @@
 import React from 'react';
 import { Quantity } from 'fhir/r4';
+import { shownUnit } from './plainUnit';
 
 interface FhirQuantityDisplayProps {
     quantity: Quantity | undefined | null;
@@ -13,7 +14,8 @@ export const formatFhirQuantity = (quantity: Quantity | undefined | null): strin
     }
 
     const value = quantity.value ?? '';
-    const unit = quantity.code || quantity.unit || '';
+    // The human unit first, in plain words; a stored code is never what a person reads.
+    const unit = shownUnit(quantity);
     const comparator = quantity.comparator || '';
 
     if (value === '' && !unit && !comparator) {

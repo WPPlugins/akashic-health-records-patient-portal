@@ -18,8 +18,8 @@ import { mayEditRecord } from '../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { medicationNameOf } from '../../../../utils/medicationName';
-import { IMPORTED_REQUEST } from '../../../../utils/medicationMeaning';
-import { hasPersonalRecordSource } from '../../../../utils/personalRecordSource';
+import { IMPORTED_REQUEST, requestMeaning } from '../../../../utils/medicationMeaning';
+import { isFromAnotherHealthSystem } from '../../../../utils/personalRecordSource';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const MedicationRequests = () => {
@@ -31,10 +31,12 @@ const MedicationRequests = () => {
   // WHOSE SCREEN THIS IS. The same component serves the patient and the clinician; both now see
   // "Prescriptions", but what each may see still differs.
   const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
-  // An imported request is what another system recorded, never a prescription, so the patient's Prescriptions leave it
-  // to Medications, which lists it as imported.
-  const medicationRequestsList = isPatientOrProxy ? allRequests.filter((request) => !hasPersonalRecordSource(request)) : allRequests;
-  const importedElsewhere = allRequests.length !== medicationRequestsList.length;
+  // An imported request is what another system recorded, never a prescription from here, so the patient sees it in its
+  // own read-only list below the ones prescribed for them. Staff see every request, each labelled.
+  const medicationRequestsList = isPatientOrProxy ? allRequests.filter((request) => !isFromAnotherHealthSystem(request)) : allRequests;
+  const importedRequests = isPatientOrProxy
+    ? allRequests.filter((request) => isFromAnotherHealthSystem(request) && requestMeaning(request).group !== "hidden")
+    : [];
   const [selectedMedicationRequest, setSelectedMedicationRequest] =
     useState<MedicationRequest | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
@@ -93,6 +95,75 @@ const MedicationRequests = () => {
 
   const isAuthorizedToEdit = () => roleAllowsEdit() && seat.mayEdit;
 
+  // An imported request's status says what the other system recorded, so the patient reads Medications' status words, never "active".
+  const isImportedForPatient = (request: MedicationRequest) => isPatientOrProxy && isFromAnotherHealthSystem(request);
+  // Staff read the same words without "your"; no imported label is capitalized word by word.
+  const importedLabel = (request: MedicationRequest) => {
+    const meaning = requestMeaning(request);
+    const label = "label" in meaning ? meaning.label : IMPORTED_REQUEST;
+    return isPatientOrProxy ? label.replace(IMPORTED_REQUEST, "Prescription from your other records") : label;
+  };
+
+  const requestRow = (medicationRequest: MedicationRequest) => (
+    <div
+      className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 flex gap-2 justify-between items-center"
+      key={medicationRequest.id}
+      role="button"
+      tabIndex={0}
+      onClick={() => viewMedicationRequest(medicationRequest)}
+      onKeyDown={(event: React.KeyboardEvent) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        viewMedicationRequest(medicationRequest);
+      }}
+    >
+      <div className="flex w-full justify-between gap-3 group items-center cursor-pointer rounded p-2 hover:bg-muted">
+        <div className="flex gap-2 items-center">
+          <Pill
+            size={40}
+            className="bg-green-soft text-sage-ink p-2 rounded"
+          />
+
+          <div className="space-y-1">
+            <p className="font-bold flex flex-wrap gap-x-4 gap-y-1 items-center text-lg">
+              <span className="min-w-0 break-words">
+                {medicationNameOf(medicationRequest) ?? "No name provided"}
+              </span>
+              {!isImportedForPatient(medicationRequest) && (
+                <span className="chip capitalize">
+                  {medicationRequest.status
+                    ? medicationRequest.status
+                    : "Status unknown"}
+                </span>
+              )}
+            </p>
+            <p className={isFromAnotherHealthSystem(medicationRequest) ? "text-sm text-secondary" : "text-sm text-secondary capitalize"}>
+              {isFromAnotherHealthSystem(medicationRequest)
+                ? importedLabel(medicationRequest)
+                : medicationRequest.intent}
+            </p>{" "}
+            <p className="text-sm text-secondary"><SourcePractice resource={medicationRequest} /></p>
+          </div>
+        </div>
+        <div className="text-secondary group-hover:text-foreground transition-colors flex gap-2">
+          <ChevronRight size={30} strokeWidth={1} />
+        </div>
+      </div>
+      {isAuthorizedToEdit() && (
+        <div>
+          <Button
+            onClick={(event: React.MouseEvent) =>
+              editMedicationRequest(event, medicationRequest)
+            }
+            variant="outline"
+          >
+            <Edit /> Edit
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="p-2 space-y-3">
       <div className="flex justify-between items-center">
@@ -101,17 +172,9 @@ const MedicationRequests = () => {
             Prescriptions
           </h2>
           <p className="text-sm">
-            {isPatientOrProxy ? (
-              <>
-                Medicines a clinician has prescribed for you.
-                {importedElsewhere && (
-                  <>
-                    {" Prescriptions imported from your other records are listed under "}
-                    <button type="button" className="ak-link" onClick={() => navigate("/dashboard/patient/medications")}>Medications</button>.
-                  </>
-                )}
-              </>
-            ) : "Prescriptions and medication orders for patient treatment plans."}
+            {isPatientOrProxy
+              ? "Medicines a clinician has prescribed for you, and prescriptions from your other records."
+              : "Prescriptions and medication orders for patient treatment plans."}
           </p>
         </div>
         <div className="flex justify-end text-end">
@@ -146,7 +209,7 @@ const MedicationRequests = () => {
             Retry
           </Button>
         </div>
-      ) : !loading && medicationRequestsList.length === 0 ? (
+      ) : !loading && medicationRequestsList.length === 0 && importedRequests.length === 0 ? (
         /* THE OLD COPY POINTED AT A CONTROL THE READER COULD NOT HAVE. It said "Click Add to add a
  medication request" to everyone - but `isAuthorizedToEdit` is PRACTITIONER-only, so a
  patient was told to press a button that is not on their screen. That is the failure the
@@ -182,72 +245,21 @@ const MedicationRequests = () => {
           ))}
         </div>
       ) : (
-        medicationRequestsList.length !== 0 && (
-          <div className="space-y-2 mt-3">
-            <RecordPracticeNote view={practiceView} />
-            {practiceView.shown.map(
-              (medicationRequest: MedicationRequest) => {
-                return (
-                  <div
-                    className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 flex gap-2 justify-between items-center"
-                    key={medicationRequest.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => viewMedicationRequest(medicationRequest)}
-                    onKeyDown={(event: React.KeyboardEvent) => {
-                      if (event.key !== 'Enter' && event.key !== ' ') return;
-                      event.preventDefault();
-                      viewMedicationRequest(medicationRequest);
-                    }}
-                  >
-                    <div className="flex w-full justify-between gap-3 group items-center cursor-pointer rounded p-2 hover:bg-muted">
-                      <div className="flex gap-2 items-center">
-                        <Pill
-                          size={40}
-                          className="bg-green-soft text-sage-ink p-2 rounded"
-                        />
-
-                        <div className="space-y-1">
-                          <p className="font-bold flex flex-wrap gap-x-4 gap-y-1 items-center text-lg">
-                            <span className="min-w-0 break-words">
-                              {medicationNameOf(medicationRequest) ?? "No name provided"}
-                            </span>
-                            <span className="chip capitalize">
-                              {medicationRequest.status
-                                ? medicationRequest.status
-                                : "Status unknown"}
-                            </span>
-                          </p>
-                          <p className="text-sm text-secondary capitalize">
-                            {hasPersonalRecordSource(medicationRequest)
-                              ? IMPORTED_REQUEST
-                              : medicationRequest.intent}
-                          </p>{" "}
-                          <p className="text-sm text-secondary"><SourcePractice resource={medicationRequest} /></p>
-                        </div>
-                      </div>
-                      <div className="text-secondary group-hover:text-foreground transition-colors flex gap-2">
-                        <ChevronRight size={30} strokeWidth={1} />
-                      </div>
-                    </div>
-                    {isAuthorizedToEdit() && (
-                      <div>
-                        <Button
-                          onClick={(event: React.MouseEvent) =>
-                            editMedicationRequest(event, medicationRequest)
-                          }
-                          variant="outline"
-                        >
-                          <Edit /> Edit
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                );
-              },
-            )}
-          </div>
-        )
+        <div className="space-y-2 mt-3">
+          {medicationRequestsList.length !== 0 ? (
+            <>
+              <RecordPracticeNote view={practiceView} />
+              {practiceView.shown.map(requestRow)}
+            </>
+          ) : null}
+          {importedRequests.length !== 0 && (
+            <section className="space-y-2 pt-3" aria-labelledby="imported-prescriptions">
+              <h3 id="imported-prescriptions" className="font-bold">From your other records</h3>
+              <p className="text-sm text-secondary">Copied from your other health system&apos;s records.</p>
+              {importedRequests.map(requestRow)}
+            </section>
+          )}
+        </div>
       )}
 
       {selectedMedicationRequest && (

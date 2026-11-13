@@ -1,4 +1,5 @@
 import type { DiagnosticReport, Extension, Observation } from "fhir/r4";
+import { referenceTarget } from "./referenceTarget";
 
 // A returned result is published here as one set: the report names its publication and members, and each value as
 // served names the report version it was proved against. The server holds back a set it cannot prove complete; this
@@ -102,8 +103,9 @@ export const returnedResultWithheld = (
 ): string | undefined => {
     const held = withheldText(report);
     if (held) return held;
+    // By the member id alone, whatever edition a link names, so no link path reaches past a hold.
     const named = (report.result ?? [])
-        .map((reference) => reference.reference?.split("/").pop())
+        .map((reference) => referenceTarget(reference.reference, "Observation")?.id)
         .filter((id): id is string => Boolean(id));
     const byId = new Map(observations.filter((observation) => observation.id).map((observation) => [observation.id!, observation]));
     const heldMember = named.map((id) => withheldText(byId.get(id))).find(Boolean);

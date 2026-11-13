@@ -15,13 +15,15 @@ import { AppSpinner, FhirConditionDisplay, ScrollableTab } from '../../../../com
 import { ResourceListStatus } from '../../../../components/ui/resource-list-status';
 import { useFhirConditionBroadcast, useFhirConditions, useFhirConditionTargetedBroadcast, useRequestRecordCorrection } from '../../../../hooks';
 import { isConditionRecordedByCareTeam, resolveConditionAuthorReference } from '../../../../utils/messaging/requestCorrection';
-import { formatFhirCodeableConcept } from '../../../../utils/fhirCodeableConcept.tsx';
+import { formatFhirCodeableConcept, getCodeableConceptDisplay } from '../../../../utils/fhirCodeableConcept.tsx';
 import { useAuthServiceContext, useConditionServiceContext } from '../../../../services';
 import { mayEditRecord } from '../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { groupImportedCopies } from '../../../../utils/importedCopies';
 import { formatFhirDateTimeForDisplay } from '../../../../utils/fhirDateTimeDisplay';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
+import { twinKindWords } from '../../../../utils/conditionKind';
 
 const Conditions = () => {
     const { standing: recordStanding } = useChartRecordStanding();
@@ -170,10 +172,12 @@ const Conditions = () => {
                         <RecordPracticeNote view={practiceView} />
                         {practiceView.shown.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {practiceView.shown.map((condition: Condition) => {
+                                {groupImportedCopies(practiceView.shown).map((copies: Condition[]) => {
+                                    const condition = copies[0];
                                     const displayTitle = getConditionDisplay(condition);
                                     const statusInfo = getConditionStatusInfo(condition);
                                     const dateInfo = getConditionDateInfo(condition);
+                                    const kindInfo = twinKindWords(condition, practiceView.shown, (each) => formatFhirCodeableConcept(each.code) || getCodeableConceptDisplay(each.code));
 
                                     return (
                                         <Item key={condition.id}
@@ -189,7 +193,8 @@ const Conditions = () => {
                                                 </FlexItem>
                                                 <FlexBlock>
                                                     <Flex align="center" justify="space-between">
-                                                        <FlexItem>
+                                                        {/* A long name wraps rather than pushing Edit past the edge of a phone screen. */}
+                                                        <FlexItem style={{ minWidth: 0, flex: '1 1 auto', overflowWrap: 'anywhere' }}>
                                                             <Text style={{ fontWeight: 500 }}>
                                                                 {displayTitle}
                                                             </Text>
@@ -198,10 +203,27 @@ const Conditions = () => {
                                                                     {dateInfo}
                                                                 </Text>
                                                             )}
+                                                            {/* The visit is often all that tells two same-named records apart. */}
+                                                            {condition.encounter?.display && (
+                                                                <Text variant="muted" style={{ display: 'block' }}>Visit: {condition.encounter.display}</Text>
+                                                            )}
+                                                            {kindInfo && <Text variant="muted" style={{ display: 'block' }}>{kindInfo}</Text>}
                                                             <Text variant="muted" style={{ display: 'block' }}><SourcePractice resource={condition} /></Text>
+                                                            {/* Exact copies sent by one health system share this row; each stored record still opens on its own. */}
+                                                            {copies.length > 1 && (
+                                                                <span className="flex flex-wrap items-center gap-2 mt-1">
+                                                                    <Text variant="muted">{copies.length} identical records from this health system.</Text>
+                                                                    {copies.map((copy, index) => (
+                                                                        <button key={copy.id} type="button" className="btn btn-blue-ghost-sm"
+                                                                            onClick={(event: React.MouseEvent) => { event.stopPropagation(); viewCondition(copy); }}>
+                                                                            Open record {index + 1}
+                                                                        </button>
+                                                                    ))}
+                                                                </span>
+                                                            )}
                                                         </FlexItem>
                                                         {mayEditRow(condition) && (
-                                                            <FlexItem>
+                                                            <FlexItem style={{ flexShrink: 0 }}>
                                                                 <button
                                                                     type="button"
                                                                     className="btn btn-blue-ghost-sm"
