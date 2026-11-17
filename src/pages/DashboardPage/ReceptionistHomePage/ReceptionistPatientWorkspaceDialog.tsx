@@ -20,9 +20,11 @@ import {
   TabsTrigger,
 } from "../../../components/ui/tabs.tsx";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName.tsx";
-import { useStaffPermissionServiceContext, usePatientServiceContext } from "../../../services";
+import { useAuthServiceContext, useStaffPermissionServiceContext, usePatientServiceContext } from "../../../services";
+import { useTreatmentAgreements } from "./useTreatmentAgreements.ts";
 import WorkspaceAppointments from "./WorkspaceAppointments.tsx";
 import WorkspaceAppointmentDetail from "./WorkspaceAppointmentDetail.tsx";
+import StaffRecordAppointmentActions from '../../../components/appointments/StaffRecordAppointmentActions';
 import PatientTasks from "../PatientsPage/PatientPage/PatientTasks/PatientTasks.tsx";
 import PatientQuestionnaireResponses from "../PatientsPage/PatientPage/PatientQuestionnaireResponses/PatientQuestionnaireResponses.tsx";
 import type { TaskAssignmentKind } from "../PatientsPage/PatientPage/PatientTasks/PatientTasks.tsx";
@@ -100,6 +102,10 @@ export default function ReceptionistPatientWorkspaceDialog({
   const subline = patient ? getPatientSubline(patient) : "";
   // The patient may answer from their own portal while this is open; the rows read again while it is seen.
   const agreementReread = useAgreementReread(open && !!patient?.id);
+  // The server refuses a task until all three agreements are answered, so the desk is told that before the form.
+  const { wpOrganization } = useAuthServiceContext();
+  const { agreements, recheck: recheckAgreements } = useTreatmentAgreements(patient?.id, wpOrganization.current?.id, open);
+  const tasksWaitOnAgreements = agreements.state === "known" && !agreements.mayTreat;
 
   const { canManage, canView, activeWorkspace } = useStaffPermissionServiceContext();
   const { fetchPatient } = usePatientServiceContext();
@@ -256,6 +262,12 @@ export default function ReceptionistPatientWorkspaceDialog({
           )}
         </DialogHeader>
 
+        {patient?.id && !loading && !error && (
+          <div className="px-4 pb-3">
+            <StaffRecordAppointmentActions patientId={patient.id} onNavigate={() => onOpenChange(false)} />
+          </div>
+        )}
+
         {loading ? (
           <div className="ahr-qv__state">
             <LoaderCircle className="animate-spin" size={18} />
@@ -313,7 +325,7 @@ export default function ReceptionistPatientWorkspaceDialog({
                         reread={agreementReread}
                         patientId={patient.id as string}
                         patientName={patientName}
-                        onRecorded={() => { void refreshAfterAuthorization(); }}
+                        onRecorded={() => { void recheckAgreements(); void refreshAfterAuthorization(); }}
                       />
                     ))}
                   </div>
@@ -341,6 +353,7 @@ export default function ReceptionistPatientWorkspaceDialog({
                 {selectedAppointment ? (
                   <WorkspaceAppointmentDetail
                     appointment={selectedAppointment}
+                    onNavigate={() => onOpenChange(false)}
                   />
                 ) : (
                   <WorkspaceAppointments
@@ -351,13 +364,31 @@ export default function ReceptionistPatientWorkspaceDialog({
               <TabsContent value="tasks">
                 {selectedTask ? (
                   <WorkspaceTaskDetail task={selectedTask} />
+                ) : assignmentKind && tasksWaitOnAgreements ? (
+                  <div className="ak-notice" role="status">
+                    <div>
+                      <p className="font-medium">{patient.name?.[0]?.given?.[0] || "This patient"} cannot be given tasks yet</p>
+                      <p>
+                        They need to answer the practice&apos;s three agreements first. They can answer them in their
+                        portal, or you can record their answers on the Profile tab.
+                      </p>
+                      <div className="flex flex-wrap gap-2 mt-2">
+                        <button type="button" className="btn btn-blue-sm" onClick={() => { setAssignmentKind(null); setActiveTab("profile"); }}>
+                          Go to agreements
+                        </button>
+                        <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setAssignmentKind(null)}>
+                          Back
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 ) : assignmentKind === "questionnaire" ? (
                   <QuestionnaireTaskAssignmentModal
                     isOpen
                     presentation="inline"
                     patient={patient}
                     formTitle="Assign Questionnaire"
-                    formDescription="The patient sees this in their portal as soon as you assign it."
+                    formDescription="Once assigned, it shows in the patient's portal."
                     onClose={() => setAssignmentKind(null)}
                   />
                 ) : assignmentKind === "packet" ? (
@@ -366,7 +397,7 @@ export default function ReceptionistPatientWorkspaceDialog({
                     presentation="inline"
                     patient={patient}
                     formTitle="Assign Packet"
-                    formDescription="The patient sees its forms in their portal as soon as you assign it."
+                    formDescription="Once assigned, its forms show in the patient's portal."
                     onClose={() => setAssignmentKind(null)}
                   />
                 ) : assignmentKind === "custom" ? (
@@ -375,7 +406,7 @@ export default function ReceptionistPatientWorkspaceDialog({
                     presentation="inline"
                     patient={patient}
                     formTitle="Assign Custom Task"
-                    formDescription="The patient sees this in their portal as soon as you assign it."
+                    formDescription="Once assigned, it shows in the patient's portal."
                     onClose={() => setAssignmentKind(null)}
                   />
                 ) : (

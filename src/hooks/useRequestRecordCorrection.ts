@@ -62,7 +62,8 @@ export const useRequestRecordCorrection = (shownAuthor?: Reference) => {
                 body, thread.threadId as string, currentUser?.fhir as Patient, [recipientRef],
             );
             leaving();
-            return createCommunication(namedSend(message, operation), operation);
+            // The practice is named, since the patients site has none selected.
+            return createCommunication(namedSend(message, operation), operation, organizationId);
         });
         setSubmitting(false);
         // The thread was opened for a patient or practice no longer on screen: nothing is written for someone else's screen.

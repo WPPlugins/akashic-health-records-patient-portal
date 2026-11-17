@@ -232,6 +232,7 @@ export function CheckingYourBooking({
   const { recovery } = control;
   if (!recovery) return null;
   const when = describeStart(recovery.appointment);
+  const notMadeMessage = recovery.message?.replace(/^This booking was not made\.\s*/i, "").trim();
 
   return (
     <section className="space-y-3 p-2" aria-live="polite" data-booking-recovery={recovery.phase}>
@@ -249,7 +250,9 @@ export function CheckingYourBooking({
       {recovery.phase === "booked" && (
         <p className="text-sm">{when ? `${bookedMessage} ${when}.` : bookedMessage}</p>
       )}
-      {recovery.phase === "not-made" && <p className="text-sm text-destructive">{recovery.message}</p>}
+      {recovery.phase === "not-made" && notMadeMessage && notMadeMessage !== "Choose a time again." && (
+        <p className="text-sm text-destructive">{notMadeMessage}</p>
+      )}
       <div className="flex flex-wrap justify-end gap-2">
         {recovery.phase === "unconfirmed" && (
           <Button type="button" onClick={() => void control.check(recovery.entry)}>

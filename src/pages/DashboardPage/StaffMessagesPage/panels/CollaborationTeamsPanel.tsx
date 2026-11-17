@@ -14,6 +14,8 @@ import { useCollaborationTeamThreadMessages } from '../../../../hooks/useCollabo
 import { useCollabTeamSummaries } from '../../../../hooks/useCollabTeamSummaries';
 import { buildCollabTeamThreadId, buildCollabTeamAsideThreadId } from '../../../../utils/collaborationTeamThread';
 import { TeamMessagePreview } from '../../../../components/TeamMessagePreview/TeamMessagePreview';
+import { COLLABORATION_TEAMS_ROLE_DENIAL } from '../../../../utils/collaborationAvailability';
+import { isRefusedRead } from '../../../../utils/fetchFailureMessage';
 import { CardContent } from '../../../../components/ui/card';
 import { Skeleton } from '../../../../components/ui/skeleton';
 import { RowStatus } from '../../../../components/ui/row-meta';
@@ -78,8 +80,8 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
             setTeams(listed);
             setSelectedTeamId(previous => previous && listed.some(team => team.teamId === previous) ? previous : null);
             return listed;
-        } catch {
-            if (belongs()) setError('Failed to load your collaboration teams');
+        } catch (failure) {
+            if (belongs()) setError(isRefusedRead(failure) ? COLLABORATION_TEAMS_ROLE_DENIAL : 'Failed to load your collaboration teams');
         } finally {
             if (belongs()) setLoading(false);
         }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { writeThroughViewer } from "./writeThroughHold";
+import { stackSessionStorage } from './stackScopedStorage';
 
 // A settings write that left for the server and never came back with an answer may have landed. It is held for the
 // viewer that sent it - their account, acted-as subject and practice, as AuthService names them - across a practice
@@ -33,7 +34,7 @@ const listeners = new Set<() => void>();
 
 const changed = () => {
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify([...held.entries()]));
+    stackSessionStorage.setItem(STORAGE_KEY, JSON.stringify([...held.entries()]));
   } catch {
     // Storage refused: the hold still stands for as long as the app runs.
   }
@@ -44,7 +45,7 @@ const changed = () => {
 export const restoreUnresolvedSettingsWrites = (): void => {
   held.clear();
   try {
-    const kept = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "[]") as [string, UnresolvedSettingsWrite][];
+    const kept = JSON.parse(stackSessionStorage.getItem(STORAGE_KEY) ?? "[]") as [string, UnresolvedSettingsWrite][];
     if (Array.isArray(kept)) {
       kept.forEach(([holder, write]) => {
         if (typeof holder === "string" && typeof write?.kind === "string" && (write.state === "unconfirmed" || write.state === "recovering")) {

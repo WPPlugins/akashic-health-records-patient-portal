@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import { OrgBadge } from "../../../components/ui/org-badge";
 import type { Appointment } from "fhir/r4";
-import { useFhirAppointments, useFhirLocations, useFhirPractitioners } from "../../../hooks";
+import { useFhirAppointments, useFhirLocations } from "../../../hooks";
+import { usePortalClinicians } from "../../../hooks/usePracticeClinicians";
 import { useBookAppointmentDialog } from "../../../components/BookAppointmentDialog/BookAppointmentDialogProvider.tsx";
 import { Skeleton } from "../../../components/ui/skeleton";
 import { resolveAppointmentPractitionerLabel } from "../../../utils/appointmentParticipants.ts";
@@ -11,6 +12,10 @@ import { categorizePatientAppointments } from "../../../utils/patientAppointment
 import { appointmentLocationId, formatLocationAddress } from "../../../utils/appointmentDirections.ts";
 import { viewerZoneLabelFor } from "../../../utils/practiceTimezone";
 import { useAppointmentPractices } from "../../../hooks/useAppointmentPractices";
+import { appointmentIsAtVirtualLocation } from "../../../utils/appointmentIsAtVirtualLocation";
+import { useOptionalAuthServiceContext } from "../../../services/AuthService";
+import { isOrglessPatientsHost } from "../../../utils/hostedMount";
+import { appointmentIsAtPractice } from "../../../utils/appointmentPractice";
 import {
   isAwaitingPractice,
   AWAITING_PRACTICE_LABEL,
@@ -56,17 +61,36 @@ const whenOf = (iso?: string, zoneLabel?: string | null): string => {
   return `${day} · ${time}${zoneLabel ? ` ${zoneLabel}` : ""}`;
 };
 
-export const NextAppointment = () => {
+// The booking door: "your practice" when nothing is booked anywhere, or the portal's practice by name when the
+// next visit is somewhere else.
+const BookHere = ({ name, onBook }: { name?: string; onBook: () => void }) => (
+  <button type="button" onClick={onBook} className="ak-next-appointment ak-card ak-card--panel w-full text-left">
+    <span className="flex items-center justify-between gap-2">
+      <span className="ak-caption">{name ? `At ${name}` : "Next appointment"}</span>
+      <ChevronRight className="ak-chev" aria-hidden="true" />
+    </span>
+    <b className="ak-card__title ak-card__title--lead block">Nothing booked</b>
+    <span className="ak-card__description mt-0.5 block">{name ? `Book a visit with ${name}` : "Book a visit with your practice"}</span>
+  </button>
+);
+
+export const NextAppointment = ({ shownInQueue = [] }: { shownInQueue?: readonly string[] } = {}) => {
   const navigate = useNavigate();
   const { openBookAppointment } = useBookAppointmentDialog();
   const { loading, error, answered, listIsThisPatients, loadAppointments, appointmentsList } = useFhirAppointments();
-  const { practitionersList } = useFhirPractitioners();
+  const practitionersList = usePortalClinicians();
   const { locationsList } = useFhirLocations();
-
-  const next: Appointment | undefined = useMemo(
-    () => (listIsThisPatients ? categorizePatientAppointments(appointmentsList ?? []).upcoming[0] : undefined),
+  const portal = useOptionalAuthServiceContext()?.wpOrganization?.current;
+  const here = isOrglessPatientsHost() ? undefined : portal;
+  const upcoming = useMemo(
+    () => (listIsThisPatients ? categorizePatientAppointments(appointmentsList ?? []).upcoming : []),
     [appointmentsList, listIsThisPatients],
   );
+  // A visit at another practice is shown, and booking here stays one tap away beside it.
+  const bookedHere = !here?.id || upcoming.some((appointment) =>
+    appointmentIsAtPractice(appointment, here.id!, practitionersList ?? [], locationsList ?? []));
+
+  const next: Appointment | undefined = upcoming[0];
   const shown = useMemo(() => (next ? [next] : []), [next]);
   const practiceOf = useAppointmentPractices(shown, practitionersList ?? [], locationsList ?? []);
   const practice = next ? practiceOf(next) : undefined;
@@ -75,6 +99,10 @@ export const NextAppointment = () => {
   const zoneLabel = next?.start ? viewerZoneLabelFor(new Date(next.start), practice?.zone) : null;
 
   const organizationName = practice?.organization?.name?.trim() || "";
+
+  const hereName = here?.name?.trim() || "this practice";
+  // The visit is already listed above, but booking here still needs its door when that visit is elsewhere.
+  if (next?.id && shownInQueue.includes(next.id)) return bookedHere ? null : <BookHere name={hereName} onBook={() => openBookAppointment()} />;
 
   if ((loading || !answered) && !next) {
     return (
@@ -102,24 +130,8 @@ export const NextAppointment = () => {
   // A DOOR THAT STAYS PUT. The card keeps its place and its shape when nothing is booked, and it
   // opens onto booking instead - the reference column must not change shape from one patient to the
   // next, or nobody can learn where anything is.
-  if (!next) {
-    return (
-      <button
-        type="button"
-        // The booking PAGE is retired, so this door opens the one dialog rather than routing to a
-        // second copy of it. Same door, same place, same shape - only its destination moved.
-        onClick={() => openBookAppointment()}
-        className="ak-next-appointment ak-card ak-card--panel w-full text-left"
-      >
-        <span className="flex items-center justify-between gap-2">
-          <span className="ak-caption">Next appointment</span>
-          <ChevronRight className="ak-chev" aria-hidden="true" />
-        </span>
-        <b className="ak-card__title ak-card__title--lead block">Nothing booked</b>
-        <span className="ak-card__description mt-0.5 block">Book a visit with your practice</span>
-      </button>
-    );
-  }
+  // The booking PAGE is retired, so this door opens the one dialog rather than routing to a second copy of it.
+  if (!next) return <BookHere onBook={() => openBookAppointment()} />;
 
   // RESOLVED LIVE, never `actor.display`. The name is copied into the appointment when it is booked,
   // so a clinician renamed since keeps their old name on every booking made before the change - which
@@ -128,12 +140,13 @@ export const NextAppointment = () => {
   const practitionerName = resolveAppointmentPractitionerLabel(next, practitionersList ?? [], "").trim();
 
   const reason = next.serviceType?.[0]?.text?.trim() || next.appointmentType?.text?.trim();
+  const isVideo = appointmentIsAtVirtualLocation(next, locationsList ?? []);
   const locationId = appointmentLocationId(next);
   const address = formatLocationAddress(
     locationId ? locationsList?.find((candidate) => candidate.id === locationId) : undefined,
   );
 
-  return (
+  const card = (
     <button
       type="button"
       onClick={() => navigate("/dashboard/my-appointments")}
@@ -152,6 +165,7 @@ export const NextAppointment = () => {
         {whenOf(next.start, zoneLabel)}
       </b>
       {reason && <span className="ak-card__description mt-0.5 block">{reason}</span>}
+      {isVideo && <span className="ak-card__description mt-0.5 block">Video visit</span>}
 
       {/* "Next appointment" is a claim that the practice agreed to it. Under review or
           request-only booking they have not yet, and this card is where a patient reads it in
@@ -172,10 +186,17 @@ export const NextAppointment = () => {
         </span>
       )}
 
-      {address && (
+      {!isVideo && address && (
         <span className="mt-0.5 block pl-[25px] text-[12px] text-faint">{address}</span>
       )}
     </button>
+  );
+  if (bookedHere) return card;
+  return (
+    <>
+      {card}
+      <BookHere name={hereName} onBook={() => openBookAppointment()} />
+    </>
   );
 };
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOptionalScribeService, type ScribeDraftSummary } from '../../../services/ScribeService';
 import { useOverviewMessageFeed } from '../../../hooks/useOverviewMessageFeed';
 import {
+    RESULTS_REFUSED,
     RESULTS_UNREADABLE,
     useResultsAwaitingReview,
     type ResultAwaitingReview,
@@ -65,6 +66,7 @@ export const useOwedWork = (isPractitioner: boolean): OwedWorkState => {
     // and is the only one of the two allowed to contribute to an all-clear.
     const { results: resultsAwaitingReview, partial: resultsPartial } = useResultsAwaitingReview(isPractitioner);
     const resultsUnreadable = resultsAwaitingReview === RESULTS_UNREADABLE;
+    const resultsRefused = resultsAwaitingReview === RESULTS_REFUSED;
     const resultRows = Array.isArray(resultsAwaitingReview) ? resultsAwaitingReview : undefined;
     const { awaitingReplyRows, awaitingReplyCount, loading: messagesLoading, sendReply, dismissThread } = useOverviewMessageFeed();
     const [drafts, setDrafts] = useState<ScribeDraftSummary[] | undefined>(undefined);
@@ -142,11 +144,12 @@ export const useOwedWork = (isPractitioner: boolean): OwedWorkState => {
                 messagesAwaitingReply: messagesLoading ? undefined : awaitingReplyCount,
                 resultsAwaitingReview: resultRows?.length,
                 resultsUnreadable,
+                resultsRefused,
                 resultsPartial,
             },
             clock,
         ),
-        [drafts, clock, awaitingReplyCount, messagesLoading, resultRows, resultsUnreadable, resultsPartial],
+        [drafts, clock, awaitingReplyCount, messagesLoading, resultRows, resultsUnreadable, resultsRefused, resultsPartial],
     );
 
     // The SAME predicate the count came from, not a second reading of "owed". Two filters that agree

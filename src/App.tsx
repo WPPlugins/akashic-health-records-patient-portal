@@ -1,6 +1,10 @@
+import { deferredView } from "./components/DeferredView/DeferredView";
 ﻿import React, { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Spinner } from "./components/ui/spinner";
+import { PortalDeparturePage } from './components/PortalDeparture/PortalDeparturePage';
+import { usePendingPracticeLogo } from "./hooks/usePendingPracticeLogo";
 import { notifyPractitionerRolesChanged } from "./utils/practitionerRolesChanged";
+import { StaffInvitationUpdates } from "./components/StaffInvitations/StaffInvitationUpdates";
 import { JoinAccessNotice, SettingUpAccess } from "./components/JoiningPractice/JoiningPractice";
 import { sessionGateFor } from "./utils/sessionGate";
 import { foundingAdminCreated } from "./utils/foundingAdminHandoff";
@@ -114,8 +118,8 @@ import { recordSessionEnd } from './services/sessionEndReason';
 import SessionEndedOverlay from './components/SessionEndedOverlay/SessionEndedOverlay';
 import { BillingExportServiceProvider } from "./services/BillingExportService.tsx";
 import { CampaignServiceProvider } from "./services/CampaignService.tsx";
-import CampaignsPage from "./pages/DashboardPage/CampaignsPage/CampaignsPage.tsx";
-import CampaignComposer from "./pages/DashboardPage/CampaignsPage/CampaignComposer.tsx";
+const CampaignsPage = deferredView(() => import("./pages/DashboardPage/CampaignsPage/CampaignsPage.tsx"));
+const CampaignComposer = deferredView(() => import("./pages/DashboardPage/CampaignsPage/CampaignComposer.tsx"));
 
 // pages
 import LoginPage from "./pages/LoginPage/LoginPage.tsx";
@@ -124,54 +128,55 @@ import PracticeContactDetails from "./pages/LoginPage/PracticeContactDetails.tsx
 import PracticeLandingPage from "./pages/PracticeLandingPage/PracticeLandingPage.tsx";
 import NeutralSignupPage from "./pages/NeutralEntry/NeutralSignupPage.tsx";
 import DashboardPage from "./pages/DashboardPage/DashboardPage.tsx";
-import ProfilePage from "./pages/DashboardPage/ProfilePage/ProfilePage.tsx";
-import PractitionerEditPatientProfilePage from "./pages/DashboardPage/PatientsPage/PatientPage/PractitionerEditPatientProfilePage/PractitionerEditPatientProfilePage.tsx";
-import RecordStream from "./pages/DashboardPage/PatientsPage/PatientPage/RecordStream/RecordStream.tsx";
-import VisitDetail from "./pages/DashboardPage/PatientsPage/PatientPage/RecordStream/VisitDetail.tsx";
-import ResultDetail from "./pages/DashboardPage/PatientsPage/PatientPage/RecordStream/ResultDetail.tsx";
-import EditProfilePage from "./pages/DashboardPage/ProfilePage/EditProfilePage/EditProfilePage.tsx";
-import BillingOverviewPage from "./pages/DashboardPage/BillingPage/BillingOverviewPage.tsx";
-import BillingInvoicesPage from "./pages/DashboardPage/BillingPage/BillingInvoicesPage.tsx";
-import PricingOptionsPage from "./pages/DashboardPage/BillingPage/PricingOptionsPage.tsx";
-import ReferralsPage from './pages/DashboardPage/ReferralsPage/ReferralsPage.tsx';
-import RecordsPage from './pages/DashboardPage/RecordsPage/RecordsPage.tsx';
-import RecordsConnections from './pages/DashboardPage/RecordsPage/RecordsConnections.tsx';
-import RecordsConnectionReturn from './pages/DashboardPage/RecordsPage/RecordsConnectionReturn.tsx';
-import MyRecordsConnections from './pages/DashboardPage/MyRecordsConnections/MyRecordsConnections.tsx';
-import MyRecordsConnectionReturn from './pages/DashboardPage/MyRecordsConnections/MyRecordsConnectionReturn.tsx';
-import BenchPage from './pages/DashboardPage/BenchPage/BenchPage.tsx';
-import DiagnosticOrdersPage from './pages/DashboardPage/DiagnosticOrdersPage/DiagnosticOrdersPage.tsx';
-import RecordDiagnosticResult from './pages/DashboardPage/DiagnosticOrdersPage/RecordDiagnosticResult/RecordDiagnosticResult.tsx';
-import ReadingPage from './pages/DashboardPage/ReadingPage/ReadingPage.tsx';
-import InboundRequisitionsPage from './pages/DashboardPage/InboundRequisitionsPage/InboundRequisitionsPage.tsx';
-import HeldLabResultsPage from './pages/DashboardPage/HeldLabResultsPage/HeldLabResultsPage.tsx';
-import BillingExportPage from "./pages/DashboardPage/BillingPage/BillingExportPage.tsx";
-import PatientInvoiceList from "./pages/DashboardPage/BillingPage/PatientInvoiceList.tsx";
-import MyHistoryPage from "./pages/DashboardPage/MyHistoryPage/MyHistoryPage.tsx";
-import MyInvoicesPage from "./pages/DashboardPage/MyInvoicesPage/MyInvoicesPage.tsx";
-import RelatedPersonsPage from "./pages/DashboardPage/RelatedPersonsPage/RelatedPersonsPage.tsx";
-import EditRelatedPersonPage from "./pages/DashboardPage/RelatedPersonsPage/EditRelatedPersonPage/EditRelatedPersonPage.tsx";
-import HomePage from "./pages/DashboardPage/HomePage/HomePage.tsx";
-import TaskPage from "./pages/DashboardPage/HomePage/TaskPage/TaskPage.tsx";
-import QuestionnairesPage from "./pages/DashboardPage/QuestionnairesPage/QuestionnairesPage.tsx";
-import AutomatedTasksPage from "./pages/DashboardPage/AutomatedTasksPage/AutomatedTasksPage.tsx";
-import PatientPortalPageSettings from "./pages/DashboardPage/PatientPortalPage/PatientPortalPageSettings.tsx";
-import FormSubmissionNotificationsSettings from "./pages/DashboardPage/FormSubmissionNotificationsPage/FormSubmissionNotificationsSettings.tsx";
-import PatientPaymentSettingsPage from "./pages/DashboardPage/PatientPaymentSettingsPage/PatientPaymentSettingsPage.tsx";
-import FaxSettingsPage from "./pages/DashboardPage/FaxSettingsPage/FaxSettingsPage.tsx";
-import SupportPage from "./pages/DashboardPage/SupportPage/SupportPage.tsx";
-import SupportTicketDetail from "./pages/DashboardPage/SupportPage/SupportTicketDetail.tsx";
-import MySupportPage from "./pages/DashboardPage/MySupportPage/MySupportPage.tsx";
-import MySupportTicketDetail from "./pages/DashboardPage/MySupportPage/MySupportTicketDetail.tsx";
-import AppointmentsPage from "./pages/DashboardPage/AppointmentsPage/AppointmentsPage.tsx";
-import ReceptionistHomePage from "./pages/DashboardPage/ReceptionistHomePage/ReceptionistHomePage.tsx";
-import ClinicianOverviewPage from "./pages/DashboardPage/ClinicianOverviewPage/ClinicianOverviewPage.tsx";
+const ProfilePage = deferredView(() => import("./pages/DashboardPage/ProfilePage/ProfilePage.tsx"));
+const PractitionerEditPatientProfilePage = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/PractitionerEditPatientProfilePage/PractitionerEditPatientProfilePage.tsx"));
+const RecordStream = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/RecordStream/RecordStream.tsx"));
+const VisitDetail = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/RecordStream/VisitDetail.tsx"));
+const ResultDetail = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/RecordStream/ResultDetail.tsx"));
+const EditProfilePage = deferredView(() => import("./pages/DashboardPage/ProfilePage/EditProfilePage/EditProfilePage.tsx"));
+const BillingOverviewPage = deferredView(() => import("./pages/DashboardPage/BillingPage/BillingOverviewPage.tsx"));
+const BillingInvoicesPage = deferredView(() => import("./pages/DashboardPage/BillingPage/BillingInvoicesPage.tsx"));
+const PricingOptionsPage = deferredView(() => import("./pages/DashboardPage/BillingPage/PricingOptionsPage.tsx"));
+const ReferralsPage = deferredView(() => import("./pages/DashboardPage/ReferralsPage/ReferralsPage.tsx"));
+const RecordsPage = deferredView(() => import("./pages/DashboardPage/RecordsPage/RecordsPage.tsx"));
+const RecordsConnections = deferredView(() => import("./pages/DashboardPage/RecordsPage/RecordsConnections.tsx"));
+const RecordsConnectionReturn = deferredView(() => import("./pages/DashboardPage/RecordsPage/RecordsConnectionReturn.tsx"));
+const MyRecordsConnections = deferredView(() => import("./pages/DashboardPage/MyRecordsConnections/MyRecordsConnections.tsx"));
+const MyRecordsConnectionReturn = deferredView(() => import("./pages/DashboardPage/MyRecordsConnections/MyRecordsConnectionReturn.tsx"));
+const BenchPage = deferredView(() => import("./pages/DashboardPage/BenchPage/BenchPage.tsx"));
+const DiagnosticOrdersPage = deferredView(() => import("./pages/DashboardPage/DiagnosticOrdersPage/DiagnosticOrdersPage.tsx"));
+const RecordDiagnosticResult = deferredView(() => import("./pages/DashboardPage/DiagnosticOrdersPage/RecordDiagnosticResult/RecordDiagnosticResult.tsx"));
+const ReadingPage = deferredView(() => import("./pages/DashboardPage/ReadingPage/ReadingPage.tsx"));
+const InboundRequisitionsPage = deferredView(() => import("./pages/DashboardPage/InboundRequisitionsPage/InboundRequisitionsPage.tsx"));
+const HeldLabResultsPage = deferredView(() => import("./pages/DashboardPage/HeldLabResultsPage/HeldLabResultsPage.tsx"));
+const BillingExportPage = deferredView(() => import("./pages/DashboardPage/BillingPage/BillingExportPage.tsx"));
+const PatientInvoiceList = deferredView(() => import("./pages/DashboardPage/BillingPage/PatientInvoiceList.tsx"));
+const MyHistoryPage = deferredView(() => import("./pages/DashboardPage/MyHistoryPage/MyHistoryPage.tsx"));
+const MyInvoicesPage = deferredView(() => import("./pages/DashboardPage/MyInvoicesPage/MyInvoicesPage.tsx"));
+const RelatedPersonsPage = deferredView(() => import("./pages/DashboardPage/RelatedPersonsPage/RelatedPersonsPage.tsx"));
+const EditRelatedPersonPage = deferredView(() => import("./pages/DashboardPage/RelatedPersonsPage/EditRelatedPersonPage/EditRelatedPersonPage.tsx"));
+const HomePage = deferredView(() => import("./pages/DashboardPage/HomePage/HomePage.tsx"));
+const TaskPage = deferredView(() => import("./pages/DashboardPage/HomePage/TaskPage/TaskPage.tsx"));
+const QuestionnairesPage = deferredView(() => import("./pages/DashboardPage/QuestionnairesPage/QuestionnairesPage.tsx"));
+const AutomatedTasksPage = deferredView(() => import("./pages/DashboardPage/AutomatedTasksPage/AutomatedTasksPage.tsx"));
+const PatientPortalPageSettings = deferredView(() => import("./pages/DashboardPage/PatientPortalPage/PatientPortalPageSettings.tsx"));
+const FormSubmissionNotificationsSettings = deferredView(() => import("./pages/DashboardPage/FormSubmissionNotificationsPage/FormSubmissionNotificationsSettings.tsx"));
+const PatientPaymentSettingsPage = deferredView(() => import("./pages/DashboardPage/PatientPaymentSettingsPage/PatientPaymentSettingsPage.tsx"));
+const FaxSettingsPage = deferredView(() => import("./pages/DashboardPage/FaxSettingsPage/FaxSettingsPage.tsx"));
+const SupportPage = deferredView(() => import("./pages/DashboardPage/SupportPage/SupportPage.tsx"));
+const SupportTicketDetail = deferredView(() => import("./pages/DashboardPage/SupportPage/SupportTicketDetail.tsx"));
+const MySupportPage = deferredView(() => import("./pages/DashboardPage/MySupportPage/MySupportPage.tsx"));
+const MySupportTicketDetail = deferredView(() => import("./pages/DashboardPage/MySupportPage/MySupportTicketDetail.tsx"));
+const AppointmentsPage = deferredView(() => import("./pages/DashboardPage/AppointmentsPage/AppointmentsPage.tsx"));
+const ReceptionistHomePage = deferredView(() => import("./pages/DashboardPage/ReceptionistHomePage/ReceptionistHomePage.tsx"));
+const ClinicianOverviewPage = deferredView(() => import("./pages/DashboardPage/ClinicianOverviewPage/ClinicianOverviewPage.tsx"));
 import ClinicianOverviewGate from "./components/ClinicianOverviewGate/ClinicianOverviewGate.tsx";
 import { EncounterSessionProviders } from "./pages/DashboardPage/ClinicianOverviewPage/EncounterSessionProviders.tsx";
-import PatientsPage from "./pages/DashboardPage/PatientsPage/PatientsPage.tsx";
-import PatientImportPage from "./pages/DashboardPage/PatientImportPage/PatientImportPage.tsx";
-import FormSubmissionsPage from "./pages/DashboardPage/FormSubmissionsPage/FormSubmissionsPage.tsx";
-import PatientPage, { RECORD_SECTION_GROUPS } from "./pages/DashboardPage/PatientsPage/PatientPage/PatientPage.tsx";
+const PatientsPage = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientsPage.tsx"));
+const PatientImportPage = deferredView(() => import("./pages/DashboardPage/PatientImportPage/PatientImportPage.tsx"));
+const FormSubmissionsPage = deferredView(() => import("./pages/DashboardPage/FormSubmissionsPage/FormSubmissionsPage.tsx"));
+const PatientPage = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/PatientPage.tsx"));
+import { RECORD_SECTION_GROUPS } from "./pages/DashboardPage/PatientsPage/PatientPage/staffChartSections";
 import { DeskChartGate } from "./pages/DashboardPage/PatientsPage/PatientPage/DeskChartGate.tsx";
 import SectionUnavailable from "./components/SectionUnavailable/SectionUnavailable.tsx";
 import StaffOnlySection from "./components/SectionUnavailable/StaffOnlySection.tsx";
@@ -183,12 +188,12 @@ import NotInThisWorkspace, {
   OnlyInWorkspaces,
   PATIENT_LIST_WORKSPACES,
 } from "./components/SectionUnavailable/NotInThisWorkspace.tsx";
-import PatientMessagesPage from "./pages/DashboardPage/PatientMessagesPage/PatientMessagesPage.tsx";
-import QuestionnairePage from "./pages/DashboardPage/QuestionnairesPage/QuestionnairePage/QuestionnairePage.tsx";
-import MessagesPage from "./pages/DashboardPage/MessagesPage/MessagesPage.tsx";
-import QuestionnaireSearchPage from "./pages/DashboardPage/QuestionnairesPage/QuestionnaireSearchPage/QuestionnaireSearchPage.tsx";
-import FamilyMemberHistories from "./pages/DashboardPage/ClinicalDataPage/FamilyMembersHistory/FamilyMemberHistories.tsx";
-import EditFamilyMemberHistoryPage from "./pages/DashboardPage/ClinicalDataPage/FamilyMembersHistory/FamilyMemberHistoryPage/EditFamilyMemberHistoryPage/EditFamilyMemberHistoryPage.tsx";
+const PatientMessagesPage = deferredView(() => import("./pages/DashboardPage/PatientMessagesPage/PatientMessagesPage.tsx"));
+const QuestionnairePage = deferredView(() => import("./pages/DashboardPage/QuestionnairesPage/QuestionnairePage/QuestionnairePage.tsx"));
+const MessagesPage = deferredView(() => import("./pages/DashboardPage/MessagesPage/MessagesPage.tsx"));
+const QuestionnaireSearchPage = deferredView(() => import("./pages/DashboardPage/QuestionnairesPage/QuestionnaireSearchPage/QuestionnaireSearchPage.tsx"));
+const FamilyMemberHistories = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/FamilyMembersHistory/FamilyMemberHistories.tsx"));
+const EditFamilyMemberHistoryPage = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/FamilyMembersHistory/FamilyMemberHistoryPage/EditFamilyMemberHistoryPage/EditFamilyMemberHistoryPage.tsx"));
 import OrganizationSetupPage from "./pages/OrganizationSetupPage/OrganizationSetupPage.tsx";
 import DetachInstallationCode from "./pages/OrganizationSetupPage/DetachInstallationCode.tsx";
 import { isAdoptedInstallationCode } from "./utils/wpAdminApi.ts";
@@ -198,85 +203,88 @@ import InvoicePayPage from "./pages/InvoicePayPage/InvoicePayPage.tsx";
 import { PAY_LINK_PATH } from "./utils/invoicePayLinkToken";
 import { CrossPortalGate } from "./components/CrossPortalGate/CrossPortalGate.tsx";
 import { AgencyTermsGate } from "./components/AgencyTermsGate/AgencyTermsGate.tsx";
+import { InvitedBackGate } from "./components/InvitedBack/InvitedBack.tsx";
 import CredentialUnlockPage from "./pages/CredentialUnlockPage/CredentialUnlockPage.tsx";
 import PhoneRecoveryPage from "./pages/PhoneRecoveryPage/PhoneRecoveryPage.tsx";
-import AuditEventsPage from "./pages/DashboardPage/AuditEventsPage/AuditEventsPage.tsx";
-import ReportsPage from "./pages/DashboardPage/ReportsPage/ReportsPage.tsx";
-import SchedulingReportPage from "./pages/DashboardPage/ReportsPage/SchedulingReportPage.tsx";
-import PracticeReportPage from "./pages/DashboardPage/ReportsPage/PracticeReportPage.tsx";
+const AuditEventsPage = deferredView(() => import("./pages/DashboardPage/AuditEventsPage/AuditEventsPage.tsx"));
+const ReportsPage = deferredView(() => import("./pages/DashboardPage/ReportsPage/ReportsPage.tsx"));
+const SchedulingReportPage = deferredView(() => import("./pages/DashboardPage/ReportsPage/SchedulingReportPage.tsx"));
+const PracticeReportPage = deferredView(() => import("./pages/DashboardPage/ReportsPage/PracticeReportPage.tsx"));
 import PaymentSuccessPage from "./pages/PaymentSuccessPage/PaymentSuccessPage.tsx";
 import PaymentErrorPage from "./pages/PaymentErrorPage/PaymentErrorPage.tsx";
 import SubscriptionPage from "./pages/SubscriptionPage/SubscriptionPage.tsx";
-import StaffMessagesPage from "./pages/DashboardPage/StaffMessagesPage/StaffMessagesPage.tsx";
+const StaffMessagesPage = deferredView(() => import("./pages/DashboardPage/StaffMessagesPage/StaffMessagesPage.tsx"));
 import { ClinicianInvitationLanding } from "./components/ClinicianInvitationNotice/ClinicianInvitationEntry.tsx";
 import { OwnerAcceptLanding } from "./components/OwnerAccept/OwnerAcceptPage.tsx";
-import ClinicalDataPage from "./pages/DashboardPage/ClinicalDataPage/ClinicalDataPage.tsx";
-import EditAllergyIntolerancePage from "./pages/DashboardPage/ClinicalDataPage/AllergyIntolerances/AllergyIntolerancePage/EditAllergyIntolerancePage/EditAllergyIntolerancePage.tsx";
-import PatientMedicationsPage from "./pages/DashboardPage/PatientMedicationsPage/PatientMedicationsPage.tsx";
-import MedicationsOverview from "./pages/DashboardPage/PatientMedicationsPage/MedicationsOverview/MedicationsOverview.tsx";
-import CarePlansOverview from "./pages/DashboardPage/CareProvisionPage/CarePlansOverview/CarePlansOverview.tsx";
-import EditConditionPage from "./pages/DashboardPage/ClinicalDataPage/Conditions/ConditionPage/ConditionPage.tsx";
-import EditProcedurePage from "./pages/DashboardPage/ClinicalDataPage/Procedures/Procedure/Procedure.tsx";
-import AllergyIntolerances from "./pages/DashboardPage/ClinicalDataPage/AllergyIntolerances/AllergyIntolerances.tsx";
-import Conditions from "./pages/DashboardPage/ClinicalDataPage/Conditions/Conditions.tsx";
-import Procedures from "./pages/DashboardPage/ClinicalDataPage/Procedures/Procedures.tsx";
-import DiagnosticsDataPage from "./pages/DashboardPage/DiagnosticsDataPage/DiagnosticsDataPage.tsx";
-import Observations from "./pages/DashboardPage/DiagnosticsDataPage/Observations/Observations.tsx";
-import EditObservationPage from "./pages/DashboardPage/DiagnosticsDataPage/Observations/ObservationPage/ObservationPage.tsx";
-import Immunizations from "./pages/DashboardPage/PatientMedicationsPage/Immunizations/Immunizations.tsx";
-import EditImmunizationPage from "./pages/DashboardPage/PatientMedicationsPage/Immunizations/ImmunizationPage/ImmunizationPage.tsx";
-import MedicationStatements from "./pages/DashboardPage/PatientMedicationsPage/MedicationStatements/MedicationStatements.tsx";
-import EditMedicationStatementPage from "./pages/DashboardPage/PatientMedicationsPage/MedicationStatements/MedicationStatementPage/MedicationStatementPage.tsx";
-import MedicationsPage from "./pages/DashboardPage/MedicationsPage/MedicationsPage.tsx";
-import EditMedicationPage from "./pages/DashboardPage/MedicationsPage/MedicationPage/MedicationPage.tsx";
-import CareProvisionPage from "./pages/DashboardPage/CareProvisionPage/CareProvisionPage.tsx";
-import CarePlans from "./pages/DashboardPage/CareProvisionPage/CarePlans/CarePlans.tsx";
-import EditCarePlanPage from "./pages/DashboardPage/CareProvisionPage/CarePlans/CarePlanPage/CarePlanPage.tsx";
-import CareTeams from "./pages/DashboardPage/CareProvisionPage/CareTeams/CareTeams.tsx";
-import EditCareTeamPage from "./pages/DashboardPage/CareProvisionPage/CareTeams/CareTeamPage/CareTeamPage.tsx";
-import OutsideProviders from "./pages/DashboardPage/CareProvisionPage/OutsideProviders/OutsideProviders.tsx";
-import DiagnosticReports from "./pages/DashboardPage/DiagnosticsDataPage/DiagnosticReports/DiagnosticReports.tsx";
-import DiagnosticReportRoute from "./pages/DashboardPage/DiagnosticsDataPage/DiagnosticReports/DiagnosticReportPage/DiagnosticReportRoute.tsx";
-import ImmunizationEvaluations from "./pages/DashboardPage/PatientMedicationsPage/ImmunizationEvaluations/ImmunizationEvaluations.tsx";
-import EditImmunizationEvaluationPage from "./pages/DashboardPage/PatientMedicationsPage/ImmunizationEvaluations/ImmunizationEvaluationPage/ImmunizationEvaluationPage.tsx";
-import ImmunizationRecommendations from "./pages/DashboardPage/PatientMedicationsPage/ImmunizationRecommendations/ImmunizationRecommendations.tsx";
-import EditImmunizationRecommendationPage from "./pages/DashboardPage/PatientMedicationsPage/ImmunizationRecommendations/ImmunizationRecommendationPage/ImmunizationRecommendationPage.tsx";
-import Goals from "./pages/DashboardPage/CareProvisionPage/Goals/Goals.tsx";
-import GoalRouteRedirect from "./pages/DashboardPage/CareProvisionPage/Goals/GoalRouteRedirect.tsx";
-import StaffRecordView from "./pages/DashboardPage/PatientsPage/PatientPage/StaffRecord/StaffRecordView.tsx";
-import NutritionOrders from "./pages/DashboardPage/CareProvisionPage/NutritionOrders/NutritionOrders.tsx";
-import PatientReferrals from "./pages/DashboardPage/CareProvisionPage/Referrals/Referrals.tsx";
-import PatientDiagnosticOrders from "./pages/DashboardPage/CareProvisionPage/DiagnosticOrders/DiagnosticOrders.tsx";
-import EditNutritionOrderPage from "./pages/DashboardPage/CareProvisionPage/NutritionOrders/NutritionOrderPage/NutritionOrderPage.tsx";
-import RiskAssessments from "./pages/DashboardPage/CareProvisionPage/RiskAssessments/RiskAssessments.tsx";
-import EditRiskAssessmentPage from "./pages/DashboardPage/CareProvisionPage/RiskAssessments/RiskAssessmentPage/RiskAssessmentPage.tsx";
-import VisionPrescriptions from "./pages/DashboardPage/CareProvisionPage/VisionPrescriptions/VisionPrescriptions.tsx";
-import EditVisionPrescriptionPage from "./pages/DashboardPage/CareProvisionPage/VisionPrescriptions/VisionPrescriptionPage/VisionPrescriptionPage.tsx";
-import AdverseEvents from "./pages/DashboardPage/ClinicalDataPage/AdverseEvents/AdverseEvents.tsx";
-import EditAdverseEventPage from "./pages/DashboardPage/ClinicalDataPage/AdverseEvents/AdverseEventPage/AdverseEventPage.tsx";
-import ClinicalImpressions from "./pages/DashboardPage/ClinicalDataPage/ClinicalImpressions/ClinicalImpressions.tsx";
-import EditClinicalImpressionPage from "./pages/DashboardPage/ClinicalDataPage/ClinicalImpressions/ClinicalImpressionPage/ClinicalImpressionPage.tsx";
-import DetectedIssues from "./pages/DashboardPage/ClinicalDataPage/DetectedIssues/DetectedIssues.tsx";
-import EditDetectedIssuePage from "./pages/DashboardPage/ClinicalDataPage/DetectedIssues/DetectedIssuePage/DetectedIssuePage.tsx";
-import Media from "./pages/DashboardPage/DiagnosticsDataPage/Media/Media.tsx";
-import EditMediaPage from "./pages/DashboardPage/DiagnosticsDataPage/Media/MediaPage/MediaPage.tsx";
-import ImagingStudies from "./pages/DashboardPage/DiagnosticsDataPage/ImagingStudies/ImagingStudies.tsx";
-import ImagingStudyViewer from "./pages/DashboardPage/DiagnosticsDataPage/ImagingStudies/ImagingStudyViewer.tsx";
-import MedicationRequests from "./pages/DashboardPage/PatientMedicationsPage/MedicationRequests/MedicationRequests.tsx";
-import EditMedicationRequestPage from "./pages/DashboardPage/PatientMedicationsPage/MedicationRequests/MedicationRequestPage/MedicationRequestPage.tsx";
-import MedicationAdministrations from "./pages/DashboardPage/PatientMedicationsPage/MedicationAdministrations/MedicationAdministrations.tsx";
-import EditMedicationAdministrationPage from "./pages/DashboardPage/PatientMedicationsPage/MedicationAdministrations/MedicationAdministrationPage/MedicationAdministrationPage.tsx";
-import MedicationDispenses from "./pages/DashboardPage/PatientMedicationsPage/MedicationDispenses/MedicationDispenses.tsx";
-import EditMedicationDispensePage from "./pages/DashboardPage/PatientMedicationsPage/MedicationDispenses/MedicationDispensePage/MedicationDispensePage.tsx";
-import PatientManagementPage from "./pages/DashboardPage/PatientManagementPage/PatientManagementPage.tsx";
-import Encounters from "./pages/DashboardPage/PatientManagementPage/Encounters/Encounters.tsx";
-import EditEncounterPage from "./pages/DashboardPage/PatientManagementPage/Encounters/EncounterPage/EncounterPage.tsx";
-import EpisodesOfCare from "./pages/DashboardPage/PatientManagementPage/EpisodesOfCare/EpisodesOfCare.tsx";
-import EditEpisodeOfCarePage from "./pages/DashboardPage/PatientManagementPage/EpisodesOfCare/EpisodeOfCarePage/EpisodeOfCarePage.tsx";
-import CoverageListPage from "./pages/DashboardPage/InsurancePage/CoverageListPage/CoverageListPage.tsx";
-import PatientNotes from "./components/PatientNotes/PatientNotes.tsx";
-import PatientAccessLog from "./pages/DashboardPage/PatientsPage/PatientPage/PatientAccessLog/PatientAccessLog.tsx";
-import PatientSnapshot from "./components/PatientSnapshot/PatientSnapshot.tsx";
+const ClinicalDataPage = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/ClinicalDataPage.tsx"));
+const EditAllergyIntolerancePage = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/AllergyIntolerances/AllergyIntolerancePage/EditAllergyIntolerancePage/EditAllergyIntolerancePage.tsx"));
+const PatientMedicationsPage = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/PatientMedicationsPage.tsx"));
+const MedicationsOverview = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/MedicationsOverview/MedicationsOverview.tsx"));
+const CarePlansOverview = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/CarePlansOverview/CarePlansOverview.tsx"));
+const EditConditionPage = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/Conditions/ConditionPage/ConditionPage.tsx"));
+const EditProcedurePage = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/Procedures/Procedure/Procedure.tsx"));
+const AllergyIntolerances = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/AllergyIntolerances/AllergyIntolerances.tsx"));
+const Conditions = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/Conditions/Conditions.tsx"));
+const Procedures = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/Procedures/Procedures.tsx"));
+const DiagnosticsDataPage = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/DiagnosticsDataPage.tsx"));
+const Observations = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/Observations/Observations.tsx"));
+const EditObservationPage = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/Observations/ObservationPage/ObservationPage.tsx"));
+const Immunizations = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/Immunizations/Immunizations.tsx"));
+const EditImmunizationPage = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/Immunizations/ImmunizationPage/ImmunizationPage.tsx"));
+const MedicationStatements = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/MedicationStatements/MedicationStatements.tsx"));
+const EditMedicationStatementPage = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/MedicationStatements/MedicationStatementPage/MedicationStatementPage.tsx"));
+const MedicationsPage = deferredView(() => import("./pages/DashboardPage/MedicationsPage/MedicationsPage.tsx"));
+const EditMedicationPage = deferredView(() => import("./pages/DashboardPage/MedicationsPage/MedicationPage/MedicationPage.tsx"));
+const CareProvisionPage = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/CareProvisionPage.tsx"));
+const CarePlans = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/CarePlans/CarePlans.tsx"));
+const EditCarePlanPage = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/CarePlans/CarePlanPage/CarePlanPage.tsx"));
+const CareTeams = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/CareTeams/CareTeams.tsx"));
+const EditCareTeamPage = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/CareTeams/CareTeamPage/CareTeamPage.tsx"));
+const OutsideProviders = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/OutsideProviders/OutsideProviders.tsx"));
+const DiagnosticReports = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/DiagnosticReports/DiagnosticReports.tsx"));
+const DiagnosticReportRoute = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/DiagnosticReports/DiagnosticReportPage/DiagnosticReportRoute.tsx"));
+const ImmunizationEvaluations = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/ImmunizationEvaluations/ImmunizationEvaluations.tsx"));
+const EditImmunizationEvaluationPage = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/ImmunizationEvaluations/ImmunizationEvaluationPage/ImmunizationEvaluationPage.tsx"));
+const ImmunizationRecommendations = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/ImmunizationRecommendations/ImmunizationRecommendations.tsx"));
+const EditImmunizationRecommendationPage = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/ImmunizationRecommendations/ImmunizationRecommendationPage/ImmunizationRecommendationPage.tsx"));
+const Goals = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/Goals/Goals.tsx"));
+const GoalRouteRedirect = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/Goals/GoalRouteRedirect.tsx"));
+const StaffRecordView = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/StaffRecord/StaffRecordView.tsx"));
+const NutritionOrders = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/NutritionOrders/NutritionOrders.tsx"));
+const PatientReferrals = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/Referrals/Referrals.tsx"));
+const PatientDiagnosticOrders = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/DiagnosticOrders/DiagnosticOrders.tsx"));
+const EditNutritionOrderPage = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/NutritionOrders/NutritionOrderPage/NutritionOrderPage.tsx"));
+const RiskAssessments = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/RiskAssessments/RiskAssessments.tsx"));
+const EditRiskAssessmentPage = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/RiskAssessments/RiskAssessmentPage/RiskAssessmentPage.tsx"));
+const VisionPrescriptions = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/VisionPrescriptions/VisionPrescriptions.tsx"));
+const EditVisionPrescriptionPage = deferredView(() => import("./pages/DashboardPage/CareProvisionPage/VisionPrescriptions/VisionPrescriptionPage/VisionPrescriptionPage.tsx"));
+const AdverseEvents = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/AdverseEvents/AdverseEvents.tsx"));
+const EditAdverseEventPage = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/AdverseEvents/AdverseEventPage/AdverseEventPage.tsx"));
+const ClinicalImpressions = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/ClinicalImpressions/ClinicalImpressions.tsx"));
+const EditClinicalImpressionPage = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/ClinicalImpressions/ClinicalImpressionPage/ClinicalImpressionPage.tsx"));
+const DetectedIssues = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/DetectedIssues/DetectedIssues.tsx"));
+const EditDetectedIssuePage = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/DetectedIssues/DetectedIssuePage/DetectedIssuePage.tsx"));
+const Media = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/Media/Media.tsx"));
+const EditMediaPage = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/Media/MediaPage/MediaPage.tsx"));
+const ImagingStudies = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/ImagingStudies/ImagingStudies.tsx"));
+const ImagingStudyViewer = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/ImagingStudies/ImagingStudyViewer.tsx"));
+const MedicationRequests = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/MedicationRequests/MedicationRequests.tsx"));
+const EditMedicationRequestPage = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/MedicationRequests/MedicationRequestPage/MedicationRequestPage.tsx"));
+const MedicationAdministrations = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/MedicationAdministrations/MedicationAdministrations.tsx"));
+const EditMedicationAdministrationPage = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/MedicationAdministrations/MedicationAdministrationPage/MedicationAdministrationPage.tsx"));
+const MedicationDispenses = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/MedicationDispenses/MedicationDispenses.tsx"));
+const EditMedicationDispensePage = deferredView(() => import("./pages/DashboardPage/PatientMedicationsPage/MedicationDispenses/MedicationDispensePage/MedicationDispensePage.tsx"));
+const PatientManagementPage = deferredView(() => import("./pages/DashboardPage/PatientManagementPage/PatientManagementPage.tsx"));
+const Encounters = deferredView(() => import("./pages/DashboardPage/PatientManagementPage/Encounters/Encounters.tsx"));
+const EditEncounterPage = deferredView(() => import("./pages/DashboardPage/PatientManagementPage/Encounters/EncounterPage/EncounterPage.tsx"));
+const EpisodesOfCare = deferredView(() => import("./pages/DashboardPage/PatientManagementPage/EpisodesOfCare/EpisodesOfCare.tsx"));
+const VisitsPage = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/RecordStream/VisitsPage.tsx"));
+const ResultsPage = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/RecordStream/ResultsPage.tsx"));
+const EditEpisodeOfCarePage = deferredView(() => import("./pages/DashboardPage/PatientManagementPage/EpisodesOfCare/EpisodeOfCarePage/EpisodeOfCarePage.tsx"));
+const CoverageListPage = deferredView(() => import("./pages/DashboardPage/InsurancePage/CoverageListPage/CoverageListPage.tsx"));
+const PatientNotes = deferredView(() => import("./components/PatientNotes/PatientNotes.tsx"));
+const PatientAccessLog = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/PatientAccessLog/PatientAccessLog.tsx"));
+const PatientSnapshot = deferredView(() => import("./components/PatientSnapshot/PatientSnapshot.tsx"));
 import ErrorBoundary from "./components/ErrorBoundary/ErrorBoundary.tsx";
 import { demoTabAtLoad } from "./services/authStorage";
 import { demoClinicOrganization } from "./utils/demoClinic";
@@ -298,59 +306,60 @@ import {
   useIsPatientViewer,
   FrameIdentity,
 } from "./components/PortalFrameHeader/patientFrameSlots.tsx";
-import AnchorList from "./components/AnchorView/AnchorList.tsx";
-import AnchorView from "./components/AnchorView/AnchorView.tsx";
-import DeviceDataPage from "./pages/DashboardPage/DeviceDataPage/DeviceDataPage.tsx";
-import Devices from "./pages/DashboardPage/DeviceDataPage/Devices/Devices.tsx";
-import EditDevicePage from "./pages/DashboardPage/DeviceDataPage/Devices/DevicePage/DevicePage.tsx";
-import DeviceUseStatements from "./pages/DashboardPage/DeviceDataPage/DeviceUseStatements/DeviceUseStatements.tsx";
-import EditDeviceUseStatementPage from "./pages/DashboardPage/DeviceDataPage/DeviceUseStatements/DeviceUseStatement/DeviceUseStatement.tsx";
-import DeviceRequests from "./pages/DashboardPage/DeviceDataPage/DeviceRequests/DeviceRequests.tsx";
-import EditDeviceRequestPage from "./pages/DashboardPage/DeviceDataPage/DeviceRequests/DeviceRequestPage/DeviceRequestPage.tsx";
-import PatientTasks from "./pages/DashboardPage/PatientsPage/PatientPage/PatientTasks/PatientTasks.tsx";
-import PatientTaskPage from "./pages/DashboardPage/PatientsPage/PatientPage/PatientTasks/PatientTaskPage/PatientTaskPage.tsx";
-import PatientAppointments from "./pages/DashboardPage/PatientsPage/PatientPage/PatientAppointments/PatientAppointments.tsx";
-import PatientQuestionnaireResponses from "./pages/DashboardPage/PatientsPage/PatientPage/PatientQuestionnaireResponses/PatientQuestionnaireResponses.tsx";
-import SchedulesPage from "./pages/DashboardPage/SchedulesPage/SchedulesPage.tsx";
-import ConsentsPage from "./pages/DashboardPage/ConsentsPage/ConsentsPage.tsx";
-import EditConsentPage from "./pages/DashboardPage/ConsentsPage/ConsentPage/EditConsentPage/EditConsentPage.tsx";
-import PatientSettingsPage from "./pages/DashboardPage/PatientSettingsPage/PatientSettingsPage.tsx";
-import MyProvidersPage from "./pages/DashboardPage/MyProvidersPage/MyProvidersPage.tsx";
-import ProviderDeepLinkRedirect from "./pages/DashboardPage/MyProvidersPage/ProviderDeepLinkRedirect.tsx";
-import CareTeamsPage from "./pages/DashboardPage/CareTeamsPage/CareTeamsPage.tsx";
-import StaffCareTeamsPage from "./pages/DashboardPage/StaffCareTeamsPage/StaffCareTeamsPage.tsx";
-import OrganizationPage from "./pages/DashboardPage/OrganizationPage/OrganizationPage.tsx";
-import LocationsPage from "./pages/DashboardPage/OrganizationPage/LocationsPage/LocationsPage.tsx";
-import HealthcareServicesPage from "./pages/DashboardPage/OrganizationPage/HealthcareServicesPage/HealthcareServicesPage.tsx";
-import EditLocationPage from "./pages/DashboardPage/OrganizationPage/LocationsPage/LocationPage/LocationPage.tsx";
-import EditHealthcareServicePage from "./pages/DashboardPage/OrganizationPage/HealthcareServicesPage/HealthcareServicePage/HealthcareServicePage.tsx";
-import BaaPage from "./pages/DashboardPage/OrganizationPage/BaaPage/BaaPage.tsx";
-import MsaAcceptPage from "./pages/DashboardPage/OrganizationPage/BaaPage/MsaAcceptPage.tsx";
+const AnchorList = deferredView(() => import("./components/AnchorView/AnchorList.tsx"));
+const AnchorView = deferredView(() => import("./components/AnchorView/AnchorView.tsx"));
+const DeviceDataPage = deferredView(() => import("./pages/DashboardPage/DeviceDataPage/DeviceDataPage.tsx"));
+const Devices = deferredView(() => import("./pages/DashboardPage/DeviceDataPage/Devices/Devices.tsx"));
+const EditDevicePage = deferredView(() => import("./pages/DashboardPage/DeviceDataPage/Devices/DevicePage/DevicePage.tsx"));
+const DeviceUseStatements = deferredView(() => import("./pages/DashboardPage/DeviceDataPage/DeviceUseStatements/DeviceUseStatements.tsx"));
+const EditDeviceUseStatementPage = deferredView(() => import("./pages/DashboardPage/DeviceDataPage/DeviceUseStatements/DeviceUseStatement/DeviceUseStatement.tsx"));
+const DeviceRequests = deferredView(() => import("./pages/DashboardPage/DeviceDataPage/DeviceRequests/DeviceRequests.tsx"));
+const EditDeviceRequestPage = deferredView(() => import("./pages/DashboardPage/DeviceDataPage/DeviceRequests/DeviceRequestPage/DeviceRequestPage.tsx"));
+const PatientTasks = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/PatientTasks/PatientTasks.tsx"));
+const PatientTaskPage = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/PatientTasks/PatientTaskPage/PatientTaskPage.tsx"));
+const PatientAppointments = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/PatientAppointments/PatientAppointments.tsx"));
+const PatientQuestionnaireResponses = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/PatientQuestionnaireResponses/PatientQuestionnaireResponses.tsx"));
+const SchedulesPage = deferredView(() => import("./pages/DashboardPage/SchedulesPage/SchedulesPage.tsx"));
+const ConsentsPage = deferredView(() => import("./pages/DashboardPage/ConsentsPage/ConsentsPage.tsx"));
+const EditConsentPage = deferredView(() => import("./pages/DashboardPage/ConsentsPage/ConsentPage/EditConsentPage/EditConsentPage.tsx"));
+const PatientSettingsPage = deferredView(() => import("./pages/DashboardPage/PatientSettingsPage/PatientSettingsPage.tsx"));
+const MyProvidersPage = deferredView(() => import("./pages/DashboardPage/MyProvidersPage/MyProvidersPage.tsx"));
+const ProviderDeepLinkRedirect = deferredView(() => import("./pages/DashboardPage/MyProvidersPage/ProviderDeepLinkRedirect.tsx"));
+const CareTeamsPage = deferredView(() => import("./pages/DashboardPage/CareTeamsPage/CareTeamsPage.tsx"));
+const StaffCareTeamsPage = deferredView(() => import("./pages/DashboardPage/StaffCareTeamsPage/StaffCareTeamsPage.tsx"));
+const OrganizationPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/OrganizationPage.tsx"));
+const LocationsPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/LocationsPage/LocationsPage.tsx"));
+const HealthcareServicesPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/HealthcareServicesPage/HealthcareServicesPage.tsx"));
+const EditLocationPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/LocationsPage/LocationPage/LocationPage.tsx"));
+const EditHealthcareServicePage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/HealthcareServicesPage/HealthcareServicePage/HealthcareServicePage.tsx"));
+const BaaPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/BaaPage/BaaPage.tsx"));
+const MsaAcceptPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/BaaPage/MsaAcceptPage.tsx"));
 import { MsaRecoveryAccess } from "./pages/DashboardPage/OrganizationPage/BaaPage/MsaRecovery";
 import { useOrganizationOwnerService } from "./services/OrganizationOwnerService";
 import { referencesPractitioner } from "./components/OrganizationOwnerNotice/ownerReference";
-import DiagnosticsPage from "./pages/DashboardPage/OrganizationPage/DiagnosticsPage/DiagnosticsPage.tsx";
-import BookingAndRemindersPage from "./pages/DashboardPage/OrganizationPage/BookingAndRemindersPage.tsx";
-import CampaignSendingDomainPage from "./pages/DashboardPage/CampaignsPage/CampaignSendingDomainPage.tsx";
-import ReferralsSettingsPage from "./pages/DashboardPage/OrganizationPage/ReferralsSettingsPage.tsx";
-import AgreementsPage from "./pages/DashboardPage/OrganizationPage/AgreementsPage.tsx";
-import ClinicianReadinessPage from "./pages/DashboardPage/OrganizationPage/ClinicianReadinessPage.tsx";
-import PracticeAccountPage from "./pages/DashboardPage/OrganizationPage/PracticeAccountPage.tsx";
-import PracticeClosurePage from "./pages/DashboardPage/OrganizationPage/PracticeClosure/PracticeClosurePage.tsx";
+const DiagnosticsPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/DiagnosticsPage/DiagnosticsPage.tsx"));
+const BookingAndRemindersPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/BookingAndRemindersPage.tsx"));
+const CampaignSendingDomainPage = deferredView(() => import("./pages/DashboardPage/CampaignsPage/CampaignSendingDomainPage.tsx"));
+const ReferralsSettingsPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/ReferralsSettingsPage.tsx"));
+const AgreementsPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/AgreementsPage.tsx"));
+const ClinicianReadinessPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/ClinicianReadinessPage.tsx"));
+const PracticeAccountPage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/PracticeAccountPage.tsx"));
+const PracticeClosurePage = deferredView(() => import("./pages/DashboardPage/OrganizationPage/PracticeClosure/PracticeClosurePage.tsx"));
 import { staffRecordRoutes } from "./pages/DashboardPage/UsersPage/UserPage/staffRecordRoutes.tsx";
 import SignupPage from "./pages/SignupPage/SignupPage.tsx";
-import UsersPage from "./pages/DashboardPage/UsersPage/UsersPage.tsx";
-import NewUserPage from "./pages/DashboardPage/UsersPage/NewUserPage/NewUserPage.tsx";
-import RolePermissionsPage from "./pages/DashboardPage/UsersPage/RolePermissionsPage/RolePermissionsPage.tsx";
-import DocumentReferences from "./pages/DashboardPage/DocumentReferences/DocumentReferences.tsx";
-import EditDocumentReferencePage from "./pages/DashboardPage/DocumentReferences/DocumentReference/DocumentReference.tsx";
-import PatientQuestionnaireResponse from "./pages/DashboardPage/PatientsPage/PatientPage/PatientQuestionnaireResponses/PatientQuestionnaireResponse/PatientQuestionnaireResponse.tsx";
-import BodyStructures from "./pages/DashboardPage/DiagnosticsDataPage/BodyStructures/BodyStructures.tsx";
-import EditBodyStructurePage from "./pages/DashboardPage/DiagnosticsDataPage/BodyStructures/BodyStructurePage/BodyStructurePage.tsx";
+const UsersPage = deferredView(() => import("./pages/DashboardPage/UsersPage/UsersPage.tsx"));
+const NewUserPage = deferredView(() => import("./pages/DashboardPage/UsersPage/NewUserPage/NewUserPage.tsx"));
+const RolePermissionsPage = deferredView(() => import("./pages/DashboardPage/UsersPage/RolePermissionsPage/RolePermissionsPage.tsx"));
+const DocumentReferences = deferredView(() => import("./pages/DashboardPage/DocumentReferences/DocumentReferences.tsx"));
+const EditDocumentReferencePage = deferredView(() => import("./pages/DashboardPage/DocumentReferences/DocumentReference/DocumentReference.tsx"));
+const PatientQuestionnaireResponse = deferredView(() => import("./pages/DashboardPage/PatientsPage/PatientPage/PatientQuestionnaireResponses/PatientQuestionnaireResponse/PatientQuestionnaireResponse.tsx"));
+const BodyStructures = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/BodyStructures/BodyStructures.tsx"));
+const EditBodyStructurePage = deferredView(() => import("./pages/DashboardPage/DiagnosticsDataPage/BodyStructures/BodyStructurePage/BodyStructurePage.tsx"));
 
 // billing
 import { BillingProvider, useBillingContext } from './services/BillingContext.tsx';
 import BillingLimitModal from './components/BillingLimitModal/BillingLimitModal.tsx';
+import PaidSeatApplier from './components/ClinicianSeat/PaidSeatApplier.tsx';
 
 // video
 import { CallOverlay } from './components/video/CallOverlay';
@@ -383,7 +392,7 @@ import { isStaffMessagingWorkspace } from './utils/staffWorkspaceAccess';
 import { classifyOrgFetchFailure } from './utils/orgFetchFailure';
 import { hostedLabel, hostedMountContext, isHostedMount, isOrglessPatientsHost, rootSiteUrl } from './utils/hostedMount';
 import { captureCampaignCtaAttribution } from './utils/campaignCtaAttribution';
-import { NotificationLinkOpener } from './components/NotificationLink/NotificationLinkOpener';
+import { NotificationLinkGate } from './components/NotificationLink/NotificationLinkOpener';
 import { patientPortalEnabled } from './utils/patientPortalAccess';
 import { OverlayViewerContext } from './lib/overlayPresentation';
 import { isAdolescentSelf } from './utils/adolescentFeatureGate';
@@ -437,9 +446,12 @@ const BillingWebSocketHandler: React.FC = () => {
 
         const handleBillingEvent = (event: string, data: unknown) => {
             refreshBilling();
-            if (event.includes('.practitionerrole.') && data && typeof data === 'object'
-                && (data as { resourceType?: string }).resourceType === 'PractitionerRole') {
-                notifyPractitionerRolesChanged(data as import('fhir/r4').PractitionerRole);
+            // The socket hands over the event, with the role inside it; a seat given to the signed-in clinician
+            // elsewhere takes effect in this session from here, token and all.
+            const role = data && typeof data === 'object' ? (data as { data?: unknown }).data : undefined;
+            if (event.includes('.practitionerrole.') && role && typeof role === 'object'
+                && (role as { resourceType?: string }).resourceType === 'PractitionerRole') {
+                notifyPractitionerRolesChanged(role as import('fhir/r4').PractitionerRole);
             }
         };
 
@@ -536,6 +548,7 @@ const IdleTimeout = ({ children }: { children: React.ReactNode }) => {
 };
 
 const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
+  usePendingPracticeLogo();
   const installationId = environment.wpData?.installationId;
   const context = environment.wpData?.context;
 
@@ -924,6 +937,12 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
   const adoptedCode = isAdoptedInstallationCode(installationId) ? installationId : undefined;
 
   if (!organizationExists) {
+    if (isWpAdminMount() && installationId.startsWith('practice-connected:')) {
+      return <DismissibleAlert status="error">
+        This website is connected to a practice, but the practice could not be loaded. Try again or contact Akashic support.
+        <button type="button" className="btn btn-blue-ghost" onClick={() => void checkOrganization()}>Check connection</button>
+      </DismissibleAlert>;
+    }
     if (isWpAdminMount()) {
       return <OrganizationSetupPage installationId={installationId} onFounded={checkOrganization} />;
     }
@@ -994,7 +1013,9 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
               <DetachInstallationCode code={adoptedCode} />
           )}
           <BillingWebSocketHandler />
+          <StaffInvitationUpdates />
           <BillingLimitModal />
+          <PaidSeatApplier />
           <BillingGate>
               {children}
           </BillingGate>
@@ -1425,7 +1446,8 @@ const RequireStaffPermission = ({
  *
  * It now waits, like its three siblings. An absent workspace is not a wrong one.
  */
-const RequirePlatformManager = () => {
+// Forms also open in the Administrator hat; the server decides who may change them.
+const RequirePlatformManager = ({ alsoAdministrator = false }: { alsoAdministrator?: boolean }) => {
   const { USER_ROLES } = useAuthServiceContext();
   const { activeWorkspace } = useStaffPermissionServiceContext();
   const patientViewer = useSettledPatientViewer();
@@ -1441,7 +1463,7 @@ const RequirePlatformManager = () => {
     return <LoadingSpinner gate="platform-manager-workspace" />;
   }
 
-  return activeWorkspace === USER_ROLES.PLATFORM_MANAGER ? (
+  return activeWorkspace === USER_ROLES.PLATFORM_MANAGER || (alsoAdministrator && activeWorkspace === USER_ROLES.ADMIN) ? (
     <Outlet />
   ) : (
     <Navigate to="/dashboard/home" replace />
@@ -1540,7 +1562,7 @@ const RequireAdultSelf = () => {
 // The practice front door. A signed-out visitor on a hosted PATIENT mount gets the landing page;
 // every other mount keeps the redirect it has always had, because a WordPress page is the practice own
 // site already and its root is not ours to take.
-const RootEntry = () => {
+export const RootEntry = () => {
   const { isLoggedIn } = useAuthServiceContext();
 
   // The org-less portal has no practice to land on; its front door is the sign-in.
@@ -2239,7 +2261,7 @@ const renderPatientRoutes = ({ patientPay = false, selfView = false }: { patient
           path="body-structures/:bodyStructureId"
           element={<EditBodyStructurePage />}
         />
-        <Route path="diagnostics-reports" element={<DiagnosticReports />} />
+        <Route path="diagnostics-reports" element={selfView ? <ResultsPage /> : <DiagnosticReports />} />
         <Route
           path="diagnostics-reports/:diagnosticsReportId"
           element={<DiagnosticReportRoute />}
@@ -2349,13 +2371,15 @@ const renderPatientRoutes = ({ patientPay = false, selfView = false }: { patient
       </Route>
       <Route path="management" element={<PatientManagementPage />}>
         <Route index element={<Navigate to="encounters" />} />
-        <Route path="encounters" element={<Encounters />} />
+        {/* The patient's own Visits page; staff keep the encounter list. */}
+        <Route path="encounters" element={selfView ? <VisitsPage /> : <Encounters />} />
         <Route path="encounters/:encounterId" element={<EditEncounterPage />} />
         <Route
           path="encounters/:encounterId/:appointmentId"
           element={<EditEncounterPage />}
         />
-        <Route path="episodes-of-care" element={<EpisodesOfCare />} />
+        {/* Courses of care live on the patient's Visits page: one page, two links in. */}
+        <Route path="episodes-of-care" element={selfView ? <Navigate to="/dashboard/patient/management/encounters" replace /> : <EpisodesOfCare />} />
         <Route
           path="episodes-of-care/:episodeOfCareId"
           element={<EditEpisodeOfCarePage />}
@@ -2416,7 +2440,9 @@ const isCredentialRecoveryPath = (pathname: string): boolean =>
 
 const AppRoutesGate = () => {
   const { pathname } = useLocation();
-  const { crossPortalConflict, agencyTermsOwed } = useAuthServiceContext();
+  const { crossPortalConflict, agencyTermsOwed, invitedBack } = useAuthServiceContext();
+
+  if (pathname === '/portal-departure') return <PortalDeparturePage />;
 
   if (isCredentialRecoveryPath(pathname)) {
     return (
@@ -2458,6 +2484,10 @@ const AppRoutesGate = () => {
     return <AgencyTermsGate />;
   }
 
+  if (invitedBack) {
+    return <InvitedBackGate />;
+  }
+
   return (
     <>
       {/* The one way out that is reachable everywhere this gate is - OrganizationCheck below renders
@@ -2470,7 +2500,7 @@ const AppRoutesGate = () => {
             {/* Card 288 — inside OrganizationCheck so it only runs for a resolved, signed-in session,
                 and OUTSIDE the routes so navigating does not remount the clock and reset the hour. */}
             <IdleTimeout>
-            <NotificationLinkOpener />
+            <NotificationLinkGate>
             <PaginatorServiceProvider>
               <ErrorBoundary>
               <Routes>
@@ -2743,7 +2773,7 @@ const AppRoutesGate = () => {
                     {/* Staff routes */}
                     <Route element={<RequirePractitioner />}>
                       <Route element={<RequireBuiltInStaffWorkspace />}>
-                        <Route element={<RequirePlatformManager />}>
+                        <Route element={<RequirePlatformManager alsoAdministrator />}>
                         <Route
                           path="questionnaires"
                           element={
@@ -2766,6 +2796,8 @@ const AppRoutesGate = () => {
                           path="questionnaires/:id"
                           element={<QuestionnairePage />}
                         />
+                        </Route>
+                        <Route element={<RequirePlatformManager />}>
                         <Route
                           path="automated-tasks"
                           element={<AutomatedTasksPage />}
@@ -2910,6 +2942,7 @@ const AppRoutesGate = () => {
                   makes its timing stop mattering rather than the position being load-bearing. */}
               <div id="akashic-overlay-root"><CallOverlay /></div>
             </PaginatorServiceProvider>
+            </NotificationLinkGate>
             </IdleTimeout>
       </OrganizationCheck>
     </>

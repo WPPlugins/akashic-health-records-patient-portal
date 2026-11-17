@@ -7,6 +7,7 @@ import {
   WORKSPACE_REQUIRED_ORG_ROLE,
   getOrgRoleByCode,
   getOrganizationRoleCodes,
+  getPractitionerRoleWorkspaces,
   type StaffWorkspace,
 } from "./staffRoleCatalog.ts";
 import { isClinicianEnabled } from "./clinicianEnabled.ts";
@@ -39,6 +40,12 @@ import { isClinicianEnabled } from "./clinicianEnabled.ts";
  */
 
 const RECEPTIONIST_ROLE_CODE = "receptionist";
+
+// The server counts a role with the Receptionist workspace as front desk (an owner holds it from setup), and a
+// patient's view of a role carries that one workspace value for this test.
+const answersFrontDesk = (role: PractitionerRole): boolean =>
+  roleCodes(role).includes(RECEPTIONIST_ROLE_CODE)
+  || getPractitionerRoleWorkspaces(role).includes(STAFF_WORKSPACES.RECEPTIONIST);
 
 const activeRolesOf = (practitionerWithRoles: PractitionerWithRoles): PractitionerRole[] =>
   (practitionerWithRoles.roles ?? []).filter((role) => role.active !== false);
@@ -194,7 +201,7 @@ export const organizationIdsWithFrontDesk = (
 
   for (const practitionerWithRoles of practitionersList) {
     for (const role of activeRolesOf(practitionerWithRoles)) {
-      if (!roleCodes(role).includes(RECEPTIONIST_ROLE_CODE)) continue;
+      if (!answersFrontDesk(role)) continue;
       const id = organizationIdOf(role);
       if (id) ids.add(id);
     }
@@ -211,7 +218,7 @@ export const frontDeskAnswererCount = (
 ): number =>
   practitionersList.filter((practitionerWithRoles) =>
     activeRolesOf(practitionerWithRoles).some((role) =>
-      roleCodes(role).includes(RECEPTIONIST_ROLE_CODE) && organizationIdOf(role) === organizationId,
+      answersFrontDesk(role) && organizationIdOf(role) === organizationId,
     ),
   ).length;
 

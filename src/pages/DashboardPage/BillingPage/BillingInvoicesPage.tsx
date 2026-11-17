@@ -10,6 +10,7 @@
 import { useState } from 'react';
 import type { Invoice } from 'fhir/r4';
 import { useStaffPermissionServiceContext, usePaginatorServiceContext } from '../../../services';
+import { useInSandbox } from '../../../components/SandboxMode/sandboxSends';
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import InvoiceEditor from './InvoiceEditor';
 import InvoiceList from './InvoiceList';
@@ -20,6 +21,7 @@ const invoiceNumber = (invoice: Invoice): string | undefined =>
 
 const BillingInvoicesPage = () => {
     const { canManage } = useStaffPermissionServiceContext();
+    const inSandbox = useInSandbox();
     const { actions } = usePaginatorServiceContext();
     const [editorOpen, setEditorOpen] = useState(false);
     // WHAT JUST HAPPENED, BECAUSE NOTHING SAID SO. Issuing an invoice closed the dialog and left the
@@ -68,6 +70,7 @@ const BillingInvoicesPage = () => {
                     setJustSaved(
                         saved.status === 'issued'
                             ? `Invoice ${number ?? ''} issued.`.replace('  ', ' ')
+                                + (inSandbox ? ' In Sandbox it is marked Sent, but no email goes to the patient.' : '')
                             : `Invoice ${number ?? ''} saved as a draft.`.replace('  ', ' '),
                     );
                 }}

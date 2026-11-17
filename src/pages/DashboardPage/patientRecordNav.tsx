@@ -47,7 +47,7 @@ export const PATIENT_RECORD_DESTINATIONS: PatientRecordDestination[] = [
   { id: "procedures", label: "Procedures & surgery", to: "/dashboard/patient/clinical/procedures" },
   { id: "adverse-events", label: "Bad reactions", to: "/dashboard/patient/clinical/adverse-events" },
   { id: "clinical-impressions", label: "Notes from your visits", to: "/dashboard/patient/clinical/clinical-impressions" },
-  { id: "detected-issues", label: "Things to check", to: "/dashboard/patient/clinical/detected-issues" },
+  { id: "detected-issues", label: "Warnings", to: "/dashboard/patient/clinical/detected-issues" },
 
   { id: "clinical-results", label: "Test results", to: "/dashboard/patient/diagnostics/diagnostics-reports" },
   { id: "personal-readings", label: "Readings & measurements", to: "/dashboard/patient/diagnostics/observations" },
@@ -58,10 +58,10 @@ export const PATIENT_RECORD_DESTINATIONS: PatientRecordDestination[] = [
   { id: "medication-requests", label: "Prescriptions", to: "/dashboard/patient/medications/medication-requests" },
   { id: "medication-statements", label: "Medicines you told us about", to: "/dashboard/patient/medications/medication-statements" },
   { id: "medication-administrations", label: "Medicines given to you", to: "/dashboard/patient/medications/medication-administrations" },
-  { id: "medication-dispenses", label: "Medicines dispensed", to: "/dashboard/patient/medications/medication-dispenses" },
+  { id: "medication-dispenses", label: "Medicines supplied", to: "/dashboard/patient/medications/medication-dispenses" },
   { id: "immunizations", label: "Vaccinations", to: "/dashboard/patient/medications/immunizations" },
   { id: "immunization-recommendations", label: "Vaccinations due", to: "/dashboard/patient/medications/immunization-recommendations" },
-  { id: "immunization-evaluations", label: "Vaccination checks", to: "/dashboard/patient/medications/immunization-evaluations" },
+  { id: "immunization-evaluations", label: "Vaccine dose checks", to: "/dashboard/patient/medications/immunization-evaluations" },
 
   { id: "care-plans", label: "Care plans", to: "/dashboard/patient/care-provision/care-plans" },
   // Its own page in the patient's navigation (Spencer, 2026-09-02: care plans and goals "separated into
@@ -208,12 +208,8 @@ export const patientRecordBreadcrumbs = (): Record<string, { label: string; pare
       { label: destination.label, parent: destination.crumbParent ?? "/dashboard/patient" },
     ]),
   ),
-  // THE TWO CONTAINERS THE STREAM OPENS. They are not destinations - nothing navigates to them from a
-  // list, a row does - so they are not in the table above. They still need naming here: without an
-  // entry the crumb falls to the humaniser, which reads "Dashboard > Visit" and drops the record from
-  // the trail entirely. The deck keeps the record's own trail with one open - "Dashboard > My visits &
-  // results" beside the list on a laptop and on the phone page alike - so each IS the record's crumb.
-  "/dashboard/patient/visit/:visitId": { label: "My Visits & Results", parent: "/dashboard" },
+  // The record remains a parent link when a visit is open, including on a phone.
+  "/dashboard/patient/visit/:visitId": { label: "Visit", parent: "/dashboard/patient" },
   "/dashboard/patient/result/:resultId": { label: "My Visits & Results", parent: "/dashboard" },
   [`${FAMILY_HISTORY_PATH}/:familyHistoryId`]: { label: "Relative", parent: FAMILY_HISTORY_PATH },
 });

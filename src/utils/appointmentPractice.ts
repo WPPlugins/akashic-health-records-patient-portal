@@ -73,6 +73,17 @@ export const appointmentPractice = (
  * Never the site's manager, a participant or the portal's practice, which can name another. Missing, or two
  * different stamps, is no owner.
  */
+/**
+ * Whether a visit is at this practice: by the practice the server stamped on the booking, else by its site or
+ * clinician. A visit at another practice never stands in for one here, so booking here never waits on it.
+ */
+export const appointmentIsAtPractice = (
+  appointment: Appointment,
+  practiceId: string,
+  practitioners: readonly PractitionerWithRoles[],
+  locations: readonly Location[],
+): boolean => (appointmentOwningPracticeId(appointment) ?? appointmentPracticeId(appointment, practitioners, locations)) === practiceId;
+
 export const appointmentOwningPracticeId = (appointment: Appointment): string | undefined => {
   const owners = new Set((appointment.meta?.tag ?? [])
     .filter((tag) => tag.system === ORGANIZATION_TAG_SYSTEM && tag.code)

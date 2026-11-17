@@ -25,8 +25,9 @@ import {
     toServiceActors,
     toServiceTypeConcepts,
 } from '../../../../utils/scheduleServiceActors';
-import { choiceToOverride, type SelfBookableChoice } from '../../../../config/serviceSelfBookable';
+import { choiceToOverride, resolveServiceSelfBookable, type SelfBookableChoice } from '../../../../config/serviceSelfBookable';
 import { FhirHistory, FhirOperationalHours, FhirOperationalHoursNotAvailable, FhirPeriod } from '../../../../components';
+import { initialScheduleHorizon, todayIn } from '../../../../utils/initialScheduleHorizon';
 import { describeBlockServiceScope } from '../../../../utils/booking/blockServiceScope';
 import { shouldWarnBeforeSave } from '../../../../utils/booking/scheduleFormBookability';
 import { isClinicianEnabled } from '../../../../utils/clinicianEnabled';
@@ -51,6 +52,7 @@ import {
     getScheduleBreaks,
     getScheduleBookingFlags,
     getScheduleLocationReference,
+    type ScheduleBreak,
 } from '../../../../services/ScheduleService.tsx';
 import { resolveOrgAppointmentPolicy } from '../../../../config/appointmentPolicy';
 import { holdsClinicalRole } from '../../../../utils/staffRoleCatalog';
@@ -107,6 +109,9 @@ const getScheduleServicesLabel = (schedule?: Schedule): string =>
         .join(', ') || 'No services set';
 
 // Build a FHIR Location reference for a selected location id, stored on PractitionerRole.location.
+/** The site picker's choice for a block offered by video at no site; saved as no site with video ticked. */
+const VIDEO_ONLY_CHOICE = '__video-only__';
+
 // Empty id = "All locations" (org-wide) returns undefined (the role carries no location).
 const buildLocationRef = (
     locationId: string | undefined,
@@ -168,6 +173,27 @@ export const getAvailabilitySummary = (role?: PractitionerRole, siteClock?: stri
         }
     }
     return parts.length ? parts.join(', ') : 'No availability set';
+};
+
+/** A FHIR date as local midnight, or a dateTime as that instant. */
+const localDate = (value: string): Date => (/^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? (() => { const [y, m, d] = value.split('-').map(Number); return new Date(y, m - 1, d); })()
+    : new Date(value));
+
+/** Breaks and days still to come, e.g. "Lunch 12:00 PM–1:00 PM, Off Nov 26, 2026 (Thanksgiving)". */
+export const getTimeOffSummary = (breaks: ScheduleBreak[], notAvailable: ReturnType<typeof getScheduleAvailability>['notAvailable']): string => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const days = notAvailable.filter((na) => na.during?.start && localDate(na.during.end || na.during.start) >= today);
+    return [
+        ...breaks.map((b) => (b.description?.trim() || 'Break') + ' ' + formatTimeStr(b.startTime) + '–' + formatTimeStr(b.endTime)),
+        ...days.map((na) => {
+            const start = formatDate(na.during?.start);
+            const end = na.during?.end ? formatDate(na.during.end) : start;
+            const reason = na.description?.trim();
+            return 'Off ' + (end === start ? start : start + ' – ' + end) + (reason ? ' (' + reason + ')' : '');
+        }),
+    ].join(', ');
 };
 
 // day/time overlap (for block conflicts)
@@ -331,8 +357,8 @@ export const PeriodBlock = ({
     const breaksFieldArray = useFieldArray({ control, name: 'breaks' });
     // No watch defaultValue: it would override the saved block's own values until a field is edited.
     const allowBookingValue = useWatch({ control, name: 'allowBooking' }) ?? true;
-    const allowPatientSelfBookingValue = useWatch({ control, name: 'allowPatientSelfBooking' }) ?? true;
     const locationValue = (useWatch({ control, name: 'location' }) ?? '') as string;
+    const offerByVideoValue = useWatch({ control, name: 'offerByVideo' }) === true;
 
     const persist = async (formData: any) => {
         try {
@@ -394,6 +420,7 @@ export const PeriodBlock = ({
         organization: wpOrganization.current ?? undefined,
     }), { start: horizonStart, end: horizonEnd });
     const availSummary = isNew ? '' : getAvailabilitySummary({ availableTime: summaryAvailableTime } as PractitionerRole, siteClock);
+    const timeOffSummary = isNew ? '' : getTimeOffSummary(getScheduleBreaks(schedule), scheduleAvailability.notAvailable);
     const headerLocationLabel =
         getScheduleLocationReference(schedule)?.display?.trim() ||
         role?.location?.[0]?.display?.trim() ||
@@ -429,6 +456,11 @@ export const PeriodBlock = ({
                             >
                                 {availSummary}
                             </Text>
+                            {timeOffSummary && (
+                                <Text variant="muted" size="small" className="ahr-manage-schedule-block__summary-group">
+                                    {timeOffSummary}
+                                </Text>
+                            )}
                         </div>
                     )}
                 </FlexBlock>
@@ -498,18 +530,32 @@ export const PeriodBlock = ({
                                        booking`. The sentence describing this field was already written -
                                        it was sitting at the front of the help text - so it moves up, and
                                        the help keeps only the part a reader cannot infer. */
+                                    // A block offering video with no site is video only, so that
+                                    // shape is its own choice here: "All locations" with video ticked read as both.
                                     <SelectControl
                                         label="Which site this block covers"
-                                        help="Choose “All locations” for org-wide availability."
-                                        value={field.value ?? ''}
+                                        help={!field.value && virtualLocation && offerByVideoValue
+                                            ? 'These times are offered by video only, not in person.'
+                                            : 'All locations means in person at every site.'}
+                                        value={field.value || (virtualLocation && offerByVideoValue ? VIDEO_ONLY_CHOICE : '')}
                                         options={[
                                             { label: 'All locations', value: '' },
                                             ...locations.map((loc) => ({
                                                 label: loc.name ?? loc.id ?? 'Unnamed location',
                                                 value: loc.id ?? '',
                                             })),
+                                            ...(virtualLocation ? [{ label: 'Video only', value: VIDEO_ONLY_CHOICE }] : []),
                                         ]}
-                                        onChange={field.onChange}
+                                        onChange={(value) => {
+                                            const choice = value ?? '';
+                                            if (choice === VIDEO_ONLY_CHOICE) {
+                                                field.onChange('');
+                                                methods.setValue('offerByVideo', true, { shouldDirty: true });
+                                                return;
+                                            }
+                                            field.onChange(choice);
+                                            if (!choice) methods.setValue('offerByVideo', false, { shouldDirty: true });
+                                        }}
                                     />
                                 )}
                             />
@@ -575,7 +621,7 @@ export const PeriodBlock = ({
 
                             {/* PRACTITIONER-SHAPED, so it needs the seat. A patient self-books a
                                 clinical visit; somebody without a clinician seat cannot perform one,
-                                and offering the toggle invites a practice to configure a booking that
+                                and offering booking invites a practice to configure a booking that
                                 every picker will then refuse. */}
                             {seatlessClinician && (
                                 <>
@@ -586,23 +632,6 @@ export const PeriodBlock = ({
                                     </DismissibleAlert>
                                     <Spacer margin="8px" />
                                 </>
-                            )}
-
-                            {ownerDoesClinicalWork && (
-                                <Controller
-                                    name="allowPatientSelfBooking"
-                                    control={control}
-                                    defaultValue={true}
-                                    render={({ field }) => (
-                                        <ToggleControl
-                                            label="Allow patient self-booking"
-                                            help="Patients can book directly without staff assistance."
-                                            checked={field.value ?? true}
-                                            onChange={field.onChange}
-                                            disabled={!allowBookingValue || !ownerHoldsClinicianSeat}
-                                        />
-                                    )}
-                                />
                             )}
 
                             {ownerDoesClinicalWork && (
@@ -619,7 +648,7 @@ export const PeriodBlock = ({
                                         help="Allow new patients to book a first consultation with this practitioner when the practice requires one."
                                         checked={field.value ?? false}
                                         onChange={field.onChange}
-                                        disabled={!allowBookingValue || !allowPatientSelfBookingValue}
+                                        disabled={!allowBookingValue}
                                     />
                                 )}
                             />
@@ -635,7 +664,7 @@ export const PeriodBlock = ({
                                 surface, and the standing rule is zero new WordPress. Its neighbours are
                                 deliberately left alone — converting them would balloon this change well
                                 past its purpose in a shared 1000-line file. */}
-                            {virtualLocation && (
+                            {virtualLocation && locationValue && (
                                 <>
                                     <Spacer margin="8px" />
                                     <Controller
@@ -678,22 +707,12 @@ export const PeriodBlock = ({
                                                         says nothing at all about a block with no in
                                                         person to use up, and the practitioner found out
                                                         by quietly not being bookable anywhere. */}
-                                                    {locationValue ? (
-                                                        <p className="ak-field-help">
-                                                            Patients can book these same times as a video
-                                                            visit. It’s the one set of appointment slots —
-                                                            booking one by video uses up that time in person
-                                                            too, so this block can’t be double-booked.
-                                                        </p>
-                                                    ) : (
-                                                        <p className="ak-field-help">
-                                                            This block names no site, so it is a
-                                                            <strong> video-only block</strong> — these
-                                                            times are offered by video and not in person.
-                                                            To offer both, choose the site this pattern
-                                                            happens at.
-                                                        </p>
-                                                    )}
+                                                    <p className="ak-field-help">
+                                                        Patients can book these same times as a video
+                                                        visit. It’s the one set of appointment slots —
+                                                        booking one by video uses up that time in person
+                                                        too, so this block can’t be double-booked.
+                                                    </p>
                                                     {/* Ticking this saves and persists, but every booking
                                                         surface hides the option until the practice turns
                                                         video visits on - so say so, and say where. The
@@ -815,35 +834,33 @@ export const PeriodBlock = ({
                                                 field.onChange(Array.from(new Set(ids)));
                                             }}
                                         />
-                                        {/* THE BLOCK'S OWN SELF-BOOKING CHOICE, per service. Booking reads it before the
-                                            practitioner and org levels, and the block PUT carries it on each service
-                                            actor. */}
+                                        {/* What patients get per service; a block override stored before is shown so it can be cleared. */}
                                         {((field.value ?? []) as string[]).length > 0 && (
                                             <Controller
                                                 name="serviceSelfBooking"
                                                 control={control}
                                                 render={({ field: choices }) => (
                                                     <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                                                        {((field.value ?? []) as string[]).map((id) => (
-                                                            <label key={id} className="ak-label flex flex-col gap-1">
-                                                                <span>Patient self-booking: {nameById.get(id) ?? id}</span>
-                                                                <select
-                                                                    aria-label={`Patient self-booking: ${nameById.get(id) ?? id}`}
-                                                                    disabled={!ownerHoldsClinicianSeat || !allowPatientSelfBookingValue}
-                                                                    value={(choices.value ?? {})[id] ?? 'default'}
-                                                                    onChange={(event) =>
-                                                                        choices.onChange({ ...(choices.value ?? {}), [id]: event.target.value as SelfBookableChoice })
-                                                                    }
-                                                                >
-                                                                    <option value="default">Default</option>
-                                                                    <option value="enabled">Enabled</option>
-                                                                    <option value="disabled">Disabled</option>
-                                                                </select>
-                                                            </label>
-                                                        ))}
+                                                        {((field.value ?? []) as string[]).map((id) => {
+                                                            const choice = (choices.value ?? {})[id] ?? 'default';
+                                                            const service = healthcareServices.find((each) => each.id === id);
+                                                            return (
+                                                                <p key={id} className="ak-field-help">
+                                                                    <strong>{nameById.get(id) ?? id}</strong>: patients can book online?{' '}
+                                                                    {choice === 'default'
+                                                                        ? (resolveServiceSelfBookable(service, role) ? 'Yes' : 'No')
+                                                                        : `${choice === 'enabled' ? 'Yes' : 'No'} for this block only`}
+                                                                    {choice !== 'default' && (
+                                                                        <button type="button" className="btn btn-blue-ghost-sm ml-2"
+                                                                                onClick={() => choices.onChange({ ...(choices.value ?? {}), [id]: 'default' })}>
+                                                                            Use the service setting
+                                                                        </button>
+                                                                    )}
+                                                                </p>
+                                                            );
+                                                        })}
                                                         <p className="ak-field-help sm:col-span-2">
-                                                            "Default" follows this practitioner's Services Offered setting; "Enabled" /
-                                                            "Disabled" override it for this block only.
+                                                            Whether patients can book a service online is set on the service, under Practice services.
                                                         </p>
                                                     </div>
                                                 )}
@@ -866,7 +883,7 @@ export const PeriodBlock = ({
                             <Spacer margin="16px" />
 
                             <FhirOperationalHoursNotAvailable
-                                label="Not Available Periods"
+                                label="Days off"
                                 context="notAvailable"
                                 notAvailable={notAvailableFieldArray}
                             />
@@ -1087,8 +1104,10 @@ const ManageScheduleModal = ({
     const primaryRole = newPeriodRole(localRecords, practitionerRoles);
     const primaryTransformed = primaryRole ? transformFromFhirPractitionerRole(primaryRole) : null;
 
+    const defaultZone = blockZone();
     const newBlockDefaults = {
-        planningHorizon: { start: '', end: '' },
+        // Today for twelve months, as a first schedule starts; the dates stay editable.
+        planningHorizon: defaultZone ? initialScheduleHorizon(todayIn(defaultZone)) : { start: '', end: '' },
         availabilityExceptions: primaryTransformed?.availabilityExceptions ?? '',
         availableTime: seedDefaultWorkweek(primaryTransformed?.availableTime ?? []),
         notAvailable: [],
@@ -1223,7 +1242,8 @@ const ManageScheduleModal = ({
                 extension: [
                     ...existingExtensions,
                     { url: SCHEDULE_ALLOW_BOOKING_EXTENSION_URL, valueBoolean: formData.allowBooking !== false },
-                    { url: SCHEDULE_ALLOW_PATIENT_SELF_BOOKING_EXTENSION_URL, valueBoolean: formData.allowPatientSelfBooking !== false },
+                    // Online booking is set on each service, so saving the hours clears an older block-wide switch.
+                    { url: SCHEDULE_ALLOW_PATIENT_SELF_BOOKING_EXTENSION_URL, valueBoolean: true },
                     { url: SCHEDULE_ALLOW_NEW_PATIENT_GENERAL_EXAM_EXTENSION_URL, valueBoolean: formData.allowNewPatientGeneralExam === true },
                     ...buildScheduleAvailabilityExtensions(fhirAvailableTime, fhirNotAvailable),
                     ...buildScheduleBreakExtensions(formData.breaks),
@@ -1295,7 +1315,7 @@ const ManageScheduleModal = ({
                 {
                     planningHorizon: formData.planningHorizon,
                     allowBooking: formData.allowBooking !== false,
-                    allowPatientSelfBooking: formData.allowPatientSelfBooking !== false,
+                    allowPatientSelfBooking: true,
                     allowNewPatientGeneralExam: formData.allowNewPatientGeneralExam === true,
                 },
                 practitioner,
@@ -1506,7 +1526,7 @@ const ManageScheduleModal = ({
                                     availableTime: formAvailableTime,
                                     notAvailable: activeNotAvailable,
                                     allowBooking: bookingFlags.allowBooking,
-                                    allowPatientSelfBooking: bookingFlags.allowPatientSelfBooking,
+                                    allowPatientSelfBooking: true,
                                     allowNewPatientGeneralExam: bookingFlags.allowNewPatientGeneralExam,
                                     // Derived from the actors themselves, not a flag: the virtual
                                     // Location's PRESENCE is what makes the block video-bookable, so the

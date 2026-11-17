@@ -1,3 +1,4 @@
+import { PortalLink } from '../PortalDeparture/PortalLink';
 import type { ReactNode } from 'react';
 
 export interface StaffPractice {
@@ -25,9 +26,9 @@ export const StaffPracticeLinks = ({ practices, item = (child) => child }: {
             </div>
             {practices.map(practice => item(practice.address
                 ? (
-                    <a key={practice.organizationId} href={practice.address} className="ak-menu__item">
+                    <PortalLink key={practice.organizationId} href={practice.address} audience="staff" className="ak-menu__item">
                         {practice.name}
-                    </a>
+                    </PortalLink>
                 )
                 : (
                     <span key={practice.organizationId} className="ak-menu__item flex flex-col">

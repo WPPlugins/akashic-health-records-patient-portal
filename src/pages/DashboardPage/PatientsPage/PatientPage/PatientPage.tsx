@@ -1,9 +1,11 @@
-import { useState, useEffect, useRef, useSyncExternalStore } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
+import { useReminderClearance } from "../../../../components/Chat/useReminderClearance";
 import { Outlet, useNavigate, useParams, useLocation } from "react-router-dom";
 import { Controller, FormProvider, useForm } from "react-hook-form";
 import { InputControl } from '../../../../components/ui/input-control';
 import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
 import { Heading } from '../../../../components/ui/heading';
+import { RecordImportLink } from '../../RecordsPage/RecordImportLink';
 import { Flex, FlexItem, FlexBlock } from '../../../../components/ui/flex';
 import { Text } from '../../../../components/ui/text';
 import { Spacer } from "../../../../components/ui/spacer";
@@ -51,6 +53,7 @@ import { RecordPracticeBar, RecordPracticeProvider, isRecordReadingPath } from "
 import { isOrglessPatientsHost } from "../../../../utils/hostedMount";
 import { onViewerChange, viewerEpoch } from "../../../../utils/writeThroughHold";
 import { flagLoadNotice } from "./flagLoadNotice";
+import { openVisitState } from '../../ClinicianOverviewPage/openVisitState';
 
 interface NewPatientFormData {
   email: string;
@@ -76,7 +79,7 @@ export { RECORD_SECTION_GROUPS };
 const visitChip = (encounter: Encounter): { label: string } => {
   const started = encounter.period?.start ? new Date(encounter.period.start) : undefined;
   const at = started && !Number.isNaN(started.getTime())
-    ? started.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    ? started.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZoneName: "short" })
     : undefined;
   if (encounter.status === "in-progress") return { label: at ? `In progress · started ${at}` : "In progress" };
   const status = encounter.status.replace(/-/g, " ");
@@ -104,6 +107,9 @@ const getErrorMessage = (error: unknown): string => {
 };
 
 const PatientPage = () => {
+  const chartRef = useRef<HTMLDivElement | null>(null);
+  const reminderRoomRef = useRef<HTMLDivElement | null>(null);
+  const reminderRoom = useReminderClearance(reminderRoomRef, chartRef, { endsPage: true });
   const { id, encounterStateId } = useParams<{
     id: string;
     encounterStateId: string;
@@ -179,7 +185,10 @@ const PatientPage = () => {
   // Tasks made above. It goes further than Tasks did: the deck gives it a breadcrumb and its own
   // two columns with no shell heading and no "Browse your record" row, so both are suppressed
   // rather than renamed. The ROUTE still nests here, which is what keeps the patient context.
-  const isMedications = location.pathname.startsWith("/dashboard/patient/medications");
+  // Vaccinations sits under the Medicines route but is a page of My Visits & Results (its heading is on
+  // page 1), so it takes the record page's title and browse row, not the Medicines heading.
+  const isVaccinations = /^\/dashboard\/patient\/medications\/immunizations(\/|$)/.test(location.pathname);
+  const isMedications = location.pathname.startsWith("/dashboard/patient/medications") && !isVaccinations;
   // Care plans and goals is the same shape of move: its own destination, its own two columns.
   //
   // 2026-09-10 - THE WHOLE SUBTREE, not just its index. This was an exact match on
@@ -659,7 +668,9 @@ const PatientPage = () => {
     <div className="space-y-3">
 
       {!isPatient && (
-        <AppHeader showBackButton={true}>
+        <AppHeader showBackButton={true} onBack={encounterStateId && id
+          ? () => navigate('/dashboard/overview', { state: openVisitState(encounterStateId, id) })
+          : undefined}>
 
           {staffPatientBasePath && (
             <button
@@ -692,8 +703,8 @@ const PatientPage = () => {
         </AppHeader>
       )}
 
-      {/* Patient header. Medications takes its title from here too: its deck draws "Medications"
-          over both columns, the same view title as every other patient page. */}
+      {/* Patient header. The Medicines heading stays above
+          both columns, like the other patient page titles. */}
       {isPatient && !isCarePlans && !isInsurance && (
         <>
           {/* <Flex align="center" justify="space-between">
@@ -746,8 +757,9 @@ const PatientPage = () => {
                     afternoon and neither could see the other — post to the patient-portal pair log
                     before touching it again. */}
                 <h1 className="ahr-view-title">
-                  {isTasks ? "My Tasks" : isMedications ? "Medications" : isInsurance ? "Insurance" : isFamilyHistory ? "Family health history" : <>My Visits &amp; Results</>}
+                  {isTasks ? "My Tasks" : isMedications ? "Medicines" : isInsurance ? "Insurance" : isFamilyHistory ? "Family health history" : <>My Visits &amp; Results</>}
                 </h1>
+                {isRecordIndex && <RecordImportLink />}
               </div>
             </FlexBlock>
           </Flex>
@@ -812,7 +824,7 @@ const PatientPage = () => {
               {!isPatient && patientState && staffPatientBasePath ? (
                 // One card: the section rail, then the patient band over the section it opened.
                 <ChartRecordStandingProvider key={id} patientId={id} practiceId={wpOrganization.current?.id}>
-                <div className="chart-shell" data-slot="card">
+                <div ref={chartRef} className="chart-shell" data-slot="card">
                   <PatientChartSidebar
                     sections={staffPatientSections}
                     basePath={staffPatientBasePath}
@@ -843,6 +855,12 @@ const PatientPage = () => {
                       <Outlet />
                     </div>
                   </div>
+                  <div
+                    ref={reminderRoomRef}
+                    className="chart-reminder-clearance"
+                    aria-hidden="true"
+                    style={{ "--chart-reminder-clearance": `${reminderRoom}px` } as CSSProperties}
+                  />
                 </div>
                 </ChartRecordStandingProvider>
               ) : (

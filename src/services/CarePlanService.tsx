@@ -1,3 +1,5 @@
+import { getCarePlanTeamId } from '../utils/carePlanTeam';
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -159,21 +161,26 @@ export const useCarePlanService = () => {
         return get<Bundle<CarePlan>>(`${API_URL}/CarePlan/${id}/_history`, options);
     }, [get]);
 
-    const createCarePlan = useCallback(async (carePlan: CarePlan, transport?: SaveTransport): Promise<CarePlan> => {
+    const createCarePlan = useCallback(async (carePlan: CarePlan, transport?: SaveTransport, source?: EntrySource): Promise<CarePlan> => {
         let params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(carePlan.subject) as string);
+        const teamId = source ? getCarePlanTeamId(carePlan) : undefined;
+        if (teamId) params.set('teamId', teamId);
 
-        const created = await post<CarePlan>(`${API_URL}/CarePlan?${params.toString()}`, carePlan, { ...transport });
+        const created = await post<CarePlan>(`${API_URL}/CarePlan?${params.toString()}`, source ? ownEntryBody('nativeEntry', carePlan, source) : carePlan, { ...transport });
 
         return created;
     }, [post, extractReferenceId]);
 
     // CONDITIONAL: written only over `basedOn`, the version of the stored plan the edit was made on, never the version
     // echoed in the body. A refusal is a RecordChangedError (412 the plan changed; 428 no version was named).
-    const updateCarePlan = useCallback(async (carePlan: CarePlan, basedOn: string | undefined, transport?: SaveTransport): Promise<CarePlan> => {
+    const updateCarePlan = useCallback(async (carePlan: CarePlan, basedOn: string | undefined, transport?: SaveTransport, source?: EntrySource): Promise<CarePlan> => {
         try {
-            return await put<CarePlan>(`${API_URL}/CarePlan/${carePlan.id}`, carePlan, { ...(basedOn ? { headers: ifMatch(basedOn) } : {}), ...transport });
+            const selector = new URLSearchParams();
+            if (source && carePlan.meta) selector.set('teamId', getCarePlanTeamId(carePlan) ?? '');
+            const query = selector.toString();
+            return await put<CarePlan>(`${API_URL}/CarePlan/${carePlan.id}${query ? `?${query}` : ''}`, source ? ownEntryBody('nativeEdit', carePlan, source) : carePlan, { ...(basedOn ? { headers: ifMatch(basedOn) } : {}), ...transport });
         } catch (error) {
             throw asRecordChanged(error);
         }

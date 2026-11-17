@@ -33,6 +33,7 @@ const PLAIN_UNITS: Record<string, string> = {
     'u[IU]/mL': MICRO + 'IU/mL',
     'u[iU]/mL': MICRO + 'IU/mL',
     'mL/min/{1.73_m2}': 'mL/min/1.73 m' + SQUARED,
+    'meq/L': 'mEq/L',
 };
 
 /** A unit in the words people use, or the unit as recorded when it is not one of the coded forms above. */

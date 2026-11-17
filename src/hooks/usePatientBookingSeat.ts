@@ -17,9 +17,10 @@ export const usePatientBookingSeat = (organizationId: string | undefined, enable
     let active = true;
     let sequence = 0;
     let pending: AbortController | undefined;
+    // A re-read keeps the last answer for this practice until the new one arrives, so an open picker is not
+    // reset mid-choice; a failed re-read still settles as unknown, and the server checks again on send.
     const refresh = () => {
       pending?.abort();
-      setAnswer(null);
       const request = new AbortController();
       pending = request;
       const mine = ++sequence;

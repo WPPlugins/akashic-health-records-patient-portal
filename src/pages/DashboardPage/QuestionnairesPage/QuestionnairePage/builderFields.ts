@@ -96,11 +96,40 @@ export const namedFieldType = (key: string): NamedFieldType | undefined =>
 export const fieldTypeKeyOf = (type: string | undefined, regex: string | undefined): string =>
     type === 'string' && regex === EMAIL_ADDRESS_REGEX ? EMAIL_KEY : type ?? '';
 
-// What changing a field's type writes. Leaving Email address also drops its rule, or the field
-// would keep refusing anything that is not an address.
-export const fieldTypePatch = (toKey: string, fromKey?: string): { type: string; regex?: string; entryFormat?: string } => {
-    if (toKey === EMAIL_KEY) return { type: 'string', regex: EMAIL_ADDRESS_REGEX, entryFormat: EMAIL_ENTRY_FORMAT };
-    return fromKey === EMAIL_KEY ? { type: toKey, regex: '', entryFormat: '' } : { type: toKey };
+const CHOICE_TYPES = ['choice', 'open-choice'];
+const TEXT_TYPES = ['string', 'text'];
+const UNIT_TYPES = ['integer', 'decimal'];
+
+export interface FieldTypePatch {
+    type: string;
+    regex?: string;
+    entryFormat?: string;
+    answerOption?: [];
+    initial?: [];
+    itemControl?: Record<string, never>;
+    unit?: undefined;
+    unitOption?: [];
+}
+
+// What changing a field's type writes. Settings the new type cannot hold are cleared, so a list
+// question turned into Long text no longer carries its old choices and still saves.
+// Leaving Email address also drops its rule, or the field would keep refusing anything that is not an address.
+export const fieldTypePatch = (toKey: string, fromKey?: string): FieldTypePatch => {
+    const to = namedFieldType(toKey)?.type ?? toKey;
+    const from = fromKey ? namedFieldType(fromKey)?.type ?? fromKey : undefined;
+    const patch: FieldTypePatch = toKey === EMAIL_KEY
+        ? { type: 'string', regex: EMAIL_ADDRESS_REGEX, entryFormat: EMAIL_ENTRY_FORMAT }
+        : fromKey === EMAIL_KEY ? { type: to, regex: '', entryFormat: '' } : { type: to };
+    if (from === undefined || from === to) return patch;
+    const bothIn = (types: string[]) => types.includes(from) && types.includes(to);
+    if (!bothIn(CHOICE_TYPES)) {
+        patch.answerOption = [];
+        patch.itemControl = {};
+    }
+    if (!bothIn(TEXT_TYPES)) patch.initial = [];
+    if (!UNIT_TYPES.includes(to)) patch.unit = undefined;
+    if (to !== 'quantity') patch.unitOption = [];
+    return patch;
 };
 
 export const isChoiceFieldType = (key: string): boolean => {

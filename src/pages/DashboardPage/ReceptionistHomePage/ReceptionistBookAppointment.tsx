@@ -2,6 +2,8 @@ import { SelectControl } from "../../../components/ui/select-control";
 import { Spinner } from "../../../components/ui/spinner";
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { formatPhoneNumber } from '../../../utils/phoneNumber';
+import { CancelledAppointmentNotice } from '../../../components/appointments/CancelledAppointmentNotice';
 import {
     Appointment,
     AppointmentParticipant,
@@ -146,7 +148,6 @@ import { onlySites, onlyVirtual } from '../../../utils/roomLocation';
 import { isOrgWideRole } from '../../../utils/locationAssignments';
 import {
     resolveBookingTimeZone,
-    viewerDiffersFromPractice,
     calendarDateInZone,
     intervalEndDate,
     viewerTimeZone,
@@ -282,10 +283,7 @@ const getReferenceIdFromString = (reference?: string) => {
     return id || reference;
 };
 
-// `zoneLabel` is supplied ONLY when the viewer's clock differs from the practice's (see
-// practiceZoneNotice in the component). Times on this screen are on the PRACTICE's clock, and a time
-// that does not say which clock it is on is misread - a remote receptionist reading "9:00 AM" takes
-// it for their own 9:00.
+// Slot choices and the selected answer name the practice's clock.
 const formatTimeForDisplay = (time24: string, zoneLabel?: string | null) => {
     const [hours, minutes] = time24.split(':').map(Number);
     const period = hours >= 12 ? 'PM' : 'AM';
@@ -358,17 +356,31 @@ const getAppointmentSlotId = (appointment?: Appointment) => {
 const getErrorMessage = (error: unknown) =>
     relayServerFailure(error, 'Please try again.');
 
-const getPatientSecondaryText = (patient: Patient) => {
+export const getPatientSecondaryText = (patient: Patient) => {
     const phone = patient.telecom?.find((contact) => contact.system === 'phone')?.value;
     const email = patient.telecom?.find((contact) => contact.system === 'email')?.value;
 
     return [
         patient.birthDate ? `DOB: ${patient.birthDate}` : undefined,
-        phone,
+        phone ? formatPhoneNumber(phone) : undefined,
         email,
     ]
         .filter(Boolean)
         .join(' • ') || 'No contact details on file';
+};
+
+export const bookingMonthDates = (selectedMonth: string, now: Date, zone: string | null) => {
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const today = new Date(`${calendarDateInZone(now, zone ?? viewerTimeZone())}T12:00:00`);
+    today.setHours(0, 0, 0, 0);
+    const monthStart = new Date(year, month - 1, 1);
+    const monthEnd = new Date(year, month, 0);
+    const startDate = monthStart.getFullYear() === today.getFullYear() && monthStart.getMonth() === today.getMonth() ? today : monthStart;
+    return Array.from({ length: Math.max(0, monthEnd.getDate() - startDate.getDate() + 1) }, (_, index) => {
+        const date = new Date(startDate);
+        date.setDate(startDate.getDate() + index);
+        return { value: formatDateOnly(date), label: date.toLocaleDateString('en-US', { weekday: 'short' }), day: date.getDate().toString() };
+    });
 };
 
 type AvailabilityEvent = {
@@ -685,7 +697,7 @@ const getSchedulePractitionerDisplay = (
     return `${name} — ${locationName || 'All locations'}`;
 };
 
-const ReceptionistBookAppointment = ({
+const EditableReceptionistBookAppointment = ({
     appointment: shownAppointment,
     initialSchedule,
     initialStart,
@@ -749,6 +761,7 @@ const ReceptionistBookAppointment = ({
     const roleFilterFieldId = fieldId('role-filter');
     const practitionerFieldId = fieldId('practitioner');
     const statusFieldId = fieldId('status');
+    const requestIsPending = Boolean(appointment && getReceptionistAppointmentStatus(appointment) === 'pending');
     const descriptionFieldId = fieldId('description');
     const monthFieldId = fieldId('month');
     const dateFieldId = fieldId('date');
@@ -867,9 +880,8 @@ const ReceptionistBookAppointment = ({
     const [practitionerSuggestLoading, setPractitionerSuggestLoading] = useState(false);
     const [practitionerSuggestTried, setPractitionerSuggestTried] = useState(false);
     const [selectedStatus, setSelectedStatus] = useState<ReceptionistAppointmentStatus>(() => {
-        // Placing/editing a pending appointment defaults its status to "booked" - saving confirms it.
-        const status = appointment ? getReceptionistAppointmentStatus(appointment) : 'booked';
-        return status === 'pending' ? 'booked' : status;
+        // A pending request stays pending through an edit; staff confirm it by choosing Booked.
+        return appointment ? getReceptionistAppointmentStatus(appointment) : 'booked';
     });
     const [description, setDescription] = useState(appointment?.description || '');
     const [reasonForVisit, setReasonForVisit] = useState(appointment?.reasonCode?.[0]?.text || '');
@@ -1018,7 +1030,7 @@ const ReceptionistBookAppointment = ({
     // An edit's save belongs to this appointment and the person signed in; another of either retires it, and its
     // busy state goes with it.
     // A new booking belongs to the patient it was asked for: choosing another, or another person signing in, retires it.
-    const editScope = useSaveScope(appointment?.id ?? (selectedPatient?.id ? `new-booking:${selectedPatient.id}` : undefined), () => {
+    const editScope = useSaveScope(appointment?.status === 'cancelled' ? `${appointment.id}:cancelled` : appointment?.id ?? (selectedPatient?.id ? `new-booking:${selectedPatient.id}` : undefined), () => {
         setSubmitting(false);
         setSubmissionLabel(appointment ? 'Updating...' : 'Booking...');
     });
@@ -1287,44 +1299,35 @@ const ReceptionistBookAppointment = ({
         setTaskMutationError(undefined);
     }, [appointment?.id]);
 
+    // The date picker and its times must share the site's calendar, including the hour around midnight.
+    const practiceZone = useMemo(() => {
+        if (!selectedSchedule) return null;
+        const site = scheduleSiteFor(selectedSchedule, practitionerRole ?? undefined, locationsList);
+        return resolveBookingTimeZone({ site, organization: currentOrganization });
+    }, [selectedSchedule, practitionerRole, locationsList, currentOrganization]);
+    useEffect(() => {
+        if (!practiceZone || isEditMode) return;
+        const now = new Date();
+        const siteMonth = calendarDateInZone(now, practiceZone).slice(0, 7);
+        setSelectedMonth(month => month === getMonthKey(now) ? siteMonth : month);
+    }, [practiceZone, isEditMode]);
+
     const monthOptions = useMemo(
-        () =>
-            Array.from({ length: 12 }).map((_, index) => {
-                const date = addMonths(getStartOfMonth(new Date()), index);
+        () => {
+            const today = new Date(`${calendarDateInZone(new Date(), practiceZone ?? viewerTimeZone())}T12:00:00`);
+            return Array.from({ length: 12 }).map((_, index) => {
+                const date = addMonths(getStartOfMonth(today), index);
 
                 return {
                     value: getMonthKey(date),
                     label: getMonthLabel(date),
                 };
-            }),
-        [],
+            });
+        },
+        [practiceZone],
     );
 
-    const dateOptions = useMemo(() => {
-        const [year, month] = selectedMonth.split('-').map(Number);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
-        const monthStart = new Date(year, month - 1, 1);
-        const monthEnd = new Date(year, month, 0);
-        const startDate =
-            monthStart.getFullYear() === today.getFullYear() && monthStart.getMonth() === today.getMonth()
-                ? today
-                : monthStart;
-
-        const daysRemaining = Math.max(0, monthEnd.getDate() - startDate.getDate() + 1);
-
-        return Array.from({ length: daysRemaining }).map((_, index) => {
-            const date = new Date(startDate);
-            date.setDate(startDate.getDate() + index);
-
-            return {
-                value: formatDateOnly(date),
-                label: date.toLocaleDateString('en-US', { weekday: 'short' }),
-                day: date.getDate().toString(),
-            };
-        });
-    }, [selectedMonth]);
+    const dateOptions = useMemo(() => bookingMonthDates(selectedMonth, new Date(), practiceZone), [selectedMonth, practiceZone]);
 
     // (B41) - which of this month's dates the CHOSEN practitioner can actually be booked on.
     // The availability windows are already in hand the moment a practitioner is selected; the dialog only
@@ -1920,8 +1923,7 @@ const ReceptionistBookAppointment = ({
                 }
                 setSelectedAppointmentType(getAppointmentTypeValue(appointment));
                 setSelectedVisitService(visitServiceIdFor(appointment, healthcareServicesList));
-                const resolvedStatus = getReceptionistAppointmentStatus(appointment);
-                setSelectedStatus(resolvedStatus === 'pending' ? 'booked' : resolvedStatus);
+                setSelectedStatus(getReceptionistAppointmentStatus(appointment));
                 setDescription(appointment.description || '');
                 setReasonForVisit(appointment.reasonCode?.[0]?.text || '');
                 setSelectedLocationFilter(
@@ -2201,31 +2203,6 @@ const ReceptionistBookAppointment = ({
         }
     }, [selectedDate, practitionerSchedulesWithEvents, selectedSchedule, practitionerRole, getScheduleRole]);
 
-    /**
-     * THE CLOCK THE PRACTICE MEANS, resolved once and used both to explain a time and to store one.
-     *
-     * It was derived inside the viewer-zone notice and used only for a label, while the write built its
-     * instant from the BROWSER's clock - so a receptionist in Denver booking "2:00 PM" at an Iowa
-     * practice stored 21:00Z where the practice meant 19:00Z. The format was right and the moment was
-     * wrong, and nothing on screen was red. Meanwhile the slots being offered were already generated in
-     * this zone by `ScheduleService`, so the list and the booking disagreed exactly when it mattered.
-     *
-     * From the SITE of the block being booked, falling back to the organization - Spencer's rule, 2026-08-10.
-     * `firstPhysicalSite` rather than `location[0]`, because a video-enabled block carries the org's
-     * virtual Location too and a virtual Location has no clock of its own.
-     *
-     * `null` is a real answer and must never be papered over with the viewer's zone: that fallback is
-     * the defect. Callers refuse.
-     */
-    const practiceZone = useMemo(() => {
-        if (!selectedSchedule) return null;
-        const site = scheduleSiteFor(selectedSchedule, practitionerRole ?? undefined, locationsList);
-        return resolveBookingTimeZone({
-            site,
-            organization: currentOrganization,
-        });
-    }, [selectedSchedule, practitionerRole, locationsList, currentOrganization]);
-
     const newerThanEdit = editBasis.newer;
     // A newer version saved elsewhere while this is open marks it changed, as a refused save does.
     const staleReason: StaleReason | null = staleOpening ?? (newerThanEdit ? 'changed' : null);
@@ -2255,25 +2232,18 @@ const ReceptionistBookAppointment = ({
         }
     };
 
-    // Is whoever is looking on a different clock from the practice? Then every time names the practice's clock.
-    //
-    // A RECEPTIONIST IS USUALLY AT THE PRACTICE - AND "USUALLY" IS THE PROBLEM. A remote or
-    // travelling receptionist reading "9:00 AM" has no way to know it is the practice's 11:00, and they
-    // are booking on a PATIENT's behalf, so the error is handed straight to someone who was never shown
-    // a timezone at all. Compared by OFFSET at a real instant rather than by zone name, so this stays
-    // silent for the ordinary case instead of becoming a banner everyone learns to ignore.
+    // Keep the selected day's practice clock on every slot, including local staff.
     const practiceZoneNotice = useMemo(() => {
         if (!selectedSchedule || !practitionerRole || !selectedDate) return null;
         if (!practiceZone) return null;
 
-        const noon = new Date(`${selectedDate}T12:00:00`);
-        if (!viewerDiffersFromPractice(noon, practiceZone)) return null;
+        const noon = zonedWallClockToInstant(selectedDate, '12:00', practiceZone);
 
         return new Intl.DateTimeFormat('en-US', { timeZone: practiceZone, timeZoneName: 'short' })
             .formatToParts(noon).find((p) => p.type === 'timeZoneName')?.value ?? practiceZone;
     }, [selectedSchedule, practitionerRole, selectedDate, practiceZone]);
 
-    // A task's visit is read on the same clock as the slots beside it, named when the slots are.
+    // A task's visit uses the same named clock as the slots beside it.
     const appointmentClock = useMemo<AppointmentClock | undefined>(
         () => practiceZone ? { timeZone: practiceZone, named: Boolean(practiceZoneNotice) } : undefined,
         [practiceZone, practiceZoneNotice],
@@ -3346,7 +3316,7 @@ const ReceptionistBookAppointment = ({
             ? withSelectedServiceRef(baseAppointmentPayload, selectedService.id)
             : baseAppointmentPayload;
         const appointmentPayload: Appointment = isEditMode
-            ? applyReceptionistAppointmentStatus(servicePayload, selectedStatus)
+            ? (selectedStatus === 'pending' ? servicePayload : applyReceptionistAppointmentStatus(servicePayload, selectedStatus))
             : { ...servicePayload, status: 'booked' };
         const trimmedDescription = description.trim();
 
@@ -3623,8 +3593,10 @@ const ReceptionistBookAppointment = ({
                 ? 'Appointment booked and tasks sent.'
                 : 'Appointment booked.';
 
+            // The booking dialog closes as this appears, so it stays long enough to be read.
             toast.success(successMessage, {
                 position: 'top-right',
+                duration: 8000,
             });
 
             onSuccess?.(successMessage);
@@ -3654,7 +3626,7 @@ const ReceptionistBookAppointment = ({
     };
 
     const handleUpdateExistingAppointment = async () => {
-        if (!appointment || bookedAppointment) {
+        if (!appointment || appointment.status === 'cancelled' || bookedAppointment) {
             return;
         }
 
@@ -3861,6 +3833,8 @@ const ReceptionistBookAppointment = ({
     };
 
 
+    if (appointment?.status === 'cancelled') return <CancelledAppointmentNotice />;
+
     if (!isEditMode && deskBooking.recovery) {
         return (
             <div className="ahr-receptionist-book-appointment" data-booking-state="checking">
@@ -4060,7 +4034,7 @@ const ReceptionistBookAppointment = ({
                         {/* Booking advances this patient's open inbound referral; it says so rather than asking. */}
                         {selectedPatient && (referralsChecking ? (
                             <p className="ahr-bk-note" data-testid="booking-referrals-checking">
-                                Checking whether booking this visit closes a referral…
+                                Loading…
                             </p>
                         ) : (
                             <>
@@ -4312,6 +4286,13 @@ const ReceptionistBookAppointment = ({
                                     )}
                                 </div>
                             )}
+                            {/* With video off nothing else on this form mentions it, so the desk is told once why there is no video choice. */}
+                            {selectedPractitioner && chosenBlockLocationOptions.length <= 1
+                                && !resolveOrgAppointmentPolicy(wpOrganization.current ?? undefined).telehealthEnabled && (
+                                <p className="ahr-bk-note">
+                                    Video visits are turned off for this practice, so this visit is in person. An admin can turn them on in Booking &amp; reminders.
+                                </p>
+                            )}
 
                             <div>
                                 {/* Offered above the picker, never required, and gone once someone is chosen. */}
@@ -4428,6 +4409,9 @@ const ReceptionistBookAppointment = ({
                                         <SelectContent className="bg-white text-sm">
                                             <SelectGroup>
                                                 <SelectLabel>Appointment Status</SelectLabel>
+                                                {requestIsPending && (
+                                                    <SelectItem value="pending">Requested — not confirmed yet</SelectItem>
+                                                )}
                                                 {RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS.map((status) => {
                                                     // Said on the option, as at check-in, rather than removed.
                                                     const unavailable = appointment
@@ -4436,7 +4420,9 @@ const ReceptionistBookAppointment = ({
                                                         : undefined;
                                                     return (
                                                         <SelectItem key={status.value} value={status.value} disabled={Boolean(unavailable)}>
-                                                            {unavailable ? `${status.label} — ${unavailable}` : status.label}
+                                                            {unavailable
+                                                                ? `${status.label} — ${unavailable}`
+                                                                : requestIsPending && status.value === 'booked' ? 'Booked — confirms this visit' : status.label}
                                                         </SelectItem>
                                                     );
                                                 })}
@@ -4574,14 +4560,13 @@ const ReceptionistBookAppointment = ({
                                 </div>
                             )}
 
-                            {/* Only when this browser's clock differs from the practice's, whose clock the times are on. */}
                             {selectedDate && practiceZoneNotice && (
                                 <p
                                     className="ahr-bk-note"
                                     data-testid="viewer-timezone-notice"
                                 >
-                                    Times are shown in the practice&rsquo;s timezone ({practiceZoneNotice}), which is
-                                    different from yours.
+                                    Times are shown in the practice&rsquo;s time zone ({practiceZoneNotice}).
+                                    After booking, visits are shown in your local time.
                                 </p>
                             )}
 
@@ -5208,5 +5193,10 @@ const ReceptionistBookAppointment = ({
         </div>
     );
 };
+
+const ReceptionistBookAppointment = (props: ReceptionistBookAppointmentProps) =>
+    props.appointment?.status === 'cancelled'
+        ? <CancelledAppointmentNotice />
+        : <EditableReceptionistBookAppointment {...props} />;
 
 export default ReceptionistBookAppointment;

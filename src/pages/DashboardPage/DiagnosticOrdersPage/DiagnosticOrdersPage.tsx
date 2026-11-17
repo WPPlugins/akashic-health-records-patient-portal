@@ -18,7 +18,7 @@ import ArchiveConfirmModal from "../../../components/ArchiveConfirmModal/Archive
 import type { ArchiveReason } from "../../../utils/archivedResource";
 import { describeDrill, diagnosticDrillFrom, matchesDrill } from "./diagnosticDrill";
 import { relayServerFailure, ownFailureSentence } from "../../../utils/fetchFailureMessage";
-import { useImagingUploadService } from "../../../services/ImagingUploadService.tsx";
+import { filingHoldNextStep, useImagingUploadService } from "../../../services/ImagingUploadService.tsx";
 import { useOptionalAuthServiceContext } from "../../../services/AuthService.tsx";
 import { authSessionId } from "../../../services/authStorage";
 import { SaveRetiredError, isSaveRetired, isSaveTimedOut, outcomeUnknown, useSaveScope } from "../../../utils/saveOperation";
@@ -201,7 +201,7 @@ const checkKey = (row: DiagnosticOrderQueueRow): string | undefined => {
 
 const discardKey = (row: DiagnosticOrderQueueRow): string | undefined => {
   const upload = row.imageImport;
-  const refused = upload?.state === "pending" && (upload.filingHeld === "blocked" || upload.filingHeld === "unscannable");
+  const refused = upload?.state === "pending" && (upload.filingHeld === "blocked" || upload.filingHeld === "unscannable" || upload.filingHeld === "unknown");
   if (row.state !== "performed" || !row.orderId || row.images?.instances !== 0 || !refused || !upload?.jobId) return undefined;
   return [row.orderId, upload.uploadId, upload.jobId].join("|");
 };
@@ -335,6 +335,12 @@ const DiagnosticOrdersPage = () => {
       if (!jobId) throw new Error("Could not find the job for this upload. Try again.");
       const outcome = await check.step(() => reconcileImport(jobId, { orderId }, owned), true);
       if (!latest()) return;
+      // Finished but not filed: say why and what to do, and re-read the row so it offers that step.
+      if (typeof outcome === "object" && "kind" in outcome && outcome.kind === "filing-held") {
+        setImportCheck({ text: outcome.message + " " + filingHoldNextStep(outcome.document, true), bad: outcome.document !== "held" });
+        await check.step(() => recountImages(orderId));
+        return;
+      }
       // A study not provably this patient's: the upload stays as it is, and so does its Check again.
       if (typeof outcome === "object" && "kind" in outcome) {
         setImportCheck({ text: outcome.message, bad: true });
@@ -558,10 +564,12 @@ const DiagnosticOrdersPage = () => {
         </>
       );
     }
-    // A finished import its malware check refused may be discarded, once asked twice; still checking never is.
+    // A finished import its malware check refused or could not confirm may be discarded, once asked twice; still checking never is.
+    // An unconfirmed one may only be a failed read, so Check again stays beside its discard.
     if (discardKey(row)) {
       const key = discardKey(row);
       const busy = Boolean(key) && (discarding === key || checkingImport === row.orderId);
+      const checkable = row.imageImport?.filingHeld === "unknown";
       return key && confirmingDiscard === key && discardableKeys.has(key) ? (
         <>
           <Button className="btn btn-red-ghost-sm" disabled={busy} onClick={() => void discardUpload(row)}>
@@ -572,9 +580,16 @@ const DiagnosticOrdersPage = () => {
           </Button>
         </>
       ) : (
-        <Button className="btn btn-red-ghost-sm" disabled={busy} onClick={() => setConfirmingDiscard(key)}>
-          Discard this upload
-        </Button>
+        <>
+          {checkable && (
+            <Button className="btn btn-blue-ghost-sm" disabled={busy} onClick={() => void checkImport(row)}>
+              Check again
+            </Button>
+          )}
+          <Button className="btn btn-red-ghost-sm" disabled={busy} onClick={() => setConfirmingDiscard(key)}>
+            Discard this upload
+          </Button>
+        </>
       );
     }
     // The order remembers an upload across a reload: a pending one is checked, never uploaded twice.
@@ -808,6 +823,7 @@ const DiagnosticOrdersPage = () => {
 
           <ReleaseResultDialog
             withdrawn={!mayEnterLab}
+            onCheckEntry={releasing ? () => onEnter(releasing) : undefined}
             orderId={releasing?.orderId}
             test={releasing?.test}
             testCode={releasing?.testCode}

@@ -1,0 +1,15 @@
+#akashic-health-records-patient-portal-root .condition-record-links > summary {
+    min-height: 44px;
+    padding-block: 10px;
+    cursor: pointer;
+}
+
+/* Keep each tap area below the disclosure, without the inline-link overlap. */
+#akashic-health-records-patient-portal-root .condition-record-links__link {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 44px;
+    padding-block: 8px;
+    text-align: left;
+}

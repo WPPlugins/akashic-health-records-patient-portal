@@ -149,7 +149,9 @@ export const describeFetchFailure = (error: unknown, context: string): string =>
 export const isUnreadableValidationDump = (message: string): boolean =>
     /All FHIR elements must have a @value or children/i.test(message)
     || /@value cannot be empty/i.test(message)
-    || /Array cannot be empty/i.test(message);
+    || /Array cannot be empty/i.test(message)
+    || /Object must have some content/i.test(message)
+    || /Must have either extensions or value\[x\], not both/i.test(message);
 
 /**
  * What to say when the server did not tell us WHICH field.
@@ -457,4 +459,15 @@ export const isUncuratedDenial = (error: unknown): boolean => {
  * edit, an archive that said why it stopped. Each is built from copy written to be read, never a server's words. The
  * classes are nominal, so the compiler refuses any other error here; it checks the call, not where a message came from.
  */
+/**
+ * Why a write did not save, in the server's own sentence, for a line that already says what failed. None when
+ * nothing of ours answered; a refusal from the gateway reads as a denial. A retry cannot fix a refusal, so the
+ * reason is what the reader needs.
+ */
+export const refusalSentence = (error: unknown): string | undefined => {
+    if (isTransportFailure(error)) return undefined;
+    if (isUncuratedDenial(error)) return UNCURATED_WRITE_DENIAL_MESSAGE;
+    return relayServerFailure(error, '') || undefined;
+};
+
 export const ownFailureSentence = (error: SaveTimedOutError | RecordChangedError | ArchiveNotice): string => error.message;

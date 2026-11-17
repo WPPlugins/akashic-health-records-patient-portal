@@ -27,7 +27,7 @@ export const FhirMedicationDispenseDisplay: React.FC<FhirMedicationDispenseDispl
                                                                                                 medicationDispense,
                                                                                                 isOpen,
                                                                                                 onClose,
-                                                                                                title = "Medication Dispense Details"
+                                                                                                title = "Medicine supplied"
                                                                                             }) => {
     const renderMedicationValue = () => {
         if (medicationDispense.medicationCodeableConcept) {
@@ -155,11 +155,11 @@ export const FhirMedicationDispenseDisplay: React.FC<FhirMedicationDispenseDispl
                         <FieldGroup>
                             {renderField('Medication to be taken', renderMedicationValue(), medicationDispense.medicationCodeableConcept ? 'medicationCodeableConcept.coding[0].display' : undefined)}
                             {renderField('Status', <FhirCodeDisplay code={medicationDispense.status} />, 'status')}
-                            {renderField('Reason it was not dispensed', renderStatusReasonValue(), medicationDispense.statusReasonCodeableConcept ? 'statusReasonCodeableConcept.coding[0].display' : undefined)}
-                            {renderField('Dispense category', <FhirCodeableConceptDisplay code={medicationDispense.category} />, 'category.coding[0].display')}
+                            {renderField('Reason it was not supplied', renderStatusReasonValue(), medicationDispense.statusReasonCodeableConcept ? 'statusReasonCodeableConcept.coding[0].display' : undefined)}
+                            {renderField('Supply category', <FhirCodeableConceptDisplay code={medicationDispense.category} />, 'category.coding[0].display')}
                             {renderField('Fill type (for example trial, partial or emergency)', <FhirCodeableConceptDisplay code={medicationDispense.type} />, 'type.coding[0].display')}
                             {renderField('Prescription it fills', <FhirReferenceDisplay references={medicationDispense.authorizingPrescription} />)}
-                            {renderField('Where the dispense occurred', <FhirReferenceDisplay references={medicationDispense.location} />)}
+                            {renderField('Where it was supplied', <FhirReferenceDisplay references={medicationDispense.location} />)}
                             {renderField('Where the medication was sent', <FhirReferenceDisplay references={medicationDispense.destination} />)}
                             {renderField('When product was packaged and reviewed', formatDateTime(medicationDispense.whenPrepared), 'whenPrepared')}
                             {renderField('When product was given out', formatDateTime(medicationDispense.whenHandedOver), 'whenHandedOver')}
@@ -170,7 +170,7 @@ export const FhirMedicationDispenseDisplay: React.FC<FhirMedicationDispenseDispl
 
                         <Section title="Quantities">
                             <FieldGroup>
-                                {renderField('Amount dispensed', <FhirQuantityDisplay quantity={medicationDispense.quantity} />, 'quantity.value')}
+                                {renderField('Amount supplied', <FhirQuantityDisplay quantity={medicationDispense.quantity} />, 'quantity.value')}
                                 {renderField('Days supply', <FhirQuantityDisplay quantity={medicationDispense.daysSupply} />, 'daysSupply.value')}
                             </FieldGroup>
                         </Section>
@@ -189,7 +189,7 @@ export const FhirMedicationDispenseDisplay: React.FC<FhirMedicationDispenseDispl
 
                         <Section title="Notes">
                             <FieldGroup>
-                                {renderField('Information about the dispense', <FhirAnnotationDisplay annotation={medicationDispense.note} multiple={true} />)}
+                                {renderField('Supply notes', <FhirAnnotationDisplay annotation={medicationDispense.note} multiple={true} />)}
                             </FieldGroup>
                         </Section>
                     </FieldHistoryScope>

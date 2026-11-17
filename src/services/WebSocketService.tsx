@@ -53,7 +53,7 @@ export const useWebSocketService = () => {
         currentUser?.cognito?.sub ?? '',
         currentUser?.fhir?.id ?? '',
         patientState?.id ?? '',
-        wpOrganization ?? '',
+        wpOrganization.current?.id ?? '',
         userRole ?? '',
     ].join('|');
 
@@ -137,7 +137,7 @@ export const useWebSocketService = () => {
                 ? live.patientState
                 : live.currentUser?.fhir;
 
-            if (!cognitoUser || !fhirResource || !live.wpOrganization) {
+            if (!cognitoUser || !fhirResource || !live.wpOrganization.current?.id) {
                 return;
             }
 

@@ -281,7 +281,7 @@ export const QuestionnaireTaskAssignmentModal = ({
                         {/* Cancel removed: the Modal's onRequestClose IS `handleClose`,
                             the same function reference this called. */}
                         <button
-                            className="btn btn-blue"
+                            className={'btn btn-blue' + (submitting ? ' btn-busy' : '')}
                             type="submit"
                             disabled={
                                 submitting ||
@@ -289,7 +289,7 @@ export const QuestionnaireTaskAssignmentModal = ({
                                 !selectedQuestionnaire
                             }
                         >
-                            {resolvedSubmitLabel}
+                            {submitting ? (onPrepared ? 'Adding…' : 'Assigning…') : resolvedSubmitLabel}
                         </button>
                     </FlexItem>
                 </Flex>

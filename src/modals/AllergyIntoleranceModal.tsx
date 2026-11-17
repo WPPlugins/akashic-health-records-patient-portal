@@ -21,6 +21,9 @@ import { useEditBaseline } from '../hooks/useEditBaseline';
 import { isSaveRetired, isSaveTimedOut, outcomeUnknown, useSaveScope } from '../utils/saveOperation';
 import { reloadBaseline, saveOverBaseline } from '../utils/saveOverBaseline';
 import { StaleRecordNotice } from '../components/StaleRecordNotice/StaleRecordNotice';
+import { OwnEntryQuestion } from '../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../utils/conditionContentClass';
 
 interface AllergyIntoleranceModalProps {
     isOpen: boolean;
@@ -92,6 +95,7 @@ export const AllergyIntoleranceModal: React.FC<AllergyIntoleranceModalProps> = (
     // (by broadcast or a refreshed prop) while the form holds changes is never filled over them: the opening is marked
     // changed, and Reload record is the way on. See useEditBaseline.
     const baseline = useEditBaseline<AllergyIntolerance, Record<string, unknown>>({ formOf, read, write });
+    const ownEntry = useOwnEntryAnswer(isOpen ? allergyIntolerance?.id ?? 'new' : undefined, baseline.opening, isNew, OWN_ENTRY_PRODUCERS.AllergyIntolerance);
     const { open: openBaseline, arrive, close: closeBaseline } = baseline;
     // Each save - an update or a create - belongs to this opening of the modal: closing it (or another person signing
     // in) retires it, and everything it would still say, close or hand on is dropped with its busy flag.
@@ -149,6 +153,7 @@ export const AllergyIntoleranceModal: React.FC<AllergyIntoleranceModalProps> = (
                 result = await operation.step(() => createAllergyIntolerance(
                     transformToFhirAllergyIntolerance(data, patientState, encounterState, currentUser?.fhir),
                     operation.transport,
+                    ownEntry.source,
                 ), true);
             } else {
                 const outcome = await saveOverBaseline<AllergyIntolerance>({
@@ -157,7 +162,7 @@ export const AllergyIntoleranceModal: React.FC<AllergyIntoleranceModalProps> = (
                     write: (basedOn, transport) => updateAllergyIntolerance({
                         id: allergyIntolerance?.id,
                         ...transformToFhirAllergyIntolerance(data)
-                    }, basedOn, transport),
+                    }, basedOn, transport, ownEntry.source),
                 });
                 if ('retired' in outcome) return;
                 if ('refused' in outcome) {
@@ -167,9 +172,11 @@ export const AllergyIntoleranceModal: React.FC<AllergyIntoleranceModalProps> = (
                     return;
                 }
                 result = outcome.saved;
+                ownEntry.clear();
             }
 
             if (isNew) setCreated(true);
+            if (isNew) ownEntry.clear();
             const successMsg = `Allergy/intolerance ${isNew ? 'created' : 'updated'} successfully.`;
             setSuccess(successMsg);
             onSuccess?.(result);
@@ -253,9 +260,13 @@ export const AllergyIntoleranceModal: React.FC<AllergyIntoleranceModalProps> = (
                         )}
 
                         <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />
+                        {ownEntry.asks && (
+                            <OwnEntryQuestion name="allergy-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                                              editing={ownEntry.editing} disabled={submitting}/>
+                        )}
 
                         <div className="pb-4">
-                            <FhirAllergyIntolerance elevated={false}
+                            <FhirAllergyIntolerance isNew={isNew} elevated={false}
                                                     disabled={submitting}
                                                     enableInlineActions={false}/>
                         </div>

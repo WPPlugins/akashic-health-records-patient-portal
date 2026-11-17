@@ -55,7 +55,7 @@ export const CONSENT_INSTRUMENT_DEFINITIONS: Record<ConsentInstrumentId, Consent
     },
     'hipaa-privacy': {
         id: 'hipaa-privacy',
-        name: 'HIPAA Privacy',
+        name: 'HIPAA Privacy Notice',
         kind: 'acknowledgement',
         // Read, never agreed to - so it has no Decline anywhere, and its prompt is a different sentence.
         purpose: 'Notice of how this practice handles the patient’s information. It is read, not agreed to.',

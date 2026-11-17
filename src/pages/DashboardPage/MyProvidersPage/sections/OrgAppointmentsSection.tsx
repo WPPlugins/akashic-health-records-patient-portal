@@ -12,7 +12,12 @@ import { formatShortDate, formatTimeOfDay } from "../../../../utils/dateUtils.ts
 import { AWAITING_PRACTICE_LABEL, isAwaitingPractice } from "../../../../utils/appointmentAwaitingPractice.ts";
 import { DECLINED_BY_PRACTICE_LABEL, wasDeclinedByPractice } from "../../../../utils/appointmentCancellation.ts";
 
-export const OrgAppointmentsSection = ({ orgId, organizationName }: { orgId: string; organizationName?: string }) => {
+export const OrgAppointmentsSection = ({ orgId, organizationName, readAgain = 0 }: {
+  orgId: string;
+  organizationName?: string;
+  /** Changes when something else on this card changed the visits, such as a withdrawal that cancelled one. */
+  readAgain?: number;
+}) => {
   const { patientState } = usePatientServiceContext();
   const { fetchAppointments } = useAppointmentServiceContext();
   const { bookingsMade, latestBooking } = useBookAppointmentDialog();
@@ -46,7 +51,7 @@ export const OrgAppointmentsSection = ({ orgId, organizationName }: { orgId: str
     return () => { cancelled = true; };
   }, [orgId, patientState, fetchAppointments, bookedHere]);
   // Read again after a booking made from this card, or the visit just booked is missing from it.
-  useEffect(() => load(), [load, bookingsMade]);
+  useEffect(() => load(), [load, bookingsMade, readAgain]);
   /** The display on the first participant of one of these types, or nothing. */
   const participantName = (a: Appointment, types: string[]): string | undefined => {
     const actor = a.participant?.find((p) => types.some(

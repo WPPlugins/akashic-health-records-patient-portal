@@ -1,8 +1,10 @@
+import { messagePreview, type ThreadMessageReadState } from '../../../utils/messaging/messagePreview';
+import { deferredView } from "../../../components/DeferredView/DeferredView";
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import { Spinner } from "../../../components/ui/spinner";
 import { isSearchTruncated } from '../../../utils/fetchAllPagesAsBundle';
 import { noteCheckIn } from '../../../utils/recentCheckIns';
-import { calendarDateInZone, dayOfWeekOf, fhirCalendarDate, intervalEndDate, resolveBookingTimeZone, viewerTimeZone, zonedWallClockToInstant } from '../../../utils/practiceTimezone';
+import { calendarDateInZone, dayOfWeekOf, fhirCalendarDate, formatInstantForViewer, intervalEndDate, resolveBookingTimeZone, viewerTimeZone, zonedWallClockToInstant } from '../../../utils/practiceTimezone';
 import { scheduleEventTimeText } from '../SchedulesPage/staffScheduleEvents';
 import { onlyVirtual } from '../../../utils/roomLocation';
 import { sharedZoneSite } from '../../../utils/booking/physicalSite';
@@ -16,9 +18,9 @@ import {
   DialogDescription,
   DialogTitle,
 } from "../../../components/ui/dialog";
-import ReceptionistBookAppointment from "./ReceptionistBookAppointment.tsx";
+const ReceptionistBookAppointment = deferredView(() => import("./ReceptionistBookAppointment.tsx"));
 import { getScheduleAvailability, getScheduleLocationReference } from "../../../services/ScheduleService";
-import ReceptionistAppointmentDetailsDialog from "./ReceptionistAppointmentDetailsDialog.tsx";
+import ReceptionistAppointmentDetailsDialog from "./DeferredAppointmentDetailsDialog";
 import ReceptionistPatientWorkspaceDialog, { mayOpenPatientInvoices } from "./ReceptionistPatientWorkspaceDialog.tsx";
 import DeskPatientQuickView from "./DeskPatientQuickView.tsx";
 import ReceptionistRegisterPatientDialog from "./ReceptionistRegisterPatientDialog.tsx";
@@ -32,6 +34,7 @@ import { useConsentStatusesByPatient } from "./useConsentStatusesByPatient.ts";
 import { owedAgreementsFlag } from "./owedAgreementsFlag.ts";
 import {
   applyReceptionistAppointmentStatus,
+  type CancelledBy,
   getReceptionistAppointmentStatus,
   checkStatusChange,
   STATUS_CHANGE_UNCONFIRMED,
@@ -59,6 +62,7 @@ import {
   appointmentsNeedingEncounters,
   appointmentsTheSlotsMissed,
   frontDeskBoardAppointments,
+  keepUnanswered,
   isOnFrontDeskBoard,
   lateToastAppointments,
 } from "./frontDeskDay";
@@ -89,7 +93,7 @@ import type { PractitionerWithRoles } from "../../../services";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName.tsx";
 import { awaitsCheckout, withCheckoutDone } from "../../../utils/appointmentCheckout";
 import { useAppointmentPatientNames } from "../../../hooks/useAppointmentPatientNames.ts";
-import { appointmentDetailTime } from "../../../utils/appointmentWhen";
+import { appointmentDetailDate } from "../../../utils/appointmentWhen";
 import {
   appointmentPatientId,
   resolveAppointmentPatientLabel,
@@ -108,9 +112,14 @@ import { isSaveRetired, useSaveScope, type SaveOperation } from '../../../utils/
 import { latestKnown } from '../../../hooks/useAppointmentEditBasis';
 import { useReminderClearance } from '../../../components/Chat/useReminderClearance';
 import { counterpartyRowName, NAME_LOADING, type NameRead } from '../../../utils/messaging/counterpartyRowName';
+import { settleInPool } from '../../../utils/settleInPool';
 
 const APPOINTMENT_CHANGED_REFUSAL = 'Someone else changed this appointment, so nothing was saved. Look at it as it is now and choose again.';
 
+const bookedTimeWithZone = (iso?: string): string => {
+  const at = iso ? new Date(iso) : undefined;
+  return at && !Number.isNaN(at.getTime()) ? formatInstantForViewer(at) : 'time not available';
+};
 
 
 type OverviewMessageItem = {
@@ -197,41 +206,13 @@ const getCommunicationTimestamp = (
   return fallback ? new Date(fallback).getTime() : 0;
 };
 
-const getLatestCommunicationMessage = (
-  request: CommunicationRequest,
-  messages: Communication[],
-) => {
-  const sortedMessages = [...messages].sort((a, b) => {
-    const aTime = a.sent || a.meta?.lastUpdated || "";
-    const bTime = b.sent || b.meta?.lastUpdated || "";
-
-    return new Date(bTime).getTime() - new Date(aTime).getTime();
-  });
-
-  const latestMessage = sortedMessages[0];
-  const payloadText = latestMessage?.payload?.find((payload) =>
-    typeof payload.contentString === "string" && payload.contentString.trim().length > 0,
-  )?.contentString;
-
-  if (payloadText?.trim()) {
-    return payloadText.trim();
-  }
-
-  const requestNote = request.note?.[0]?.text?.trim();
-
-  if (requestNote) {
-    return requestNote;
-  }
-
-  return "No message preview available.";
-};
-
 const buildPatientMessageItems = (
   requests: CommunicationRequest[],
   getMessagesForRequest: (request: CommunicationRequest) => Communication[],
   getUnreadCountForRequest: (threadOrRequestId: string) => number,
   isDismissedByMe: (message: Communication | undefined) => boolean,
   readFor?: NameReadFor,
+  readState?: (id: string) => ThreadMessageReadState | undefined,
 ): OverviewMessageItem[] => {
   return requests
     .filter(hasPatientOrRelatedPersonParticipant)
@@ -260,7 +241,7 @@ const buildPatientMessageItems = (
         id: request.id || `${getPatientDisplayFromCommunicationRequest(request, readFor)}-${timestamp}`,
         name: getPatientDisplayFromCommunicationRequest(request, readFor),
         reference: getPatientReferenceFromCommunicationRequest(request),
-        message: getLatestCommunicationMessage(request, messages),
+        message: messagePreview(request, messages, readState?.(request.id ?? '')),
         age: formatRelativeAge(timestamp),
         unread: unreadCount > 0,
         unreadCount,
@@ -306,6 +287,7 @@ const buildStaffMessageItems = (
   isDismissedByMe: (message: Communication | undefined) => boolean,
   currentStaffReference?: string,
   readFor?: NameReadFor,
+  readState?: (id: string) => ThreadMessageReadState | undefined,
 ): OverviewMessageItem[] => {
   return requests
     .filter(isStaffOnlyCommunicationRequest)
@@ -332,7 +314,7 @@ const buildStaffMessageItems = (
         id: request.id || `${name}-${timestamp}`,
         name,
         reference: getStaffReferenceFromCommunicationRequest(request, currentStaffReference),
-        message: getLatestCommunicationMessage(request, messages),
+        message: messagePreview(request, messages, readState?.(request.id ?? '')),
         age: formatRelativeAge(timestamp),
         unread: unreadCount > 0,
         unreadCount,
@@ -370,6 +352,7 @@ const APPOINTMENT_CLOCK_INTERVAL_MS = 30_000;
 // surfacing until a receptionist updates the status. The deferred server-side No-Show policy is
 // the backstop for anything older than this window.
 const OVERDUE_LOOKBACK_DAYS = 90;
+const BOARD_SLOT_READS_IN_FLIGHT = 8;
 // Statuses that mean an overdue appointment hasn't been actioned/resolved yet - these keep
 // surfacing past their day. Actioned/resolved states (arrived/checked-in/fulfilled/cancelled/
 // noshow) intentionally drop off.
@@ -464,7 +447,7 @@ const ReceptionistLateAppointmentToast = ({
   const patientName = resolveAppointmentPatientLabel(appointment, patientNames);
   const patientId = appointmentPatientId(appointment);
   const phone = patientId ? patientNames.phones?.[patientId] : undefined;
-  const at = appointmentDetailTime(appointment.start);
+  const at = bookedTimeWithZone(appointment.start);
   const noShowAllowed = !noShowUnavailableReason(appointment);
 
   return (
@@ -726,6 +709,7 @@ export default function ReceptionistHomePage() {
     getMessagesForRequest,
     getUnreadCountForRequest,
     participantNameRead,
+    getCommunicationThread,
   } = useCommunicationManager({
     errorMessage: "We could not load messages. Try again.",
   });
@@ -772,6 +756,8 @@ export default function ReceptionistHomePage() {
   const [appointments, setAppointments] = useState<FhirAppointment[]>([]);
   const [appointmentSchedulesById, setAppointmentSchedulesById] = useState<Record<string, Schedule>>({});
   const [showBookingModal, setShowBookingModal] = useState(false);
+  // Book closes the window, so the booking it made is confirmed on the board it returns to.
+  const [justBooked, setJustBooked] = useState<FhirAppointment>();
   // Checkout: the follow-up booking is for this visit's patient, and the workspace opens on invoices.
   const [followUpPatient, setFollowUpPatient] = useState<Patient | undefined>();
   const [workspaceInitialTab, setWorkspaceInitialTab] = useState<string | undefined>();
@@ -960,8 +946,6 @@ export default function ReceptionistHomePage() {
     appointmentTasksById,
     patientTaskTotalsById,
     taskErrorsByAppointmentId,
-    patientReadinessById,
-    readinessErrorsByPatientId,
     loading: loadingAppointmentSupport,
     refresh: refreshAppointmentSupport,
   } = useReceptionistAppointmentSupport(supportAppointments);
@@ -1003,7 +987,7 @@ export default function ReceptionistHomePage() {
 
   // All three agreements per patient, for the board's marker. A booking no longer waits on an answer
   // (ruling 2026-09-20), so this is where the desk sees that check-in has something to record.
-  const consentStatusesByPatientId = useConsentStatusesByPatient(
+  const { statusesByPatientId: consentStatusesByPatientId, refresh: refreshConsentStatuses } = useConsentStatusesByPatient(
     frontDeskItems.map((item) => item.patientId),
   );
   const appointmentsInVisit = useMemo(
@@ -1096,8 +1080,9 @@ export default function ReceptionistHomePage() {
         getUnreadCountForRequest,
         isDismissedByMe,
         participantNameRead,
+        id => getCommunicationThread?.(id)?.messageReadState,
       ),
-    [patientCommunicationRequests, getMessagesForRequest, getUnreadCountForRequest, isDismissedByMe, participantNameRead],
+    [patientCommunicationRequests, getMessagesForRequest, getUnreadCountForRequest, isDismissedByMe, participantNameRead, getCommunicationThread],
   );
 
   const staffMessageItems = useMemo(
@@ -1109,8 +1094,9 @@ export default function ReceptionistHomePage() {
         isDismissedByMe,
         currentStaffReference,
         participantNameRead,
+        id => getCommunicationThread?.(id)?.messageReadState,
       ),
-    [staffCommunicationRequests, getMessagesForRequest, getUnreadCountForRequest, isDismissedByMe, currentStaffReference, participantNameRead],
+    [staffCommunicationRequests, getMessagesForRequest, getUnreadCountForRequest, isDismissedByMe, currentStaffReference, participantNameRead, getCommunicationThread],
   );
 
   // DISMISS FROM THE RAIL, through the same hook and mark the Messages panels use, so a dismissal
@@ -1134,6 +1120,8 @@ export default function ReceptionistHomePage() {
     [newFormSubmissions],
   );
 
+  const failedLoadRetries = useRef(0);
+  const reloadOverviewRef = useRef<() => Promise<void>>(async () => {});
   const loadOverviewAppointments = useCallback(async () => {
     if (!schedulesList.length) {
       setAppointments([]);
@@ -1160,10 +1148,12 @@ export default function ReceptionistHomePage() {
     // The SCHEDULE list is folded in from the start - if it truncated, whole schedules were never
     // asked about, which is worse than a short list and is invisible from anything below.
     let incomplete = isSearchTruncated(schedulesBundle);
+    // A refused or failed read says nothing about the visits it would have returned.
+    let unanswered = false;
 
     const { start, end, startTimestamp, endTimestamp } = getOverviewAppointmentRange();
     // Overdue window: from OVERDUE_LOOKBACK_DAYS before today up to today's start. Fetched as a
-    // separate per-schedule query so it doesn't consume the upcoming window's _count budget.
+    // separate per-schedule query so it doesn't consume the upcoming window's page budget.
     const overdueStart = new Date(startTimestamp);
     overdueStart.setDate(overdueStart.getDate() - OVERDUE_LOOKBACK_DAYS);
     const overdueStartIso = overdueStart.toISOString();
@@ -1173,11 +1163,13 @@ export default function ReceptionistHomePage() {
     const admitted = () => alive() && sameViewerSince(started);
 
     try {
-      const bundles = await Promise.allSettled(
-        schedulesList.flatMap((schedule) => [
-          fetchSlots(schedule, start, end).then((bundle) => ({ schedule, bundle })),
-          fetchSlots(schedule, overdueStartIso, start).then((bundle) => ({ schedule, bundle })),
-        ]),
+      // A few at a time: all at once, a large practice trips the datastore's read limit and loses part of its day.
+      const windows = schedulesList.flatMap((schedule) => [
+        { schedule, from: start, to: end },
+        { schedule, from: overdueStartIso, to: start },
+      ]);
+      const bundles = await settleInPool(windows, BOARD_SLOT_READS_IN_FLIGHT, ({ schedule, from, to }) =>
+        fetchSlots(schedule, from, to).then((bundle) => ({ schedule, bundle })),
       );
 
       // Held self-bookings (proposed requests / pending reviews) are loaded directly by status -
@@ -1195,6 +1187,7 @@ export default function ReceptionistHomePage() {
       } catch (heldError) {
         console.error("Failed to load pending/request appointments:", heldError);
         incomplete = true;
+        unanswered = true;
       }
 
       /*
@@ -1234,6 +1227,7 @@ export default function ReceptionistHomePage() {
         if (rangeTruncated) incomplete = true;
       } catch (rescueError) {
         console.error('Failed to check for slotless booked appointments:', rescueError);
+        unanswered = true;
         // Non-fatal STILL means the board cannot claim completeness. The comment above is right that
         // this must not take the board down - it is wrong that it may therefore say nothing. A rescue
         // that did not run is exactly the one booked visit nobody is shown.
@@ -1245,6 +1239,7 @@ export default function ReceptionistHomePage() {
       const scheduleAppointmentsAll = bundles.flatMap((result) => {
         if (result.status !== "fulfilled") {
           console.error("Failed to load appointments for schedule:", result.reason);
+          unanswered = true;
           // - THIS RETURN WAS ALREADY A SILENT SHORT BOARD, before any pagination question.
           // `allSettled` turns a rejected slot read into an empty list for that schedule, so one
           // practitioner's entire day disappears and the board still says nobody is waiting.
@@ -1345,7 +1340,13 @@ export default function ReceptionistHomePage() {
         ).values(),
       );
 
-      setAppointments(dedupedAppointments);
+      const answeredIds = new Set<string | undefined>([...nextAppointments, ...dedupedAppointments].map((appointment) => appointment.id));
+      setAppointments((current) => (unanswered ? keepUnanswered(current, dedupedAppointments, answeredIds) : dedupedAppointments));
+      if (!unanswered) failedLoadRetries.current = 0;
+      else if (failedLoadRetries.current < 2) {
+        failedLoadRetries.current += 1;
+        window.setTimeout(() => { if (alive()) void reloadOverviewRef.current(); }, 4000 * failedLoadRetries.current);
+      }
       setAppointmentSchedulesById(nextAppointmentSchedulesById);
       setBoardIncomplete(incomplete);
     } catch (error) {
@@ -1365,6 +1366,8 @@ export default function ReceptionistHomePage() {
       }
     }
   }, [fetchSlots, fetchAppointmentsByStatus, fetchAllAppointmentsForOrgRange, filterAndUnpackBundle, schedulesList, schedulesBundle, lifetime]);
+
+  reloadOverviewRef.current = loadOverviewAppointments;
 
   useEffect(() => {
     loadOverviewAppointments();
@@ -1420,9 +1423,6 @@ export default function ReceptionistHomePage() {
 
   useEffect(() => {
     const supportEventNames = [
-      "com.akashichealthrecords.fhir.task.created",
-      "com.akashichealthrecords.fhir.task.updated",
-      "com.akashichealthrecords.fhir.task.deleted",
       "com.akashichealthrecords.fhir.patient.updated",
       "com.akashichealthrecords.fhir.relatedperson.created",
       "com.akashichealthrecords.fhir.relatedperson.updated",
@@ -1503,6 +1503,8 @@ export default function ReceptionistHomePage() {
 
     if (!open) {
       setHighlightAppointmentStatus(false);
+      // Agreements recorded or a check-in made in the dialog must reach the board's marker without a reload.
+      if (selectedPatientId) refreshConsentStatuses(selectedPatientId);
       const id = selectedAppointment?.id;
       if (id && !statusFlowsRef.current[id]?.updating) {
         patchStatusFlow(id, { error: undefined, refusal: undefined });
@@ -1640,6 +1642,7 @@ export default function ReceptionistHomePage() {
   const changeAppointmentStatus = useCallback(async (
     appointment: FhirAppointment,
     nextStatus: ReceptionistAppointmentStatus,
+    cancelledBy?: CancelledBy,
   ): Promise<boolean> => {
     const appointmentId = appointment.id;
     if (!appointmentId || statusFlowsRef.current[appointmentId]?.updating) return false;
@@ -1661,7 +1664,7 @@ export default function ReceptionistHomePage() {
         requested: nextStatus,
         // The version the desk acted on, so a change never lands over one made since.
         write: () => operation.step(() => updateAppointment(
-          applyReceptionistAppointmentStatus(appointment, nextStatus),
+          applyReceptionistAppointmentStatus(appointment, nextStatus, cancelledBy),
           { basedOn, onFollowUp: (reported) => { followUps = reported; }, transport: operation.transport },
         ), true),
         // An answer that never came is settled by the visit as stored now, read under its own recovery.
@@ -1689,8 +1692,9 @@ export default function ReceptionistHomePage() {
 
   const handleSelectedAppointmentStatusChange = useCallback(async (
     nextStatus: ReceptionistAppointmentStatus,
+    cancelledBy?: CancelledBy,
   ) => {
-    if (selectedAppointment) await changeAppointmentStatus(selectedAppointment, nextStatus);
+    if (selectedAppointment) await changeAppointmentStatus(selectedAppointment, nextStatus, cancelledBy);
   }, [changeAppointmentStatus, selectedAppointment]);
 
   // An unknown outcome is settled only by a fresh read under a recovery of its own, never a cached copy, and its
@@ -1958,9 +1962,6 @@ export default function ReceptionistHomePage() {
     : false;
   const selectedStatusFlow = selectedAppointment?.id ? statusFlows[selectedAppointment.id] : undefined;
   openDetailsIdRef.current = showAppointmentDetails ? selectedAppointment?.id : undefined;
-  const selectedPatientReadiness = selectedPatientId
-    ? patientReadinessById[selectedPatientId]
-    : undefined;
 
   return (
     <div
@@ -1999,6 +2000,22 @@ export default function ReceptionistHomePage() {
           ⭐ It costs the majority nothing: the component self-gates on the viewer's `resourceType` and on
           having any unanswered invitation, so it renders nothing and fires no request for everyone else. */}
 
+      {/* Above the grid: inside the queue column a notice took its one stretched row and the board jumped. */}
+      {justBooked && (
+        <DismissibleAlert status="success" className="mb-3" onDismiss={() => setJustBooked(undefined)}>
+          Booked {resolveAppointmentPatientLabel(justBooked, patientNames)} for {appointmentDetailDate(justBooked.start)} at {bookedTimeWithZone(justBooked.start)}.
+        </DismissibleAlert>
+      )}
+
+      {appointmentsError && (
+        <DismissibleAlert status="error" className="mb-3">{appointmentsError}</DismissibleAlert>
+      )}
+
+      {/* A failed encounter read is said aloud; silently, an occupied waiting room would read as empty. */}
+      {encounterError && (
+        <DismissibleAlert status="warning" className="mb-3">{encounterError}</DismissibleAlert>
+      )}
+
       <div className="ahr-receptionist-overview__grid">
         <div className="ahr-receptionist-overview__main-column">
           {/* 🔻 FIVE FIXED-HEIGHT PANELS BECAME FOUR PRIORITY QUEUES, and the reason is measured rather
@@ -2007,16 +2024,6 @@ export default function ReceptionistHomePage() {
               pushed the busy parts off screen. Every section here caps, scrolls inside itself, and
               renders NOTHING when empty, handing its height back to the day ahead.
               ⛔ Do not re-open the layout: it went ~15 rounds with Spencer against live measurement. */}
-
-          {appointmentsError && (
-            <DismissibleAlert status="error">{appointmentsError}</DismissibleAlert>
-          )}
-
-          {/* ⚠️ A failed encounter read is SAID ALOUD rather than degrading the queues to
-              appointment-only states. Silently, an occupied waiting room renders as an empty one. */}
-          {encounterError && (
-            <DismissibleAlert status="warning">{encounterError}</DismissibleAlert>
-          )}
 
           {frontDeskBoardIsLoading({ appointmentsAnswered, loadingAppointments, encountersAnswered, loadingEncounters }) && (
             <div className="ahr-receptionist-loading">
@@ -2177,23 +2184,10 @@ export default function ReceptionistHomePage() {
             ? taskErrorsByAppointmentId[selectedAppointmentId]
             : undefined
         }
-        readiness={selectedPatientReadiness}
-        readinessLoading={
-          loadingAppointmentSupport &&
-          Boolean(selectedPatientId) &&
-          !selectedPatientReadiness
-        }
-        readinessError={
-          selectedPatientId
-            ? readinessErrorsByPatientId[selectedPatientId]
-            : selectedAppointment
-              ? "This appointment has no patient."
-              : undefined
-        }
         patientAppointments={selectedPatientAppointments}
         patientAppointmentsLoading={loadingSelectedPatientAppointments}
         patientAppointmentsError={selectedPatientAppointmentsError}
-        onRetryReadiness={() => void refreshAppointmentSupport()}
+        onRetryTasks={() => void refreshAppointmentSupport()}
         statusUpdating={Boolean(selectedStatusFlow?.updating)}
         statusError={selectedStatusFlow?.error}
         statusRefusal={selectedStatusFlow?.refusal}
@@ -2334,6 +2328,7 @@ export default function ReceptionistHomePage() {
             key={followUpPatient?.id ?? "new"}
             initialPatient={followUpPatient}
             onAppointmentCreated={(createdAppointment) => {
+              setJustBooked(createdAppointment);
               if (createdAppointment.id) {
                 // The shared hold carries it across the refresh below, which searches before the index has it.
                 setAppointments((currentAppointments) => [

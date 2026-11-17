@@ -80,6 +80,8 @@ import {
     DISPLAY_AS_LABELS,
     ENABLE_BEHAVIOR_LABELS,
     fieldName,
+    fieldTypeKeyOf,
+    fieldTypePatch,
     listFields,
     withPlainLabels
 } from './builderFields.ts';
@@ -97,13 +99,25 @@ import { ToggleControl } from '../../../../components/ui/toggle-control';
 import { describeWriteFailure } from '../../../../utils/fetchFailureMessage';
 import { resolveUnansweredPublish, UNANSWERED_PUBLISH_COPY, wasUnanswered } from '../../../../utils/unansweredPublish.ts';
 
+// The FHIR validator answers in its own notation ("ERROR: ... at Questionnaire.item[1]..."); name the
+// question it pointed at and say what the owner can do instead.
+export const formSaveFailure = (error: unknown, sent?: Questionnaire): string => {
+    const message = String((error as { message?: unknown } | null | undefined)?.message ?? '');
+    if (!/(^|\s)ERROR:/.test(message)) return describeWriteFailure(error, 'We could not save this form');
+    const index = /Questionnaire\.item\[(\d+)\]/.exec(message)?.[1];
+    const text = index === undefined ? undefined : sent?.item?.[Number(index)]?.text?.trim();
+    const which = text ? `the question "${text}"` : 'one of its questions';
+    return `We could not save this form because of ${which}. Check its answer choices, or delete the question and add it again.`;
+};
+
 const QuestionnaireEditor = () => {
     const { templateId, id, loincId } = useParams<{ templateId: string; id: string; loincId: string; }>();
     const navigate = useNavigate();
-    const { state } = useLocation();
+    const location = useLocation();
+    const { state } = location;
     // Created from the Public forms tab; the saved form then carries its public tag instead.
     const createdAsPublicForm = !!(state as { publicForm?: boolean } | null)?.publicForm;
-    const { wpOrganization } = useAuthServiceContext();
+    const { wpOrganization, currentOrganization, getValidToken } = useAuthServiceContext();
     const {
         fetchQuestionnaire,
         transformToFhirQuestionnaire,
@@ -139,7 +153,16 @@ const QuestionnaireEditor = () => {
     // the captcha became the deterministic bot FLOOR once the form-mint secret went away with the iframe,
     // and a floor a practice can switch off is not a floor. The server decides, and it always says yes.
     const [publishing, setPublishing] = useState(false);
-    const [publishError, setPublishError] = useState<string | undefined>(undefined);
+    // A first publish moves the page to the saved form; its outcome comes along so it is still shown there.
+    const [publishError, setPublishError] = useState<string | undefined>((state as { publishError?: string } | null)?.publishError);
+    const lastPublishError = useRef<string | undefined>(undefined);
+    const saveInFlight = useRef(false);
+    useEffect(() => {
+        // Shown once: cleared from the history entry so a reload does not repeat it.
+        if ((state as { publishError?: string } | null)?.publishError) navigate(location.pathname + location.search, { replace: true, state: null });
+        // Once, on arrival.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     const [publishedFormHandle, setPublishedFormHandle] = useState<string | undefined>(undefined);
     const [unpublishedFormHandle, setUnpublishedFormHandle] = useState<{ questionnaireId: string; formHandle: string } | undefined>(undefined);
     // A public form keeps its public settings while unpublished; only its handle goes away.
@@ -408,7 +431,7 @@ const QuestionnaireEditor = () => {
             // The kind is not known until the WordPress record has also answered.
             let legacyPublished = false;
             try {
-                const { forms } = await getPublicForms();
+                const { forms } = await getPublicForms({ getToken: getValidToken, organizationId: currentOrganization?.id });
                 if (!cancelled && forms[qid]?.handle) {
                     legacyPublished = true;
                     setPublicKind(true);
@@ -421,7 +444,7 @@ const QuestionnaireEditor = () => {
             setKindCheck((current) => (current === 'checking' ? (registryAnswered || legacyPublished ? 'known' : 'failed') : current));
         })();
         return () => { cancelled = true; };
-    }, [questionnaire?.id, listPublicForms]);
+    }, [questionnaire?.id, listPublicForms, getValidToken, currentOrganization?.id]);
 
     useEffect(() => {
         const loadTemplates = async () => {
@@ -438,7 +461,21 @@ const QuestionnaireEditor = () => {
         }
     }, [fetchQuestionnaireTemplatesWithPolling, templateBundle]);
 
-    const onSubmit = async (data: any, isTemplate: boolean = false) => {
+    // A press that fails the form's own checks says what is missing instead of doing nothing.
+    const onInvalid = (errors: Record<string, unknown>) => {
+        setSuccess(undefined);
+        if (errors.title) {
+            setError(`Add a ${isPublic ? 'form' : 'questionnaire'} name first.`);
+            setSegment('details');
+        } else if (errors.status) {
+            setError('Choose a status before you save the form.');
+            setSegment('details');
+        } else {
+            setError('Every field needs its text. Fill in the empty ones first.');
+        }
+    };
+
+    const onSubmit = async (data: any, isTemplate: boolean = false, thenPublish = false) => {
         setSuccess(undefined);
         setError(undefined);
 
@@ -454,11 +491,16 @@ const QuestionnaireEditor = () => {
             return;
         }
 
+        // A second press while the first save is still out would create a second form.
+        if (saveInFlight.current) return;
+        saveInFlight.current = true;
         setSubmitting(true);
 
+        let sent: Questionnaire | undefined;
         try {
             let result: Questionnaire | undefined;
             const transformedQuestionnaire: Questionnaire = transformToFhirQuestionnaire(data);
+            sent = transformedQuestionnaire;
 
             if (isNew) {
                 const created = await createQuestionnaire(transformedQuestionnaire, wpOrganization.current as Organization, isTemplate, !isTemplate && isPublic);
@@ -470,11 +512,13 @@ const QuestionnaireEditor = () => {
                 } else {
                     setQuestionnaireList(prev => [...prev, created]);
                     invalidatePaginatorContext('questionnaires');
+                    // Publish on a form never saved saves it first, then publishes the saved form.
+                    if (thenPublish) await handlePublish(undefined, created);
 
                     if (templateId) {
-                        navigate(`../../../${result.id}`, { relative: 'path' });
+                        navigate(`../../../${result.id}`, { relative: 'path', state: thenPublish ? { publishError: lastPublishError.current } : undefined });
                     } else {
-                        navigate(loincId ? `../../${result.id}` : `../${result.id}`, { relative: 'path' });
+                        navigate(loincId ? `../../${result.id}` : `../${result.id}`, { relative: 'path', state: thenPublish ? { publishError: lastPublishError.current } : undefined });
                     }
                 }
             } else if (questionnaire?.id) {
@@ -506,8 +550,9 @@ const QuestionnaireEditor = () => {
             }, 3_000);
         } catch (error: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} questionnaire:`, error);
-            setError(describeWriteFailure(error, 'We could not save this form'));
+            setError(formSaveFailure(error, sent));
         } finally {
+            saveInFlight.current = false;
             setSubmitting(false);
         }
     };
@@ -528,7 +573,7 @@ const QuestionnaireEditor = () => {
             && describePublicFormChanges(liveSnapshot, buildPublicFormSnapshot(questionnaire)).length > 0,
         [publishedFormHandle, liveSnapshot, questionnaire],
     );
-    const publishOffered = publishIsOffered(isPublic, Boolean(publishedFormHandle), hasUnpublishedChanges);
+    const publishOffered = publishIsOffered(isPublic, Boolean(publishedFormHandle), hasUnpublishedChanges, Boolean(publishError));
 
     const buildDraftSnapshot = (): PublicFormSnapshot => {
         // From the useWatch('item') value the editor renders, because whole-form getValues() can lag it.
@@ -541,14 +586,20 @@ const QuestionnaireEditor = () => {
     };
 
     // An update publishes exactly the snapshot that was reviewed.
-    const handlePublish = async (reviewed?: PublicFormSnapshot) => {
-        if (!questionnaire || !questionnaire.id) {
-            setPublishError('Save the questionnaire before publishing.');
+    const showPublishError = (message?: string) => {
+        lastPublishError.current = message;
+        setPublishError(message);
+    };
+
+    const handlePublish = async (reviewed?: PublicFormSnapshot, saved?: Questionnaire) => {
+        const form = saved ?? questionnaire;
+        if (!form?.id) {
+            showPublishError('Save the form before publishing.');
             return;
         }
 
         setPublishing(true);
-        setPublishError(undefined);
+        showPublishError(undefined);
         setUpdateConfirmed(false);
 
         const snapshot = reviewed ?? buildDraftSnapshot();
@@ -557,35 +608,37 @@ const QuestionnaireEditor = () => {
             // *"we should just force captcha in all public forms."* `utils/roomLocation`-style rules do
             // not apply here; there is simply nothing for a practice to choose.
             // The server mints the handle and keeps a republished form's, so its shortcode stays stable.
-            const { formHandle, mintSecret } = await publishPublicForm(questionnaire.id, [window.location.host], snapshot);
+            const { formHandle, mintSecret } = await publishPublicForm(form.id, [window.location.host], snapshot);
 
             // The form is live from here; a failed WordPress record is said as that, not as a failed publish.
             setPublishedFormHandle(formHandle);
             setLiveSnapshot(snapshot);
             try {
-                await savePublicForm(questionnaire.id, formHandle, mintSecret, '', questionnaire.title ?? '');
+                await savePublicForm(form.id, formHandle, mintSecret, '', form.title ?? '', {
+                    getToken: getValidToken, organizationId: currentOrganization?.id,
+                });
                 if (reviewed) {
                     setReviewingUpdate(undefined);
                     setUpdateConfirmed(true);
                 }
             } catch (recordError) {
                 console.error('Published, but WordPress did not record the form:', recordError);
-                setPublishError('The form is published, but WordPress could not record it, so its shortcode may not work yet. Publish again to record it.');
+                showPublishError('The form is published, but WordPress could not record it, so its shortcode may not work yet. Publish again to record it.');
             }
         } catch (error: any) {
             console.error('Error publishing public form:', error);
             if (!wasUnanswered(error)) {
-                setPublishError(describeWriteFailure(error, 'Failed to publish form'));
+                showPublishError(describeWriteFailure(error, 'Failed to publish form'));
                 return;
             }
             // No answer is not a refusal: the request may have published, so the server says which first.
-            const resolved = await resolveUnansweredPublish(questionnaire.id, snapshot, listPublicForms, getPublishedSnapshot);
+            const resolved = await resolveUnansweredPublish(form.id, snapshot, listPublicForms, getPublishedSnapshot);
             if (resolved.outcome === 'live') {
                 setPublishedFormHandle(resolved.formHandle);
                 setLiveSnapshot(snapshot);
                 if (reviewed) setReviewingUpdate(undefined);
             }
-            setPublishError(UNANSWERED_PUBLISH_COPY[resolved.outcome]);
+            showPublishError(UNANSWERED_PUBLISH_COPY[resolved.outcome]);
         } finally {
             setPublishing(false);
         }
@@ -1270,16 +1323,20 @@ const QuestionnaireEditor = () => {
                             <button type="button"
                                     className={`btn ${publishOffered ? 'btn-blue-ghost' : 'btn-green'}${submitting ? ' btn-busy' : ''}`}
                                     onClick={() => {
-                                        handleSubmit((data: any) => onSubmit(data, false))();
+                                        handleSubmit((data: any) => onSubmit(data, false), onInvalid)();
                                     }}
                                     disabled={submitting}>
-                                {isPublic ? 'Save draft' : 'Save changes'}
+                                {isPublic && !publishedFormHandle ? 'Save draft' : 'Save changes'}
                             </button>
                             <PublishHeaderAction isPublic={isPublic}
                                                  published={Boolean(publishedFormHandle)}
                                                  hasUnpublishedChanges={hasUnpublishedChanges}
                                                  publishing={publishing}
-                                                 onPublish={() => handlePublish()}
+                                                 saving={submitting}
+                                                 retryNeeded={Boolean(publishError)}
+                                                 onPublish={() => (isNew
+                                                     ? handleSubmit((data: any) => onSubmit(data, false, true), onInvalid)()
+                                                     : handlePublish())}
                                                  onReviewUpdate={() => {
                                                      setUpdateConfirmed(false);
                                                      setReviewingUpdate(buildDraftSnapshot());
@@ -1288,13 +1345,17 @@ const QuestionnaireEditor = () => {
                     </div>
                     {isPublic && segment === 'items' && (
                         <DismissibleAlert status="warning">
-                            Website visitors · submissions go to the front desk. Saving a draft does not publish it.
+                            Website visitors · submissions go to the front desk. {!publishedFormHandle
+                                ? 'Saving a draft does not publish it.'
+                                : hasUnpublishedChanges
+                                    ? 'Your saved changes are not on your website yet. Choose Update published form to put them live.'
+                                    : 'Your website shows this version. After you save a change, choose Update published form at the top to put it live.'}
                         </DismissibleAlert>
                     )}
                     {isPublic && segment === 'items' && !publicFormAsksForEmail(items) && (
                         <DismissibleAlert status="info">
                             No question asks for an email address, so you will not be able to reply to these submissions.
-                            Add a question with &ldquo;Email&rdquo; in its label.
+                            Choose the &ldquo;Email address&rdquo; field type and include &ldquo;Email&rdquo; in its label.
                         </DismissibleAlert>
                     )}
                     {!isPublic && segment === 'items' && (
@@ -1400,6 +1461,17 @@ const QuestionnaireEditor = () => {
                     </>
                 )}
 
+                {/* The form settings show publishing problems beside their own Publish button; anywhere else they show here. */}
+                {publishError && !(segment === 'details' && !isNew && isWpAdminMount() && isPublic) && (
+                    <>
+                        <DismissibleAlert status="error" onDismiss={() => setPublishError(undefined)}>
+                            <div style={{ whiteSpace: 'pre-line' }}>{publishError}</div>
+                        </DismissibleAlert>
+
+                        <Spacer margin={spacerMargin}/>
+                    </>
+                )}
+
                 <Tabs value={segment} onValueChange={(value) => setSegment(value as 'details' | 'items')}>
                     <TabsList variant="line">
                         <TabsTrigger value="items">Form builder</TabsTrigger>
@@ -1459,13 +1531,11 @@ const QuestionnaireEditor = () => {
                                                     </DismissibleAlert>
                                                 )}
 
-                                                {publishedFormHandle ? (
+                                                {publishedFormHandle && (hasUnpublishedChanges || publishError) ? (
                                                     <div className="flex flex-col gap-3">
-                                                        {hasUnpublishedChanges && (
-                                                            <p className="ak-field-help">
-                                                                Published version remains live. Your newer draft is saved but not published.
-                                                            </p>
-                                                        )}
+                                                        {hasUnpublishedChanges && <p className="ak-field-help">
+                                                            Published version remains live. Your newer draft is saved but not published.
+                                                        </p>}
                                                         <div>
                                                             <button type="button"
                                                                     className="btn btn-green"
@@ -1796,7 +1866,12 @@ const QuestionnaireEditor = () => {
                                             <FieldTypeAssist
                                                 fieldLabel={watchPath<string>(`${path}.text`) ?? ''}
                                                 onAccept={(match) => {
-                                                    setValue(`${path}.type` as Parameters<typeof setValue>[0], match.answerType ?? type, { shouldDirty: true });
+                                                    const fromKey = fieldTypeKeyOf(type, watchPath<string>(`${path}.regex`));
+                                                    if (match.answerType && match.answerType !== fromKey) {
+                                                        for (const [field, value] of Object.entries(fieldTypePatch(match.answerType, fromKey))) {
+                                                            setValue(`${path}.${field}` as Parameters<typeof setValue>[0], value as never, { shouldDirty: true });
+                                                        }
+                                                    }
                                                     // RHF PathValue has no literal for nested item.code; the array value collapses to never here.
                                                     setValue(`${path}.code` as Parameters<typeof setValue>[0], [{ system: 'http://loinc.org', code: match.code, display: match.display }] as never, { shouldDirty: true });
                                                     if (match.unit) {

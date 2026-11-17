@@ -4,7 +4,7 @@ import type { SuppressionCounts } from '../../../services/CampaignService';
 export const WITHHELD = 'Withheld for a small audience';
 
 const LABELS: Record<keyof SuppressionCounts, string> = {
-    'not-opted-in': 'Not opted in to promotional messages',
+    'not-opted-in': 'Have not agreed to marketing messages',
     suppressed: 'Email bounced or was reported as spam',
     unreachable: 'No way to reach them',
     'not-entitled': 'Reachable only by text, not included in your plan',

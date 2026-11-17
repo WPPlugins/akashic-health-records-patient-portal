@@ -3,7 +3,7 @@ Contributors: codemonkeys
 Tags: patient portal, appointment booking, ehr, telehealth, hipaa
 Requires at least: 6.6
 Tested up to: 7.1.4
-Stable tag: 1.1.5
+Stable tag: 1.1.6
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -140,6 +140,17 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 
 == Changelog ==
 
+= 1.1.6 =
+* Records sent to another provider now include the practice's own orders, care plans and visit vitals, and staff see in plain words what was held back and why.
+* Lab results show under Test results, and vitals under Vitals.
+* Finishing a visit right after starting it now works.
+* Booking says when it could not check who is available, with a Retry button.
+* Moving or checking in a visit at the front desk no longer shows an error.
+* Setup now includes online payments, and the dashboard knows when Stripe is connected.
+* Public forms have clearer first-time setup, and the new-submission email opens the practice's form inbox.
+* Family member access levels say they can message the practice.
+* Sandbox shows a plain testing notice instead of an agreement.
+
 = 1.1.5 =
 * Records brought in from a hospital or clinic show more of the patient's history, with clearer dates and readings.
 * Vaccines are listed by the date they were given.
@@ -187,6 +198,9 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 * Family and caregiver access with sharing permissions.
 
 == Upgrade Notice ==
+
+= 1.1.6 =
+Back up your website, then update to 1.1.6. Records sent to other providers are more complete, and public form setup is clearer.
 
 = 1.1.5 =
 Back up your website, then update to 1.1.5. Records brought in from hospitals and clinics are clearer and more complete.

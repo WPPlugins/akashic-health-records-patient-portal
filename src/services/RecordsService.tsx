@@ -160,6 +160,8 @@ export interface RecordsIntake {
     /** What a retrieval promised to keep, and whether it was ever observed kept; promised is not kept. */
     promisedSha256?: string;
     original?: 'promised' | 'observed';
+    /** A retrieval that ran out of time partway: not every record is read yet, and nothing is kept until it is. */
+    paused?: true;
 }
 
 /** A request's originals; complete only when every page was read at the one request version it names. */
@@ -427,10 +429,12 @@ export const useRecordsService = (scopeOf?: () => RecordsCallScope | undefined) 
         [post],
     );
 
+    /** One page of an import's items; `cursor` in the answer reads the next page, and its absence means this was the last. */
     const getImport = useCallback(
-        async (requestId: string, importId: string, scope?: RecordsCallScope) =>
-            get<{ import: RecordsImport; candidates: ImportCandidate[] }>(
-                `${API_URL}/records/requests/${encodeURIComponent(requestId)}/imports/${encodeURIComponent(importId)}`,
+        async (requestId: string, importId: string, page?: { cursor?: string }, scope?: RecordsCallScope) =>
+            get<{ import: RecordsImport; candidates: ImportCandidate[]; cursor?: string }>(
+                `${API_URL}/records/requests/${encodeURIComponent(requestId)}/imports/${encodeURIComponent(importId)}`
+                + (page?.cursor ? `?cursor=${encodeURIComponent(page.cursor)}` : ''),
                 scoped(scope),
             ),
         [get],

@@ -1,9 +1,15 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTenant } from '../../services/TenantService.tsx';
 import { useAuthServiceContext } from '../../services/AuthService.tsx';
 import { useOrganizationOwnerService } from '../../services/OrganizationOwnerService.tsx';
 import { readInvitationToken } from '../ClinicianInvitationNotice/invitationToken';
 import OrganizationOwnerNotice from '../OrganizationOwnerNotice/OrganizationOwnerNotice';
+import { myInvitationCallsFor, type MyInvitation } from '../../services/clinicianInvitationEntry';
+import { InvitedBack } from '../InvitedBack/InvitedBack';
+import { STAFF_WORKSPACES } from '../../utils/staffRoleCatalog';
+import { getDefaultDashboardPath } from '../../utils/staffLanding';
+import { AgencyTermsGate } from '../AgencyTermsGate/AgencyTermsGate';
+import { agencyGrantFor } from '../../utils/agencyGrant';
 import './TenantGate.css';
 
 // What the owner read said for a member the gateway refused here. `claim`: nobody owns the practice. `owned`:
@@ -37,21 +43,70 @@ const useOwnerRecovery = (organizationId: string | undefined) => {
     return { recovery, askAgain: () => setAttempt((n) => n + 1) };
 };
 
+// A member the practice no longer lists may have been invited back. The server finds that invitation through
+// their own verified login email; a failed read finds none, and the screens below stand.
+const useMyInvitation = (organizationId: string | undefined): MyInvitation | null | 'checking' => {
+    const { getValidToken } = useAuthServiceContext();
+    const [answer, setAnswer] = useState<{ organizationId: string; found: MyInvitation | null } | undefined>(undefined);
+
+    useEffect(() => {
+        if (!organizationId) return;
+        const controller = new AbortController();
+        const settle = (found: MyInvitation | null) => { if (!controller.signal.aborted) setAnswer({ organizationId, found }); };
+        getValidToken()
+            .then((accessToken) => accessToken
+                ? myInvitationCallsFor({ accessToken }, organizationId).findMyInvitation(controller.signal)
+                : null)
+            .then(settle, () => settle(null));
+        return () => controller.abort();
+    }, [organizationId, getValidToken]);
+
+    if (!organizationId) return null;
+    return answer?.organizationId === organizationId ? answer.found : 'checking';
+};
+
+// Contractor staff are refused here until they accept the contractor Terms, while their own profile still opens.
+// Their sign-in names the practice that gave their contractor the role, so that refusal is answered with the Terms.
+const useAgencyGrant = (organizationId: string | undefined): boolean | 'checking' => {
+    const { getValidToken } = useAuthServiceContext();
+    const [answer, setAnswer] = useState<{ organizationId: string; grant: boolean } | undefined>(undefined);
+    useEffect(() => {
+        if (!organizationId) return;
+        let live = true;
+        getValidToken()
+            .then((accessToken) => agencyGrantFor(accessToken, organizationId) !== undefined, () => false)
+            .then((grant) => { if (live) setAnswer({ organizationId, grant }); });
+        return () => { live = false; };
+    }, [organizationId, getValidToken]);
+    if (!organizationId) return false;
+    return answer?.organizationId === organizationId ? answer.grant : 'checking';
+};
 // admin-v2 "If Akashic cannot confirm the mode": a signed-in workspace is shown only once the API has
 // said live or sandbox. Neither claim is made while checking or after a failed read; the server's own
 // authorization is unchanged - this only withholds the page.
 export const TenantGate = ({ children }: { children: ReactNode }) => {
     const { kind, settled, retry, noAccess, accessEnded } = useTenant();
-    const { logout, wpOrganization } = useAuthServiceContext();
+    const { logout, wpOrganization, activateWorkspace } = useAuthServiceContext();
+    // A new owner starts where the setup list is, not in the workspace they held before the claim.
+    // The workspace is still checked against their roles once those load.
+    const ownershipTaken = () => {
+        activateWorkspace(STAFF_WORKSPACES.ADMIN);
+        window.location.hash = '#' + getDefaultDashboardPath(STAFF_WORKSPACES.ADMIN);
+        retry?.();
+    };
     const organizationId = noAccess ? wpOrganization?.current?.id : undefined;
     const { recovery, askAgain } = useOwnerRecovery(organizationId);
+    const mine = useMyInvitation(organizationId);
+    const agency = useAgencyGrant(organizationId);
+    const [declinedId, setDeclinedId] = useState<string | undefined>(undefined);
+    const decline = useCallback((invitationId: string) => setDeclinedId(invitationId), []);
 
     if (kind !== 'unknown') return <>{children}</>;
 
     if (settled === false) {
         return (
             <div className="sbx-unknown" role="status">
-                <p>Checking which mode this is…</p>
+                <p>Loading…</p>
             </div>
         );
     }
@@ -61,6 +116,27 @@ export const TenantGate = ({ children }: { children: ReactNode }) => {
     // The same layout as the mode refusal; Sign out only, since asking again with this session is refused again.
     // An emailed invitation opened while signed in is remembered for the dashboard, which this screen
     // hides. This session holds no role here and cannot answer it; the link opened signed out can.
+    if (noAccess && agency === true) return <AgencyTermsGate />;
+    if (noAccess && (mine === 'checking' || agency === 'checking')) {
+        return (
+            <div className="sbx-unknown" role="status">
+                <p>Checking your access to this practice…</p>
+            </div>
+        );
+    }
+
+    // Invited back: the invitation, with Accept and join, instead of the refusal.
+    if (noAccess && mine && mine !== 'checking' && organizationId && declinedId !== mine.id) {
+        return (
+            <div className="sbx-unknown">
+                <InvitedBack invitation={mine} organizationId={organizationId} onDeclined={decline} onOpened={() => retry?.()} />
+                <div className="sbx-actions">
+                    <button type="button" className="btn btn-blue-ghost" onClick={() => logout()}>Sign out</button>
+                </div>
+            </div>
+        );
+    }
+
     if (noAccess && readInvitationToken()) {
         return (
             <div className="sbx-unknown" role="alert">
@@ -87,7 +163,7 @@ export const TenantGate = ({ children }: { children: ReactNode }) => {
         return (
             <div className="sbx-unknown">
                 {/* The server admits the new owner with the confirm; the gate's /tenant answer predates it. */}
-                <OrganizationOwnerNotice organizationId={organizationId} canNominate={false} candidates={[]} onOwnershipTaken={retry} />
+                <OrganizationOwnerNotice organizationId={organizationId} canNominate={false} candidates={[]} onOwnershipTaken={ownershipTaken} />
                 <div className="sbx-actions">
                     <button type="button" className="btn btn-blue-ghost" onClick={() => logout()}>Sign out</button>
                 </div>

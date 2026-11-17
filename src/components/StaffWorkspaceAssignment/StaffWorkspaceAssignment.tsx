@@ -241,11 +241,11 @@ const StaffWorkspaceAssignment = ({
                                     const baseHelp = locked
                                         ? 'Only an administrator can assign this workspace.'
                                         : withheld
-                                            ? `This practice does not give these organization roles the practitioner workspace. Turn on Practitioner workspace for their role under Role Permissions first, or it will not open for them.`
+                                            ? `Their role does not open this workspace yet. Turn it on for their role under Role Permissions.`
                                             : workWithheld
-                                                ? `Their organization roles don’t include Lab and imaging work, so this workspace will have nothing for them yet. Set Lab and imaging work for their role under Role Permissions.`
+                                                ? `Their role does not include lab and imaging work yet. Turn it on under Role Permissions.`
                                                 : recordsWithheld
-                                                    ? `Their organization roles don’t include Records requests, so this workspace will have nothing for them yet. Set Records requests for their role under Role Permissions.`
+                                                    ? `Their role does not include records requests yet. Turn it on under Role Permissions.`
                                                     : undefined;
 
                                     return (

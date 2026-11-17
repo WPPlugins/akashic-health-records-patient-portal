@@ -55,6 +55,9 @@ interface FhirCodeableConceptProps {
   // label. Only consumed by the useShadcn + multiple + groupedOptions render path; every other
   // path/caller is unaffected. Returning undefined for an option renders no extra markup for it.
   getSecondaryText?: (option: IValueSet) => string | undefined;
+  // Keep words typed into a multiple field when the field loses focus, so Save does not drop them
+  // for want of Enter. Only the multiple token field reads it; absent => unchanged behaviour.
+  keepTypedText?: boolean;
 }
 
 const FhirCodeableConcept = ({
@@ -75,6 +78,7 @@ const FhirCodeableConcept = ({
   protectedReason = "required by an assigned workspace",
   onBeforeRemove,
   getSecondaryText,
+  keepTypedText = false,
 }: FhirCodeableConceptProps) => {
   const {
     control,
@@ -309,7 +313,7 @@ const FhirCodeableConcept = ({
                   >
                     <SelectTrigger className="w-full" onKeyDown={preventTypeahead}>
                       <SelectValue
-                        placeholder={`Add ${label.toLowerCase()}...`}
+                        placeholder={`${Array.isArray(field.value) && field.value.length ? 'Add another' : 'Add'} ${label.toLowerCase()}...`}
                       />
                     </SelectTrigger>
                     <SelectContent>{renderGroupedItems()}</SelectContent>
@@ -398,6 +402,7 @@ const FhirCodeableConcept = ({
                   __experimentalAutoSelectFirstMatch
                   __experimentalExpandOnFocus
                   __experimentalShowHowTo={false}
+                  tokenizeOnBlur={keepTypedText}
                   maxSuggestions={maxSuggestions}
                   value={tokenValues}
                   disabled={disabled}

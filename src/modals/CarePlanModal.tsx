@@ -1,3 +1,6 @@
+import { OwnEntryQuestion } from '../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../utils/conditionContentClass';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Flex, FlexItem } from '../components/ui/flex';
 import { DismissibleAlert } from '../components/ui/dismissible-alert';
@@ -112,6 +115,8 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
     const read = useCallback(() => methods.getValues() as unknown, [methods]);
     const write = useCallback((values: unknown) => methods.reset(values as never), [methods]);
     const baseline = useEditBaseline<CarePlan, unknown>({ formOf, read, write });
+    const ownEntry = useOwnEntryAnswer(`${patientState?.id ?? ''}|${carePlan?.id ?? 'new'}|${baseline.opening?.meta?.versionId ?? ''}|${isOpen}`, baseline.opening, isNew, OWN_ENTRY_PRODUCERS.CarePlan);
+    useEffect(() => { ownEntry.clear(); }, [isOpen, patientState?.id, ownEntry.clear]);
     useEffect(() => { settle(baseline.opening, read()); }, [baseline.opening, settle, read]);
     const receive = baseline.arrive;
     const [reloading, setReloading] = useState(false);
@@ -119,7 +124,7 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
     const [createUnconfirmed, setCreateUnconfirmed] = useState(false);
     // A save belongs to this opening of this plan: closing, reopening or another plan retires it, and its delayed
     // close with it.
-    const scope = useSaveScope(isOpen ? carePlan?.id ?? 'new' : undefined, () => {
+    const scope = useSaveScope(isOpen ? `${patientState?.id ?? ''}|${carePlan?.id ?? 'new'}` : undefined, () => {
         baseline.close();
         // The form too: a plan typed for the last person or practice is not saved for the next.
         methods.reset();
@@ -168,7 +173,7 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
         const operation = scope.start();
         if (isNew) {
             try {
-                const result = await operation.step(() => createCarePlan(transformToFhirCarePlan(data, patientState, encounterState, currentUser?.fhir), operation.transport), true);
+                const result = await operation.step(() => createCarePlan(transformToFhirCarePlan(data, patientState, encounterState, currentUser?.fhir), operation.transport, ownEntry.source), true);
                 setSuccess('Care plan created.');
                 onSuccess?.(result);
                 closeAfterSuccess(operation);
@@ -194,7 +199,7 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
                 baseline,
                 operation,
                 // The form's fields onto the plan it opened: what it does not show (author, identifiers) is kept.
-                write: (basedOn, transport) => updateCarePlan(onTheOpenedPlan(baseline.opening, { id, ...transformToFhirCarePlan(data) }), basedOn, transport),
+                write: (basedOn, transport) => updateCarePlan(onTheOpenedPlan(baseline.opening, { id, ...transformToFhirCarePlan(data) }), basedOn, transport, ownEntry.source),
             });
             if ('retired' in outcome) return;
             if ('refused' in outcome) {
@@ -204,6 +209,7 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
                 return;
             }
 
+            ownEntry.clear();
             setSuccess('Care plan saved.');
             onSuccess?.(outcome.saved);
             closeAfterSuccess(operation);
@@ -228,6 +234,7 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
 
     // Reload record: what is saved now, read fresh, becomes the opening; the draft is discarded (the notice says so).
     const reload = async () => {
+        ownEntry.clear();
         const id = baseline.opening?.id;
         if (!id) return;
         const operation = scope.start();
@@ -291,6 +298,7 @@ export const CarePlanModal: React.FC<CarePlanModalProps> = ({
                     )}
 
                     {!isNew && !isPatient && <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />}
+                    {ownEntry.asks && <OwnEntryQuestion name="carePlan-source" value={ownEntry.source} onChange={ownEntry.setSource} editing={ownEntry.editing} disabled={submitting} />}
 
                     <div style={{ paddingBottom: 16 }}>
                         {/* THE READER GETS THE RECORD, NOT THE FORM SWITCHED OFF. `FhirCarePlanDisplay`

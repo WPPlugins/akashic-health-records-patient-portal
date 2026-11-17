@@ -4,6 +4,8 @@ import { environment } from "../environments/environment";
 import { relayServerFailure } from "../utils/fetchFailureMessage";
 import { type TicketStatus } from "./useSupportTickets";
 import { useSupportTicketRaised } from "../utils/supportTicketRaised";
+import { useLifetime } from "./useLifetime";
+import { onViewerChange } from "../utils/writeThroughHold";
 
 /**
  * A patient's own support tickets - the list, one thread, and the reply that follows it.
@@ -141,7 +143,7 @@ export const usePatientSupportTickets = () => {
 /** One ticket, its thread oldest-first, and the reply box that follows it. */
 export const usePatientSupportTicketThread = (ticketId: string | undefined) => {
     const { get, post } = useHttpService();
-
+    const lifetime = useLifetime();
     const [ticket, setTicket] = useState<PatientSupportTicketDetail>();
     const [events, setEvents] = useState<PatientSupportTicketEvent[]>([]);
     const [loading, setLoading] = useState(true);
@@ -149,9 +151,22 @@ export const usePatientSupportTicketThread = (ticketId: string | undefined) => {
     const [notFound, setNotFound] = useState(false);
     const [replying, setReplying] = useState(false);
     const [replyError, setReplyError] = useState<string>();
+    // Only the newest read, made by the account still signed in, may fill the page.
+    const latestRead = useRef(0);
+    const shown = useRef<PatientSupportTicketDetail>();
+    shown.current = ticket;
+
+    const clear = useCallback(() => {
+        setTicket(undefined);
+        setEvents([]);
+    }, []);
 
     const load = useCallback(async () => {
         if (!ticketId) return;
+        const read = ++latestRead.current;
+        const alive = lifetime();
+        const current = () => alive() && read === latestRead.current;
+        if (shown.current?.ticketId !== ticketId) clear();
         setLoading(true);
         setError(undefined);
         setNotFound(false);
@@ -159,48 +174,80 @@ export const usePatientSupportTicketThread = (ticketId: string | undefined) => {
             const response = await get<{ ticket: RawTicket; events?: RawEvent[] }>(
                 `${API_URL}/patient-support/tickets/${ticketId}`,
             );
+            if (!current()) return;
+            if (response?.ticket?.ticketId !== ticketId) {
+                clear();
+                setError("Could not load this ticket. Please try again.");
+                return;
+            }
             setTicket(toDetail(response.ticket));
             setEvents((response.events ?? []).map(toThreadEvent));
         } catch (err) {
+            if (!current()) return;
             // A ticket raised by somebody else answers 404 with the same body as one that never
             // existed, so this is a stale link rather than a failure to explain.
             if (err instanceof HttpError && err.status === 404) {
+                clear();
                 setNotFound(true);
                 return;
             }
             console.error("Error loading your support ticket:", err);
             setError(relayServerFailure(err, "Could not load this ticket. Please try again."));
         } finally {
-            setLoading(false);
+            if (current()) setLoading(false);
         }
-    }, [get, ticketId]);
+    }, [get, ticketId, lifetime, clear]);
+
+    // A different account signing in retires everything this page showed and any answer still on its way.
+    useEffect(() => onViewerChange(() => {
+        latestRead.current += 1;
+        clear();
+        setLoading(false);
+        setReplyError(undefined);
+    }), [clear]);
 
     /**
      * Rendered from the 200 response, never by re-reading the thread: a read issued the instant
      * after a write can answer from before it, and the reader would see their own reply vanish.
+     * The reply carries the version it was written against, so a send retried after its
+     * answer was lost is refused instead of saved twice.
      */
     const reply = useCallback(
         async (body: string) => {
-            if (!ticketId) return;
+            const replyingTo = shown.current;
+            if (!ticketId || replyingTo?.ticketId !== ticketId) return;
+            const alive = lifetime();
+            const current = () => alive() && shown.current?.ticketId === replyingTo.ticketId;
             setReplying(true);
             setReplyError(undefined);
             try {
                 const response = await post<{ event: RawEvent }>(
                     `${API_URL}/patient-support/tickets/${ticketId}/replies`,
-                    { body },
+                    { body, ...(replyingTo.updatedAt ? { updatedAt: replyingTo.updatedAt } : {}) },
                 );
+                if (!current()) return;
                 setEvents((prev) => [...prev, toThreadEvent(response.event)]);
                 // The server reopens a ticket the raising side replied on, so the status shown here
                 // matches without a reload that would race the same write.
-                setTicket((prev) => (prev ? { ...prev, status: "open" } : prev));
+                setTicket((prev) => (prev?.ticketId === replyingTo.ticketId
+                    ? { ...prev, status: "open", updatedAt: response.event.at || prev.updatedAt }
+                    : prev));
             } catch (err) {
-                setReplyError(relayServerFailure(err, "That reply could not be sent. Please try again."));
+                if (!current()) throw err;
+                if (err instanceof HttpError && err.status === 409) {
+                    setReplyError((err.body as { code?: unknown } | undefined)?.code === "TICKET_CHANGED"
+                        ? "This ticket changed since you opened it. Check the replies above. If yours is not there, send it again."
+                        : relayServerFailure(err, "That reply could not be sent. Please try again."));
+                    void load();
+                } else {
+                    setReplyError(relayServerFailure(err, "That reply could not be sent. Please try again."));
+                }
                 throw err;
             } finally {
                 setReplying(false);
             }
         },
-        [post, ticketId],
+        [post, ticketId, lifetime, load],
     );
 
     useEffect(() => {

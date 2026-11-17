@@ -115,14 +115,10 @@ const PatientChartSidebar = ({ sections, basePath, railOn }: PatientChartSidebar
   }, [storedCollapsed]);
 
   // Railed on its own page only; opening it there is not remembered as a preference.
-  // A phone opens every section on the rail, so the section itself is on screen rather than below the nav.
-  const [isPhone] = useState(() => window.matchMedia?.("(max-width: 639px)")?.matches ?? false);
-  const onRail = (Boolean(railOn) && isUnder(railOn as string)) || isPhone;
+  const onRail = !!railOn && isUnder(railOn);
   const [openedOnRail, setOpenedOnRail] = useState(false);
   const collapsed = onRail ? !openedOnRail : storedCollapsed;
-  // Choosing a section on a phone folds the nav back to its row.
   const go = (path: string) => {
-    if (isPhone) setOpenedOnRail(false);
     navigate(path);
   };
   const setCollapsed = (next: boolean) => (onRail ? setOpenedOnRail(!next) : setStoredCollapsed(next));
@@ -185,9 +181,27 @@ const PatientChartSidebar = ({ sections, basePath, railOn }: PatientChartSidebar
     go(`${basePath}/${section.id}`);
   };
 
+  const selectedSubSection = activeSection && activeSection.subSections?.find((sub) => isSubSectionActive(activeSection, sub));
+  const selectedPath = activeSection && selectedSubSection
+    ? `${basePath}/${activeSection.id}/${selectedSubSection.id}`
+    : activeSection && !activeSection.subSections?.length
+      && (isSectionActive(activeSection) || location.pathname.replace(/\/$/, "") === basePath)
+      ? `${basePath}/${activeSection.id}` : "";
+
   return (
     // Below tablet the nav sits above the section, full width, so the page never scrolls sideways.
     <nav aria-label="Patient record sections" className="chart-nav" data-collapsed={collapsed ? "true" : undefined}>
+      <label className="chart-nav-phone">
+        <span>Record section</span>
+        <select className="ak-field" value={selectedPath} onChange={(event) => go(event.target.value)} disabled={sections.length === 0}>
+          <option value="" disabled>Choose a section</option>
+          {sections.map((section) => section.subSections?.length ? (
+            <optgroup key={section.id} label={section.label}>
+              {section.subSections.map((sub) => <option key={sub.id} value={`${basePath}/${section.id}/${sub.id}`}>{sub.label}</option>)}
+            </optgroup>
+          ) : <option key={section.id} value={`${basePath}/${section.id}`}>{section.label}</option>)}
+        </select>
+      </label>
       <div className="chart-nav-toggle">
         <button
           type="button"

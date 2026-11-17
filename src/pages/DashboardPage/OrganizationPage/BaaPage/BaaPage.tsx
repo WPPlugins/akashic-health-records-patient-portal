@@ -13,13 +13,15 @@ import { HttpError } from '../../../../services/HttpService.tsx';
 import { isSaveRetired, startSaveOperation } from '../../../../utils/saveOperation';
 import { writeThroughViewer } from '../../../../utils/writeThroughHold';
 import { clearBaaUploadReference, loadBaaUploadReference, type BaaUploadReference } from '../../../../utils/baaUploadAttempt';
+import { LEGACY_HOLD_MESSAGE } from '../../../../utils/stackScopedStorage';
 
 /** An earlier upload from this browser that is not settled: unknown, unproved, held, or not yet checkable. */
 type OpenAttempt =
     | { kind: 'unknown'; reference: BaaUploadReference }
     | { kind: 'unchecked'; reference: BaaUploadReference }
     | { kind: 'held'; reference: BaaUploadReference }
-    | { kind: 'unproved' };
+    | { kind: 'unproved' }
+    | { kind: 'legacy' };
 
 const RECOVERED_NOTES: Record<string, string> = {
     admitted: 'Your earlier submission is awaiting review.',
@@ -117,6 +119,7 @@ const BaaPage: React.FC = () => {
         const stored = loadBaaUploadReference(practiceId, viewer, currentUser?.cognito?.sub);
         if (!stored) { setOpenAttempt(null); return; }
         if ('unproved' in stored) { setOpenAttempt({ kind: 'unproved' }); return; }
+        if ('legacy' in stored) { setOpenAttempt({ kind: 'legacy' }); return; }
         const { reference } = stored;
         const live = () => wpOrganization.current?.id === practiceId && writeThroughViewer() === viewer;
         setAttemptBusy(true);
@@ -171,6 +174,10 @@ const BaaPage: React.FC = () => {
     };
 
     const openUpload = () => {
+        if (openAttempt?.kind === 'legacy') {
+            setNote(LEGACY_HOLD_MESSAGE);
+            return;
+        }
         if (openAttempt && openAttempt.kind !== 'unproved') {
             setNote('We are not sure your earlier upload arrived. Check it or discard it before you upload another.');
             return;
@@ -298,6 +305,7 @@ const BaaPage: React.FC = () => {
                     {openAttempt.kind === 'held' && (
                         <p>Your earlier submission needs Akashic to review it before anything else changes.</p>
                     )}
+                    {openAttempt.kind === 'legacy' && <p>{LEGACY_HOLD_MESSAGE}</p>}
                     {openAttempt.kind === 'unproved' && (
                         <>
                             <p>An earlier upload from this browser could not be checked. If a submission seems to be missing, contact Akashic.</p>

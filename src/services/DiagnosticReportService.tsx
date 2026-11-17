@@ -1,3 +1,4 @@
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import type { SaveTransport } from '../utils/saveOperation';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
@@ -157,7 +158,7 @@ export const useDiagnosticReportService = () => {
         return get<Bundle<DiagnosticReport>>(`${API_URL}/DiagnosticReport/${id}/_history`);
     }, [get]);
 
-    const createDiagnosticReport = useCallback(async (diagnosticReport: DiagnosticReport, transport?: SaveTransport): Promise<DiagnosticReport> => {
+    const createDiagnosticReport = useCallback(async (diagnosticReport: DiagnosticReport, transport?: SaveTransport, source?: EntrySource): Promise<DiagnosticReport> => {
         // - the subject goes in the QUERY STRING, not only in the body. `POST /R4/DiagnosticReport`
         // sits behind `requirePatientAccess`, which runs in an API Gateway request authorizer, and an
         // authorizer never receives a body. Without this the create is refused before any handler runs,
@@ -167,14 +168,14 @@ export const useDiagnosticReportService = () => {
 
         params.append('subject', extractReferenceId(diagnosticReport.subject) as string);
 
-        return post<DiagnosticReport>(`${API_URL}/DiagnosticReport?${params.toString()}`, diagnosticReport, { ...transport });
+        return post<DiagnosticReport>(`${API_URL}/DiagnosticReport?${params.toString()}`, source ? ownEntryBody('nativeEntry', diagnosticReport, source) : diagnosticReport, { ...transport });
     }, [post, extractReferenceId]);
 
     // CONDITIONAL: written only over `basedOn`, the version the editor opened on (or reviewed), never the version
     // echoed in the body. A refusal is a RecordChangedError: 412 another write landed first, 428 no version named.
-    const updateDiagnosticReport = useCallback(async (diagnosticReport: DiagnosticReport, basedOn: string | undefined, transport?: SaveTransport): Promise<DiagnosticReport> => {
+    const updateDiagnosticReport = useCallback(async (diagnosticReport: DiagnosticReport, basedOn: string | undefined, transport?: SaveTransport, source?: EntrySource): Promise<DiagnosticReport> => {
         if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
-        return put<DiagnosticReport>(`${API_URL}/DiagnosticReport/${diagnosticReport.id}`, diagnosticReport, { headers: ifMatch(basedOn), ...transport })
+        return put<DiagnosticReport>(`${API_URL}/DiagnosticReport/${diagnosticReport.id}`, source ? ownEntryBody('nativeEdit', diagnosticReport, source) : diagnosticReport, { headers: ifMatch(basedOn), ...transport })
             .catch((error: unknown) => { throw asRecordChanged(error); });
     }, [put]);
 

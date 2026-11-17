@@ -16,6 +16,7 @@ import type { AuthorityIntent, AuthorityTier } from './relatedPersonAuthority';
 import type { DesignationAttestationRequest } from './relatedPersonDesignation';
 import { onViewerChange, writeThroughViewer } from '../utils/writeThroughHold';
 import { authStorageArea } from './authStorage';
+import { stackScopedStorage } from '../utils/stackScopedStorage';
 
 export interface UnconfirmedAuthoritySave {
     relatedPersonId: string;
@@ -42,7 +43,9 @@ const STORAGE_KEY = 'akashic_unconfirmed_authority_saves';
 export const UNCONFIRMED_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 
 // A demo tab keeps its pending saves in its own sessionStorage, cleared with its visit.
-const storage = (): Storage | undefined => authStorageArea();
+// Kept per stack, so a save held in Sandbox is never finished against the live practice, or the reverse.
+const scoped = stackScopedStorage(authStorageArea);
+const storage = (): Storage | undefined => (authStorageArea() ? scoped : undefined);
 
 const readAll = (now: number): Kept[] => {
     try {

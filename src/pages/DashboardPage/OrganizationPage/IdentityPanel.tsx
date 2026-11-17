@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { OverlayActions } from "../../../components/ui/overlay-actions";
 import { useDirtyReport } from "../../../hooks/useDirtyReport";
-import type { Attachment, ContactPoint, Organization } from "fhir/r4";
+import type { Attachment, ContactPoint, Location, Organization } from "fhir/r4";
 import { Camera, Check } from "lucide-react";
 import "../../../components/FhirPatientDisplay/ProfileSection.css";
 import { useAuthServiceContext } from "../../../services/AuthService";
@@ -13,7 +13,7 @@ import { initialsOf } from "../../../components/ui/org-badge";
 import { usePracticeTypeOptions } from "../../../config/serviceCategories";
 import { ORG_LOGO_EXTENSION_URL } from "../../../config/organizationExtensions";
 import { PRACTICE_TYPE_SYSTEM } from "../../../utils/staffRoleCatalog";
-import { practiceTimeZoneOf, withTimezoneExtension } from "../../../utils/practiceTimezone";
+import { locationTimeZoneOf, practiceTimeZoneOf, withTimezoneExtension } from "../../../utils/practiceTimezone";
 import { isValidPhoneNumber } from "../../../utils/phoneNumber";
 import { EMAIL_PATTERN } from "../../../utils/registerPatientRequirements";
 import { describeWriteFailure, isRetryableFailure } from "../../../utils/fetchFailureMessage";
@@ -102,6 +102,7 @@ const withMainTelecom = (existing: ContactPoint[] | undefined, phone: string, em
 // survive a failed save. The contact-step variant is setup step 3: the two contacts alone.
 type IdentityPanelProps = {
   variant?: "full" | "contact-step";
+  primaryLocation?: Location;
   onDirtyChange?: (dirty: boolean) => void;
   // The leave guard names what is unsaved; undefined when nothing is.
   onUnsavedChange?: (copy: string | undefined) => void;
@@ -112,7 +113,7 @@ type IdentityPanelProps = {
 // The full panel saves each section on its own, so its buttons stay beside their fields.
 const InlineActions = ({ className, children }: { className?: string; children: ReactNode }) => <div className={className}>{children}</div>;
 
-const IdentityPanel = ({ variant = "full", onDirtyChange, onUnsavedChange, onContactSaved, onSaveFailedChange }: IdentityPanelProps) => {
+const IdentityPanel = ({ variant = "full", primaryLocation, onDirtyChange, onUnsavedChange, onContactSaved, onSaveFailedChange }: IdentityPanelProps) => {
   const full = variant === "full";
   const ContactActions = full ? InlineActions : OverlayActions;
   const { currentOrganization, setWpOrganization } = useAuthServiceContext();
@@ -527,9 +528,11 @@ const IdentityPanel = ({ variant = "full", onDirtyChange, onUnsavedChange, onCon
         {full ? (
         <ComboboxControl
           label="Time zone"
-          help="Your practice's time zone. Each location can have its own, and its schedule uses that one."
+          help={!contact.timezone && locationTimeZoneOf(primaryLocation)
+            ? "Using your primary location's time zone. Choose another if your practice needs a different default."
+            : "Your practice's time zone. Each location can have its own, and its schedule uses that one."}
           options={timezoneOptions}
-          value={contact.timezone || null}
+          value={contact.timezone || locationTimeZoneOf(primaryLocation) || null}
           onChange={(timezone) => updateContact({ timezone: timezone ?? contact.timezone })}
           placeholder="Start typing a city or region"
           disabled={savingContact}

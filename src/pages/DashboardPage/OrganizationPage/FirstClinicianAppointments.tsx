@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { DismissibleAlert } from "../../../components/ui/dismissible-alert";
 import { OverlayActions } from "../../../components/ui/overlay-actions";
@@ -15,7 +15,7 @@ import { usePractitionerServiceContext } from "../../../services/PractitionerSer
 import { buildScheduleAvailabilityExtensions, getScheduleAvailability } from "../../../services/ScheduleService";
 import { todayWhereScheduleRuns } from "../../../utils/scheduleExpiry";
 import { onlySites } from "../../../utils/roomLocation";
-import { locationTimeZoneOf, practiceTimeZoneOf } from "../../../utils/practiceTimezone";
+import { locationTimeZoneOf, practiceTimeZoneOf, timeZoneDisplayName } from "../../../utils/practiceTimezone";
 import { formatScheduleDate, initialScheduleHorizon, todayIn } from "../../../utils/initialScheduleHorizon";
 import { toServiceActors, toServiceTypeConcepts } from "../../../utils/scheduleServiceActors";
 import { describeWriteFailure } from "../../../utils/fetchFailureMessage";
@@ -26,8 +26,14 @@ import { useServiceCategories, type ServiceCategory } from "../../../config/serv
 import { servicePracticeCategoryOf } from "../../../config/servicePracticeCategory";
 import { PRACTICE_TYPE_SYSTEM } from "../../../utils/staffRoleCatalog";
 import { upsertById } from "../../../utils/upsertById";
+import { useSeatStanding } from "../../../utils/seatStanding";
+import { useOptionalStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
+import FreeSeatKeeper from "../UsersPage/UserPage/StaffWorkspacesPage/FreeSeatKeeper";
 
 type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+// Filled in to edit; nothing is bookable until a service is chosen and saved.
+const USUAL_WEEK: AppointmentSetupDraft = { ...EMPTY_APPOINTMENT_SETUP, days: ["mon", "tue", "wed", "thu", "fri"], start: "09:00", end: "17:00" };
 const DAYS: [Day, string][] = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sat", "Sat"], ["sun", "Sun"]];
 const ELLIPSIS = String.fromCharCode(8230);
 const DOT = String.fromCharCode(183);
@@ -67,6 +73,9 @@ export const FirstClinicianAppointments = ({ practitionerId, practitionerRoleId,
   onDirtyChange?: (dirty: boolean) => void;
 }) => {
   const { wpOrganization } = useAuthServiceContext();
+  const seat = useSeatStanding();
+  const needsFreeSeat = seat?.standing === "lapsed" && seat.freeSeatPractitionerId !== practitionerId;
+  const mayChooseFreeSeat = useOptionalStaffPermissionServiceContext()?.canManage("clinicians") === true;
   const { healthcareServicesList } = useFhirHealthcareServices();
   const { locationsList } = useFhirLocations();
   const { createSchedule, fetchSchedules, setSchedulesList, transformToFhirSchedule } = useScheduleServiceContext();
@@ -84,11 +93,19 @@ export const FirstClinicianAppointments = ({ practitionerId, practitionerRoleId,
   const [filed, setFiled] = useState<Schedule[] | "checking" | "unknown">("checking");
   const [checkRun, setCheckRun] = useState(0);
   // The saved draft, or empty; the form is unsaved while it differs from this.
-  const [baseline, setBaseline] = useState<AppointmentSetupDraft>(EMPTY_APPOINTMENT_SETUP);
+  const [baseline, setBaseline] = useState<AppointmentSetupDraft>(USUAL_WEEK);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmBack, setConfirmBack] = useState(false);
+  // A saved draft read after the owner started editing must not undo what they chose.
+  const edited = useRef(false);
+  // Service readers change identity when their lists reload (a new service, a new staff member); that must not
+  // re-read the draft, hide the form or undo the owner's picks.
+  const reads = useRef({ fetchPractitioner, fetchSchedules, readPractitionerRole, updatePractitionerRole });
+  reads.current = { fetchPractitioner, fetchSchedules, readPractitionerRole, updatePractitionerRole };
   useEffect(() => {
+    if (needsFreeSeat) return;
     let live = true;
+    const { fetchPractitioner, fetchSchedules, readPractitionerRole, updatePractitionerRole } = reads.current;
     setFiled("checking");
     Promise.all([
       readPractitionerRole(practitionerRoleId),
@@ -104,19 +121,21 @@ export const FirstClinicianAppointments = ({ practitionerId, practitionerRoleId,
           && ((schedule.planningHorizon?.end?.slice(0, 10) ?? today) >= today || (draft !== null && publishedFrom(schedule, draft))));
         if (stale) void updatePractitionerRole(withAppointmentSetupDraft(role, null)).catch(() => undefined);
         const saved = stale ? null : draft;
-        if (saved) {
-          setServiceIds(saved.serviceIds);
-          setLocationId(saved.locationId);
-          setDays(saved.days.filter((day): day is Day => DAYS.some(([code]) => code === day)));
-          setStart(saved.start);
-          setEnd(saved.end);
-          setBaseline(saved);
+        if (saved && !edited.current) {
+          // A saved draft reopens exactly as saved, empty days or times included; only a new form starts on the usual week.
+          const restored = { ...saved, days: saved.days.filter((day): day is Day => DAYS.some(([code]) => code === day)) };
+          setServiceIds(restored.serviceIds);
+          setLocationId(restored.locationId);
+          setDays(restored.days as Day[]);
+          setStart(restored.start);
+          setEnd(restored.end);
+          setBaseline(restored);
         }
         setFiled(onRecord);
       })
       .catch(() => { if (live) setFiled("unknown"); });
     return () => { live = false; };
-  }, [practitionerId, practitionerRoleId, checkRun, fetchPractitioner, fetchSchedules, readPractitionerRole, updatePractitionerRole]);
+  }, [practitionerId, practitionerRoleId, checkRun, needsFreeSeat]);
   const practiceZone = practiceTimeZoneOf(wpOrganization?.current) ?? null;
   // Current means not yet ended where the schedule runs; without a zone the UTC date decides.
   const onFile = Array.isArray(filed) ? filed.find((schedule) => {
@@ -140,15 +159,21 @@ export const FirstClinicianAppointments = ({ practitionerId, practitionerRoleId,
   const sites = onlySites(locationsList ?? []);
   const [serviceIds, setServiceIds] = useState<string[]>([]);
   const [locationId, setLocationId] = useState("");
-  // Hours start empty: untouched defaults must never become bookable time.
-  const [days, setDays] = useState<Day[]>([]);
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
+  const [days, setDays] = useState<Day[]>(USUAL_WEEK.days as Day[]);
+  const [start, setStart] = useState(USUAL_WEEK.start);
+  const [end, setEnd] = useState(USUAL_WEEK.end);
   const site = sites.find((location) => location.id === (locationId || sites[0]?.id));
   const timeZone = locationTimeZoneOf(site) ?? practiceTimeZoneOf(wpOrganization?.current);
   const horizon = timeZone ? initialScheduleHorizon(todayIn(timeZone)) : null;
   const chosen = services.filter((service) => service.id && serviceIds.includes(service.id));
-  const ready = Boolean(site && horizon && chosen.length && days.length && start && end > start);
+  const saveHint = !site ? "Add a practice location before setting working hours."
+    : !horizon ? "Set this location's time zone before setting working hours."
+    : !chosen.length ? "Select at least one service."
+    : !days.length ? "Choose at least one working day."
+    : !start || !end ? "Enter a start time and an end time."
+    : end <= start ? "The end time must be after the start time."
+    : undefined;
+  const ready = !saveHint;
   const setup: AppointmentSetupDraft = { serviceIds, locationId, days, start, end };
   const dirty = !sameAppointmentSetup(setup, baseline);
   useDirtyReport(dirty, onDirtyChange);
@@ -159,7 +184,7 @@ export const FirstClinicianAppointments = ({ practitionerId, practitionerRoleId,
       label={service.name ?? "Service"}
       checked={serviceIds.includes(service.id)}
       disabled={saving || servicesSaved}
-      onChange={(on) => setServiceIds((current) => toggle(current, service.id as string, on))}
+      onChange={(on) => { edited.current = true; setServiceIds((current) => toggle(current, service.id as string, on)); }}
     />
   );
   const addButton = (code: string, label: string) => !servicesSaved && (
@@ -257,6 +282,28 @@ export const FirstClinicianAppointments = ({ practitionerId, practitionerRoleId,
     }
   };
 
+  const requestBack = () => (dirty ? setConfirmBack(true) : onBack());
+  const discardDialog = confirmBack && (
+    <DiscardChangesDialog
+      description="Appointment setup has not been saved."
+      onKeepEditing={() => setConfirmBack(false)}
+      onDiscard={() => { setConfirmBack(false); onBack(); }}
+    />
+  );
+
+  if (needsFreeSeat) {
+    return (
+      <div className="first-clinician__form">
+        {showHeading && <h3 className="first-clinician__heading">Set up clinician appointments</h3>}
+        <FreeSeatKeeper practitionerId={practitionerId} staffName={name} seated mayChoose={mayChooseFreeSeat} />
+        <OverlayActions className="first-clinician__form-actions">
+          <button type="button" className="first-clinician__link first-clinician__back" onClick={requestBack} disabled={saving}>Back</button>
+        </OverlayActions>
+        {discardDialog}
+      </div>
+    );
+  }
+
   if (existingHours !== "none") {
     return (
       <div className="first-clinician__form">
@@ -266,10 +313,11 @@ export const FirstClinicianAppointments = ({ practitionerId, practitionerRoleId,
         {existingHours === "found" && <p className="first-clinician__muted">Working hours are already on file for this clinician. Change them in Schedules.</p>}
         {existingHours === "unknown" && <p className="first-clinician__muted">We could not check whether this clinician already has working hours.</p>}
         <OverlayActions className="first-clinician__form-actions">
-          <button type="button" className="first-clinician__link first-clinician__back" onClick={onBack}>Back</button>
+          <button type="button" className="first-clinician__link first-clinician__back" onClick={requestBack} disabled={saving}>Back</button>
           {existingHours === "found" && <button type="button" className="btn btn-blue" onClick={() => navigate("/dashboard/schedules", { state: { openScheduleId: onFile?.id } })}>Open Schedules</button>}
           {existingHours === "unknown" && <button type="button" className="btn btn-blue" onClick={() => setCheckRun((run) => run + 1)}>Try again</button>}
         </OverlayActions>
+        {discardDialog}
       </div>
     );
   }
@@ -308,16 +356,16 @@ export const FirstClinicianAppointments = ({ practitionerId, practitionerRoleId,
         label="Location"
         value={site?.id ?? ""}
         options={sites.map((location) => ({ label: location.name ?? "Location", value: location.id ?? "" }))}
-        onChange={setLocationId}
+        onChange={(value) => { edited.current = true; setLocationId(value); }}
         disabled={locked}
       />
-      {timeZone && <p className="first-clinician__hint">{`Time zone ${DOT} ${timeZone}`}</p>}
+      {timeZone && <p className="first-clinician__hint">{`Time zone ${DOT} ${timeZoneDisplayName(timeZone)}`}</p>}
       <div className="first-clinician__field" role="group" aria-labelledby="first-clinician-days">
         <Label id="first-clinician-days">Working days</Label>
         <div className="first-clinician__days">
           {DAYS.map(([code, label]) => (
             <button key={code} type="button" className="first-clinician__day" aria-pressed={days.includes(code)} disabled={locked}
-              onClick={() => setDays((current) => toggle(current, code, !current.includes(code)))}>
+              onClick={() => { edited.current = true; setDays((current) => toggle(current, code, !current.includes(code))); }}>
               {label}
             </button>
           ))}
@@ -326,44 +374,38 @@ export const FirstClinicianAppointments = ({ practitionerId, practitionerRoleId,
       <div className="first-clinician__row">
         <div className="first-clinician__field">
           <Label htmlFor="first-clinician-start">Start time</Label>
-          <Input id="first-clinician-start" type="time" value={start} onChange={(event) => setStart(event.target.value)} disabled={locked} />
+          <Input id="first-clinician-start" type="time" value={start} onChange={(event) => { edited.current = true; setStart(event.target.value); }} disabled={locked} />
         </div>
         <div className="first-clinician__field">
           <Label htmlFor="first-clinician-end">End time</Label>
-          <Input id="first-clinician-end" type="time" value={end} onChange={(event) => setEnd(event.target.value)} disabled={locked} />
+          <Input id="first-clinician-end" type="time" value={end} onChange={(event) => { edited.current = true; setEnd(event.target.value); }} disabled={locked} />
         </div>
       </div>
-      {horizon ? (
+      {horizon && (
         <p className="first-clinician__hint">
           {`Available from ${formatScheduleDate(horizon.start)} to ${formatScheduleDate(horizon.end)} (12 months). Times use the location's time zone. Change these dates and add more availability in Schedules.`}
         </p>
-      ) : (
-        <p className="first-clinician__muted">This location has no time zone yet, so hours cannot be set. Set the practice time zone first.</p>
       )}
-      {start && end && end <= start && <p className="first-clinician__muted">The end time must be after the start time.</p>}
+      {saveHint && <p id="first-clinician-save-help" className="first-clinician__muted" role="status">{saveHint}</p>}
       <OverlayActions className="first-clinician__form-actions">
-        <button type="button" className="first-clinician__link first-clinician__back" onClick={() => (dirty ? setConfirmBack(true) : onBack())} disabled={saving}>Back</button>
+        <button type="button" className="first-clinician__link first-clinician__back" onClick={requestBack} disabled={saving}>Back</button>
         <button type="button" className="btn btn-green-ghost" disabled={locked || !dirty} onClick={() => void saveDraft()}>
           Save draft
         </button>
-        <button type="button" className="btn btn-green" disabled={saving || !ready} onClick={() => void save()}>
+        <button type="button" className="btn btn-green" disabled={saving || !ready} aria-describedby={saveHint ? "first-clinician-save-help" : undefined} onClick={() => void save()}>
           {saving ? `Saving${ELLIPSIS}` : "Save appointment setup"}
         </button>
       </OverlayActions>
-      {confirmBack && (
-        <DiscardChangesDialog
-          description="Appointment setup has not been saved."
-          onKeepEditing={() => setConfirmBack(false)}
-          onDiscard={() => { setConfirmBack(false); onBack(); }}
-        />
-      )}
+      {discardDialog}
       {addingTo !== null && (
         <AddServiceModal
           initialCategoryCode={addingTo || undefined}
           onRequestClose={() => setAddingTo(null)}
           onSaved={(saved) => {
             const id = saved.id;
-            if (id) setServiceIds((current) => toggle(current, id, true));
+            if (!id) return;
+            edited.current = true;
+            setServiceIds((current) => toggle(current, id, true));
           }}
         />
       )}

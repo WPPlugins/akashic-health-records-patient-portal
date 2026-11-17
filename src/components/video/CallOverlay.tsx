@@ -18,7 +18,20 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useVideoServiceContext } from '../../services/VideoService';
 import { AvailableMeetingBanner } from './AvailableMeetingBanner';
-import { MeetingWindow } from './MeetingWindow';
+import { deferredView } from '../DeferredView/DeferredView';
+
+const LeaveWhileLoading = () => {
+    const { endCall } = useVideoServiceContext();
+    return <button type="button" className="btn" onClick={() => void endCall()}>Leave call</button>;
+};
+const MeetingWindow = deferredView<object>(
+    () => import('./MeetingWindow').then((module) => ({ default: module.MeetingWindow })),
+    {
+        className: "fixed bottom-4 right-4 z-50 bg-surface p-4 rounded-lg shadow-lg space-y-3",
+        loading: <div className="fixed bottom-4 right-4 z-50 bg-surface p-4 rounded-lg shadow-lg"><p role="status">Opening your call...</p><LeaveWhileLoading /></div>,
+        recovery: <LeaveWhileLoading />,
+    },
+);
 
 /** What is left to say once the call itself is gone. Deliberately NOT the call chrome: there is
  * nothing to mute, no camera to turn off and nobody to leave - only something the user needs to

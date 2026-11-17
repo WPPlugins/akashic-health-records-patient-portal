@@ -40,8 +40,8 @@ import {
   releaseOffice,
   type FirstOfficeAnswer,
   type OfficeBasis,
-  type OfficeHold,
-} from "../../../../utils/receivingOfficeHold";
+  type OfficeHold, legacyOfficeHeld } from "../../../../utils/receivingOfficeHold";
+import { LEGACY_HOLD_MESSAGE } from "../../../../utils/stackScopedStorage";
 
 const PRIMARY_CHANGED_ELSEWHERE =
   "Someone else changed the practice's primary location after you started this, so this location was not made primary. Look at the locations, then choose again.";
@@ -169,9 +169,16 @@ const AddLocationForm = ({
   };
 
   const promote = async (org: Organization, address: Address, operation: SaveOperation) => {
-    const base = promoteFailed ? await operation.step(() => refreshOrganization(operation.transport)) : org;
-    if (!base) throw new Error("The practice could not be reloaded. Reload the page and try again.");
+    const target = normalizeFhirAddress(address);
     primaryBasis.current ??= { address: normalizeFhirAddress(org.address?.[0]) };
+    const alreadyPrimary = Boolean(target) && normalizeFhirAddress(org.address?.[0]) === target;
+    const base = promoteFailed || alreadyPrimary ? await operation.step(() => refreshOrganization(operation.transport)) : org;
+    if (!base) throw new Error("The practice could not be reloaded. Reload the page and try again.");
+    if (target && normalizeFhirAddress(base.address?.[0]) === target) {
+      setWpOrganization(base);
+      setPromoteFailed(false);
+      return;
+    }
     if (normalizeFhirAddress(base.address?.[0]) !== primaryBasis.current.address) throw new Error(PRIMARY_CHANGED_ELSEWHERE);
     const saved = await operation.step(() => updateOrganization({
       ...base,
@@ -246,6 +253,11 @@ const AddLocationForm = ({
       if (first) {
         setErrors(found);
         document.getElementById(fieldId(first))?.focus();
+        return;
+      }
+      // A first office left unconfirmed before the last update may already exist; it is never created again from here.
+      if (legacyOfficeHeld(org.id)) {
+        setSaveError(LEGACY_HOLD_MESSAGE);
         return;
       }
       hold = { operationId: crypto.randomUUID(), makePrimary, draft: { ...draft, timezone: timeZone.zone ?? "" } };

@@ -1,0 +1,4 @@
+<!doctype html><meta charset="utf-8"><title>Portal availability</title><script>
+const nonce = new URLSearchParams(location.search).get('akashic_arrival_probe');
+if (/^[a-f0-9-]{36}$/.test(nonce || '')) parent.postMessage({protocol:'akashic-arrival/v1',nonce}, '*');
+</script>

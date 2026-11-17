@@ -66,7 +66,7 @@ export function PublishedFormUpdateReview({ formHandle, draft, publishing, error
                     ) : !live ? (
                         <p className="ak-status-line">Comparing with the published version...</p>
                     ) : changes.length === 0 ? (
-                        <EmptyState size="compact" title="This draft matches the published form." description="There is nothing to update." />
+                        <EmptyState size="compact" title="This draft matches the published form." description={error ? 'You can retry publishing this version.' : 'There is nothing to update.'} />
                     ) : (
                         <ul aria-label="Changes to the published form" className="ak-body ak-bullets">
                             {changes.map((change, index) => (
@@ -94,7 +94,7 @@ export function PublishedFormUpdateReview({ formHandle, draft, publishing, error
                     <button type="button"
                             className="btn btn-green"
                             onClick={onConfirm}
-                            disabled={publishing || !live || changes.length === 0}>
+                            disabled={publishing || !live || (changes.length === 0 && !error)}>
                         {publishing ? 'Updating...' : 'Update published form'}
                     </button>
                 </DialogFooter>

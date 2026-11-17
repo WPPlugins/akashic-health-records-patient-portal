@@ -18,13 +18,14 @@ export interface UseRelatedPersonIdentityResult {
 }
 
 // RelatedPerson re-foundation (Slice A, Phase 1, client Task 10): the RelatedPerson resource is
-// now a thin link with no demographics - name/contact must be read from the scoped server-side
-// projection (`GET /RelatedPerson/{id}/identity`), resolved from the helper's own home Patient.
+// now a thin link: account identity/contact come from the scoped server-side projection
+// (`GET /RelatedPerson/{id}/identity`). Its saved name is only this patient's display label;
+// it never replaces the helper's home Patient or the projection's proofing/contact facts.
 // Degrades gracefully on any failure (network error, 403, legacy RelatedPerson with no
 // home-patient link) rather than throwing - callers should treat `{ name: undefined, contact:
 // undefined }` as "unavailable" and fall back to something else they already have (e.g. the
 // relationship label), never render `NaN`/blank demographics.
-export const useRelatedPersonIdentity = (id: string | undefined | null): UseRelatedPersonIdentityResult => {
+export const useRelatedPersonIdentity = (id: string | undefined | null, localName?: HumanName[]): UseRelatedPersonIdentityResult => {
     const { fetchRelatedPersonIdentity } = useRelatedPersonServiceContext();
     // Every answer is stamped with the id it was read for. Until the answer for THIS id arrives the
     // hook says it is loading, so switching from one person to another can never show the first
@@ -51,9 +52,11 @@ export const useRelatedPersonIdentity = (id: string | undefined | null): UseRela
         };
     }, [id, fetchRelatedPersonIdentity]);
 
+    const savedName = localName?.some(name => name.text?.trim() || name.family?.trim() || name.given?.some(part => part.trim()))
+        ? localName : undefined;
     if (!id) return { loading: false, failed: false };
-    if (!answer || answer.id !== id) return { loading: true, failed: false };
-    return { name: answer.name, contact: answer.contact, proofingStatus: answer.proofingStatus, joined: answer.joined, loading: false, failed: answer.failed };
+    if (!answer || answer.id !== id) return { name: savedName, loading: true, failed: false };
+    return { name: savedName ?? answer.name, contact: answer.contact, proofingStatus: answer.proofingStatus, joined: answer.joined, loading: false, failed: answer.failed };
 };
 
 interface IdentityAnswer {

@@ -2,9 +2,10 @@ import { useCallback, useRef } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { HttpError } from './HttpService';
-import { personalOperationId, PersonalConnectionUnconfirmed, usePersonalRecordsService, type PersonalConnection } from './PersonalRecordsService';
+import { catalogueQuery, offerOf, personalOperationId, PersonalConnectionUnconfirmed, usePersonalRecordsService, type PersonalConnection } from './PersonalRecordsService';
 import type { RecordsCallScope } from './RecordsService.tsx';
-import { completed, startBody, switchedOff, type CompletedConnection, type RecordsConnection, type RecordsIssuer } from './RecordsConnectionsService.tsx';
+import { completed, startBody, switchedOff, type CataloguePage, type CompletedConnection, type RecordsConnection, type RecordsIssuer } from './RecordsConnectionsService.tsx';
+import { stackSessionStorage, legacySessionHolder } from '../utils/stackScopedStorage';
 
 // Patient adapters select the personal host or the existing practice routes; neither shares server authority.
 const API_URL = environment.orgAuthorizationApi;
@@ -58,7 +59,7 @@ const isDecision = (value: unknown): value is PracticeLinkDecision =>
 // Undefined when the store cannot be read or holds something else: never mistaken for an empty one.
 const decisionsNow = (): Record<string, PracticeLinkDecision> | undefined => {
     try {
-        const raw = sessionStorage.getItem(DECISIONS);
+        const raw = stackSessionStorage.getItem(DECISIONS);
         if (raw === null) return {};
         const held: unknown = JSON.parse(raw);
         return isRecord(held) && Object.values(held).every(isDecision) ? held as Record<string, PracticeLinkDecision> : undefined;
@@ -68,7 +69,7 @@ const keep = (key: string, decision: PracticeLinkDecision | undefined): boolean 
     const held = decisionsNow();
     if (!held) return false;
     const { [key]: _old, ...rest } = held;
-    try { sessionStorage.setItem(DECISIONS, JSON.stringify(decision ? { ...rest, [key]: decision } : rest)); } catch { return false; }
+    try { stackSessionStorage.setItem(DECISIONS, JSON.stringify(decision ? { ...rest, [key]: decision } : rest)); } catch { return false; }
     const now = decisionsNow();
     return Boolean(now) && JSON.stringify(now![key]) === JSON.stringify(decision);
 };
@@ -77,6 +78,8 @@ export const practiceLinkDecision = (key: string): PracticeLinkDecision | undefi
     const held = decisionsNow();
     if (!held) return undefined;
     if (held[key]) return held[key];
+    // A decision kept before the last update may still have been sent: none can be relied on, so nothing is sent.
+    if (legacySessionHolder(DECISIONS, key)) return undefined;
     const decision = { operationId: personalOperationId(), uncertain: false };
     return keep(key, decision) ? decision : undefined;
 };
@@ -103,7 +106,7 @@ export const usePatientConnectionsService = ({ personal = false }: { personal?: 
 
     const listPatientIssuers = useCallback(
         async (scope?: RecordsCallScope) =>
-            personal ? own.issuers(scope!) : (await get<{ issuers: RecordsIssuer[] }>(`${API_URL}/records/connections/patient/issuers`, sentUnder(scope))).issuers,
+            personal ? own.issuers(scope!) : offerOf(await get<{ issuers: RecordsIssuer[]; catalogue?: unknown }>(`${API_URL}/records/connections/patient/issuers`, sentUnder(scope))),
         [get, personal, own],
     );
 
@@ -121,14 +124,16 @@ export const usePatientConnectionsService = ({ personal = false }: { personal?: 
                     throw new PersonalConnectionUnconfirmed(attemptId);
                 }
             }
-            return post<{ attemptId: string; authorizeUrl: string }>(`${API_URL}/records/connections/patient/authorize`, startBody(issuerId, replacesConnectionId), sentUnder(scope));
+            return post<{ attemptId: string; authorizeUrl: string }>(`${API_URL}/records/connections/patient/authorize`,
+                { ...startBody(issuerId, replacesConnectionId), ...(editionId ? { editionId } : {}) }, sentUnder(scope));
         },
         [post, personal, own],
     );
 
     const searchPatientCatalogue = useCallback(
-        (term: string, scope: RecordsCallScope, cursor?: string) => own.searchCatalogue(term, scope, cursor),
-        [own],
+        (term: string, scope: RecordsCallScope, cursor?: string) => personal ? own.searchCatalogue(term, scope, cursor)
+            : get<CataloguePage>(`${API_URL}/records/connections/patient/issuers` + catalogueQuery(term, cursor), sentUnder(scope)),
+        [get, personal, own],
     );
 
     const completePatientConnection = useCallback(

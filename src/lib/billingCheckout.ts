@@ -1,4 +1,26 @@
 import { environment } from '../environments/environment.ts';
+import type { Organization } from 'fhir/r4';
+
+export interface BillingAddress {
+    line1: string;
+    line2?: string;
+    city: string;
+    state: string;
+    postal_code: string;
+    country: string;
+}
+
+export const practiceBillingAddress = (organization?: Organization | null): BillingAddress | undefined => {
+    const address = organization?.address?.find(item => item.use !== 'old');
+    const country = address?.country?.trim().toUpperCase();
+    const normalizedCountry = country && ['US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA'].includes(country) ? 'US' : country;
+    if (!address?.line?.[0]?.trim() || !address.city?.trim() || !address.state?.trim()
+        || !address.postalCode?.trim() || !normalizedCountry || !/^[A-Z]{2}$/.test(normalizedCountry)) return undefined;
+    const line2 = address.line.slice(1).join(', ').trim();
+    if ([address.line[0], line2, address.city, address.state, address.postalCode].some(part => part.length > 200)) return undefined;
+    return { line1: address.line[0].trim(), ...(line2 ? { line2 } : {}),
+        city: address.city.trim(), state: address.state.trim(), postal_code: address.postalCode.trim(), country: normalizedCountry };
+};
 
 export interface AddOnCheckoutResult {
     clientSecret?: string;
@@ -109,6 +131,10 @@ export async function startAddOnCheckout(
  */
     unitPriceCents?: Partial<Record<string, number | undefined>>,
     quotedClinicianCount?: number,
+    billingEmail?: string,
+    /** The role whose seat this checkout buys; the server binds the payment to it. */
+    seatRoleId?: string,
+    billingAddress?: BillingAddress,
 ): Promise<AddOnCheckoutResult> {
     const successUrlForSeat = `${window.location.origin}${window.location.pathname}#/dashboard/subscription`;
 
@@ -130,7 +156,10 @@ export async function startAddOnCheckout(
             {
                 addOns: Object.fromEntries(PURCHASABLE_TARGETS.map((target) => [target, 0])),
                 clinicianSeat: true,
+                ...(billingEmail ? { billingEmail } : {}),
+                ...(billingAddress ? { billingAddress } : {}),
                 quotedClinicianCount,
+                ...(seatRoleId ? { seatRoleId } : {}),
                 embedded: true,
                 successUrl: successUrlForSeat,
                 cancelUrl: window.location.href,
@@ -176,7 +205,7 @@ export async function startAddOnCheckout(
 
     const response = await post<{ checkoutUrl?: string; clientSecret?: string; updated?: boolean } & FoundingAnswer>(
         `${environment.apiUrl}/Stripe/checkout`,
-        { addOns, successUrl, cancelUrl, embedded: true },
+        { addOns, successUrl, cancelUrl, embedded: true, ...(billingEmail ? { billingEmail } : {}), ...(billingAddress ? { billingAddress } : {}) },
     );
 
     if (response.clientSecret) {

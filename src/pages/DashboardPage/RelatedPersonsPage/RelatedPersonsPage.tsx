@@ -107,7 +107,7 @@ export const RelatedPersonRow = ({
   /** The person open beside the list. */
   selected?: boolean;
 }) => {
-  const { name: projectedName, loading, proofingStatus, joined } = useRelatedPersonIdentity(relatedPerson.id);
+  const { name: projectedName, loading, proofingStatus, joined } = useRelatedPersonIdentity(relatedPerson.id, relatedPerson.name);
 
   const inviteAnswer = inviteAnswerOf(relatedPerson);
   const declinedAt = declinedAtOf(relatedPerson);
@@ -133,7 +133,7 @@ export const RelatedPersonRow = ({
       </span>
     ) : joined === false ? (
       // A new-account link is active from creation; only their first sign-in says they joined.
-      <span className="ak-pill ak-pill--warn" data-testid="invite-not-joined">Invited, not joined yet</span>
+      <span className="ak-pill ak-pill--warn" data-testid="invite-not-joined">Invited</span>
     ) : !tier ? (
       <span className="access-mark is-active">
         <Circle className="size-3 fill-current" aria-hidden="true" />Active
@@ -608,6 +608,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
     inviteRelatedPerson,
     updateRelatedPerson,
     fetchRelatedPerson,
+    fetchRelatedPersonIdentity,
     deleteRelatedPerson,
     transformToFhirRelatedPerson,
     transformFromFhirRelatedPerson,
@@ -651,7 +652,8 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
     proofingStatus: shownProofing,
     loading: shownIdentityLoading,
     failed: shownIdentityFailed,
-  } = useRelatedPersonIdentity(shownPerson?.id);
+    joined: shownJoined,
+  } = useRelatedPersonIdentity(shownPerson?.id, shownPerson?.name);
 
   // Each row's tier comes from the patient's own grants; unread grants leave the rows without one.
   // The grants list is the owner's alone: a switched-in helper never reads it, and an answer that
@@ -885,6 +887,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
     // First set the editing person and open modal
     setEditingRelatedPerson(relatedPerson);
     resetInviteForm();
+    const current = invite.begin();
     setShowAddEditModal(true);
     setLoadingRelatedPerson(true);
 
@@ -894,18 +897,21 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
         relatedPerson.id as string,
       );
 
-      // Initialize form with fetched data
-      initForm(fetchedRelatedPerson);
+      const identity = fetchedRelatedPerson.name?.length ? undefined : await fetchRelatedPersonIdentity(relatedPerson.id as string);
+      if (!current()) return;
+      // The editable label belongs to this link; the helper's own account name is the initial value.
+      initForm({ ...fetchedRelatedPerson, name: fetchedRelatedPerson.name ?? identity?.name });
 
       // Update the editing person with fetched data
       setEditingRelatedPerson(fetchedRelatedPerson);
     } catch (err) {
+      if (!current()) return;
       console.error("Error loading related person:", err);
       toast.error("We could not load their details. Try again.", {
         position: "top-right",
       });
     } finally {
-      setLoadingRelatedPerson(false);
+      if (current()) setLoadingRelatedPerson(false);
     }
   };
 
@@ -1059,11 +1065,13 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
             suffix: (n.suffix || []).filter((s: string) => s && s !== "none"),
           })),
         };
-        await updateRelatedPerson({
+        const saved = await updateRelatedPerson({
           id: editingRelatedPerson?.id,
           ...transformToFhirRelatedPerson(normalizedData, patientState, photo),
         });
         if (!current()) return;
+        setSelectedRelatedPerson(previous => previous?.id === saved.id ? saved : previous);
+        setEditingRelatedPerson(previous => previous?.id === saved.id ? saved : previous);
 
         toast.success(FAMILY_SAVED, {
           position: "top-right",
@@ -1231,6 +1239,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                   <InboundAccessActions
                     variant="button"
                     relatedPerson={shownPerson}
+                    joined={shownJoined}
                     displayName={shownDisplayName || "this person"}
                     grant={grantFor(shownPerson.id)}
                     ended={endedFor(grants, shownPerson.id)}
@@ -1386,6 +1395,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                     {mayManage ? (
                       <InboundAccessActions
                         relatedPerson={selectedRelatedPerson}
+                        joined={selectedRelatedPerson.id === shownPerson?.id ? shownJoined : undefined}
                         displayName={shownDisplayName || "this person"}
                         grant={grantFor(selectedRelatedPerson.id)}
                         ended={endedFor(grants, selectedRelatedPerson.id)}
@@ -1446,6 +1456,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                   <div className="mt-4">
                     <InboundAccessActions
                       relatedPerson={selectedRelatedPerson}
+                      joined={selectedRelatedPerson.id === shownPerson?.id ? shownJoined : undefined}
                       displayName={formatFhirHumanName(selectedName, { emptyText: "" }) || "this person"}
                       grant={grantFor(selectedRelatedPerson.id)}
                       ended={endedFor(grants, selectedRelatedPerson.id)}
@@ -1480,7 +1491,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                   : (isPatient ? "Invite someone" : "New Related Person")}
               </DialogTitle>
               {isPatient && isNew && (
-                <DialogDescription>They are asked to accept before anything is granted.</DialogDescription>
+                <DialogDescription>They’ll receive an email explaining how to sign in and use the access you choose.</DialogDescription>
               )}
             </DialogHeader>
 

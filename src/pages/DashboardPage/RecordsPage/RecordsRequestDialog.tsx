@@ -417,7 +417,7 @@ const RecordsRequestDialog = ({ requestId, organizationId, me, mayWork, onClose,
               <RecordsIncomingMatch request={request} canStep={Boolean(mayWork && !heldByOther && !busy)} mayAct={Boolean(mayWork && !heldByOther)}
                 onRequest={(next) => { setRequest(next); onChanged(next); refreshHistory(); }} />
             )}
-            <RecordsReleasePanel key={request.organizationId + "/" + request.requestId} request={request} canStep={canStep} onReleased={setReleasedSeen}
+            <RecordsReleasePanel key={request.organizationId + "/" + request.requestId + "/" + (request.patient?.id ?? "")} request={request} canStep={canStep} onReleased={setReleasedSeen}
               onChanged={(fresh) => { setRequest(fresh); onChanged(fresh); refreshHistory(); }} />
             {request.direction === "outgoing" && ["awaiting-records", "records-received", "filed"].includes(request.state) && (
               <RecordsOriginals request={request} canStep={Boolean(mayWork && !heldByOther && !busy)} mayAct={Boolean(mayWork && !heldByOther)} me={me}

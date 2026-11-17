@@ -1,3 +1,6 @@
+import { OwnEntryQuestion } from '../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../utils/conditionContentClass';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Flex, FlexItem } from '../components/ui/flex';
 import { DismissibleAlert } from '../components/ui/dismissible-alert';
@@ -114,10 +117,12 @@ export const ClinicalImpressionModal: React.FC<ClinicalImpressionModalProps> = (
     // it saves against. A newer one arriving while the form holds changes is never filled over them. See
     // useEditBaseline.
     const baseline = useEditBaseline<ClinicalImpression, Record<string, unknown>>({ formOf, read, write });
+    const ownEntry = useOwnEntryAnswer(`${patientState?.id ?? ''}|${clinicalImpression?.id ?? 'new'}|${baseline.opening?.meta?.versionId ?? ''}|${isOpen}`, baseline.opening, isNew, OWN_ENTRY_PRODUCERS.ClinicalImpression);
+    useEffect(() => { ownEntry.clear(); }, [isOpen, patientState?.id, ownEntry.clear]);
     const { open: openBaseline, arrive, close: closeBaseline } = baseline;
     // Each save belongs to this opening of the modal: closing it (or another person signing in) retires it, and
     // everything it would still say, close or hand on is dropped with its busy flag.
-    const saveScope = useSaveScope(isOpen ? clinicalImpression?.id ?? 'new' : undefined, () => {
+    const saveScope = useSaveScope(isOpen ? `${patientState?.id ?? ''}|${clinicalImpression?.id ?? 'new'}` : undefined, () => {
         sending.current = undefined;
         closeBaseline();
         setSubmitting(false);
@@ -173,6 +178,7 @@ export const ClinicalImpressionModal: React.FC<ClinicalImpressionModalProps> = (
                 result = await operation.step(() => createClinicalImpression(
                     transformToFhirClinicalImpression(data, patientState, encounterState, currentUser?.fhir as Practitioner),
                     operation.transport,
+                    ownEntry.source,
                 ), true);
             } else {
                 sending.current = data;
@@ -182,7 +188,7 @@ export const ClinicalImpressionModal: React.FC<ClinicalImpressionModalProps> = (
                     write: (basedOn, transport) => updateClinicalImpression({
                         id: clinicalImpression?.id,
                         ...transformToFhirClinicalImpression(data, patientState, encounterState, currentUser?.fhir as Practitioner)
-                    }, basedOn, transport),
+                    }, basedOn, transport, ownEntry.source),
                 });
                 if ('retired' in outcome) return;
                 if ('refused' in outcome) {
@@ -194,6 +200,7 @@ export const ClinicalImpressionModal: React.FC<ClinicalImpressionModalProps> = (
                 result = outcome.saved;
             }
 
+            ownEntry.clear();
             if (isNew) setCreated(true);
             const successMsg = `Clinical impression ${isNew ? 'created' : 'updated'} successfully.`;
             setSuccess(successMsg);
@@ -241,6 +248,7 @@ export const ClinicalImpressionModal: React.FC<ClinicalImpressionModalProps> = (
 
     // Reload record: what is saved now, read fresh, becomes the opening; the draft is discarded (the notice says so).
     const reload = async () => {
+        ownEntry.clear();
         const id = baseline.opening?.id;
         if (!id) return;
         const operation = saveScope.start();
@@ -302,6 +310,7 @@ export const ClinicalImpressionModal: React.FC<ClinicalImpressionModalProps> = (
                     )}
 
                     {!isPatient && <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />}
+                    {ownEntry.asks && <OwnEntryQuestion name="clinicalImpression-source" value={ownEntry.source} onChange={ownEntry.setSource} editing={ownEntry.editing} disabled={submitting} />}
 
                     <div style={{ paddingBottom: 16 }}>
 {/* THE READER GETS THE RECORD, NOT THE FORM SWITCHED OFF. `FhirClinicalImpressionDisplay` already

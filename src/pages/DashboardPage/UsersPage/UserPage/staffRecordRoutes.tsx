@@ -1,13 +1,14 @@
+import { deferredView } from "../../../../components/DeferredView/DeferredView";
 import type { ComponentType } from 'react';
 import { Navigate, Route } from 'react-router-dom';
 import type { StaffPermissionSection } from '../../../../utils/staffAccess';
-import UserPage from './UserPage';
-import StaffRecordProfile from './StaffRecordProfile';
-import StaffWorkspacesPage from './StaffWorkspacesPage/StaffWorkspacesPage';
-import StaffRecordRoles from './StaffRecordRoles';
-import StaffRecordServices from './StaffRecordServices';
-import EditPractitionerRolePage from './PractitionerRolesPage/PractitionerRolePage/PractitionerRolePage';
-import StaffPatientBookingPage from './StaffPatientBookingPage/StaffPatientBookingPage';
+const UserPage = deferredView(() => import("./UserPage"));
+const StaffRecordProfile = deferredView(() => import("./StaffRecordProfile"));
+const StaffWorkspacesPage = deferredView(() => import("./StaffWorkspacesPage/StaffWorkspacesPage"));
+const StaffRecordRoles = deferredView(() => import("./StaffRecordRoles"));
+const StaffRecordServices = deferredView(() => import("./StaffRecordServices"));
+const EditPractitionerRolePage = deferredView(() => import("./PractitionerRolesPage/PractitionerRolePage/PractitionerRolePage"));
+const StaffPatientBookingPage = deferredView(() => import("./StaffPatientBookingPage/StaffPatientBookingPage"));
 
 type StaffGuard = ComponentType<{ section: StaffPermissionSection; manage?: boolean }>;
 

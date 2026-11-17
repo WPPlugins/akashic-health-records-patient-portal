@@ -57,11 +57,13 @@ interface Props {
     withdrawn?: boolean;
     /** Where the control records are, offered beside a control warning; the dialog closes on the way. */
     onOpenControls?: () => void;
+    /** Opens this order's entry, which can finish a saved entry; offered while that entry is still being saved. */
+    onCheckEntry?: () => void;
 }
 
-const ReleaseResultDialog = ({ orderId, test, testCode, testCodeSystem, patient, detail, inPanel, siblings, signing, orderedBy, readBy, onClose, onReleased, withdrawn, onOpenControls }: Props) => {
+const ReleaseResultDialog = ({ orderId, test, testCode, testCodeSystem, patient, detail, inPanel, siblings, signing, orderedBy, readBy, onClose, onReleased, withdrawn, onOpenControls, onCheckEntry }: Props) => {
     const release = useReleaseDiagnosticResult();
-    const { result, error: readError, loading, loadMore } = useDiagnosticResult(orderId);
+    const { result, error: readError, loading, loadMore, entryPending } = useDiagnosticResult(orderId);
     const { orderables } = useDiagnosticCatalogue();
     const defined = useMemo(
         () => measurementsFromCatalogue(test, "laboratory", orderables, testCode, testCodeSystem),
@@ -137,6 +139,11 @@ const ReleaseResultDialog = ({ orderId, test, testCode, testCodeSystem, patient,
                     <Alert variant="destructive">
                         <AlertCircle className="h-4 w-4" />
                         <AlertDescription>{readError}</AlertDescription>
+                        {entryPending && onCheckEntry ? (
+                            <Button className="btn btn-blue-ghost mt-2" onClick={() => { onClose(); onCheckEntry(); }}>
+                                Check the entry
+                            </Button>
+                        ) : null}
                     </Alert>
                 ) : null}
 

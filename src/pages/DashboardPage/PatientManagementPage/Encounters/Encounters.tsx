@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { appointmentStartOf } from '../../../../utils/visitWhen';
 import { Item, ItemGroup } from "../../../../components/ui/item-group";
 import { useNavigate } from 'react-router-dom';
 import { Icon } from "../../../../components/ui/icon";
@@ -10,7 +11,7 @@ import { Pencil, Plus, Info as info } from 'lucide-react';
 import { Encounter } from 'fhir/r4';
 import { AppSpinner, FhirEncounterDisplay, ScrollableTab } from '../../../../components';
 import { ResourceListStatus } from '../../../../components/ui/resource-list-status';
-import { useFhirEncounterBroadcast, useFhirEncounters, useFhirEncounterTargetedBroadcast } from '../../../../hooks';
+import { useFhirAppointments, useFhirEncounterBroadcast, useFhirEncounters, useFhirEncounterTargetedBroadcast } from '../../../../hooks';
 import { useAuthServiceContext, useEncounterServiceContext } from '../../../../services';
 
 const Encounters = () => {
@@ -18,6 +19,8 @@ const Encounters = () => {
     const { userRole, USER_ROLES } = useAuthServiceContext();
     const { getEncounterDisplay } = useEncounterServiceContext();
     const { loading, error, clearError, encountersList, attempted } = useFhirEncounters();
+    const { appointmentsList } = useFhirAppointments();
+    const startOf = useMemo(() => appointmentStartOf(appointmentsList), [appointmentsList]);
     const [selectedEncounter, setSelectedEncounter] = useState<Encounter | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
 
@@ -132,7 +135,7 @@ const Encounters = () => {
                         {encountersList.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
                                 {encountersList.map((encounter: Encounter) => {
-                                    const displayTitle = getEncounterDisplay(encounter);
+                                    const displayTitle = getEncounterDisplay(encounter, startOf);
                                     const { text: statusText, color: statusColor } = getStatusDisplay(encounter);
                                     const location = getLocationDisplay(encounter);
                                     const diagnosisCount = encounter.diagnosis?.length || 0;

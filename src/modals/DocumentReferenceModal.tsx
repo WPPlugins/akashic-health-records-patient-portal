@@ -1,3 +1,6 @@
+import { OwnEntryQuestion } from '../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../utils/conditionContentClass';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLifetime } from '../hooks/useLifetime';
 import { SAVED_WITHHELD_MESSAGE } from '../utils/documentListScope';
@@ -21,8 +24,9 @@ import { isArchived } from '../utils/archivedResource';
 import { ArchivedNotice } from '../components/ArchivedNotice/ArchivedNotice';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
 import { isFiledOriginal, keepFiledLineage } from '../utils/records/filedOriginal';
-import { filingOwnerOf, useDocumentFiling, type FilingTarget } from '../services/DocumentFilingService';
+import { documentAnswersRequest, filingOwnerOf, useDocumentFiling, type FilingTarget } from '../services/DocumentFilingService';
 import { useSaveScope } from '../utils/saveOperation';
+import { newDocumentValues } from '../utils/newDocumentValues';
 
 interface DocumentReferenceModalProps {
     isOpen: boolean;
@@ -95,6 +99,8 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
     }, [isOpen]);
 
     const isNew = !documentReference;
+    const ownEntry = useOwnEntryAnswer(isOpen && !isRoot ? `${patientState?.id}:${documentReference?.id ?? 'new'}:${documentReference?.meta?.versionId ?? ''}` : undefined,
+        documentReference, isNew, OWN_ENTRY_PRODUCERS.DocumentReference);
     // Staff file each opening's new files through one filing: a create for the practice or the patient, or an
     // amendment of the edition this edit opened on. Each opening is a new target, so a new filing.
     const staffSide = userRole !== USER_ROLES.PATIENT && userRole !== USER_ROLES.RELATED_PERSON;
@@ -107,41 +113,16 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
         return patientState?.id ? { kind: 'create', purpose: 'document', patientId: patientState.id } : undefined;
     }, [isOpen, staffSide, isNew, editedId, editedVersion, isRoot, patientState?.id]);
     const filing = useDocumentFiling(filingTarget, filingTarget, filings, filingOwnerOf({ currentUser, wpOrganization }));
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Document Reference`;
+    const modalTitle = title || (isNew ? 'Add document' : 'Edit document');
     // An archived document opens read-only here as on its page: the notice, and no Update.
     const archived = !isNew && (isArchived(documentReference) || archivedMeanwhile !== undefined);
     const shown = archivedMeanwhile ?? documentReference;
 
-    const methods = useForm({
-        defaultValues: {
-            masterIdentifier: null,
-            identifier: [],
-            status: '',
-            docStatus: '',
-            type: null,
-            category: [],
-            subject: null,
-            date: '',
-            author: [],
-            authenticator: null,
-            custodian: null,
-            relatesTo: [],
-            description: '',
-            securityLabel: [],
-            content: [{}],
-            context: {
-                encounter: [],
-                event: [],
-                period: null,
-                facilityType: null,
-                practiceSetting: null,
-                sourcePatientInfo: null,
-                related: []
-            }
-        }
-    });
+    const methods = useForm({ defaultValues: newDocumentValues() });
 
     const { handleSubmit, reset } = methods;
+    const requestAnswer = documentAnswersRequest(methods.watch('context.related'));
+    const entrySource = !isRoot && patientState && !requestAnswer ? ownEntry.source : undefined;
 
     // A REFUSED CLICK SAYS SO WHERE IT HAPPENED. The button is in the modal header, above a form that
     // can be several screens tall, and react-hook-form reports each problem inline beside its field -
@@ -206,7 +187,7 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
             setWriteOutcome('sending');
 
             if (isNew) {
-                result = await operation.step(() => createDocumentReference(transformToFhirDocumentReference(data, patientState, wpOrganization.current as Organization), { filingId: filing.filingId(), transport: operation.transport }), true);
+                result = await operation.step(() => createDocumentReference(transformToFhirDocumentReference(data, patientState, wpOrganization.current as Organization), { filingId: filing.filingId(), transport: operation.transport, source: entrySource }), true);
             } else {
                 // THE PATIENT AND THE PRACTICE GO BACK IN, and leaving them out is not a
                 // cosmetic omission: `transformToFhirDocumentReference` writes `subject` and
@@ -217,11 +198,12 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
                 result = await operation.step(() => updateDocumentReference(keepFiledLineage(documentReference, {
                     id: documentReference?.id,
                     ...transformToFhirDocumentReference(data, patientState, wpOrganization.current as Organization)
-                }), { filingId: filing.filingId(), transport: operation.transport }), true);
+                }), { filingId: filing.filingId(), transport: operation.transport, source: entrySource, basedOn: editedVersion }), true);
             }
 
             if (!alive()) return;
             setWriteOutcome('received');
+            ownEntry.clear();
             const successMsg = result ? `Document reference ${isNew ? 'created' : 'updated'} successfully.` : SAVED_WITHHELD_MESSAGE;
             setSuccess(successMsg);
             if (result) onSuccess?.(result);
@@ -304,6 +286,9 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
                             {error}
                         </DismissibleAlert>
                     )}
+
+                    {!isRoot && patientState && !requestAnswer && ownEntry.asks && <OwnEntryQuestion name="document-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                        editing={ownEntry.editing} disabled={submitting || archived || Boolean(withdrawn)} />}
 
                     <div style={{ paddingBottom: 16 }}>
                         {/* `enableInlineActions` was passed here from a name that was never declared -

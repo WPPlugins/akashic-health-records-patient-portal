@@ -75,6 +75,7 @@ const DuplicateMatchPrompt = () => {
     const navigate = useNavigate();
 
     const [matches, setMatches] = useState<DuplicateMatchSummary[]>([]);
+    const [movedBack, setMovedBack] = useState<string[]>([]);
     const [activeMatch, setActiveMatch] = useState<DuplicateMatchSummary | null>(null);
     const [step, setStep] = useState<Step>('choose');
     const [maskedEmail, setMaskedEmail] = useState('');
@@ -504,9 +505,17 @@ const DuplicateMatchPrompt = () => {
         }
     };
 
+    // One banner at a time, unfinished links first: one per match stacked several above every page on a phone.
+    // Next moves the shown one to the back on this screen only; nothing is dismissed or changed on the server.
+    const queued = [...matches.filter((match) => match.continuation), ...matches.filter((match) => !match.continuation)]
+        .filter((match, index, all) => all.findIndex((other) => other.matchId === match.matchId) === index);
+    const waiting = [...queued.filter((match) => !movedBack.includes(match.matchId)),
+        ...movedBack.map((id) => queued.find((match) => match.matchId === id)).filter((match): match is DuplicateMatchSummary => Boolean(match))];
+    const more = waiting.length - 1;
+
     return (
         <>
-            {matches.map((match) => (
+            {waiting.slice(0, 1).map((match) => (
                 <DismissibleAlert key={match.matchId} status="warning" className="ahr-dup-match-banner">
                     {/* The row wrapper is new: DismissibleAlert puts its children in an AlertDescription
                         that is itself a grid, so the text and the Review button would stack instead of
@@ -517,6 +526,7 @@ const DuplicateMatchPrompt = () => {
                         <span className="ahr-dup-match-banner__text">
                             {match.continuation ? (match.linkStatus === 'linked' ? 'Your linked accounts have unfinished follow-up work.' : 'Your original account-link request is unfinished.')
                                 : <>We noticed another account with similar information (matched on: {match.matchedOn.join(', ')}).</>}
+                            {more > 0 && ` ${more} more to review.`}
                         </span>
 
                         {/* 🔵 CARD 240 / B59 — THIS IS A BLUE CONTROL, and it is the highest-consequence
@@ -537,6 +547,12 @@ const DuplicateMatchPrompt = () => {
                                 onClick={() => handleReview(match)}>
                             Review
                         </button>
+                        {more > 0 && (
+                            <button type="button" className="btn btn-blue-ghost-sm"
+                                    onClick={() => setMovedBack((previous) => [...previous.filter((id) => id !== match.matchId), match.matchId])}>
+                                Next
+                            </button>
+                        )}
                     </span>
                 </DismissibleAlert>
             ))}

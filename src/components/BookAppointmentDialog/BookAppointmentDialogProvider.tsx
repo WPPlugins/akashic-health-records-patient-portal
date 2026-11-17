@@ -1,3 +1,4 @@
+import { deferredView } from "../DeferredView/DeferredView";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { Appointment, Organization } from "fhir/r4";
@@ -12,7 +13,7 @@ import { Alert, AlertDescription } from "../ui/alert";
 import { useAuthServiceContext, useOrganizationServiceContext } from "../../services";
 import { useMyProxies } from "../../hooks/useMyProxies";
 import { describeProxyCannotBook, mayBookAsProxy, proxyStanding } from "../../utils/proxyFormAuthority";
-import PatientBookAppointment from "../../pages/DashboardPage/PatientsPage/PatientPage/PatientBookAppointment/PatientBookAppointment";
+const PatientBookAppointment = deferredView(() => import("../../pages/DashboardPage/PatientsPage/PatientPage/PatientBookAppointment/PatientBookAppointment"));
 
 /**
  * THE ONE BOOKING SURFACE, HOSTED WHERE EVERY VIEW CAN REACH IT.

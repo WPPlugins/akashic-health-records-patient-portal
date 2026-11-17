@@ -81,7 +81,7 @@ export const groupQueueByBucket = (
 };
 
 export const fmtTime = (iso?: string): string =>
-  iso ? new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+  iso && !Number.isNaN(Date.parse(iso)) ? new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }) : '';
 
 /**
  * Spencer, 2026-08-22: *"405m should show in hours."* A visit that started in the morning read `405m`,
@@ -164,7 +164,7 @@ export const QueueBucketRows: React.FC<RowsProps> = ({
                   aria-current={selected ? 'true' : undefined}
                   className={`ak-row w-full text-left${selected ? ' ak-card--on' : ''}`}
                 >
-                  <span className="ak-row__time w-[50px] self-center">{fmtTime(item.atISO)}</span>
+                  <span className="ak-row__time min-w-[100px] w-max shrink-0 whitespace-nowrap self-center">{fmtTime(item.atISO)}</span>
                   <span className="min-w-0 flex-1">
                     <span className="ak-row__name flex items-center gap-1.5">
                       <span className="min-w-0 truncate">
@@ -275,6 +275,7 @@ export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, 
             <span key={bucket.key} className="flex flex-col items-center gap-1" title={`${bucket.title}: ${count}`}>
               <span className={`w-2.5 h-2.5 rounded-full ${bucket.dot}`} />
               <span className="text-sm font-bold tabular-nums text-ink">{count}</span>
+              <span className="text-[11px] leading-tight text-center text-ink-muted">{bucket.title}</span>
             </span>
           );
         })}

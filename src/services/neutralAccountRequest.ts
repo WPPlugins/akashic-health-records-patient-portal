@@ -14,7 +14,7 @@ const FALLBACK_REFUSAL = 'We could not create that account. Check your details a
 
 export const requestNeutralAccount = async (
     // `invitation`: the signup happens mid-invitation, so the account mail must not link elsewhere.
-    request: { email: string; firstname: string; lastname: string; birthdate?: string; for?: 'invitation' },
+    request: { email: string; firstname: string; lastname: string; birthdate?: string; for?: 'invitation' | 'practice' },
 ): Promise<NeutralAccountOutcome> => {
     let response: Response;
     try {

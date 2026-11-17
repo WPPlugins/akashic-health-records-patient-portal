@@ -30,7 +30,6 @@ import {
     applyRefSelfBookable,
     choiceToOverride,
     getRefSelfBookableOverride,
-    overrideToChoice,
     type SelfBookableChoice,
 } from '../../../../../config/serviceSelfBookable';
 import {
@@ -40,7 +39,7 @@ import {
     telehealthChoiceToOverride,
     type TelehealthEligibleChoice,
 } from '../../../../../config/serviceTelehealthEligible';
-import { SELF_BOOKABLE_CHOICE_LABELS, TELEHEALTH_CHOICE_LABELS } from './offeredServiceLabels';
+import { selfBookingLine, TELEHEALTH_CHOICE_LABELS } from './offeredServiceLabels';
 
 const refId = (ref: Reference): string | undefined => ref.reference?.split('/').pop();
 
@@ -56,7 +55,6 @@ type OfferedService = {
     telehealthOverride: boolean | undefined;
 };
 
-const SELF_BOOKABLE_CHOICES = ['default', 'enabled', 'disabled'] as const;
 const TELEHEALTH_CHOICES = ['default', 'eligible', 'not-eligible'] as const;
 
 const StaffServicesOfferedPage = () => {
@@ -79,6 +77,8 @@ const StaffServicesOfferedPage = () => {
     const [success, setSuccess] = useState<string>();
     const [error, setError] = useState<string>();
     const [showAddService, setShowAddService] = useState(false);
+    // Names of services made here, shown until the practice list includes them.
+    const [addedNames, setAddedNames] = useState<Record<string, string>>({});
     const [showScheduleModal, setShowScheduleModal] = useState(false);
 
     const roles = useMemo(
@@ -163,6 +163,10 @@ const StaffServicesOfferedPage = () => {
         return `Patients can book ${services} ${services === 1 ? 'service' : 'services'}.`;
     }, [practitionerState?.practitioner?.id, bookabilityScopeInput]);
 
+    const catalogById = useMemo(
+        () => new Map(healthcareServicesList.map((service: HealthcareService) => [service.id, service])),
+        [healthcareServicesList],
+    );
     const catalogNameById = useMemo(
         () => new Map<string | undefined, string>(
             healthcareServicesList.map((service: HealthcareService) => [service.id, service.name ?? (service.id as string)]),
@@ -188,7 +192,7 @@ const StaffServicesOfferedPage = () => {
     );
 
     const serviceName = (id: string): string =>
-        catalogNameById.get(id) ?? refDisplayById.get(id) ?? id;
+        catalogNameById.get(id) ?? refDisplayById.get(id) ?? addedNames[id] ?? id;
 
     // The offered set (with both per-service overrides), unioned across the practitioner's role(s) IN
     // THIS ORG ONLY. A practitioner may legitimately hold several roles within one org (e.g. two
@@ -240,16 +244,18 @@ const StaffServicesOfferedPage = () => {
         [healthcareServicesList, offeredIds],
     );
 
+    // A change after a save makes "Services saved" untrue, so every edit clears it.
+    const edit: typeof setOffered = (next) => { setSuccess(undefined); setOffered(next); };
     const addService = (id: string) =>
-        setOffered((prev) => (prev.some((item) => item.id === id)
+        edit((prev) => (prev.some((item) => item.id === id)
             ? prev
             : [...prev, { id, override: undefined, telehealthOverride: undefined }]));
     const removeService = (id: string) =>
-        setOffered((prev) => prev.filter((item) => item.id !== id));
+        edit((prev) => prev.filter((item) => item.id !== id));
     const setChoice = (id: string, choice: SelfBookableChoice) =>
-        setOffered((prev) => prev.map((item) => (item.id === id ? { ...item, override: choiceToOverride(choice) } : item)));
+        edit((prev) => prev.map((item) => (item.id === id ? { ...item, override: choiceToOverride(choice) } : item)));
     const setTelehealthChoice = (id: string, choice: TelehealthEligibleChoice) =>
-        setOffered((prev) => prev.map((item) => (item.id === id
+        edit((prev) => prev.map((item) => (item.id === id
             ? { ...item, telehealthOverride: telehealthChoiceToOverride(choice) }
             : item)));
 
@@ -309,7 +315,6 @@ const StaffServicesOfferedPage = () => {
             ));
 
             setSuccess('Services saved.');
-            window.setTimeout(() => setSuccess(undefined), 3_000);
         } catch (saveError) {
             console.error('Failed to update services offered:', saveError);
             // A DENIAL RENDERS AS THE DENIAL. The server refuses a service put onto a role with no
@@ -435,7 +440,7 @@ const StaffServicesOfferedPage = () => {
                         {offered.length === 0 ? (
                             <>
                                 <p className="ak-empty ak-empty--compact">
-                                    No services yet — add from the organization's catalog below.
+                                    No services yet. Choose them from your practice’s services below.
                                 </p>
                                 {/* The consequence of leaving this empty, which nothing used to say: the
                                     services PICKER on every schedule block for this provider falls back to
@@ -458,10 +463,8 @@ const StaffServicesOfferedPage = () => {
                                             character into a 120px third-party image after we render. */}
                                         <TriangleAlert className="shrink-0" aria-hidden />
                                         <span>
-                                            Until a service is added here, each schedule block for this provider
-                                            can pick from all {healthcareServicesList.length} of the organization's
-                                            services — but patients can only book a block for the services that
-                                            block itself lists.
+                                            Add the services this person offers. Patients can only book a service
+                                            that is also chosen on this person's working hours.
                                         </span>
                                     </p>
                                 )}
@@ -483,17 +486,20 @@ const StaffServicesOfferedPage = () => {
                                             </button>
                                         </div>
                                         <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                                            <label className="ak-label flex flex-col gap-1">
-                                                Patient self-booking
-                                                <select
-                                                    value={overrideToChoice(override)}
-                                                    onChange={(event) => setChoice(id, event.target.value as SelfBookableChoice)}
-                                                >
-                                                    {SELF_BOOKABLE_CHOICES.map((choice) => (
-                                                        <option key={choice} value={choice}>{SELF_BOOKABLE_CHOICE_LABELS[choice]}</option>
-                                                    ))}
-                                                </select>
-                                            </label>
+                                            {/* Online booking is set on the service; an override stored here before is shown so it can be cleared. */}
+                                            <div className="ak-label flex flex-col gap-1">
+                                                Patients can book online
+                                                {override === undefined ? (
+                                                    <span className="ak-field-help">{selfBookingLine(catalogById.get(id), override)}</span>
+                                                ) : (
+                                                    <span className="ak-field-help">
+                                                        {selfBookingLine(catalogById.get(id), override)}.{' '}
+                                                        <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setChoice(id, 'default')}>
+                                                            Use the service setting
+                                                        </button>
+                                                    </span>
+                                                )}
+                                            </div>
                                             <label className="ak-label flex flex-col gap-1">
                                                 Delivered by video
                                                 <select
@@ -511,11 +517,14 @@ const StaffServicesOfferedPage = () => {
                             </div>
                         )}
 
-                        <Spacer margin="2" />
-                        <p className="ak-field-help">
-                            Default uses the service's practice-wide online booking setting. Enabled or Disabled
-                            changes it for this practitioner only.
-                        </p>
+                        {offered.length > 0 && (
+                            <>
+                                <Spacer margin="2" />
+                                <p className="ak-field-help">
+                                    Whether patients can book a service online is set on the service, under Practice services.
+                                </p>
+                            </>
+                        )}
                         <Spacer margin="4" />
 
                         {/* DISABLED AND STILL HERE. Hiding it is the pattern this fix exists to end - an
@@ -531,7 +540,8 @@ const StaffServicesOfferedPage = () => {
                                 {
                                     label: addableServices.length
                                         ? 'Add from existing services'
-                                        : healthcareServicesList.length ? 'All services already added' : 'The practice has no services yet',
+                                        : healthcareServicesList.length ? 'All services already added'
+                                            : serviceBasis.state === 'complete' ? 'The practice has no services yet' : 'Checking the practice’s services…',
                                     value: '',
                                 },
                                 ...addableServices.map((service) => ({
@@ -567,7 +577,7 @@ const StaffServicesOfferedPage = () => {
                                 onClick={() => setShowScheduleModal(true)}
                                 disabled={orgRoles.length === 0}
                             >
-                                Set up bookable schedule
+                                {scheduleRecords.length ? 'Change working hours' : 'Set working hours'}
                             </button>
                         ) : (
                             <p className="ak-field-help">
@@ -585,6 +595,8 @@ const StaffServicesOfferedPage = () => {
                         // The catalog list is shared context state, so `saved` is already in it; just add it.
                         const newId = saved.id;
                         if (newId) {
+                            const savedName = saved.name?.trim();
+                            if (savedName) setAddedNames((prev) => ({ ...prev, [newId]: savedName }));
                             setOffered((prev) =>
                                 prev.some((item) => item.id === newId) ? prev : [...prev, { id: newId, override: undefined, telehealthOverride: undefined }]);
                         }

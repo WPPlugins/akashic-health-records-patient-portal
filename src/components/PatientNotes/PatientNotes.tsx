@@ -6,8 +6,7 @@ import type { OrgNote, NoteVisibility, PrivateNoteCreateOutcome } from "../../se
 import { useFhirPractitioners } from "../../hooks";
 import { useKeyedRead } from "../../hooks/useKeyedRead.ts";
 import { formatFhirHumanName } from "../../utils/fhirHumanName.tsx";
-import { formatDate } from "../../utils/dateUtils.ts";
-import { formatTimeForDisplay } from "../../lib/utils.ts";
+import { formatDate, formatTimeOfDay } from "../../utils/dateUtils.ts";
 import { Textarea } from "../ui/textarea.tsx";
 import { Skeleton } from "../ui/skeleton.tsx";
 import {
@@ -89,7 +88,7 @@ const visibilityLabel = (
 
 const formatNoteTimestamp = (value?: string): string => {
     if (!value) return "";
-    return [formatDate(value), formatTimeForDisplay(value)].filter(Boolean).join(" · ");
+    return [formatDate(value), value.includes("T") ? formatTimeOfDay(value) : ""].filter(Boolean).join(" · ");
 };
 
 // Org-internal patient notes: add + list + expand-in-place + author edit/delete. Shared by the
@@ -198,6 +197,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
     const [newBody, setNewBody] = useState(seed.newBody);
     const [newVisibility, setNewVisibility] = useState<NoteVisibilityValue>(seed.newVisibility);
     const [creating, setCreating] = useState(false);
+    const [createAction, setCreateAction] = useState<'save' | 'check' | 'close'>('save');
     // The desk says a save's outcome beside the composer rather than in a toast.
     const [saveFailed, setSaveFailed] = useState(false);
     const [savedIds, setSavedIds] = useState<string[]>([]);
@@ -378,6 +378,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
         let known: PrivateNoteCreateOutcome | undefined;
         const active = { owner, sent: false } as NonNullable<typeof activeCreate.current>;
         activeCreate.current = active;
+        setCreateAction('save');
         setCreating(true);
         setSaveFailed(false);
         try {
@@ -406,7 +407,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                 setSaveFailed(!sent);
                 try {
                     setRecovery({ ready: true, owner, ref: sent ? reference : heldPrivateNote(owner), ...(known ? { outcome: known } : {}),
-                        notice: known?.state === 'committed' ? 'Note saved. Draft cleanup is pending; review retained text before starting a new note.' : sent ? 'The note save could not be confirmed. Check its outcome or stop this save before starting another.' : 'No note save was sent. Your draft is retained.' });
+                        notice: known?.state === 'committed' ? 'Note saved. Check the saved note before saving again.' : sent ? 'We could not confirm whether the note was saved. Check save before saving again.' : 'No note save was sent. Your draft is retained.' });
                 } catch {
                     setRecovery({ ready: false, notice: 'Note recovery storage is unavailable. Your draft is retained.' });
                 }
@@ -423,6 +424,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
         const { owner, ref: reference } = recovery;
         createBusy.current = true;
         const op = saveScope.start(10_000);
+        setCreateAction(action);
         setCreating(true);
         let known: PrivateNoteCreateOutcome | undefined;
         try {
@@ -550,6 +552,9 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
         if (value.mode === "roles") return `${value.categoryLabels.join(", ")}${practice}`;
         return "";
     };
+    const noteWasSaved = recovery.outcome?.state === 'committed';
+    const createStatus = noteWasSaved ? 'Note saved.' : createAction === 'check' ? 'Checking save…'
+        : createAction === 'close' ? 'Stopping this save…' : 'Saving note…';
 
     const noteItem = (note: OrgNote) => {
         const isAuthor =
@@ -709,8 +714,9 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
             {desk && !composerOpen && savedIds.length > 0 && (
                 <p className="ahr-patient-notes__saved ak-notice ak-notice--success" role="status">Note saved</p>
             )}
-            {(recovery.ref || recovery.notice) && <div className="ak-notice" role="status">
-                <p>{recovery.notice ?? 'An earlier note save needs its outcome checked before another save.'}</p>
+            {creating ? <div className="ak-notice" role="status"><p>{createStatus}</p></div>
+            : (recovery.ref || recovery.notice) && <div className="ak-notice" role="status">
+                <p>{recovery.notice ?? 'Check the earlier save before saving another note.'}</p>
                 {!recovery.ready && !recovery.ref && <button type="button" onClick={() => setRecoveryAttempt(n => n + 1)}>Retry recovery</button>}
                 {recovery.ref && <>
                     <button type="button" disabled={creating} onClick={() => void recoverCreate('check')}>Check save</button>
@@ -768,7 +774,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                                 : newNoteMissing.length === 0 && audienceSummary(newVisibility)}
                         </span>
                     ) : (
-                    <span className="ahr-patient-notes__draft-status">{DRAFT_LABEL[durability.status]}</span>
+                    <span className="ahr-patient-notes__draft-status">{durability.status === 'draft-saved' && (creating || recovery.ref) ? null : DRAFT_LABEL[durability.status]}</span>
                     )}
                     {/* A refusal names what it wants. The draft status beside this one says what
                         HAPPENED; this says what is MISSING, and they are different questions. */}
@@ -783,7 +789,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
                         onClick={handleCreateNote}
                         disabled={!canSaveNewNote || creating || !recovery.ready || !!recovery.ref}
                     >
-                        {creating ? "Saving…" : desk ? (saveFailed ? "Retry save" : "Save note") : "Save"}
+                        {creating ? (noteWasSaved ? 'Saved' : createAction === 'check' ? 'Checking…' : createAction === 'close' ? 'Stopping…' : 'Saving…') : desk ? (saveFailed ? "Retry save" : "Save note") : "Save"}
                     </button>
                 </div>
             </div>

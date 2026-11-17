@@ -10,7 +10,7 @@ import type { OrganizationFaxSettings } from "../../../utils/organizationFaxSett
 
 // - RECEIVE faxes on the practice's own Sinch number (inbound fax, stage 2).
 //
-// THE SERVER DECIDES, THIS SCREEN ASKS. PUT /R4/fax-settings `step: 'services'` reports each of the
+// THE SERVER DECIDES, THIS SCREEN ASKS. GET /R4/fax-settings/sinch/services reports each of the
 // practice's Sinch services and whether its incoming webhook is free, already this practice's, or taken
 // by something else; a save with `receive` runs the setup and answers active, pending, refused or failed.
 // Every answer but "active" is shown in the server's own words, because the server is the one that knows

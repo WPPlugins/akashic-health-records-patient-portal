@@ -1,6 +1,7 @@
 import type { Condition, DiagnosticReport, Encounter, EpisodeOfCare, MedicationRequest, Observation, Reference } from "fhir/r4";
+import { visitWhen, type AppointmentStartOf } from './visitWhen';
+import { observationBodySite, withObservationSite } from './observationBodySite';
 import { conditionKindWords } from "./conditionKind";
-import { formatDate } from "./dateUtils";
 import { isDateNotGiven } from "./placeholderDate";
 import { createdAtOrganization } from "./createdAtOrganization";
 import { readReportText } from "./reportText";
@@ -9,6 +10,9 @@ import { medicationNameOf } from "./medicationName";
 import { importedRequestWord, isFormalOrder, unnamedRequest } from "./medicationMeaning";
 import { hasPersonalRecordSource, isFromAnotherHealthSystem } from "./personalRecordSource";
 import { referenceTarget, targetIndex } from "./referenceTarget";
+import { isLaboratoryObservation, reportedObservationIds } from './observationGrouping';
+import { readingDay } from './readingDay';
+export { READINGS_DAY_PATH, readingsDayQuery } from './readingDay';
 
 /**
  * ONE MERGED STREAM ACROSS EVERY PRACTICE - the spine of the approved record.
@@ -40,6 +44,8 @@ export interface RecordEvent {
     /** Stable within a stream. `<resourceType>/<id>`, so two kinds can never collide. */
     id: string;
     kind: RecordEventKind;
+    /** Where on the body a result was taken, when its results say so: "left knee". */
+    bodySite?: string;
     /**
  * ISO instant this happened.
  *
@@ -96,7 +102,7 @@ export interface RecordEvent {
     members?: ReadingMember[];
 }
 
-export interface ReadingMember { id: string; when: string; name?: string; organizationId?: string; organizationName?: string }
+export interface ReadingMember { id: string; when: string; name?: string; organizationId?: string; organizationName?: string; laboratory?: boolean }
 
 /** Something a record is ABOUT - a condition somebody recorded, carried with the event it explains. */
 export interface RecordSubject {
@@ -415,10 +421,12 @@ const encounterReason = (encounter: Encounter): string | undefined =>
  * A visit. The bold line names WHO, because that is what a patient remembers about an appointment -
  * the practice is on its own line and the reason is the quiet one.
  */
-export const visitEvent = (encounter: Encounter): RecordEvent => ({
+export { visitWhen };
+
+export const visitEvent = (encounter: Encounter, startOf?: AppointmentStartOf): RecordEvent => ({
     id: `Encounter/${encounter.id}`,
     kind: "visit",
-    when: encounter.period?.start,
+    when: visitWhen(encounter, startOf),
     // EMPTY, NOT "Visit". The ROW already opens the sentence with the kind word, so a fallback
     // here renders **"Visit - Visit"** - thirteen rows of it on the first record this was walked
     // against. The module's own test asserted the fallback and so agreed with the bug.
@@ -462,6 +470,17 @@ export const careEvent = (episode: EpisodeOfCare): RecordEvent => ({
  * A set of results. COUNTED, not listed: "4 results" is the row, and the four are what opening it is
  * for. A row per observation would bury a visit under the bloods it produced.
  */
+/** Where on the body a report's results were taken, from the first of its results that says. */
+export const reportBodySite = (report: DiagnosticReport, observations: readonly Observation[]): string | undefined => {
+    const members = new Set((report.result ?? []).map((result) => referenceTarget(result.reference, "Observation")?.id).filter(Boolean));
+    for (const observation of observations) {
+        if (!observation.id || !members.has(observation.id)) continue;
+        const site = observationBodySite(observation);
+        if (site) return site;
+    }
+    return undefined;
+};
+
 export const resultsEvent = (
     report: DiagnosticReport,
     resultCount: number,
@@ -510,10 +529,10 @@ export const prescriptionEvent = (request: MedicationRequest): RecordEvent => ({
     to: isFromAnotherHealthSystem(request) && request.id ? `/dashboard/patient/medications/medication-requests/${request.id}` : undefined,
 });
 
-/** A practice that brought a record in from another health system is named only as who added it. */
+/** A practice that brought a record in from another health system is named as who brought it in, never as its author. */
 const addedByWords = (resource: Parameters<typeof createdAtOrganization>[0]): string | undefined => {
     const name = isFromAnotherHealthSystem(resource) && !hasPersonalRecordSource(resource) ? createdAtOrganization(resource).name : undefined;
-    return name ? `Added by ${name}` : undefined;
+    return name ? `Brought in by ${name}` : undefined;
 };
 
 /**
@@ -599,14 +618,7 @@ export const conditionEvent = (condition: Condition, birthDate?: string): Record
     };
 };
 
-/** Where a day's readings open: the readings page, narrowed to that day. */
-export const READINGS_DAY_PATH = "/dashboard/patient/diagnostics/observations";
-
 const NOT_A_READING = new Set(["entered-in-error", "cancelled"]);
-
-/** The day and the exact readings a day row opens, so the list matches the count. */
-export const readingsDayQuery = (day: string, readings: readonly { id?: string }[]): string =>
-    new URLSearchParams({ day, ids: readings.map((reading) => reading.id).filter(Boolean).join(",") }).toString();
 
 /** The calendar day a date names, only when it names a real one: "2020" and "2020-11" name no day. */
 export const exactDayOf = (when?: string): string | undefined => {
@@ -624,21 +636,22 @@ export const diagnosisDateOf = (condition: Condition, birthDate?: string): strin
         .find((when) => exactDayOf(when) && !isDateNotGiven(condition, when, birthDate));
 
 /**
- * Readings that belong to no visit or result in this record, one row per day: "12 readings on Nov 28, 2020".
- * A reading that a held visit or result already shows is left to that row; one with no usable date stays out.
+ * Readings outside reports, grouped by day. Laboratory readings also remain here when linked to a visit.
+ * Other readings shown inside a held visit stay there; readings with no usable date stay out of the day list.
  */
 export const readingDayEvents = (
     observations: readonly Observation[],
     held: { encounters: readonly Encounter[]; reports: readonly DiagnosticReport[]; birthDate?: string },
 ): RecordEvent[] => {
     const visits = new Set(held.encounters.map((encounter) => encounter.id));
+    const ownValue = (observation: Observation) => Object.entries(observation).some(([key, value]) =>
+        key.startsWith('value') && value !== undefined && value !== null) || Boolean(observation.component?.length);
     const inVisit = (observation: Observation) => {
         const visit = referenceTarget(observation.encounter?.reference, "Encounter")?.id;
-        return Boolean(visit && visits.has(visit));
+        return !isLaboratoryObservation(observation) && ownValue(observation) && Boolean(visit && visits.has(visit));
     };
     // Any edition a result names keeps that reading inside the result, whose own rules decide what it shows.
-    const resultMembers = new Set(held.reports.flatMap((report) => (report.result ?? [])
-        .map((result) => referenceTarget(result.reference, "Observation")?.id)));
+    const resultMembers = reportedObservationIds(held.reports, observations);
     const inResult = (observation: Observation) => Boolean(observation.id && resultMembers.has(observation.id));
     const datedDay = (observation: Observation) => {
         const when = observation.effectiveDateTime ?? observation.effectivePeriod?.start ?? observation.effectiveInstant;
@@ -647,46 +660,30 @@ export const readingDayEvents = (
     };
     // A panel holds its members where it is itself shown: in a result or a visit, or on its own day when it has a value
     // of its own. A panel that only groups readings gives way to them, so each value stays readable.
-    const ownValue = (observation: Observation) => Object.keys(observation).some((key) => key.startsWith("value"))
-        || Boolean(observation.component?.length);
     const onlyGroups = (observation: Observation) => Boolean(observation.hasMember?.length) && !ownValue(observation);
     const inPanel = targetIndex(observations
         .filter((panel) => !NOT_A_READING.has(panel.status) && (inResult(panel) || inVisit(panel) || (datedDay(panel) && ownValue(panel))))
         .flatMap((panel) => (panel.hasMember ?? []).map((member) => member.reference)), "Observation");
     const days = new Map<string, ReadingMember[]>();
     for (const observation of observations) {
-        if (!observation.id || NOT_A_READING.has(observation.status) || inResult(observation) || inPanel(observation) || inVisit(observation)
+        if (!observation.id || NOT_A_READING.has(observation.status) || withheldText(observation) || inResult(observation) || inPanel(observation) || inVisit(observation)
             || onlyGroups(observation)) continue;
         const dated = datedDay(observation);
         if (!dated) continue;
         const { when, day } = dated;
         // A reading from another health system belongs to no practice here, so a practice filter leaves it out.
         const practice = isFromAnotherHealthSystem(observation) ? {} : practiceOf(observation);
-        const name = observation.code?.text?.trim() || observation.code?.coding?.find((coding) => coding.display?.trim())?.display?.trim();
-        days.set(day, [...(days.get(day) ?? []), { id: observation.id, when, name, ...practice }]);
+        const named = observation.code?.text?.trim() || observation.code?.coding?.find((coding) => coding.display?.trim())?.display?.trim();
+        const name = named ? withObservationSite(named, observation) : undefined;
+        // Questionnaire answers get their own row so nobody looking for a blood test finds their mood answers.
+        const key = isSurveyAnswer(observation) ? `${day}/answers` : day;
+        days.set(key, [...(days.get(key) ?? []), { id: observation.id, when, name, ...practice, laboratory: isLaboratoryObservation(observation) }]);
     }
-    return [...days.entries()].map(([day, members]) => readingDay(day, members));
+    return [...days.entries()].map(([key, members]) => readingDay(key, members));
 };
 
-const readingDay = (day: string, members: ReadingMember[]): RecordEvent => {
-    const names = [...new Set(members.map((member) => member.name).filter((name): name is string => Boolean(name)))];
-    const practices = new Set(members.map((member) => member.organizationId));
-    const onePractice = practices.size === 1 && members[0].organizationId ? members[0] : undefined;
-    return {
-        id: `readings/${day}`,
-        kind: "readings",
-        when: members.map((member) => member.when).sort().pop(),
-        // The title says it all, so no kind word leads it.
-        lead: "",
-        title: `${members.length} ${members.length === 1 ? "reading" : "readings"} on ${formatDate(day)}`,
-        detail: names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ") || undefined,
-        ...(onePractice ? { organizationId: onePractice.organizationId, organizationName: onePractice.organizationName } : {}),
-        members,
-        memberIds: members.map((member) => member.id),
-        alsoMatches: names,
-        to: `${READINGS_DAY_PATH}?${readingsDayQuery(day, members)}`,
-    };
-};
+const isSurveyAnswer = (observation: Observation) => Boolean(observation.category?.some((category) =>
+    category.coding?.some((coding) => coding.code === "survey")));
 
 /** Does any reading on this day, or this event, come from the practice? */
 export const isAtPractice = (event: RecordEvent, practiceId: string): boolean =>
@@ -696,5 +693,5 @@ export const isAtPractice = (event: RecordEvent, practiceId: string): boolean =>
 export const narrowToPractice = (event: RecordEvent, practiceId: string): RecordEvent | undefined => {
     if (!event.members) return event;
     const kept = event.members.filter((member) => member.organizationId === practiceId);
-    return kept.length ? readingDay(event.id.split("/")[1], kept) : undefined;
+    return kept.length ? readingDay(event.id.slice("readings/".length), kept) : undefined;
 };

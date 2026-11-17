@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Organization } from "fhir/r4";
 import { OrgInfoSection } from "./sections/OrgInfoSection.tsx";
 import { OrgStaffSection } from "./sections/OrgStaffSection.tsx";
@@ -28,6 +29,7 @@ export const OrgDetailBody = ({
   orgId: string;
 }) => {
   const collab = useOrgCollabTeams(orgId, organization.name);
+  const [visitsChanged, setVisitsChanged] = useState(0);
   return (
   /*
    * ONE CARD, DIVIDED - see `OrgSection`. Each of these four used to draw its own bordered card, so an
@@ -60,10 +62,11 @@ export const OrgDetailBody = ({
     <div className="ahr-practice-sec" data-sec="locations"><OrgInfoSection organization={organization} /></div>
     {/* The deck's order: what is coming, who is here, who else can see, then access last - it holds
         the one action that pressing again does not undo, so it sits under everything it affects. */}
-    <div className="ahr-practice-sec" data-sec="visits"><OrgAppointmentsSection orgId={orgId} organizationName={organization.name} /></div>
-    <div className="ahr-practice-sec" data-sec="team"><OrgStaffSection orgId={orgId} organizationName={organization.name} /></div>
+    <div className="ahr-practice-sec" data-sec="visits"><OrgAppointmentsSection orgId={orgId} organizationName={organization.name} readAgain={visitsChanged} /></div>
+    <div className="ahr-practice-sec" data-sec="team"><OrgStaffSection orgId={orgId} organizationName={organization.name} readAgain={visitsChanged} /></div>
     <div className="ahr-practice-sec" data-sec="teams"><OrgCollabTeamsSection collab={collab} organizationName={organization.name} /></div>
-    <div className="ahr-practice-sec" data-sec="access"><ProviderAccessBlock orgId={orgId} organizationName={organization.name} collabTeams={collab.teams} /></div>
+    <div className="ahr-practice-sec" data-sec="access"><ProviderAccessBlock orgId={orgId} organizationName={organization.name} collabTeams={collab.teams}
+      onVisitsChanged={() => setVisitsChanged((count) => count + 1)} /></div>
   </div>
   );
 };

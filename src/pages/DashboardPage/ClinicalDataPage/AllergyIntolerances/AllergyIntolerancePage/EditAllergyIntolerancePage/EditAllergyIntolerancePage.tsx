@@ -23,6 +23,9 @@ import { reloadBaseline, saveOverBaseline } from '../../../../../../utils/saveOv
 import { StaleRecordNotice } from '../../../../../../components/StaleRecordNotice/StaleRecordNotice';
 import { ArchivedNotice } from '../../../../../../components/ArchivedNotice/ArchivedNotice';
 import { isArchived } from '../../../../../../utils/archivedResource';
+import { OwnEntryQuestion } from '../../../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../../../utils/conditionContentClass';
 
 export const EditAllergyIntolerancePage: React.FC = () => {
     const { allergyIntoleranceId } = useParams<{ allergyIntoleranceId: string }>();
@@ -148,6 +151,7 @@ export const EditAllergyIntolerancePage: React.FC = () => {
     });
     closeArchive.current = archive.close;
     const archivedRecord = !isNew && isArchived(allergyIntolerance);
+    const ownEntry = useOwnEntryAnswer(allergyIntoleranceId, baseline.opening, isNew, OWN_ENTRY_PRODUCERS.AllergyIntolerance);
 
     useEffect(() => {
         if (isNew || allergyIntolerance) return;
@@ -219,6 +223,7 @@ export const EditAllergyIntolerancePage: React.FC = () => {
                 await operation.step(() => createAllergyIntolerance(
                     transformToFhirAllergyIntolerance(data, patientState, encounterState, currentUser?.fhir),
                     operation.transport,
+                    ownEntry.source,
                 ), true);
 
                 navigate('..', { relative: 'path' });
@@ -230,7 +235,7 @@ export const EditAllergyIntolerancePage: React.FC = () => {
                 write: (basedOn, transport) => updateAllergyIntolerance({
                     id: allergyIntolerance?.id,
                     ...transformToFhirAllergyIntolerance(data)
-                }, basedOn, transport),
+                }, basedOn, transport, ownEntry.source),
             });
             if ('retired' in outcome) return;
             if ('refused' in outcome) {
@@ -238,6 +243,8 @@ export const EditAllergyIntolerancePage: React.FC = () => {
                 if (!outcome.stale) setError(outcome.refused);
                 return;
             }
+            // The next change is asked about again.
+            ownEntry.clear();
 
             setSuccess('Allergy saved.');
             setTimeout(() => setSuccess(undefined), 3_000);
@@ -324,10 +331,14 @@ export const EditAllergyIntolerancePage: React.FC = () => {
 
                         <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />
                         <ArchivedNotice resource={allergyIntolerance} />
+                        {ownEntry.asks && !archivedRecord && (
+                            <OwnEntryQuestion name="allergy-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                                              editing={ownEntry.editing} disabled={submitting}/>
+                        )}
 
                         <ScrollableTab>
                             <ProfileLayoutContainer>
-                                <FhirAllergyIntolerance elevated={true} disabled={submitting || archivedRecord}/>
+                                <FhirAllergyIntolerance isNew={isNew} elevated={true} disabled={submitting || archivedRecord}/>
                             </ProfileLayoutContainer>
                         </ScrollableTab>
 

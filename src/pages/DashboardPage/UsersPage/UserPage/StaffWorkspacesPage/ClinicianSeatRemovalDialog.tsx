@@ -86,6 +86,8 @@ interface ClinicianSeatRemovalDialogProps {
     onConfirmed: () => Promise<void>;
     /** The practice's billing status as read; absent or null says nothing about money. */
     billingStatus?: string | null;
+    enabledClinicians?: number;
+    seatPriceCents?: number;
 }
 
 export const ClinicianSeatRemovalDialog = ({
@@ -96,12 +98,17 @@ export const ClinicianSeatRemovalDialog = ({
     onOpenChange,
     onConfirmed,
     billingStatus,
+    enabledClinicians,
+    seatPriceCents,
 }: ClinicianSeatRemovalDialogProps) => {
     const { fetchAppointmentsForActors, fetchAppointment, updateAppointment } = useAppointmentServiceContext();
     const { createSlot, releaseBookingHold } = useScheduleServiceContext();
     // The removal belongs to this clinician and the person signed in; another of either, or closing, retires it.
     const saveScope = useSaveScope(practitioner.id);
-    const billingConsequence = describeSeatRemovalBilling(billingStatus, useSeatStanding());
+    const billingConsequence = describeSeatRemovalBilling(billingStatus, useSeatStanding(), {
+        enabledClinicians,
+        seatPriceCents,
+    });
     const { practitionersList } = usePractitionerServiceContext();
     const { canView, schedulesScope } = useStaffPermissionServiceContext();
 

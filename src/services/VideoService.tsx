@@ -252,6 +252,8 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
     // subscribe-effect run) always read the CURRENT session id rather than one captured stale.
     const callSessionIdRef = useRef(call.sessionId);
     callSessionIdRef.current = call.sessionId;
+    const callPhaseRef = useRef(call.phase);
+    callPhaseRef.current = call.phase;
 
     // Same reasoning, for the offered-but-not-yet-joined meeting.
     const availableSessionIdRef = useRef(call.available?.sessionId);
@@ -289,6 +291,16 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
         const s = sessionRef.current!;
         return s.subscribe(setMedia);
     }, []);
+
+    // The meeting ending under us says the visit is over even when the server push never reached this tab.
+    useEffect(() => sessionRef.current!.onMeetingEnded(() => {
+        if (!callSessionIdRef.current || callPhaseRef.current === 'ending') return;
+        // Cleared at once so the server push for the same ending cannot announce it twice.
+        callSessionIdRef.current = undefined;
+        epochRef.current += 1;
+        void sessionRef.current?.leave();
+        dispatch({ type: 'ENDED_REMOTELY' });
+    }), []);
 
     // Hand the session the one element Chime plays every remote participant through. Its own
     // effect (empty deps, runs once after the DOM is in place) so it can never entangle with the
@@ -535,6 +547,8 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
         // this must run unconditionally, session or not.
         epochRef.current += 1;
         dispatch({ type: 'LEAVING' });
+        // Set now, not on the next render: ending the meeting for all ends it under this person too, and that is not news to them.
+        callPhaseRef.current = 'ending';
         // A SEPARATE BOOLEAN, NOT `failure`'s TRUTHINESS. `throw undefined` / `Promise.reject()` /
         // `throw ''` are all legal, and keying the report on truthiness swallowed them entirely: no
         // FAILED, no `call.error`, and `endCall()` RESOLVING - telling the encounter-finish path the

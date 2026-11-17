@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { environment } from "../../../environments/environment";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuthServiceContext } from "../../../services/AuthService";
 import { useStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
@@ -19,7 +20,7 @@ import LocationDetailsModal from "./LocationDetailsModal";
 import PracticeDashboardPage, { refusedOr, type ListCount } from "./PracticeDashboardPage";
 import AddServiceModal from "./AddServiceModal";
 import ServicesListModal from "./ServicesListModal";
-import { getClinicianSeatHolders } from "./ClinicianSeatsCard.tsx";
+import { getClinicianSeatHolders, withSeat } from "./ClinicianSeatsCard.tsx";
 import { isStaffExperience } from "../../../utils/mountContext";
 import { BaaRecord, useBAAService } from "../../../services/BAAService.tsx";
 import { useOrganizationOwnerService, type OwnerState } from "../../../services/OrganizationOwnerService.tsx";
@@ -153,7 +154,7 @@ const OrganizationPage = () => {
       active = false;
     };
   }, [canManageOrganization, fetchMyPracticeHostname, isOverviewRoute, wpOrganization.current?.id, addressReads]);
-  const { locationsList, locationsBundle, error: locationsError, loadLocations } = useFhirLocations({
+  const { locationsList, locationsBundle, error: locationsError, loadLocations, clearError: clearLocationsError } = useFhirLocations({
     autoLoad: isOverviewRoute && canViewOrganization,
   });
   const billing = useBillingContext();
@@ -192,6 +193,11 @@ const OrganizationPage = () => {
   }, [canViewOrganization, isStaffContext, navigate]);
 
   useEffect(() => {
+    if (environment.inSandboxMode) {
+      setBaaRecord(undefined);
+      setBaaChecked(true);
+      return;
+    }
     if (!isOverviewRoute || !canManageBaa) return;
 
     setBaaRecord(undefined);
@@ -314,8 +320,9 @@ const OrganizationPage = () => {
         servicesCount={listCount(servicesError, healthcareServicesBundle, healthcareServicesList.length)}
         peopleCount={refusedOr(practitionersRefused, listCount(practitionersError, practitionersBundle, practitionersList.length))}
         pendingInvitations={pendingInvitationsLine(staffInvitations.invitations, staffInvitations.unreadable)}
+        onInvitationsChange={staffInvitations.reload}
         pendingInvitee={latestPendingInvitee(staffInvitations.invitations)}
-        joinedInvitee={latestJoinedInvitee(staffInvitations.invitations)}
+        joinedInvitee={withSeat(latestJoinedInvitee(staffInvitations.invitations), practitionersList)}
         clinicianSeatCount={refusedOr(practitionersRefused, listCount(practitionersError, practitionersBundle, getClinicianSeatHolders(practitionersList).length))}
         baaRecord={baaRecord}
         baaReadable={canManageBaa}
@@ -331,6 +338,7 @@ const OrganizationPage = () => {
         onRetryStatus={retryStatus}
         onRetryAddress={() => setAddressReads((n) => n + 1)}
         primaryLocation={primaryLocation}
+        onLocationSaved={clearLocationsError}
         canManageOrganization={canManageOrganization}
         canViewStaff={!isStaffContext || canView("staff")}
         canManageStaff={isStaffContext && canManage("staff")}

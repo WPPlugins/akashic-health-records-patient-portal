@@ -1,6 +1,6 @@
 import type { Schedule } from 'fhir/r4';
 import { resolveBookability, type BookabilityContext } from './resolveBookability';
-import { sortBlockers, type BookabilityBlocker, type BookabilityWidener } from './bookabilityReasons';
+import type { BookabilityBlocker, BookabilityWidener } from './bookabilityReasons';
 
 // Resolves bookability across a SCOPE and returns it as COMBINATIONS.
 //
@@ -81,9 +81,10 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
 
     // A block offering nothing still deserves a row - it is exactly the case someone needs to see.
     const services = ctx.accessors.selfBookableServices(schedule);
+    const withheldServices = ctx.accessors.withheldServices?.(schedule) ?? [];
     const serviceRows = services.length
       ? services
-      : [{ id: undefined as string | undefined, display: 'No services offered' }];
+      : withheldServices.length ? [] : [{ id: undefined as string | undefined, display: 'No services offered' }];
 
     for (const service of serviceRows) {
       for (const locationId of locations) {
@@ -132,7 +133,8 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
 
         const key = `${service.id ?? '-'}|${practitionerId ?? '-'}|${locationId ?? '-'}`;
         const existing = byTriple.get(key);
-        if (!existing || (!existing.bookable && combination.bookable)) {
+        if (!existing || (!existing.bookable && combination.bookable)
+          || (!existing.staffBookable && combination.staffBookable)) {
           byTriple.set(key, combination);
         }
       }
@@ -140,11 +142,12 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
 
     // Services staff book but patients cannot are named rather than dropped, so nobody wonders where they went.
     // The block's own verdict still applies; a bookable path through another block wins.
-    for (const withheld of ctx.accessors.withheldServices?.(schedule) ?? []) {
+    for (const withheld of withheldServices) {
       for (const locationId of locations) {
         const key = `${withheld.id}|${practitionerId ?? '-'}|${locationId ?? '-'}`;
-        if (byTriple.has(key)) continue;
-        const [result] = resolveBookability([schedule], { location: locationId, practitionerId }, ctx);
+        const existing = byTriple.get(key);
+        if (existing?.staffBookable) continue;
+        const [result] = resolveBookability([schedule], { service: withheld.id, location: locationId, practitionerId }, ctx);
         byTriple.set(key, {
           serviceId: withheld.id,
           serviceName: withheld.display,
@@ -156,7 +159,7 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
             : 'All locations',
           bookable: false,
           staffBookable: result?.staffBookable ?? false,
-          blockers: sortBlockers(Array.from(new Set([...(result?.blockers ?? []), withheld.blocker]))),
+          blockers: result?.blockers ?? [withheld.blocker],
           wideners: [],
         });
       }

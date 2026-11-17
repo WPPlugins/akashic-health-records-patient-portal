@@ -1,5 +1,6 @@
 import type { Encounter, Observation } from "fhir/r4";
 import { bloodPressureReading } from './observationPanelValue';
+import { visitWhen } from './visitWhen';
 
 /**
  * The patient's record, organised the way they remember it: by visit.
@@ -199,7 +200,7 @@ export const groupResultsByVisit = (
         .filter((encounter): encounter is Encounter & { id: string } => Boolean(encounter.id))
         .map((encounter) => ({
             id: encounter.id,
-            start: encounter.period?.start,
+            start: visitWhen(encounter),
             reason: encounterReason(encounter),
             practitioner: encounterPractitioner(encounter),
             organization: encounterOrganization(encounter),

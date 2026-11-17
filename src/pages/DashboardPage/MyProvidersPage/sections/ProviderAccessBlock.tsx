@@ -28,11 +28,14 @@ export const ProviderAccessBlock = ({
   orgId,
   organizationName,
   collabTeams,
+  onVisitsChanged,
 }: {
   orgId: string;
   organizationName?: string;
   /** This practice's people in the patient's collaboration teams; null while unknown. */
   collabTeams?: OrgCollabTeam[] | null;
+  /** A withdrawal here cancelled visits, so the card's visit list should read them again. */
+  onVisitsChanged?: () => void;
 }) => {
   const practice = organizationName || "This practice";
   const { standing, retry } = useRecordAccessStanding({ organizationId: orgId });
@@ -56,6 +59,7 @@ export const ProviderAccessBlock = ({
             orgId={orgId}
             organizationName={organizationName}
             collabTeams={collabTeams}
+            onVisitsChanged={onVisitsChanged}
           />
         ))}
       </div>

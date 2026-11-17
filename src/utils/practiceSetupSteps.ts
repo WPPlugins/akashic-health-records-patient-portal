@@ -59,19 +59,19 @@ const stateOf = (fact: SetupFact): SetupStepState =>
 const msaStep = (facts: SetupFacts): SetupStep[] =>
   !("msaAccepted" in facts) || facts.msaAccepted === "none" ? [] : [{ id: "msa", state: stateOf(facts.msaAccepted as SetupFact) }];
 
-export const buildSetupSteps = (facts: SetupFacts): SetupStep[] => {
+export const buildSetupSteps = (facts: SetupFacts, requireLiveAgreements = true): SetupStep[] => {
+  const agreements: SetupStep[] = requireLiveAgreements ? [...msaStep(facts), { id: "baa", state: stateOf(facts.baaActive) }] : [];
   if (facts.operatingScope === "receiving") {
     // Identity, then the owner and the agreement they sign, then who works referrals and where they land.
     // The office address comes before the coordinator: staff are only added under a practice with an address
     // and a site, so without it the coordinator step leads to a staff page that cannot be used.
-    const owner: SetupStep[] = facts.agencyEnrolled === false
+    const owner: SetupStep[] = facts.agencyEnrolled === false || (facts.agencyEnrolled === undefined && facts.ownerAssigned === true)
       ? []
       : [{ id: "owner", state: facts.agencyEnrolled === true ? stateOf(facts.ownerAssigned) : facts.ownerAssigned === false ? "todo" : "unavailable" }];
     return [
       { id: "contact", state: stateOf(facts.contactReady) },
       ...owner,
-      ...msaStep(facts),
-      { id: "baa", state: stateOf(facts.baaActive) },
+      ...agreements,
       { id: "location", state: stateOf(facts.primaryLocationReady) },
       { id: "coordinator", state: stateOf(facts.coordinatorAssigned) },
       { id: "routing", state: stateOf(Boolean(facts.routingChosen)) },
@@ -81,8 +81,7 @@ export const buildSetupSteps = (facts: SetupFacts): SetupStep[] => {
   const steps: SetupStep[] = [
     { id: "location", state: stateOf(facts.primaryLocationReady) },
     { id: "contact", state: stateOf(facts.contactReady) },
-    ...msaStep(facts),
-    { id: "baa", state: stateOf(facts.baaActive) },
+    ...agreements,
     { id: "services", state: stateOf(facts.servicesReviewed) },
     { id: "clinician", state: stateOf(facts.clinicianReady) },
   ];
@@ -90,7 +89,8 @@ export const buildSetupSteps = (facts: SetupFacts): SetupStep[] => {
     return [{ id: "owner", state: stateOf(facts.ownerAssigned) }, ...steps];
   }
   // Unknown enrolment keeps the owner step in view rather than dropping a step that may be required.
-  if (facts.agencyEnrolled === undefined) {
+  // A confirmed owner leaves it nothing to ask, and showing it unread would change the step count later.
+  if (facts.agencyEnrolled === undefined && facts.ownerAssigned !== true) {
     return [{ id: "owner", state: facts.ownerAssigned === false ? "todo" : "unavailable" }, ...steps];
   }
   // A self-founded practice confirms its owner before the checklist (needsFounderOwnerConfirmation), never as a step.

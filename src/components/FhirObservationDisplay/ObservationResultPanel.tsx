@@ -126,6 +126,7 @@ export const ObservationResultPanel = ({ observation, history = [], birthDate }:
           {value ?? withheldText(observation) ?? "No value recorded"}
           {value !== undefined && quantity && unit ? <span className="observation-result__unit">{unit}</span> : null}
         </span>
+        {quantity?.value !== undefined && !unit ? <span className="ak-metric__label">No unit given</span> : null}
         {range ? <span className="ak-metric__label">Usual range {range}</span> : null}
         {value !== undefined && changedHere(observation) ? <span className="ak-metric__label" data-testid="observation-changed-here">{CHANGED_HERE_TEXT}</span> : null}
         {flag ? <span className={`ak-pill ak-pill--${flag.tone}`}>{flag.words}</span> : null}

@@ -128,7 +128,7 @@ export const FhirHistory = <T extends Resource>({
                                                     questionnaireResponse
                                                 }: FhirHistoryProps<T>) => {
     const { get } = useHttpService();
-    const { fetchQuestionnaire, transformFromFhirQuestionnaire } = useQuestionnaireServiceContext();
+    const { fetchAnsweredQuestionnaire, transformFromFhirQuestionnaire } = useQuestionnaireServiceContext();
     const { userRole, USER_ROLES, currentOrganization, currentUser, actingAsSessionRef } = useAuthServiceContext();
     const isPatientRequestingCorrection = Boolean(userRole) && [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const handleRequestProcedureCorrection = async (note: string) => {
@@ -304,7 +304,7 @@ export const FhirHistory = <T extends Resource>({
         setResponseError(null);
         setResponseLoading(true);
         try {
-            const questionnaire: Questionnaire = await fetchQuestionnaire(version.questionnaire);
+            const questionnaire: Questionnaire = await fetchAnsweredQuestionnaire(version);
             if (!owned()) return;
             const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, version);
 

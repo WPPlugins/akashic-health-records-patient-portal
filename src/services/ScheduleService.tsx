@@ -95,7 +95,7 @@ type ScheduleNotAvailable = NonNullable<PractitionerRole['notAvailable']>[number
 export const buildScheduleAvailabilityExtensions = (
     availableTime: ScheduleAvailableTime[] = [],
     notAvailable: ScheduleNotAvailable[] = [],
-): Extension[] => [
+): Extension[] => withContent([
     ...availableTime.map((entry) => ({
         url: SCHEDULE_AVAILABLE_TIME_EXTENSION_URL,
         extension: [
@@ -109,10 +109,19 @@ export const buildScheduleAvailabilityExtensions = (
         url: SCHEDULE_NOT_AVAILABLE_EXTENSION_URL,
         extension: [
             ...(entry.description ? [{ url: 'description', valueString: entry.description }] : []),
-            ...(entry.during ? [{ url: 'during', valuePeriod: entry.during }] : []),
+            ...(datesOf(entry.during) ? [{ url: 'during', valuePeriod: datesOf(entry.during) }] : []),
         ],
     })),
-];
+]);
+
+// The dates a time-off row holds; a row added and left blank holds none, and an empty period is refused on save.
+const datesOf = (during: ScheduleNotAvailable['during']) => {
+    const dates = { ...(during?.start ? { start: during.start } : {}), ...(during?.end ? { end: during.end } : {}) };
+    return Object.keys(dates).length ? dates : undefined;
+};
+
+// An entry left with nothing in it is not written: the store refuses an extension with neither a value nor parts.
+const withContent = (extensions: Extension[]): Extension[] => extensions.filter((entry) => (entry.extension ?? []).length > 0);
 
 export const getScheduleAvailability = (
     schedule?: Schedule,

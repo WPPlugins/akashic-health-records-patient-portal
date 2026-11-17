@@ -20,6 +20,7 @@ import { BirthDateSaveRetired, BirthDateSaveUnconfirmed } from '../../services/o
 import { signupBirthDateFor } from '../../utils/signupDetailsHandoff.ts';
 import { environment } from '../../environments/environment';
 import { leaveSandboxMode, reloadPage } from '../../environments/sandboxMode';
+import { useTenant } from '../../services/TenantService.tsx';
 
 // (first-sign-in gate, Plan B), client Task 3 - the gate itself. This is the product's
 // FIRST genuine hard block: every existing dialog in this codebase (OrgAuthorizationPrompt, the
@@ -53,7 +54,7 @@ const isEnterableBirthDate = (value: string): boolean => {
     return real && year >= 1900 && value <= todayIso();
 };
 
-const FirstSignInGate = () => {
+const LiveFirstSignInGate = () => {
     const { currentUser, logout } = useAuthServiceContext();
     const { getOutstanding, recordDecision, recordOwnBirthDate } = useAkashicAgreementsServiceContext();
     // - who is actually answering. `actingAs` is set while a guardian has switched INTO a
@@ -116,6 +117,9 @@ const FirstSignInGate = () => {
     }, []);
 
     const surface = isPatientExperience() ? 'patient-portal' : 'staff';
+    // The practice's own refusal of this staff member comes first: Terms agreed for a practice that then turns
+    // them away change nothing. Once the refusal clears (a claim, or a role given back), the Terms follow.
+    const { noAccess: practiceRefused, settled: tenantSettled } = useTenant();
 
     // Keyed on the COGNITO SUB, not `currentUser` itself. `currentUser` is real identity today only
     // because the memo chain behind it (AkashicAgreementsService.tsx:64 -> HttpService.tsx ->
@@ -235,6 +239,9 @@ const FirstSignInGate = () => {
     useEffect(() => {
         publishGateStatus(gateStatus);
     }, [gateStatus, publishGateStatus]);
+
+    // Staff Terms wait for the practice-access answer, so a refused member sees the refusal, not the Terms, first.
+    if (surface === 'staff' && (practiceRefused || tenantSettled === false)) return null;
 
     if (currentUser && unreachable) {
         return (
@@ -647,6 +654,8 @@ const FirstSignInGate = () => {
                     </p>
                 )}
 
+                {/* The buttons dim while an answer saves; say so, so a slow save is not read as a dead button. */}
+                {submitting && <p role="status" className="text-sm text-secondary">Saving your answer…</p>}
                 <div className="flex flex-wrap justify-end gap-2 pt-2">
                     {/* Leaving Sandbox Mode answers nothing: the live gate still asks for its own agreements. */}
                     {environment.inSandboxMode && (
@@ -737,5 +746,13 @@ const FirstSignInGate = () => {
         </Dialog>
     );
 };
+
+const SandboxFirstSignInGate = () => {
+    const publishGateStatus = usePublishFirstSignInGateStatus();
+    useEffect(() => { publishGateStatus('clear'); }, [publishGateStatus]);
+    return null;
+};
+
+const FirstSignInGate = () => environment.inSandboxMode ? <SandboxFirstSignInGate /> : <LiveFirstSignInGate />;
 
 export default FirstSignInGate;

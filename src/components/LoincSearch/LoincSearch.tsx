@@ -73,6 +73,7 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                 ? (await searchQuestions(term)).map((question) => ({
                     code: question.code,
                     text: question.text,
+                    display: question.name ?? undefined,
                     datatype: question.datatype,
                     answerList: question.answers,
                     units: question.units,
@@ -307,8 +308,16 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                                             <Flex justify="space-between" align="center">
                                                 <FlexBlock>
                                                     <Truncate numberOfLines={1}>
-                                                        {type === 'questionnaire' ? item.display : item.text}
+                                                        {item.display || item.text}
                                                     </Truncate>
+                                                    {/* The answers come with the question, so the author sees them before adding it. */}
+                                                    {type === 'question' && item.answerList && item.answerList.length > 0 && (
+                                                        <Text as="p" variant="muted">
+                                                            <Truncate numberOfLines={1}>
+                                                                {'Answers: ' + item.answerList.map((answer) => answer.display).join(', ')}
+                                                            </Truncate>
+                                                        </Text>
+                                                    )}
                                                 </FlexBlock>
                                                 <FlexItem>
                                                     {previewFailed[index] && (
@@ -339,7 +348,7 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                                 </ItemGroup>
                             ) : (
                                 <Flex justify="center" align="center" style={{ padding: '16px 0' }}>
-                                    <Text variant="muted">No results found for "{searchTerm}".</Text>
+                                    <Text variant="muted">No results found for "{searchTerm}". Try one or two key words instead.</Text>
                                 </Flex>
                             )
                         )

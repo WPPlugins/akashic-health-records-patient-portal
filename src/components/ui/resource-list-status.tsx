@@ -185,7 +185,7 @@ export function ResourceListStatus({
                         {refused ? resourceRefusedHeadline(resourceLabel) : resourceLoadFailureHeadline(resourceLabel)}
                     </span>
                     {" "}
-                    {refused ? RESOURCE_REFUSED_DETAIL : failureDetail ?? RESOURCE_LOAD_FAILURE_DETAIL}
+                    {failureDetail ?? (refused ? RESOURCE_REFUSED_DETAIL : RESOURCE_LOAD_FAILURE_DETAIL)}
                 </span>
             </DismissibleAlert>
         )

@@ -21,22 +21,24 @@ import { describeFetchFailure } from '../../../../../utils/fetchFailureMessage';
 import { formatDate } from '../../../../../utils/dateUtils.ts';
 import "./PatientQuestionnaireResponses.css";
 import { useQuestionnaireTitles } from '../../../../../hooks/useQuestionnaireTitles';
-import { ANSWERS_WITHHELD_MESSAGE, answersWithheld } from '../../../../../utils/answersWithheld';
+import { ANSWERS_AWAITING_AGREEMENTS_MESSAGE, ANSWERS_WITHHELD_MESSAGE, answersWithheld } from '../../../../../utils/answersWithheld';
+import { usePatientServiceContext } from '../../../../../services';
+import { useOptionalOrgAuthorizationServiceContext } from '../../../../../services/OrgAuthorizationService.tsx';
 import QuestionnairePreview from '../../../QuestionnairesPage/QuestionnairePage/QuestionnairePreview/QuestionnairePreview.tsx';
 import {
     useFhirQuestionnaireResponseBroadcast,
     useFhirQuestionnaireResponses,
     useFhirQuestionnaireResponseTargetedBroadcast
 } from '../../../../../hooks';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 const QuestionnaireResponsesPage = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES } = useAuthServiceContext();
     // A patient or helper reads "forms"; staff keep the record's own word.
     const formsReader = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
-    const { loading, error, clearError, questionnaireResponsesList, attempted, answersNotReadBack, retryAnswersNotReadBack } = useFhirQuestionnaireResponses();
-    const { fetchQuestionnaire, transformFromFhirQuestionnaire } = useQuestionnaireServiceContext();
+    const { loading, error, refusalReason, clearError, questionnaireResponsesList, attempted, answersNotReadBack, retryAnswersNotReadBack } = useFhirQuestionnaireResponses();
+    const { fetchAnsweredQuestionnaire, transformFromFhirQuestionnaire } = useQuestionnaireServiceContext();
     const { getQuestionnaireResponseDisplay } = useQuestionnaireResponseServiceContext();
     const formTitles = useQuestionnaireTitles(questionnaireResponsesList.map((response: QuestionnaireResponse) => response.questionnaire));
     const [showResponse, setShowResponse] = useState(false);
@@ -44,6 +46,22 @@ const QuestionnaireResponsesPage = () => {
     const [viewError, setViewError] = useState<string | null>(null);
     const [selectedQuestionnaireResponse, setSelectedQuestionnaireResponse] = useState<QuestionnaireResponse | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+
+    // Withheld answers have two reasons: this role never reads them, or the patient has not signed yet.
+    const { patientState } = usePatientServiceContext();
+    const getConsentStatuses = useOptionalOrgAuthorizationServiceContext()?.getConsentStatuses;
+    const anyWithheld = questionnaireResponsesList.some((response: QuestionnaireResponse) => answersWithheld(response));
+    const [awaitingAgreements, setAwaitingAgreements] = useState(false);
+    useEffect(() => {
+        setAwaitingAgreements(false);
+        if (!anyWithheld || !patientState?.id || !getConsentStatuses) return;
+        let cancelled = false;
+        getConsentStatuses(patientState.id)
+            .then((statuses) => { if (!cancelled) setAwaitingAgreements(!statuses.mayAccessRecord); })
+            .catch(() => undefined);
+        return () => { cancelled = true; };
+    }, [anyWithheld, patientState?.id, getConsentStatuses]);
+    const withheldMessage = awaitingAgreements ? ANSWERS_AWAITING_AGREEMENTS_MESSAGE : ANSWERS_WITHHELD_MESSAGE;
 
     useFhirQuestionnaireResponseBroadcast();
     useFhirQuestionnaireResponseTargetedBroadcast({
@@ -132,7 +150,7 @@ const QuestionnaireResponsesPage = () => {
         }
 
         try {
-            const questionnaire: Questionnaire = await fetchQuestionnaire(questionnaireResponse.questionnaire);
+            const questionnaire: Questionnaire = await fetchAnsweredQuestionnaire(questionnaireResponse);
             const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, questionnaireResponse);
 
             reset(transformedQuestionnaire);
@@ -182,6 +200,8 @@ const QuestionnaireResponsesPage = () => {
                 attempted={attempted}
                 resourceLabel={formsReader ? "forms" : "form answers"}
                 emptyMessage={formsReader ? "No forms found." : "No form answers found."}
+                refused={Boolean(refusalReason)}
+                failureDetail={refusalReason}
                 onDismissError={clearError}
             />
 
@@ -263,7 +283,7 @@ const QuestionnaireResponsesPage = () => {
                                                                 <FlexItem>
                                                                     {answersWithheld(questionnaireResponse) ? (
                                                                         <Text className="text-secondary" data-testid="answers-withheld">
-                                                                            {ANSWERS_WITHHELD_MESSAGE}
+                                                                            {withheldMessage}
                                                                         </Text>
                                                                     ) : (
                                                                         <button
@@ -340,6 +360,7 @@ const QuestionnaireResponsesPage = () => {
                 {selectedQuestionnaireResponse && (
                     <FhirQuestionnaireResponseDisplay
                         questionnaireResponse={selectedQuestionnaireResponse}
+                        withheldMessage={withheldMessage}
                         isOpen={showDisplayModal}
                         onClose={() => {
                             setShowDisplayModal(false);

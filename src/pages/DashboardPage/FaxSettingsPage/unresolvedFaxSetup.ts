@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { writeThroughViewer } from "../../../utils/writeThroughHold";
+import { stackSessionStorage } from '../../../utils/stackScopedStorage';
 
 // A fax setup write that left for the server and never came back with an answer may have landed. It is held for the
 // person and practice that sent it, across a practice switch, reopening the page and a reload of the tab: none of
@@ -26,7 +27,7 @@ const listeners = new Set<() => void>();
 
 const persist = () => {
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify([...held.entries()]));
+    stackSessionStorage.setItem(STORAGE_KEY, JSON.stringify([...held.entries()]));
   } catch {
     // Storage refused: the hold still stands for as long as the app runs.
   }
@@ -40,7 +41,7 @@ const changed = () => {
 export const restoreUnresolvedFaxSetup = (): void => {
   held.clear();
   try {
-    const kept = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "[]") as [string, UnresolvedFaxSetup][];
+    const kept = JSON.parse(stackSessionStorage.getItem(STORAGE_KEY) ?? "[]") as [string, UnresolvedFaxSetup][];
     if (Array.isArray(kept)) kept.forEach(([holder, setup]) => { if (typeof holder === "string" && setup) held.set(holder, setup); });
   } catch {
     // Nothing readable was kept.

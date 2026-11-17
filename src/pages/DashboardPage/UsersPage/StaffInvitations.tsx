@@ -14,12 +14,14 @@ import { PersonBadge } from "../../../components/ui/person-badge";
 import { Button } from "../../../components/ui/button.tsx";
 import { DismissibleAlert } from "../../../components/ui/dismissible-alert";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../../../components/ui/sheet";
-import { describeWriteFailure } from "../../../utils/fetchFailureMessage";
+import { describeWriteFailure, isRefusedRead } from "../../../utils/fetchFailureMessage";
 import { readBackResend, RESEND_CHANGED, RESEND_UNCONFIRMED } from "../../../utils/staff/invitationResend";
 import { usePracticeUnlocked } from "../../../utils/practiceUnlocked";
 import { invitesAClinician } from "../../../utils/clinicianInvitationState";
+import { onStaffInvitationsChanged } from "../../../utils/staffInvitationChanges";
+import { useAuthServiceContext } from "../../../services/AuthService";
 
-const INVITATION_REREAD_MS = 60_000;
+const INVITATION_REREAD_MS = 20_000;
 
 const isOpen = (invitation: ClinicianInvitation): boolean =>
   invitation.status === "pending" || invitation.status === "expired";
@@ -61,11 +63,11 @@ export const latestPendingInvitee = (invitations: ClinicianInvitation[]): { name
 };
 
 /** The most recent clinician who accepted and joined, for the first-clinician step to name until they can be booked. */
-export const latestJoinedInvitee = (invitations: ClinicianInvitation[]): { name: string } | undefined => {
+export const latestJoinedInvitee = (invitations: ClinicianInvitation[]): { name: string; practitionerRoleId: string } | undefined => {
   const latest = invitations
     .filter((invitation) => invitation.status === "accepted" && Boolean(invitation.practitionerRoleId) && invitesAClinician(invitation))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-  return latest && { name: invitationName(latest) || latest.email };
+  return latest && { name: invitationName(latest) || latest.email, practitionerRoleId: latest.practitionerRoleId as string };
 };
 
 /** The dashboard's count of sent, unanswered invitations, and of accepted ones whose joining is not finished. */
@@ -85,10 +87,20 @@ export const invitationName = (invitation: ClinicianInvitation): string =>
 
 /** An unreadable list is reported as unreadable, never as nobody waiting. */
 export const useStaffInvitations = (enabled: boolean) => {
+  const { wpOrganization } = useAuthServiceContext();
+  const organizationId = wpOrganization.current?.id;
   const { listInvitations } = useClinicianInvitationService();
   const [invitations, setInvitations] = useState<ClinicianInvitation[]>([]);
   const [unreadable, setUnreadable] = useState(false);
+  // Refused rather than failed: the reader's own access changed, which a retry cannot fix.
+  const [refused, setRefused] = useState(false);
   const [reads, setReads] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    return onStaffInvitationsChanged(organizationId => {
+      if (organizationId === wpOrganization.current?.id) setReads(n => n + 1);
+    });
+  }, [enabled, wpOrganization]);
   usePracticeUnlocked(() => {
     if (unreadable) setReads((n) => n + 1);
   });
@@ -101,14 +113,17 @@ export const useStaffInvitations = (enabled: boolean) => {
         if (cancelled) return;
         setInvitations(list);
         setUnreadable(false);
+        setRefused(false);
       })
-      .catch(() => {
-        if (!cancelled) setUnreadable(true);
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setUnreadable(true);
+        setRefused(isRefusedRead(error));
       });
     return () => {
       cancelled = true;
     };
-  }, [enabled, listInvitations, reads]);
+  }, [enabled, listInvitations, reads, organizationId]);
 
   // An acceptance happens elsewhere, so the list is re-read while someone may still accept, and on return to the tab.
   const answerable = invitations.some((invitation) =>
@@ -130,7 +145,10 @@ export const useStaffInvitations = (enabled: boolean) => {
     setInvitations((list) => list.map((invitation) => (invitation.id === next.id ? next : invitation)));
   }, []);
 
-  return { invitations, unreadable, replace };
+  // A send from elsewhere on the page re-reads at once, so its step does not wait for a tab change.
+  const reload = useCallback(() => setReads((n) => n + 1), []);
+
+  return { invitations, unreadable, refused, replace, reload };
 };
 
 export const StaffInvitationRow = ({

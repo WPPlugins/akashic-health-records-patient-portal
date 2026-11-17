@@ -49,7 +49,7 @@ class BookingChangedElsewhere extends Error {
 const DECK_OFFSETS = [60, 120, 1440, 10080];
 
 const PART_LABEL: Record<BookingRulesPart, string> = {
-  booking: "how online bookings work",
+  booking: "booking settings",
   policy: "video visits",
   reminders: "appointment reminders",
 };
@@ -294,7 +294,7 @@ const BookingRulesPanel = ({ onDirtyChange }: BookingRulesPanelProps) => {
           <Label htmlFor="booking-new-patient-first" className="block font-normal">
             <span className="block font-medium">Require new patients to book a new patient consultation first</span>
             <span className="block text-sm text-muted-foreground">
-              Any service of that type satisfies it — you name the service yourself.
+              Any service with the type New patient consultation counts. Set a service's type under Services.
             </span>
           </Label>
         </div>
@@ -307,6 +307,41 @@ const BookingRulesPanel = ({ onDirtyChange }: BookingRulesPanelProps) => {
           </div>
         )}
       </div>
+
+      <fieldset className="space-y-3">
+        <legend className="booking-rules__heading mb-2">Limits for patients booking online</legend>
+        <div className="text-xs text-muted-foreground">The front desk can always book and cancel outside these limits.</div>
+        <TextControl
+          label="Minimum notice (hours)"
+          help="How soon before a visit a patient can still book it online. 0 lets them book right up to the start."
+          type="number"
+          min={0}
+          max={720}
+          value={Number.isNaN(draft.minimumNoticeHours) ? "" : String(draft.minimumNoticeHours)}
+          onChange={(value) => update({ minimumNoticeHours: value === "" ? Number.NaN : Number(value) })}
+          disabled={saving}
+        />
+        <TextControl
+          label="Patients can book up to (days ahead)"
+          help="How far ahead patients can book online."
+          type="number"
+          min={1}
+          max={730}
+          value={Number.isNaN(draft.bookingWindowDays) ? "" : String(draft.bookingWindowDays)}
+          onChange={(value) => update({ bookingWindowDays: value === "" ? Number.NaN : Number(value) })}
+          disabled={saving}
+        />
+        <TextControl
+          label="Cancellation cutoff (hours)"
+          help="Patients can cancel online until this long before the visit. After that they call the practice. 0 lets them cancel right up to the start."
+          type="number"
+          min={0}
+          max={720}
+          value={Number.isNaN(draft.cancellationCutoffHours) ? "" : String(draft.cancellationCutoffHours)}
+          onChange={(value) => update({ cancellationCutoffHours: value === "" ? Number.NaN : Number(value) })}
+          disabled={saving}
+        />
+      </fieldset>
 
       <div className="space-y-2">
         <div className="booking-rules__heading">Appointment reminders</div>

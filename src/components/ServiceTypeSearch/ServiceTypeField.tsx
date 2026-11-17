@@ -85,7 +85,7 @@ export const ServiceTypeField = ({ disabled = false }: ServiceTypeFieldProps) =>
                         />
                         <TextControl
                             label="Search for a service type"
-                            help={category ? 'Type how you say it, such as "new patient visit", "exam" or "consultation".' : 'Choose a category first.'}
+                            help={category ? 'Type a word or two, such as "new patient", "exam" or "consultation".' : 'Choose a category first.'}
                             value={query}
                             disabled={disabled || !category}
                             onChange={setQuery}

@@ -1,3 +1,6 @@
+import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../../utils/conditionContentClass';
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
@@ -108,7 +111,7 @@ const EditCarePlanPage: React.FC = () => {
     // Every read, save, creation and archive belongs to this opening of this plan: another plan, coming back to it,
     // or another person signing in retires it, closes its dialog, and nothing it answers is used.
     const archiveDialog = useRef<{ close: () => void }>();
-    const scope = useSaveScope(carePlanId, () => {
+    const scope = useSaveScope(`${patientState?.id ?? ''}|${carePlanId ?? ''}`, () => {
         baseline.close();
         // The form too: a new plan typed for the last person or practice is not saved for the next.
         methods.reset();
@@ -160,6 +163,7 @@ const EditCarePlanPage: React.FC = () => {
 
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const isNew = carePlanId === 'new';
+    const ownEntry = useOwnEntryAnswer(`${patientState?.id ?? ''}|${carePlan?.id ?? 'new'}|${baseline.opening?.meta?.versionId ?? ''}`, baseline.opening, isNew, OWN_ENTRY_PRODUCERS.CarePlan);
 
     // WHOSE PLAN THIS IS. The list stops offering Edit on another practice's plan, and this page is what
     // that button led to - so the same question has to be asked again HERE, because a URL is reachable
@@ -248,7 +252,7 @@ const EditCarePlanPage: React.FC = () => {
         if (isNew) {
             const creation = scope.start();
             try {
-                await creation.step(() => createCarePlan(transformToFhirCarePlan(data, patientState, encounterState, currentUser?.fhir), creation.transport), true);
+                await creation.step(() => createCarePlan(transformToFhirCarePlan(data, patientState, encounterState, currentUser?.fhir), creation.transport, ownEntry.source), true);
 
                 navigate('..', { relative: 'path' });
                 setSuccess('Care plan created.');
@@ -278,7 +282,7 @@ const EditCarePlanPage: React.FC = () => {
                 baseline,
                 operation,
                 // The form's fields onto the plan it opened: what it does not show (author, identifiers) is kept.
-                write: (basedOn, transport) => updateCarePlan(onTheOpenedPlan(baseline.opening, { id, ...transformToFhirCarePlan(data) }), basedOn, transport),
+                write: (basedOn, transport) => updateCarePlan(onTheOpenedPlan(baseline.opening, { id, ...transformToFhirCarePlan(data) }), basedOn, transport, ownEntry.source),
             });
             if ('retired' in outcome) return;
             if ('refused' in outcome) {
@@ -287,6 +291,7 @@ const EditCarePlanPage: React.FC = () => {
                 return;
             }
 
+            ownEntry.clear();
             setSuccess('Care plan saved.');
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err) {
@@ -307,6 +312,7 @@ const EditCarePlanPage: React.FC = () => {
 
     // Reload record: what is saved now, read fresh, becomes the opening; the draft is discarded (the notice says so).
     const reload = async () => {
+        ownEntry.clear();
         const id = carePlan?.id;
         if (!id) return;
         const operation = scope.start();
@@ -413,6 +419,7 @@ const EditCarePlanPage: React.FC = () => {
                         )}
 
                         {!isNew && (mayWrite || mayArchive) && <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />}
+                        {ownEntry.asks && <OwnEntryQuestion name="carePlan-source" value={ownEntry.source} onChange={ownEntry.setSource} editing={ownEntry.editing} disabled={submitting} />}
 
                         <ScrollableTab>
                             <ProfileLayoutContainer>

@@ -1,3 +1,4 @@
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
 import { holdWrite, isHeld, overlayHeldBundle, startWrite, writtenSince } from '../utils/writeThroughHold';
 import type { SaveTransport } from '../utils/saveOperation';
@@ -567,8 +568,8 @@ export const useObservationService = () => {
 
     // One save, named by `operationId` and sent unchanged on every retry of it, so a resend is never a second reading.
     // A saved reading this viewer may not see now answers WithheldSave: saved all the same.
-    const createObservationOnce = useCallback(async (observation: Observation, operationId: string, transport?: SaveTransport): Promise<Observation | WithheldSave> =>
-        post<Observation | WithheldSave>(`${API_URL}/Observation?subject=${encodeURIComponent(extractReferenceId(observation.subject) as string)}`, observation,
+    const createObservationOnce = useCallback(async (observation: Observation, operationId: string, transport?: SaveTransport, source?: EntrySource): Promise<Observation | WithheldSave> =>
+        post<Observation | WithheldSave>(`${API_URL}/Observation?subject=${encodeURIComponent(extractReferenceId(observation.subject) as string)}`, source ? ownEntryBody('nativeEntry', observation, source) : observation,
             { headers: { 'X-Operation-Id': operationId }, ...transport }),
     [post, extractReferenceId]);
 
@@ -612,9 +613,9 @@ export const useObservationService = () => {
 
     // CONDITIONAL: written only over `basedOn`, the version the editor opened on (or reviewed), never the version
     // echoed in the body. A refusal is a RecordChangedError: 412 another write landed first, 428 no version named.
-    const updateObservation = useCallback(async (observation: Observation, basedOn: string | undefined, transport?: SaveTransport): Promise<Observation> => {
+    const updateObservation = useCallback(async (observation: Observation, basedOn: string | undefined, transport?: SaveTransport, source?: EntrySource): Promise<Observation> => {
         if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
-        return put<Observation>(`${API_URL}/Observation/${observation.id}`, observation, { headers: ifMatch(basedOn), ...transport })
+        return put<Observation>(`${API_URL}/Observation/${observation.id}`, source ? ownEntryBody('nativeEdit', observation, source) : observation, { headers: ifMatch(basedOn), ...transport })
             .catch((error: unknown) => { throw asRecordChanged(error); });
     }, [put]);
 

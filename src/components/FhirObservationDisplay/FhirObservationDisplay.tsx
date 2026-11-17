@@ -24,7 +24,7 @@ import { SourcePractice } from "../ui/source-practice";
 import { SELF_REPORTED_SOURCE_LABEL, SELF_REPORTED_SOURCE_WORDS, selfReportedSourceOf } from "../../utils/selfReportedSource";
 import { StatusBadge } from "../ui/status";
 import { ObservationResultPanel, isLaboratoryResult, resultName } from "./ObservationResultPanel";
-import { bloodPressureReading, componentReadings } from "../../utils/observationPanelValue";
+import { bloodPressureReading, componentReadings, resultValueText } from "../../utils/observationPanelValue";
 import { namedPerformers } from "../../utils/observationPerformer";
 import { shownUnit } from "../../utils/plainUnit";
 import { DATE_NOT_GIVEN, isDateNotGiven } from "../../utils/placeholderDate";
@@ -75,7 +75,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
   const renderValue = () => {
     if (pressure) return pressure;
     if (observation.valueQuantity) {
-      return <FhirQuantityDisplay quantity={observation.valueQuantity} />;
+      return <span>{resultValueText(observation.valueQuantity) || "-"}</span>;
     }
     if (observation.valueCodeableConcept) {
       return (
@@ -111,7 +111,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
 
   const renderComponentValue = (component: any) => {
     if (component.valueQuantity) {
-      return <FhirQuantityDisplay quantity={component.valueQuantity} />;
+      return <span>{resultValueText(component.valueQuantity) || "-"}</span>;
     }
     if (component.valueCodeableConcept) {
       return (
@@ -198,7 +198,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                   <p className="font-semibold text-lg">
                     {observation?.code?.text ||
                       observation?.code?.coding?.[0]?.display ||
-                      "Observation"}
+                      "Reading"}
                   </p>
                   <p className="text-sm text-secondary">
                     {getObservationProfile() || observation?.resourceType}
@@ -291,7 +291,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                       className="data-[state=active]:bg-surface data-[state=active]:border-b-[2px] data-[state=active]:border-b-primary rounded-none data-[state=active]:text-primary data-[state=active]:font-bold"
                       value="value&components"
                     >
-                      Value & Components
+                      Result
                     </TabsTrigger>
                     <TabsTrigger
                       className="data-[state=active]:bg-surface data-[state=active]:border-b-[2px] data-[state=active]:border-b-primary rounded-none data-[state=active]:text-primary data-[state=active]:font-bold"
@@ -303,19 +303,19 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                       className="data-[state=active]:bg-surface data-[state=active]:border-b-[2px] data-[state=active]:border-b-primary rounded-none data-[state=active]:text-primary data-[state=active]:font-bold"
                       value="performers"
                     >
-                      Performers
+                      Done by
                     </TabsTrigger>
                     <TabsTrigger
                       className="data-[state=active]:bg-surface data-[state=active]:border-b-[2px] data-[state=active]:border-b-primary rounded-none data-[state=active]:text-primary data-[state=active]:font-bold"
                       value="basedOn"
                     >
-                      Based On
+                      Order
                     </TabsTrigger>
                     <TabsTrigger
                       className="data-[state=active]:bg-surface data-[state=active]:border-b-[2px] data-[state=active]:border-b-primary rounded-none data-[state=active]:text-primary data-[state=active]:font-bold"
                       value="partOf"
                     >
-                      Part Of
+                      Done during
                     </TabsTrigger>
                     <TabsTrigger
                       className="data-[state=active]:bg-surface data-[state=active]:border-b-[2px] data-[state=active]:border-b-primary rounded-none data-[state=active]:text-primary data-[state=active]:font-bold"
@@ -325,7 +325,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     </TabsTrigger>
                   </TabsList>
                   <TabsContent value="value&components" className="space-y-2">
-                    <p className="text-secondary text-lg">Value & Components</p>
+                    <p className="text-secondary text-lg">Result</p>
                     <div className="rounded space-y-2 shadow p-2 border">
                       <div className="gap-2">
                         <p className="font-bold mb-2">Values</p>
@@ -397,11 +397,11 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     <div className="rounded space-y-2 shadow p-2 border">
                       <div className="gap-2">
                         <p className="font-bold mb-2">
-                          Observed Body Part
+                          Where on the body
                         </p>
                         <FieldGroup>
                           <Field
-                            label="Body site"
+                            label="Body part"
                             value={
                               conceptWords(observation.bodySite)
                             }
@@ -427,7 +427,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     </div>
                   </TabsContent>
                   <TabsContent value="performers" className="space-y-2">
-                    <p className="text-secondary text-lg">Performers</p>
+                    <p className="text-secondary text-lg">Done by</p>
                     <FieldGroup>
                       <Field
                         label="Performer"
@@ -440,11 +440,11 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                       {reportedSource && (
                         <Field label={SELF_REPORTED_SOURCE_LABEL} value={SELF_REPORTED_SOURCE_WORDS[reportedSource].value} />
                       )}
-                      <Field label="Recorded at" value={<SourcePractice resource={observation} />} />
+                      <Field label="Recorded at" value={<SourcePractice resource={observation} full />} />
                     </FieldGroup>
                   </TabsContent>
                   <TabsContent value="basedOn" className="space-y-2">
-                    <p className="text-secondary text-lg">Based On</p>
+                    <p className="text-secondary text-lg">Order</p>
                     <FieldGroup>
                       <Field
                         label="Order this fulfils"
@@ -455,10 +455,10 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     </FieldGroup>
                   </TabsContent>
                   <TabsContent value="partOf" className="space-y-2">
-                    <p className="text-secondary text-lg">Part Of</p>
+                    <p className="text-secondary text-lg">Done during</p>
                     <FieldGroup>
                       <Field
-                        label="Part of"
+                        label="Done during"
                         value={
                           <FhirReferenceDisplay references={observation.partOf} />
                         }

@@ -15,6 +15,9 @@ import {
 // Why Finish stopped at the note: refused because it changed, unconfirmed, or a plain failure to retry. Known by name,
 // as the other save errors are.
 const noteNotFinishedMessage = (error: unknown): string => {
+  if ((error as { name?: unknown } | null)?.name === 'NoteSourceRequiredError') {
+    return "Choose where the note's information came from, then finish the visit again.";
+  }
   const review = (error as { name?: unknown } | null)?.name === 'NoteNeedsReviewError' ? (error as NoteNeedsReviewError).reason : undefined;
   if (review === 'conflict' || isRecordChanged(error)) {
     return 'The note was changed in another window or by someone else, so your note was not saved and the visit was not finished. Check the saved note, then finish again.';
@@ -101,7 +104,9 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
     // Commit the clinical-note draft FIRST - one FHIR write. If it fails, do NOT finish: the draft stays
     // in memory (nothing lost) so the provider can retry rather than finishing a visit without its note.
     try {
-      await operation.step(() => notes.commit(open.item.patientId, open.encounter.id as string, operation.transport), true);
+      // A Finish pressed just after Start can arrive before the workspace has read this visit's note.
+      await operation.step(() => notes.ensureLoaded({ resourceType: 'Patient', id: open.item.patientId }, open.encounter.id as string));
+      await operation.step(() => notes.commit(open.item.patientId, open.encounter.id as string, operation.transport, true), true);
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to save clinical note on finish', err);
@@ -128,7 +133,10 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
       window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'Could not finish the encounter. Please try again.');
     }
     // Leaves the visit only once it is finished; refused or failed, the workspace stays for another try.
-    if (written && settlementPending && operation.belongs()) toast.info(SETTLEMENT_PENDING_MESSAGE);
+    if (written?.status === 'finished' && operation.belongs()) {
+      if (settlementPending) toast.info(SETTLEMENT_PENDING_MESSAGE);
+      else toast.success('Visit finished.');
+    }
     setBusy(false); onChanged(written); if (written) onExit(open.item.key);
   }, [open, changeEncounter, notes, onChanged, onExit, scope]);
 

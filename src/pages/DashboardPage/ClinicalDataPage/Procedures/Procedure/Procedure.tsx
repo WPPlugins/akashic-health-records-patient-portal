@@ -1,3 +1,7 @@
+import { isSaveRetired, outcomeUnknown, useSaveScope } from '../../../../../utils/saveOperation';
+import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../../utils/conditionContentClass';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
@@ -41,11 +45,20 @@ const EditProcedurePage: React.FC = () => {
 
     const [loading, setLoading] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [createUnconfirmed, setCreateUnconfirmed] = useState(false);
     const [success, setSuccess] = useState<string | undefined>();
     const [error, setError] = useState<string | undefined>();
     const [procedure, setProcedure] = useState<Procedure | undefined>(undefined);
 
     const isNew = procedureId === 'new';
+    const editorOwner = `${patientState?.id}:${procedureId}`;
+    const ownEntry = useOwnEntryAnswer(`${editorOwner}:${procedure?.meta?.versionId ?? ''}`, procedure, isNew, OWN_ENTRY_PRODUCERS.Procedure);
+    const saveScope = useSaveScope(editorOwner, () => {
+        setSubmitting(false);
+        setCreateUnconfirmed(false);
+        setSuccess(undefined);
+        setError(undefined);
+    });
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const spacerMargin = '24px';
 
@@ -142,29 +155,40 @@ const EditProcedurePage: React.FC = () => {
             return;
         }
 
+        if (createUnconfirmed) return;
+        const operation = saveScope.start();
         setSubmitting(true);
         setSuccess(undefined);
         setError(undefined);
 
         try {
             if (isNew) {
-                await createProcedure(transformToFhirProcedure(data, patientState, encounterState, currentUser?.fhir));
+                await operation.step(() => createProcedure(
+                    transformToFhirProcedure(data, patientState, encounterState, currentUser?.fhir), operation.transport, ownEntry.source), true);
 
                 navigate('..', { relative: 'path' });
             } else {
-                await updateProcedure({
+                const saved = await operation.step(() => updateProcedure({
                     id: procedure?.id,
                     ...transformToFhirProcedure(data)
-                });
+                }, procedure?.meta?.versionId, operation.transport, ownEntry.source), true);
+                init(saved);
+                ownEntry.clear();
             }
 
             setSuccess(`Procedure ${isNew ? 'created' : 'saved'}.`);
-            setTimeout(() => setSuccess(undefined), 3_000);
+            setTimeout(() => { if (operation.belongs()) setSuccess(undefined); }, 3_000);
         } catch (err: any) {
+            if (isSaveRetired(err)) return;
+            if (isNew && outcomeUnknown(err)) {
+                setCreateUnconfirmed(true);
+                setError('We are not sure this procedure was saved. Go back to the list and check before trying again.');
+                return;
+            }
             console.error(`Error ${isNew ? 'creating' : 'updating'} procedure:`, err);
             setError(describeWriteFailure(err, 'We could not save this procedure'));
         } finally {
-            setSubmitting(false);
+            if (operation.belongs()) setSubmitting(false);
         }
     };
 
@@ -184,7 +208,7 @@ const EditProcedurePage: React.FC = () => {
                                 <button
                                     type="button"
                                     className="btn btn-blue"
-                                    disabled={submitting}
+                                    disabled={submitting || createUnconfirmed}
                                     onClick={showHistory}
                                 >
                                     <FileText />
@@ -195,7 +219,7 @@ const EditProcedurePage: React.FC = () => {
                             {!isPatient && (
                                 <button
                                     className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
-                                    disabled={submitting}
+                                    disabled={submitting || createUnconfirmed}
                                     type="submit"
                                 >
                                     <Check />
@@ -255,8 +279,12 @@ const EditProcedurePage: React.FC = () => {
                                                            correctionRecovery={correctionRecovery}/>
                                     </PrintableRegion>
                                 ) : (
+                                <>
+                                {ownEntry.asks && <OwnEntryQuestion name="procedure-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                                    editing={ownEntry.editing} disabled={submitting || createUnconfirmed} />}
                                     <FhirProcedure elevated={true}
-                                                   disabled={submitting}/>
+                                                   disabled={submitting || createUnconfirmed}/>
+                                </>
                                 )}
                             </ProfileLayoutContainer>
                         </ScrollableTab>

@@ -1,13 +1,4 @@
-// One of the three documents, opened from its link in the notice.
-//
-// THE AFFIRMATION IS PINNED TO THE HEADER AND STAYS THERE WHILE THE TEXT SCROLLS, and that is the
-// whole shape of this dialog rather than a styling preference. A legal agreement is long; a control at
-// the END makes agreeing require scrolling past all of it, which reads as a design that would rather you
-// did not read, and strands anyone who has read enough. Drawn that way in
-// `mockups/patient-portal/overview.html`.
-//
-// Do not move the affirmation into the footer "for consistency with other dialogs". It is inconsistent
-// on purpose.
+// Document responses follow the text in the same scroll area.
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import {
@@ -86,13 +77,7 @@ const AgreementDocumentDialog = ({
      */
     const canDecline = !readOnlyHelper && Boolean(onDecline) && declinableInstruments().includes(instrument);
 
-    /**
-     * THE BODY IS SCROLLED BACK TO THE TOP WHENEVER A DIFFERENT DOCUMENT IS OPENED.
-     *
-     * The dialog is reused for all three, so without this a patient who scrolled to the bottom of one
-     * document opens the next one already at its end - past everything it says, with the affirmation
-     * still sitting in the header ready to press.
-     */
+    // A different document starts at its beginning rather than keeping the previous scroll position.
     const [bodyElement, setBodyElement] = useState<HTMLDivElement | null>(null);
     useEffect(() => {
         if (bodyElement) bodyElement.scrollTop = 0;
@@ -105,24 +90,11 @@ const AgreementDocumentDialog = ({
                 data-testid={`agreement-document-${instrument}`}
                 className="flex max-h-[85vh] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
             >
-                {/* THE FIXED HEADER. `shrink-0` is load-bearing: without it a long body squeezes the
-                    header away and the affirmation goes with it. */}
+                {/* Keep the title and close control visible while the document scrolls. */}
                 <div className="flex shrink-0 items-center gap-2.5 border-b border-border px-4 py-3">
-                    <DialogTitle className="min-w-0 flex-1 truncate text-base font-semibold text-ink-strong">
+                    <DialogTitle className="min-w-0 flex-1 break-words text-base font-semibold text-ink-strong">
                         {name}
                     </DialogTitle>
-
-                    {!readOnlyHelper && (
-                        <button
-                            type="button"
-                            className="btn btn-green-sm"
-                            onClick={onAgree}
-                            disabled={busy || !text}
-                            data-testid={`agree-${instrument}`}
-                        >
-                            {consentAffirmation(instrument)}
-                        </button>
-                    )}
 
                     <button
                         type="button"
@@ -175,27 +147,37 @@ const AgreementDocumentDialog = ({
                         {version !== undefined && ` · version ${version}`}
                     </p>
 
-                    {/* 🚨 A DOCUMENT THAT CANNOT BE READ SAYS SO. It must never render as an empty box
-                        with a live affirmation above it - that is a patient agreeing to nothing, and the
-                        record afterwards would not show that anything was wrong. */}
-                    {loadError
-                        ? <p role="alert" className="text-destructive">{loadError}</p>
-                        : text ?? <p className="text-ink-muted">Loading&hellip;</p>}
-                </div>
-
-                {canDecline && (
-                    <div className="shrink-0 border-t border-border px-4 py-2.5">
-                        <button
-                            type="button"
-                            onClick={onDecline}
-                            disabled={busy}
-                            className="text-sm text-destructive underline"
-                            data-testid={`decline-${instrument}`}
-                        >
-                            I do not agree
-                        </button>
+                    <div>
+                        {loadError
+                            ? <p role="alert" className="text-destructive">{loadError}</p>
+                            : text ?? <p className="text-ink-muted">Loading&hellip;</p>}
                     </div>
-                )}
+
+                    {!readOnlyHelper && (
+                        <div className="mt-4 flex flex-wrap items-center gap-3 whitespace-normal border-t border-border pt-3">
+                            <button
+                                type="button"
+                                className="btn btn-green-sm"
+                                onClick={onAgree}
+                                disabled={busy || !text}
+                                data-testid={`agree-${instrument}`}
+                            >
+                                {consentAffirmation(instrument)}
+                            </button>
+                            {canDecline && (
+                                <button
+                                    type="button"
+                                    onClick={onDecline}
+                                    disabled={busy}
+                                    className="text-sm text-destructive underline"
+                                    data-testid={`decline-${instrument}`}
+                                >
+                                    I do not agree
+                                </button>
+                            )}
+                        </div>
+                    )}
+                </div>
             </DialogContent>
         </Dialog>
     );

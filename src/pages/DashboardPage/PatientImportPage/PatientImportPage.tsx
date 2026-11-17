@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UploadCloud, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import { AppHeader, AppSpinner, ScrollableTab } from '../../../components';
 import InvitePatientsPanel from './InvitePatientsPanel.tsx';
+import { EhrSourcePanel } from './PracticeMigrationPanel';
+import type { MigrationVendor } from '../../../services/PracticeMigrationService.tsx';
+import { RadioGroup, RadioGroupItem } from '../../../components/ui/radio-group';
 import {
     usePatientImportService,
     type ColumnMapping, type DryRunResult, type ImportDecision, type CommitResult, type PlannedImportRow,
@@ -69,6 +72,8 @@ const PatientImportPage: React.FC = () => {
     const [unconfirmed, setUnconfirmed] = useState(false);
     // A review resumed from an import already under way: its answers name the revision of each row.
     const [revisions, setRevisions] = useState<Map<number, number> | null>(null);
+    // Where the patients come from: a file, or one of the practice's EHRs.
+    const [source, setSource] = useState<ImportSource>('file');
 
     // Every upload, preview and commit belongs to this opening, this viewer (whose practice it includes) and the
     // batch and mapping it began on. A later one, a new viewer or leaving the page retires it before it is sent
@@ -211,6 +216,34 @@ const PatientImportPage: React.FC = () => {
         }
     }, [batchId, dryRun]);
 
+    /** Opens an EHR import's patient list in the same review a file gets. Writes nothing. */
+    const reviewRoster = useCallback(async (target: string) => {
+        if (working.current) return;
+        const op = begin();
+        working.current = true;
+        setBusy(true);
+        setError(null);
+        setResult(undefined);
+        setDecisions(new Map());
+        setOutcome(null);
+        setStatus(null);
+        setUnconfirmed(false);
+        setRevisions(null);
+        try {
+            const plan = await dryRun(target, undefined, op.transport);
+            if (!op.current()) return;
+            setBatchId(target);
+            setResult(plan);
+            setMapping(plan.mapping);
+            setStep('mapping');
+        } catch (planError) {
+            if (!op.current()) return;
+            setError(relayServerFailure(planError, 'The patient list could not be opened.'));
+        } finally {
+            if (op.current()) { working.current = false; setBusy(false); }
+        }
+    }, [dryRun]);
+
     /** Reads one import's state and does nothing else. */
     const checkStatus = useCallback(async (target: string) => {
         if (working.current) return;
@@ -352,11 +385,15 @@ const PatientImportPage: React.FC = () => {
                 <div className="mx-auto w-full max-w-5xl px-4 py-6 pb-32">
                     <h2 className="text-2xl font-semibold text-ink-strong">Import your patients</h2>
                     <p className="mt-1 text-sm text-muted-foreground">
-                        Upload a patient list from your old system. Nothing is created until you review it and import.
+                        {source === 'file'
+                            ? 'Upload a patient list from your old system. Nothing is created until you review it and import.'
+                            : 'Choose where to import your patients from. You will review the patient list before adding patients.'}
                     </p>
 
-                    <ol className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm" aria-label="Import steps">
-                        {STEP_LABELS.map(([value, label], index) => {
+                    {/* The file steps; an EHR import shows its own progress until its patient list is opened here. */}
+                    {(source === 'file' || step !== 'upload') && <ol className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm" aria-label="Import steps">
+                        {STEP_LABELS.map(([value, fileLabel], index) => {
+                            const label = value === 'upload' && source !== 'file' ? 'Open the patient list' : fileLabel;
                             const current = step === value || (step === 'committing' && value === 'review');
                             return (
                                 <li
@@ -368,7 +405,7 @@ const PatientImportPage: React.FC = () => {
                                 </li>
                             );
                         })}
-                    </ol>
+                    </ol>}
 
                     {error && (
                         <p role="alert" className="mt-4 text-sm font-medium text-destructive">{error}</p>
@@ -376,7 +413,8 @@ const PatientImportPage: React.FC = () => {
 
                     {/* A real export takes several seconds, on an otherwise empty page. */}
                     {busy && (
-                        <AppSpinner message={step === 'upload' ? 'Reading your file…' : 'Checking what will happen…'} />
+                        <AppSpinner message={step !== 'upload' ? 'Checking what will happen…'
+                            : source === 'file' ? 'Reading your file…' : 'Loading the patient list…'} />
                     )}
 
                     {!busy && step === 'upload' && (
@@ -388,6 +426,9 @@ const PatientImportPage: React.FC = () => {
                             olderFailed={olderFailed}
                             onOlder={loadOlder}
                             onCheck={(target) => void checkStatus(target)}
+                            source={source}
+                            onSource={setSource}
+                            onReviewRoster={(target) => void reviewRoster(target)}
                         />
                     )}
 
@@ -442,6 +483,11 @@ const PatientImportPage: React.FC = () => {
     );
 };
 
+type ImportSource = 'file' | MigrationVendor;
+const IMPORT_SOURCES: ReadonlyArray<{ value: ImportSource; label: string }> = [
+    { value: 'file', label: 'CSV file' }, { value: 'epic', label: 'Epic' }, { value: 'athena', label: 'athenaOne' },
+];
+
 const UploadStep: React.FC<{
     onFile: (event: React.ChangeEvent<HTMLInputElement>) => void;
     operations: ImportOperationSummary[] | null;
@@ -450,60 +496,82 @@ const UploadStep: React.FC<{
     olderFailed: boolean;
     onOlder: () => void;
     onCheck: (batchId: string) => void;
-}> = ({ onFile, operations, listFailed, hasOlder, olderFailed, onOlder, onCheck }) => (
-    <div className="mt-6">
-        <EarlierImports operations={operations} listFailed={listFailed} hasOlder={hasOlder} olderFailed={olderFailed} onOlder={onOlder} onCheck={onCheck} />
-        <label
-            htmlFor="patient-import-file"
-            className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded border border-dashed px-4 py-10 text-center text-sm text-muted-foreground hover:bg-accent"
-        >
-            <UploadCloud className="h-6 w-6" />
-            <span><span className="font-medium text-foreground">Choose a file</span> to upload</span>
-            <span className="text-xs">
-                A CSV export from your old system. Include your patient ID column if you have one.
-            </span>
-            <input
-                id="patient-import-file"
-                type="file"
-                accept=".csv,text/csv"
-                className="sr-only"
-                onChange={onFile}
-            />
-        </label>
+    source: ImportSource;
+    onSource: (source: ImportSource) => void;
+    onReviewRoster: (batchId: string) => void;
+}> = ({ onFile, operations, listFailed, hasOlder, olderFailed, onOlder, onCheck, source, onSource, onReviewRoster }) => {
+    return (
+        <div className="mt-6">
+            <RadioGroup
+                value={source}
+                onValueChange={(value) => onSource(IMPORT_SOURCES.find((each) => each.value === value)?.value ?? 'file')}
+                className="flex flex-wrap gap-4"
+                aria-label="Where your patients come from"
+            >
+                {IMPORT_SOURCES.map((each) => (
+                    <div key={each.value} className="flex items-center gap-2">
+                        <RadioGroupItem value={each.value} id={'patient-import-source-' + each.value} />
+                        <label htmlFor={'patient-import-source-' + each.value} className="ak-label cursor-pointer">{each.label}</label>
+                    </div>
+                ))}
+            </RadioGroup>
+            {source !== 'file' ? <EhrSourcePanel key={source} vendor={source} onReviewRoster={onReviewRoster} /> : (
+                <div className="mt-6">
+                    <EarlierImports operations={operations} listFailed={listFailed} hasOlder={hasOlder} olderFailed={olderFailed} onOlder={onOlder} onCheck={onCheck} />
+                    <label
+                        htmlFor="patient-import-file"
+                        className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded border border-dashed px-4 py-10 text-center text-sm text-muted-foreground hover:bg-accent"
+                    >
+                        <UploadCloud className="h-6 w-6" />
+                        <span><span className="font-medium text-foreground">Choose a file</span> to upload</span>
+                        <span className="text-xs">
+                            A CSV export from your old system. Include your patient ID column if you have one.
+                        </span>
+                        <input
+                            id="patient-import-file"
+                            type="file"
+                            accept=".csv,text/csv"
+                            className="sr-only"
+                            onChange={onFile}
+                        />
+                    </label>
 
-        {/* ⭐ Said BEFORE they upload, not after they commit. A practice that assumes an import creates
-            portal accounts will tell a patient their portal is ready and be wrong.
+                    {/* ⭐ Said BEFORE they upload, not after they commit. A practice that assumes an import creates
+                        portal accounts will tell a patient their portal is ready and be wrong.
 
-            AND THE FIRST LINE USED TO PROMISE SOMETHING THE PRODUCT REFUSES. It read "Your staff can
-            book and chart these patients straight away", and booking one is refused the moment it is
-            tried: the Book button is disabled over "Agreements outstanding - <name> has not answered
-            Consent to Treat / HIPAA Authorization / HIPAA Privacy."
+                        AND THE FIRST LINE USED TO PROMISE SOMETHING THE PRODUCT REFUSES. It read "Your staff can
+                        book and chart these patients straight away", and booking one is refused the moment it is
+                        tried: the Book button is disabled over "Agreements outstanding - <name> has not answered
+                        Consent to Treat / HIPAA Authorization / HIPAA Privacy."
 
-            That gate is correct and is the 2026-09-02 ruling working - no booking without an answer
-            on record, agreed or declined, either way. So the sentence was the wrong half of the pair:
-            a panel whose whole job is to say what an import does NOT do was promising the one thing
-            it does not do, on the screen a practice reads before uploading its whole patient list.
+                        That gate is correct and is the 2026-09-02 ruling working - no booking without an answer
+                        on record, agreed or declined, either way. So the sentence was the wrong half of the pair:
+                        a panel whose whole job is to say what an import does NOT do was promising the one thing
+                        it does not do, on the screen a practice reads before uploading its whole patient list.
 
-            It now says what has to happen instead, and names the door - the same ruling's other half,
-            that the front desk can attest all three for somebody who agreed on paper, which is what
-            keeps the gate from ever preventing care. */}
-        <div className="mt-6 rounded border border-border bg-muted/40 p-4 text-sm">
-            <p className="flex items-center gap-2 font-medium text-ink-strong">
-                <Info className="h-4 w-4" /> What importing does and does not do
-            </p>
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">
-                <li>Imported patients <strong>cannot sign in</strong> — they have no account until they are invited and register themselves.</li>
-                <li>Importing does <strong>not</strong> create clinical authorization. Each patient still has to authorize your practice to hold their record.</li>
-                <li>
-                    <strong>You cannot book one until the three agreements have an answer.</strong> The
-                    patient can answer them in the portal, or your front desk can record their answer
-                    for them at check-in.
-                </li>
-                <li>Including your old system&rsquo;s patient ID lets you safely upload the same file again.</li>
-            </ul>
+                        It now says what has to happen instead, and names the door - the same ruling's other half,
+                        that the front desk can attest all three for somebody who agreed on paper, which is what
+                        keeps the gate from ever preventing care. */}
+                    <div className="mt-6 rounded border border-border bg-muted/40 p-4 text-sm">
+                        <p className="flex items-center gap-2 font-medium text-ink-strong">
+                            <Info className="h-4 w-4" /> What importing does and does not do
+                        </p>
+                        <ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">
+                            <li>Imported patients <strong>cannot sign in</strong> — they have no account until they are invited and register themselves.</li>
+                            <li>Importing does <strong>not</strong> create clinical authorization. Each patient still has to authorize your practice to hold their record.</li>
+                            <li>
+                                <strong>You cannot book one until the three agreements have an answer.</strong> The
+                                patient can answer them in the portal, or your front desk can record their answer
+                                for them at check-in.
+                            </li>
+                            <li>Including your old system&rsquo;s patient ID lets you safely upload the same file again.</li>
+                        </ul>
+                    </div>
+                </div>
+            )}
         </div>
-    </div>
-);
+    );
+};
 
 const MappingStep: React.FC<{
     result: DryRunResult;

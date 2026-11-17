@@ -1,9 +1,15 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Encounter } from 'fhir/r4';
 import { useEncounterServiceContext } from '../../../services/EncounterService';
 import { switchActiveEncounter } from './activeEncounter';
 import { useSaveScope } from '../../../utils/saveOperation';
-import type { QueueItem } from './encounterLifecycle';
+import { deriveStatus, type QueueItem } from './encounterLifecycle';
+import { useAuthServiceContext } from '../../../services/AuthService';
+import { usePatientServiceContext } from '../../../services/PatientService';
+import { useLiveDayEvents } from '../../../hooks/useLiveDayEvents';
+import { compareVersions, onViewerChange, onWriteChange } from '../../../utils/writeThroughHold';
+
+const closed = (encounter: Encounter) => ['finished', 'cancelled', 'entered-in-error'].includes(encounter.status);
 
 /**
  * sub-task 0+1 - THE ONE ACTIVE ENCOUNTER, hoisted above the router.
@@ -55,7 +61,10 @@ export interface ActiveEncounterApi {
 }
 
 export function useActiveEncounterStore(): ActiveEncounterApi {
-  const { changeEncounter } = useEncounterServiceContext();
+  const { changeEncounter, readEncounter } = useEncounterServiceContext();
+  const { currentUser, wpOrganization, selectedPractitionerRole } = useAuthServiceContext();
+  const signedIn = Boolean(currentUser);
+  const chart = usePatientServiceContext();
   const [active, setActiveState] = useState<ActiveEncounter | undefined>();
   const [notesLocation, setNotesLocationState] = useState<NotesLocation>('docked');
   // Mirror in a ref so a switch reads the true previous value rather than a stale closure, and so two
@@ -63,15 +72,23 @@ export function useActiveEncounterStore(): ActiveEncounterApi {
   const activeRef = useRef<ActiveEncounter | undefined>(undefined);
   // A park belongs to the person and practice that switched: another signing in retires it before it is written.
   const parkScope = useSaveScope('active-encounter');
+  const identity = `${currentUser?.fhir?.resourceType}/${currentUser?.fhir?.id}|${wpOrganization?.current?.id ?? ''}|${selectedPractitionerRole?.id ?? ''}`;
+  const refreshScope = useSaveScope(`${identity}|${active?.item.patientId ?? ''}|${active?.encounter.id ?? ''}`);
+  const current = useRef({ identity, chart });
+  current.current = { identity, chart };
+  const activeOwner = useRef(identity);
 
   const commit = useCallback((next: ActiveEncounter | undefined) => {
+    // A -> B -> A also retires A's first read, even when React batches the selections.
+    refreshScope.renew();
+    activeOwner.current = current.current.identity;
     // A notes pane with NO active encounter has nothing to write to, and leaving it non-docked
     // would let it reappear against the next unrelated encounter, pointed at a different patient.
     // EVERY path that empties the slot funnels through `commit`, so the reset lives HERE.
     if (!next) setNotesLocationState('docked');
     activeRef.current = next;
     setActiveState(next);
-  }, []);
+  }, [refreshScope]);
 
   const setActive = useCallback(async (next: ActiveEncounter | undefined) => {
     const previous = activeRef.current;
@@ -91,6 +108,73 @@ export function useActiveEncounterStore(): ActiveEncounterApi {
   }, [commit]);
 
   const replaceActive = useCallback((next: ActiveEncounter) => commit(next), [commit]);
+
+  useEffect(() => onViewerChange(() => commit(undefined)), [commit]);
+  useEffect(() => {
+    if (activeOwner.current !== identity) commit(undefined);
+  }, [identity, commit]);
+
+  const adoptFresh = useCallback((encounter: Encounter) => {
+    const held = activeRef.current;
+    if (!held || activeOwner.current !== current.current.identity || encounter.resourceType !== 'Encounter'
+      || encounter.id !== held.encounter.id || encounter.subject?.reference !== `Patient/${held.item.patientId}`) return;
+    const showing = current.current.chart;
+    const sameChart = showing.patientState?.id === held.item.patientId && showing.encounterState?.id === encounter.id;
+    // A returned write may already have moved the chart ahead of this read or broadcast.
+    if (sameChart && showing.encounterState?.subject?.reference === encounter.subject?.reference
+      && compareVersions(showing.encounterState, encounter) === 1) encounter = showing.encounterState;
+    const order = compareVersions(encounter, held.encounter);
+    // An unversioned old event must not revive a finished visit. A newer explicit Reopen can.
+    if (order !== 1 && !(order === undefined && closed(encounter) && !closed(held.encounter))) return;
+    commit({ encounter, item: { ...held.item, encounter, status: deriveStatus(held.item.appointment, encounter) } });
+    // Browsing another patient's chart must not move its encounter selection behind the clinician's back.
+    if (sameChart) showing.setEncounterState(encounter);
+  }, [commit]);
+
+  const refreshNow = useRef<() => void>(() => {});
+  useLiveDayEvents((event) => {
+    if (event.kind === 'encounter' && (!event.removed || closed(event.resource))) adoptFresh(event.resource);
+  }, () => refreshNow.current());
+
+  useEffect(() => {
+    const id = active?.encounter.id;
+    // This provider wraps the app. An authenticated read belongs only to an explicitly opened visit.
+    if (!signedIn || !id) return;
+    let live = true;
+    let reading: ReturnType<typeof refreshScope.start> | undefined;
+    const refresh = async () => {
+      if (!live || reading || document.visibilityState === 'hidden' || activeOwner.current !== identity || activeRef.current?.encounter.id !== id) return;
+      const operation = refreshScope.start(10_000);
+      reading = operation;
+      try {
+        const encounter = await operation.step(() => readEncounter(id, operation.transport));
+        adoptFresh(encounter);
+      } catch {
+        // A failed read says nothing about the visit's status; the next event, focus or fallback retries it.
+      } finally {
+        operation.retire();
+        if (reading === operation) reading = undefined;
+      }
+    };
+    refreshNow.current = () => { void refresh(); };
+    void refresh();
+    const stopWrite = onWriteChange((type) => { if (type === 'Encounter') void refresh(); });
+    const onFocus = () => { void refresh(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    const timer = window.setInterval(() => {
+      if (activeRef.current && !closed(activeRef.current.encounter)) void refresh();
+    }, 15_000);
+    return () => {
+      live = false;
+      reading?.retire();
+      refreshNow.current = () => {};
+      stopWrite();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [active?.encounter.id, active?.item.patientId, identity, signedIn, readEncounter, refreshScope, adoptFresh]);
 
   const setNotesLocation = useCallback((next: NotesLocation) => setNotesLocationState(next), []);
 

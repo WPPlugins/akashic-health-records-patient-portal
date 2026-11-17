@@ -108,6 +108,37 @@ export interface MyProxy {
 /** A quiet reread is over by then, well before the next is due. */
 export const PROXY_REREAD_DEADLINE_MS = 10_000;
 
+// One visible-page clock wakes every grant consumer together, so their existing in-flight reader shares one GET.
+const openGrantReaders = new Set<() => void>();
+let stopGrantClock: (() => void) | undefined;
+const watchOpenGrant = (read: () => void): (() => void) => {
+    openGrantReaders.add(read);
+    if (!stopGrantClock) {
+        const refresh = () => {
+            if (document.visibilityState !== 'visible') return;
+            openGrantReaders.forEach(reader => reader());
+        };
+        let returnedAt = 0;
+        const onReturn = () => {
+            if (document.visibilityState !== 'visible' || Date.now() - returnedAt < 1000) return;
+            returnedAt = Date.now();
+            refresh();
+        };
+        const timer = window.setInterval(refresh, 15_000);
+        window.addEventListener('focus', onReturn);
+        document.addEventListener('visibilitychange', onReturn);
+        stopGrantClock = () => {
+            window.clearInterval(timer);
+            window.removeEventListener('focus', onReturn);
+            document.removeEventListener('visibilitychange', onReturn);
+        };
+    }
+    return () => {
+        openGrantReaders.delete(read);
+        if (openGrantReaders.size === 0) { stopGrantClock?.(); stopGrantClock = undefined; }
+    };
+};
+
 interface MyProxiesResponse {
     proxies: MyProxy[];
     /** False when the server could not settle every account; an older server sends none. */
@@ -180,11 +211,17 @@ const automaticRead = (
         return existing;
     }
     const table = held;
+    const controller = new AbortController();
+    const expiry = setTimeout(() => controller.abort(), PROXY_REREAD_DEADLINE_MS);
     const shared: SharedRead = {
         seq: nextProxyReadSeq(),
-        read: withinDeadline(readMyProxiesSnapshot(get, undefined, accountId), PROXY_REREAD_DEADLINE_MS, 'my-proxies read'),
+        read: withinDeadline(readMyProxiesSnapshot(get, controller.signal, accountId), PROXY_REREAD_DEADLINE_MS, 'my-proxies read'),
         owners: 1,
-        drop: () => { if (table.get(key) === shared) table.delete(key); },
+        drop: () => {
+            if (table.get(key) === shared) table.delete(key);
+            clearTimeout(expiry);
+            controller.abort();
+        },
     };
     table.set(key, shared);
     shared.read.then(shared.drop, shared.drop);
@@ -416,6 +453,13 @@ export const useMyProxies = (): UseMyProxiesReturn => {
         void fetchProxiesReturning(undefined, undefined, false, true);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- ownAccepted reads accountId, already here
     }, [isSelfPatient, fetchProxiesReturning, accountId]);
+
+    // A patient changes the grant in another browser. Stay on this page and learn both reductions and additions.
+    const activeLink = actingAs ? `${actingAs.relatedPersonId}|${actingAs.subjectPatientId}|${actingAs.scope ?? ''}` : undefined;
+    useEffect(() => {
+        if (!isSelfPatient || !accountId || !activeLink) return;
+        return watchOpenGrant(() => { void fetchProxiesReturning(undefined, PROXY_REREAD_DEADLINE_MS, true, true); });
+    }, [isSelfPatient, accountId, activeLink, fetchProxiesReturning]);
 
     // Every mounted list hears the accepted-link loop, so Family updates although the Accept was elsewhere.
     useEffect(() => onAcceptedLink((snapshot) => {

@@ -30,6 +30,8 @@ export interface BillingEntitlements {
     eVisitEnabled: boolean;
     /** Absent on a patient read the server did not answer for: not known, never false. */
     directPatientPaymentsEnabled?: boolean;
+    /** Patient reads only: whether the practice has a payment account connected. Absent when not known. */
+    onlinePaymentReady?: boolean;
     /**
  * - the per-clinician AI Notes add-on. The server has always sent this; the client simply never
  * read it, which is how the encounter came to ask a patient for permission to record a visit at a
@@ -61,6 +63,14 @@ export interface BillingEntitlements {
 
 export interface BaseLimits {
     storageGB: number;
+}
+
+/** A clinician seat paid for at checkout that an administrator's page still has to assign. */
+export interface PaidSeat {
+    practitionerRoleId: string;
+    practitionerId: string;
+    /** When it was paid for, which tells one paid request from a later one for the same role. */
+    paidAt: string;
 }
 
 /**
@@ -151,12 +161,15 @@ export interface BillingLimitError {
     limit: number;
     upgradeTarget: string;
     diagnostics: string;
+    /** The role whose refused seat a checkout from this refusal buys. */
+    seatRoleId?: string;
 }
 
 interface PatientEntitlementsResponse {
     eVisitEnabled: boolean;
     smsRemindersEnabled: boolean;
     directPatientPaymentsEnabled?: boolean;
+    onlinePaymentReady?: boolean;
     billingStatus: string;
 }
 
@@ -190,7 +203,7 @@ export interface BillingReadOwner {
  * had already answered, or the caller aborted it.
  */
 export type BillingReadOutcome =
-    | { kind: 'answered'; owner: BillingReadOwner; addOns: Partial<Record<string, number>> | null; monthlyTotalCents: number | null }
+    | { kind: 'answered'; owner: BillingReadOwner; addOns: Partial<Record<string, number>> | null; monthlyTotalCents: number | null; clinicianCount?: number }
     | { kind: 'refused'; owner: BillingReadOwner; status: number }
     | { kind: 'failed'; owner: BillingReadOwner }
     | { kind: 'noPractice'; owner: BillingReadOwner }
@@ -205,6 +218,8 @@ const isRetired = (error: unknown): boolean =>
     error instanceof BillingReadRetired || (error as { name?: unknown } | null)?.name === 'AbortError';
 
 interface BillingContextValue {
+    /** The current seat count differs from the quantities the scheduled billing maintenance has applied. */
+    clinicianBillingPending: boolean | null;
     entitlements: BillingEntitlements | null;
     /**
  * SET WHENEVER `entitlements` IS NULL BECAUSE THE READ DID NOT SUCCEED.
@@ -240,6 +255,8 @@ interface BillingContextValue {
  */
     clinicianCount: number | undefined;
     dunning: SubscriptionDunning | null;
+    /** Clinician seats paid for at checkout and not yet assigned; null when unknown. */
+    paidSeats: PaidSeat[] | null;
     /**
  * - can the out-of-band credential-change notice actually be TEXTED right now?
  *
@@ -316,7 +333,7 @@ export function emitBillingLimitError(error: BillingLimitError): void {
     _billingLimitHandler?.(error);
 }
 
-type BillingPaymentCompleteListener = (upgradeTarget: string) => void;
+type BillingPaymentCompleteListener = (upgradeTarget: string, seatRoleId?: string) => void;
 const _paymentCompleteListeners = new Set<BillingPaymentCompleteListener>();
 
 /** A screen whose save was refused for want of a subscription finishes that save once the checkout is paid. */
@@ -325,8 +342,8 @@ export function onBillingPaymentComplete(listener: BillingPaymentCompleteListene
     return () => { _paymentCompleteListeners.delete(listener); };
 }
 
-export function emitBillingPaymentComplete(upgradeTarget: string): void {
-    _paymentCompleteListeners.forEach((listener) => listener(upgradeTarget));
+export function emitBillingPaymentComplete(upgradeTarget: string, seatRoleId?: string): void {
+    _paymentCompleteListeners.forEach((listener) => listener(upgradeTarget, seatRoleId));
 }
 
 const BillingContext = createContext<BillingContextValue | undefined>(undefined);
@@ -340,10 +357,12 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const [baseLimits, setBaseLimits] = useState<BaseLimits | null>(null);
     const [addOnPricing, setAddOnPricing] = useState<AddOnPricing | null>(null);
     const [subscription, setSubscription] = useState<SubscriptionSummary | null>(null);
+    const [clinicianBillingPending, setClinicianBillingPending] = useState<boolean | null>(null);
     const [otherActiveSubscriptions, setOtherActiveSubscriptions] = useState<string[] | null>(null);
     const [clinicianCount, setClinicianCount] = useState<number | undefined>(undefined);
     const [addOns, setAddOns] = useState<Partial<Record<string, number>> | null>(null);
     const [dunning, setDunning] = useState<SubscriptionDunning | null>(null);
+    const [paidSeats, setPaidSeats] = useState<PaidSeat[] | null>(null);
     // Whether the warning on show came from the staff notice rather than the full billing answer.
     const noticeHeldRef = useRef(false);
     const [usage, setUsage] = useState<BillingUsage | null>(null);
@@ -454,6 +473,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setBaseLimits(null);
         setAddOnPricing(null);
         setSubscription(null);
+        setClinicianBillingPending(null);
         setOtherActiveSubscriptions(null);
         setClinicianCount(undefined);
         setClinicianCountSettling(false);
@@ -543,6 +563,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 setEntitlementsUnavailable('noPractice');
                 setBillingStatus(null);
                 setSubscription(null);
+        setClinicianBillingPending(null);
                 setClinicianCount(undefined);
                 setAddOns(null);
                 setDunning(null);
@@ -564,6 +585,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                     directPatientPaymentsEnabled: typeof response.directPatientPaymentsEnabled === 'boolean'
                         ? response.directPatientPaymentsEnabled
                         : undefined,
+                    onlinePaymentReady: typeof response.onlinePaymentReady === 'boolean' ? response.onlinePaymentReady : undefined,
                     // A PATIENT never holds these - they are practice add-ons, and the surfaces they gate
                     // exist only in a staff session. The patient entitlements response carries neither.
                     aiNotesEnabled: false,
@@ -583,6 +605,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 // to state. Cleared explicitly so a role switch cannot leave the previous org's totals on
                 // screen.
                 setSubscription(null);
+        setClinicianBillingPending(null);
                 setClinicianCount(undefined);
                 setAddOns(null);
                 // A patient never sees a practice's billing trouble - it is not their subscription, and
@@ -601,11 +624,13 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                     billing: { status: string; billingMode: string; subscriptionPayer?: string };
                     addOnPricing: AddOnPricing;
                     subscription: SubscriptionSummary | null;
+                    clinicianBillingPending?: boolean | null;
                     otherActiveSubscriptions?: string[] | null;
                     clinicianCount?: number;
                     seat?: SeatStanding;
                     addOns?: Partial<Record<string, number>>;
                     dunning?: SubscriptionDunning;
+                    paidSeats?: PaidSeat[] | null;
                     notifications?: { smsTransactionalConfigured?: boolean; smsCarrierRegistration?: { approved?: boolean } };
                 }>(`${environment.apiUrl}/Stripe/entitlements`, transport));
 
@@ -624,6 +649,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 // `?? null` and `?? undefined` rather than a zero default. Every defaulting expression
                 // this surface has shipped was chosen for the happy path, where it never fires.
                 setSubscription(response.subscription ?? null);
+                setClinicianBillingPending(typeof response.clinicianBillingPending === 'boolean' ? response.clinicianBillingPending : null);
                 // `?? null` on purpose, and it is the SAFE direction here: a server that has not
                 // shipped this field yet has said nothing about duplicates, and "said nothing" must
                 // not render as "you have none".
@@ -638,6 +664,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 );
                 setAddOns(response.addOns ?? null);
                 setDunning(response.dunning ?? null);
+                setPaidSeats(response.paidSeats ?? null);
                 noticeHeldRef.current = false;
                 // - `undefined` is NOT KNOWN and must never coalesce to a boolean. `false`
                 // means "this deployment cannot text the patient", which is a claim; a server that has
@@ -650,6 +677,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                     owner,
                     addOns: response.addOns ?? null,
                     monthlyTotalCents: response.subscription?.monthlyTotalCents ?? null,
+                    clinicianCount: response.clinicianCount,
                 };
             }
         } catch (error) {
@@ -735,11 +763,13 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
             entitlements: current ? entitlements : null,
             entitlementsUnavailable: current ? entitlementsUnavailable : null,
             subscription: current ? subscription : null,
+            clinicianBillingPending: current ? clinicianBillingPending : null,
             otherActiveSubscriptions: current ? otherActiveSubscriptions : null,
             clinicianCount: current ? clinicianCount : undefined,
             clinicianCountSettling: current && clinicianCountSettling,
             addOns: current ? addOns : null,
             dunning: current ? dunning : null,
+            paidSeats: current ? paidSeats : null,
             smsTransactionalConfigured: current ? smsTransactionalConfigured : undefined,
             smsRegistrationApproved: current ? smsRegistrationApproved : undefined,
             usage: current ? usage : null,

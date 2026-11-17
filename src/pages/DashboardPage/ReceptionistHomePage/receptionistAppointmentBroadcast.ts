@@ -1,4 +1,4 @@
-import type { Appointment as FhirAppointment } from "fhir/r4";
+import type { Appointment as FhirAppointment, Task } from "fhir/r4";
 import { holdDelete, holdWrite } from "../../../utils/writeThroughHold";
 
 // Realtime appointment-broadcast helpers for the receptionist overview ( / AHR-225).
@@ -30,6 +30,19 @@ export function mergeBroadcastAppointment(
 ): FhirAppointment[] {
     const withoutThis = current.filter((existing) => existing.id !== appointment.id);
     return isDelete ? withoutThis : [appointment, ...withoutThis];
+}
+
+/**
+ * Hold a broadcast task until the search can see it. The desk re-reads tasks on the event, and that search lags the
+ * save, so without the hold an open visit panel keeps showing the task as it was. Returns false for any other event.
+ */
+export function holdBroadcastTask(cloudEvent: unknown, now = Date.now()): boolean {
+    const event = cloudEvent as { type?: string; data?: Task };
+    const task = event?.data;
+    if (task?.resourceType !== "Task" || !task.id) return false;
+    if (event.type === "com.akashichealthrecords.fhir.task.deleted") holdDelete({ resourceType: "Task", id: task.id }, now);
+    else holdWrite(task, now);
+    return true;
 }
 
 /**

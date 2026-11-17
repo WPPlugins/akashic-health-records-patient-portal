@@ -16,7 +16,8 @@ import { Questionnaire } from 'fhir/r4';
 import QuestionnairePreview from './QuestionnairePage/QuestionnairePreview/QuestionnairePreview.tsx';
 import {
     useQuestionnaireServiceContext,
-    usePaginatorServiceContext
+    usePaginatorServiceContext,
+    useAuthServiceContext
 } from '../../../services';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
@@ -40,6 +41,7 @@ interface QuestionnairesPageProps {
 
 const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPageProps) => {
     const navigate = useNavigate();
+    const { currentOrganization, getValidToken } = useAuthServiceContext();
     const {
         transformFromFhirQuestionnaire,
         deleteQuestionnaire,
@@ -261,9 +263,11 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
                 form.formHandle === handle ? { ...form, active: false } : form
             )));
             // Unpublished either way; a failed WordPress cleanup is said as that, not as a failed unpublish.
-            if (isWpAdminMount()) {
+            if (!isHostedMount()) {
                 try {
-                    await deletePublicForm(questionnaireId);
+                    await deletePublicForm(questionnaireId, {
+                        getToken: getValidToken, organizationId: currentOrganization?.id,
+                    });
                 } catch (cleanupError) {
                     console.error('Unpublished, but WordPress kept its record of the form:', cleanupError);
                     setError('The form is unpublished and no longer accepts submissions, but WordPress could not remove its record.');
@@ -634,7 +638,7 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
             <p className="ak-card__meta">
                 {/* A count is a section length, never a fallback such as ?? 0 on a value that did not load. */}
                 {sections.publicForms.length} public form{sections.publicForms.length === 1 ? '' : 's'} &middot;
-                &ldquo;Published&rdquo; does not mean the form is on your live website.
+                A published form shows on your website once you add it to a page.
             </p>
         </section>
     );

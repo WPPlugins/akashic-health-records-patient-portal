@@ -26,7 +26,10 @@ const describeCreations = (creations: RecordCreation[]): string => {
  *
  * A utility action, so the shared small blue ghost; it reads as pressed while history shows.
  */
-export function ShowFieldHistoryToggle() {
+export function ShowFieldHistoryToggle({ showLabel = 'Show field history', hideLabel = 'Hide field history' }: {
+    showLabel?: string;
+    hideLabel?: string;
+} = {}) {
     const { isActive, loading, nothingEverEdited, creations, historyUnavailable, historyRefused, historyComplete, verifiedOnly, shownFields, activate, deactivate } =
         useFieldHistory();
     // Only once every read succeeded and every value on screen is bound; otherwise the claim is unproven.
@@ -48,7 +51,7 @@ export function ShowFieldHistoryToggle() {
             ) : (
                 <History className="size-4" aria-hidden="true" />
             )}
-            {isActive ? 'Hide field history' : 'Show field history'}
+            {isActive ? hideLabel : showLabel}
         </button>
         {isActive && nothingEverEdited && (
             <span className="ak-status-line" data-testid="field-history-nothing-edited">

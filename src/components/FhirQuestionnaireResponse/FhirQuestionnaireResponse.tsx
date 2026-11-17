@@ -51,7 +51,7 @@ interface FhirQuestionnaireResponseProps {
 export const FhirQuestionnaireResponse: React.FC<FhirQuestionnaireResponseProps> = ({ questionnaireResponse, elevated = true, disabled = false, enableInlineActions = true }) => {
     const { control } = useFormContext();
     const { userRole, USER_ROLES } = useAuthServiceContext();
-    const { fetchQuestionnaire, transformFromFhirQuestionnaire, } = useQuestionnaireServiceContext();
+    const { fetchAnsweredQuestionnaire, transformFromFhirQuestionnaire, } = useQuestionnaireServiceContext();
     const { fetchValueSet, valueSetUrls } = useValueSetServiceContext();
 
     const [loading, setLoading] = useState(false);
@@ -131,7 +131,7 @@ export const FhirQuestionnaireResponse: React.FC<FhirQuestionnaireResponseProps>
         }
 
         try {
-            const questionnaire: Questionnaire = await fetchQuestionnaire(questionnaireResponse.questionnaire);
+            const questionnaire: Questionnaire = await fetchAnsweredQuestionnaire(questionnaireResponse);
             const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, questionnaireResponse);
 
             responseReset(transformedQuestionnaire);

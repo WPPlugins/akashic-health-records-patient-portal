@@ -57,7 +57,10 @@ const codeableConceptToValueSet = (concept: CodeableConcept | undefined): IValue
  */
 const valueSetToCodeableConcept = (valueSet: IValueSet | undefined): CodeableConcept | null => {
     if (valueSet?.code || valueSet?.system) {
-        return { coding: [{ ...valueSet }], text: valueSet.display };
+        const coding = { ...valueSet };
+        // LOINC's suggested unit belongs to the form, not a Coding.
+        delete coding.unit;
+        return { coding: [coding], text: valueSet.display };
     }
 
     const display = valueSet?.display?.trim();

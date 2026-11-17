@@ -59,6 +59,8 @@ interface NoticeProps {
     onStage?: (kind: "ask" | "code" | "done" | "closed", accepted: boolean) => void;
     /** Offer the staff sign-in on a link someone already used to join, and nowhere else. */
     signInWhenUsed?: boolean;
+    /** What to say while the server is still adding them, for a host that holds no link to keep. */
+    stillAddingMessage?: string;
   };
 }
 
@@ -157,7 +159,7 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
         setStage({ kind: "code", preview, invitedEmail: outcome.invitedEmail });
       } else if (outcome.kind === "pending") {
         // The server has accepted the link but has not proved the role yet. Keep the link for another visit.
-        setStage({ kind: "done", message: "We are still adding you to this practice. Keep this link and try again shortly." });
+        setStage({ kind: "done", message: answering?.stillAddingMessage ?? "We are still adding you to this practice. Keep this link and try again shortly." });
       } else if (outcome.reason === "code-incorrect" || outcome.reason === "code-expired" || outcome.reason === "code-attempts-exceeded") {
         setError(outcome.message);
       } else if (stillJoining(outcome)) {
@@ -216,6 +218,11 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
                 {busy ? "Joining…" : "Accept and join"}
               </button>
             </div>
+            {busy && (
+              <p role="status" className="clinician-invitation-notice__muted">
+                Setting up your access to {stage.preview.organizationName}. This can take up to 20 seconds. Keep this page open.
+              </p>
+            )}
           </>
         )}
 
@@ -246,6 +253,11 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
                 {busy ? "Checking…" : "Confirm and join"}
               </button>
             </div>
+            {busy && (
+              <p role="status" className="clinician-invitation-notice__muted">
+                Setting up your access to {stage.preview.organizationName}. This can take up to 20 seconds. Keep this page open.
+              </p>
+            )}
           </form>
         )}
 

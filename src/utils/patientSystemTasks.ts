@@ -10,8 +10,8 @@ import type {
 import { getAllCommPreferences } from "../config/communicationPreferences";
 import { isSelfPayCoverage } from "./coverageKind";
 
-// A visit that already happened also answers "schedule your first appointment".
-const SCHEDULED_APPOINTMENT_STATUSES = new Set<string>(["booked", "arrived", "checked-in", "fulfilled"]);
+// Sending a request finishes the patient's step; confirming its time is the practice's next action.
+const FIRST_APPOINTMENT_STATUSES = new Set<string>(["proposed", "pending", "waitlist", "booked", "arrived", "checked-in", "fulfilled"]);
 
 export type PatientSystemTaskChecklistItem = {
   id: string;
@@ -117,7 +117,7 @@ export const buildPatientSystemTasks = ({
   );
   const familyHistoryCompleted = hasFamilyHistory || hasConfirmedNoKnownFamilyHistory;
   const hasAppointment = appointments.some((appointment) =>
-    SCHEDULED_APPOINTMENT_STATUSES.has(appointment.status),
+    FIRST_APPOINTMENT_STATUSES.has(appointment.status),
   );
 
   // A plan, or an explicit "uninsured". Self-pay is a per-visit choice at the desk, so a stored

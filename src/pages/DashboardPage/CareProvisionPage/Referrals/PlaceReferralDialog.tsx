@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
 
 import {
@@ -18,6 +18,9 @@ import ReferralDirectorySearch, {
 } from "../../../../components/ReferralDirectorySearch/ReferralDirectorySearch";
 import { useReferralWorkbenchService } from "../../../../services/ReferralWorkbenchService";
 import { usePatientServiceContext } from "../../../../services";
+import { OwnEntryQuestion } from '../../../../components/ui/own-entry-question';
+import { useOrderPlacement, ORDER_NOT_CONFIRMED, orderOutcomeUnknown } from '../../../../hooks/useOrderPlacement';
+import { isSaveRetired } from '../../../../utils/saveOperation';
 import { relayServerFailure } from "../../../../utils/fetchFailureMessage";
 import DiagnosisPicker from "../../../../components/DiagnosisPicker/DiagnosisPicker";
 import type { IValueSet } from "../../../../services";
@@ -60,6 +63,7 @@ export const PlaceReferralDialog = ({
   // STEP 4 - the visit this referral came out of. `encounterState` is set in exactly two
   // places: entering a visit from the clinician queue, and the chart mounted INSIDE an encounter route.
   const { encounterState } = usePatientServiceContext();
+  const placement = useOrderPlacement('referral', patientId, encounterState?.id, open);
 
   /**
  * The chosen destination, or `null` while the practitioner is still searching.
@@ -79,6 +83,7 @@ export const PlaceReferralDialog = ({
   const [error, setError] = useState<string | null>(null);
 
   const reset = () => {
+    placement.ownEntry.clear();
     setTarget(null);
     setManualName(null);
     setReason("");
@@ -87,6 +92,10 @@ export const PlaceReferralDialog = ({
     setBusy(false);
     setError(null);
   };
+  const resetDraft = useRef(reset);
+  resetDraft.current = reset;
+  useEffect(() => { resetDraft.current(); }, [placement.owner, open]);
+
 
   const close = (next: boolean) => {
     if (!next) reset();
@@ -128,7 +137,7 @@ export const PlaceReferralDialog = ({
 
   const place = async () => {
     const toDisplay = destination();
-    if (!toDisplay || busy) return;
+    if (!toDisplay || busy || placement.held) return;
 
     setBusy(true);
     setError(undefined as unknown as null);
@@ -136,7 +145,7 @@ export const PlaceReferralDialog = ({
       // THE RETURNED ID IS THE POINT, AND IT USED TO BE DISCARDED. The server mints it and the
       // chart's list is a SEARCH, which cannot see the new order for minutes. Handing the id back
       // lets the chart read that one record directly instead of asking a question with no answer yet.
-      const placed = await placeReferral({
+      const placed = await placement.place((transport, source) => placeReferral({
         patientId,
         toDisplay,
         toNpi: destinationNpi(),
@@ -152,18 +161,20 @@ export const PlaceReferralDialog = ({
         diagnosis: diagnosis ?? undefined,
         reason: reason.trim() || undefined,
         note: note.trim() || undefined,
-      });
+      }, transport, source));
+      if (!placement.isCurrent()) return;
       reset();
       onOpenChange(false);
       onPlaced(placed?.id);
     } catch (failure: unknown) {
+      if (isSaveRetired(failure) || !placement.isCurrent()) return;
       // Never closes on failure: a practitioner who saw it vanish would believe the referral was
       // placed, and nobody downstream would ever chase a referral that does not exist.
       setError(
-        relayServerFailure(failure, "That referral could not be placed. Nothing was sent."),
+        orderOutcomeUnknown(failure) ? ORDER_NOT_CONFIRMED : relayServerFailure(failure, "That referral could not be placed. Nothing was sent."),
       );
     } finally {
-      setBusy(false);
+      if (placement.isCurrent()) setBusy(false);
     }
   };
 
@@ -291,6 +302,7 @@ export const PlaceReferralDialog = ({
           </div>
         )}
 
+        {placement.held && !busy && !error && <Alert variant="destructive"><AlertDescription>{ORDER_NOT_CONFIRMED}</AlertDescription></Alert>}
         {error && (
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
@@ -300,6 +312,8 @@ export const PlaceReferralDialog = ({
 
         </div>
 
+        {placement.ownEntry.asks && <OwnEntryQuestion name="referral-own-entry"
+          value={placement.ownEntry.source} onChange={placement.ownEntry.setSource} editing={false} disabled={busy || placement.held} />}
         <DialogFooter>
           <Button variant="ghost" onClick={() => close(false)} disabled={busy}>
             Cancel
@@ -314,7 +328,7 @@ export const PlaceReferralDialog = ({
             type="button"
             className="btn btn-blue"
             onClick={() => void place()}
-            disabled={busy || !chosen}
+            disabled={busy || !chosen || placement.held}
           >
             {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             Place referral

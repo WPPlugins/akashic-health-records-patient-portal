@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { replaceSavedRoles, replacedSourceRoles } from '../../../../../../utils/replacedRoles';
+import { rolesForOrganization } from '../../../../../../utils/practitionerRoleOrgScope';
 import { DismissibleAlert } from '../../../../../../components/ui/dismissible-alert';
 import { Flex, FlexItem } from '../../../../../../components/ui/flex';
 import { Text } from '../../../../../../components/ui/text';
@@ -44,6 +45,8 @@ import { describeWriteFailure } from '../../../../../../utils/fetchFailureMessag
 import { useClinicianSeatCreate } from '../../../../../../hooks/useClinicianSeatCreate';
 import { SavedClinicianSeatActions } from '../../../../../../components/ClinicianSeat/SavedClinicianSeatActions';
 import { isSaveRetired } from '../../../../../../utils/saveOperation';
+import { useSeatAfterPayment } from '../../../../../../hooks/useSeatAfterPayment';
+import { isBillingLimitRefusal } from '../../../../../../utils/billingLimitRefusal';
 import { activeStaffRoles } from '../../../../../../utils/activeStaffRoles';
 import { heldPractitionerRoles } from '../../../../../../utils/heldPractitionerRoles';
 import { NO_OPEN_WORKSPACE_REASON, newlyOpensNothing, workspaceStandingOf } from '../../../../../../utils/staff/practitionerInvitationAccess';
@@ -206,6 +209,8 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
         deletePractitionerRole,
     } = usePractitionerRoleServiceContext();
     const { practitionerState, setPractitionerState, setPractitionersList } = usePractitionerServiceContext();
+    const onlyRoleHere = !rolesForOrganization(practitionerState?.roles, wpOrganization.current?.id)
+        .some((role) => role.id !== practitionerRoleId);
     const { daysOfWeek } = useValueSetServiceContext();
 
     const [submitting, setSubmitting] = useState(false);
@@ -342,6 +347,8 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
         };
     };
 
+    // A new role refused for checkout, whose seat is confirmed here once that checkout is paid.
+    const heldForPayment = useRef(false);
     const onSubmit = async (data: { code?: Coding[]; workspaces?: string[]; location?: Reference[]; [key: string]: unknown },
         mode: 'check' | 'resume' = 'resume') => {
         if (!organizationSetupComplete) {
@@ -583,6 +590,7 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
             }, 3_000);
         } catch (err: unknown) {
             if (!owner.belongs() || isSaveRetired(err)) return;
+            if (isNew && isBillingLimitRefusal(err)) heldForPayment.current = true;
             setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} staff role`));
         } finally {
             operationStatusToast.dismiss(operationToastId);
@@ -590,6 +598,8 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
             if (!clearScheduled) owner.retire();
         }
     };
+
+    useSeatAfterPayment(() => heldForPayment.current, () => { heldForPayment.current = false; }, setProgress);
 
     const handleDeletePractitionerRole = async () => {
         if (!practitionerRole) return;
@@ -667,11 +677,16 @@ const EditPractitionerRolePage = ({ roleId }: { roleId?: string } = {}) => {
                                     type="button"
                                     className="btn btn-red"
                                     onClick={() => setShowDeleteModal(true)}
-                                    disabled={submitting}
+                                    disabled={submitting || onlyRoleHere}
+                                    aria-describedby={onlyRoleHere ? 'only-role-note' : undefined}
                                 >
                                     <Trash2 />
                                     Delete
                                 </button>
+                            )}
+                            {/* The server refuses this delete too; without a role here the person could no longer be opened. */}
+                            {!isNew && practitionerRoleId && onlyRoleHere && (
+                                <span id="only-role-note" className="ak-field-help">This is their only role here. Change it, or deactivate them.</span>
                             )}
                         </AppHeader>
 

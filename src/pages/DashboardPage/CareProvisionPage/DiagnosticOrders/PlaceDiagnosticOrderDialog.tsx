@@ -18,10 +18,12 @@ import DiagnosisPicker from "../../../../components/DiagnosisPicker/DiagnosisPic
 import type { IValueSet } from "../../../../services";
 import { usePatientServiceContext } from "../../../../services";
 import { usePlaceDiagnosticOrder, type DiagnosticOrderPriority } from "../../../../hooks/usePlaceDiagnosticOrder.ts";
-import { usePlaceDiagnosticPanel } from "../../../../hooks/usePlaceDiagnosticPanel.ts";
+import { usePlaceDiagnosticPanel, UnconfirmedDiagnosticPanelError, type PlacedDiagnosticPanel } from "../../../../hooks/usePlaceDiagnosticPanel.ts";
 import type { DiagnosticOrderKind } from "../../../../utils/diagnosticOrderQueue.ts";
+import { OwnEntryQuestion } from '../../../../components/ui/own-entry-question';
+import { useOrderPlacement, ORDER_NOT_CONFIRMED, orderOutcomeUnknown } from '../../../../hooks/useOrderPlacement';
 import { relayServerFailure } from "../../../../utils/fetchFailureMessage";
-import { isSaveRetired, isSaveTimedOut, outcomeUnknown, startSaveOperation, type SaveOperation } from "../../../../utils/saveOperation";
+import { isSaveRetired, isSaveTimedOut } from "../../../../utils/saveOperation";
 
 /**
  * A PRACTITIONER PLACES A LAB ORDER, and this is a practitioner surface.
@@ -101,6 +103,7 @@ export const PlaceDiagnosticOrderDialog = ({
    * out of a visit, and stamping one would be a lie the visit container would then repeat.
    */
   const { encounterState } = usePatientServiceContext();
+  const placement = useOrderPlacement('diagnostic', patientId, encounterState?.id, open, owns);
 
   /**
    * WHICH KIND, ASKED FIRST, because it changes everything after it: the category the server
@@ -118,12 +121,11 @@ export const PlaceDiagnosticOrderDialog = ({
   const [diagnosis, setDiagnosis] = useState<IValueSet | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The placement in flight. It belongs to this opening: retired when the opening goes, so a held request
-  // is never sent under whoever is on screen next.
-  const placement = useRef<SaveOperation>();
-  useEffect(() => () => placement.current?.retire(), []);
+  const [panelOutcome, setPanelOutcome] = useState<PlacedDiagnosticPanel>();
 
   const reset = () => {
+    placement.ownEntry.clear();
+    setBusy(false);
     setKind(null);
     setChosen([]);
     setAdding(false);
@@ -132,7 +134,12 @@ export const PlaceDiagnosticOrderDialog = ({
     setReason("");
     setDiagnosis(null);
     setError(null);
+    setPanelOutcome(undefined);
   };
+  const resetDraft = useRef(reset);
+  resetDraft.current = reset;
+  useEffect(() => { resetDraft.current(); }, [placement.owner, open]);
+
 
   // Chosen twice is chosen once. The picker can return the same test from a second search, and two
   // identical rows in a panel are two orders nobody can tell apart on the bench.
@@ -141,27 +148,40 @@ export const PlaceDiagnosticOrderDialog = ({
     setAdding(false);
   };
 
-  const place = async () => {
-    if (!chosen.length || !kind || busy) return;
+  const showPanelOutcome = (panel: PlacedDiagnosticPanel) => {
+    const orders = panel.orders ?? [];
+    if (orders.length) onPlaced(orders);
+    setPanelOutcome(panel);
+    setError(null);
+    if (panel.unconfirmed?.length) onUnconfirmed();
+    else { setChosen([]); setAdding(false); }
+  };
 
-    const operation = startSaveOperation(owns);
-    placement.current = operation;
+  const place = async () => {
+    if (!chosen.length || !kind || busy || placement.held) return;
+
     setBusy(true);
     setError(null);
+    setPanelOutcome(undefined);
     try {
+      let partial: PlacedDiagnosticPanel | undefined;
       // Bounded like any save: a preparation that never settles, or an answer past the deadline, ends as unconfirmed.
-      const created = await operation.step(async () => chosen.length > 1
-        ? (await placeDiagnosticPanel({
-          patientId,
-          kind,
-          name: panelName,
-          tests: chosen.map((test) => ({ text: test.text, coding: test.coding })),
-          encounterId: encounterState?.id,
-          priority,
-          reason: reason.trim() || undefined,
-          diagnosis: diagnosis ?? undefined,
-        }, operation.transport)).orders ?? []
-        : [await placeDiagnosticOrder({
+      const created = await placement.place(async (transport, source) => {
+        if (chosen.length > 1) {
+          const panel = await placeDiagnosticPanel({
+            patientId,
+            kind,
+            name: panelName,
+            tests: chosen.map((test) => ({ text: test.text, coding: test.coding })),
+            encounterId: encounterState?.id,
+            priority,
+            reason: reason.trim() || undefined,
+            diagnosis: diagnosis ?? undefined,
+          }, transport, source);
+          if (panel.refused?.length) partial = panel;
+          return panel.orders ?? [];
+        }
+        return [await placeDiagnosticOrder({
           patientId,
           kind,
           testText: chosen[0].text,
@@ -170,16 +190,19 @@ export const PlaceDiagnosticOrderDialog = ({
           priority,
           reason: reason.trim() || undefined,
           diagnosis: diagnosis ?? undefined,
-        }, operation.transport)], true);
-      if (!operation.belongs()) return;
+        }, transport, source)];
+      });
+      if (!placement.isCurrent()) return;
+      if (partial) { showPanelOutcome(partial); return; }
       reset();
       onOpenChange(false);
       onPlaced(created);
     } catch (failure: unknown) {
-      if (isSaveRetired(failure) || !operation.belongs()) return;
+      if (isSaveRetired(failure) || !placement.isCurrent()) return;
+      if (failure instanceof UnconfirmedDiagnosticPanelError) { showPanelOutcome(failure.result); return; }
       // NEVER CLOSES ON FAILURE. A practitioner who saw it vanish would believe the test was
       // ordered, and nobody downstream would draw a specimen for an order that does not exist.
-      if (outcomeUnknown(failure)) {
+      if (orderOutcomeUnknown(failure)) {
         // Nothing answered, so the order may exist. Saying otherwise invites the second press
         // that makes a duplicate.
         setError(UNCONFIRMED_ORDER_MESSAGE);
@@ -188,9 +211,7 @@ export const PlaceDiagnosticOrderDialog = ({
         setError(isSaveTimedOut(failure) ? failure.message : relayServerFailure(failure, "That order could not be placed. Nothing was ordered."));
       }
     } finally {
-      if (operation.belongs()) setBusy(false);
-      // Settled: its deadline timer and signal are released, and nothing late can act for it.
-      operation.retire();
+      if (placement.isCurrent()) setBusy(false);
     }
   };
 
@@ -208,6 +229,19 @@ export const PlaceDiagnosticOrderDialog = ({
           </DialogDescription>
         </DialogHeader>
 
+        {placement.held && !busy && !error && !panelOutcome && <Alert variant="destructive"><AlertDescription>{ORDER_NOT_CONFIRMED}</AlertDescription></Alert>}
+        {panelOutcome && <Alert variant="destructive"><AlertDescription className="space-y-2">
+          {!!panelOutcome.orders?.length && <div><p>Ordered</p><ul className="list-disc pl-5">
+            {panelOutcome.orders.map(order => <li key={order.id}>{order.code?.text ?? 'Test'}</li>)}
+          </ul></div>}
+          {!!panelOutcome.refused?.length && <div><p>Not ordered</p><ul className="list-disc pl-5">
+            {panelOutcome.refused.map((test, index) => <li key={index}>{test.test}</li>)}
+          </ul></div>}
+          {!!panelOutcome.unconfirmed?.length && <div><p>Could not confirm</p><ul className="list-disc pl-5">
+            {panelOutcome.unconfirmed.map((test, index) => <li key={index}>{test.test}</li>)}
+          </ul></div>}
+          <p>{panelOutcome.unconfirmed?.length ? ORDER_NOT_CONFIRMED : 'Choose only the tests not ordered if you want to try again.'}</p>
+        </AlertDescription></Alert>}
         {error && (
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
@@ -339,11 +373,13 @@ export const PlaceDiagnosticOrderDialog = ({
           </div>
         )}
 
+        {placement.ownEntry.asks && <OwnEntryQuestion name="diagnostic-order-own-entry"
+          value={placement.ownEntry.source} onChange={placement.ownEntry.setSource} editing={false} disabled={busy || placement.held} />}
         <DialogFooter>
           <Button className="btn btn-red-ghost" disabled={busy} onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button className="btn btn-blue" disabled={!chosen.length || !kind || adding || busy} onClick={place}>
+          <Button className="btn btn-blue" disabled={!chosen.length || !kind || adding || busy || placement.held} onClick={place}>
             {busy
               ? "Ordering…"
               : chosen.length > 1

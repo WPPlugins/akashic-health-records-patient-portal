@@ -54,12 +54,13 @@ export const usePaymentService = () => {
             expected: CheckoutExpected;
             successUrl: string;
             cancelUrl: string;
-        }, transport?: SaveTransport): Promise<CheckoutOutcome> => {
+        }, transport?: SaveTransport, practiceId?: string): Promise<CheckoutOutcome> => {
             const running = inFlight.current.get(params.operationId);
             if (running) return running;
             const call = (async () => {
                 try {
-                    const res = await post<unknown>(`${API_URL}/payment/checkout`, buildCheckoutRequestBody(params), owned(transport));
+                    const res = await post<unknown>(`${API_URL}/payment/checkout`, buildCheckoutRequestBody(params),
+                        { ...owned(transport), ...(practiceId ? { organizationId: practiceId } : {}) });
                     return classifyCheckoutAnswer(res);
                 } catch (err) {
                     return classifyCheckoutFailure(err);
@@ -79,9 +80,10 @@ export const usePaymentService = () => {
     // whichever gateway/account is configured now. Throws on a non-ok response so the return poll can
     // decide to keep retrying; the hook treats any throw as "not yet confirmed".
     const getPaymentSessionStatus = useCallback(
-        async (sessionId: string, operationId?: string, transport?: SaveTransport): Promise<PaymentSessionStatus> => {
+        async (sessionId: string, operationId?: string, transport?: SaveTransport, practiceId?: string): Promise<PaymentSessionStatus> => {
             const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : '';
-            return get<PaymentSessionStatus>(`${API_URL}/payment/session/${encodeURIComponent(sessionId)}${query}`, owned(transport));
+            return get<PaymentSessionStatus>(`${API_URL}/payment/session/${encodeURIComponent(sessionId)}${query}`,
+                { ...owned(transport), ...(practiceId ? { organizationId: practiceId } : {}) });
         },
         [get],
     );

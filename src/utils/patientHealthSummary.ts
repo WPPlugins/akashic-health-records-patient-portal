@@ -10,9 +10,10 @@ import type {
 import { medicationNameOf } from "./medicationName";
 import { ALLERGY_VERIFICATION_WORDS, allergyVerificationCode } from "./allergyVerification";
 import { isAllergyPlaceholder } from "./allergyPlaceholder";
-import { requestMeaning, statementMeaning, statementSource } from "./medicationMeaning";
+import { requestMeaning, requestMeaningOn, todayKey, statementMeaning, statementSource } from "./medicationMeaning";
 import { twinKindWords } from "./conditionKind";
-import { partialDateWords } from "./dateUtils";
+import { groupConditionRecords } from "./conditionDisplayGroups";
+import { formatDate, partialDateWords } from "./dateUtils";
 import { immunizationsNewestFirst } from "./immunizationOrder";
 
 /**
@@ -45,6 +46,8 @@ export interface SummaryRow {
     critical?: boolean;
     /** Where the row goes, when it opens onto something. */
     to?: string;
+    /** Original records under a shared condition heading, each with its own history target. */
+    records?: SummaryRow[];
 }
 
 /** ACTIVE, RECURRENCE AND RELAPSE ARE ALL "NOW". Only `resolved` and `inactive` are not. */
@@ -64,7 +67,7 @@ const clinicalStatusOf = (
  * treating them is the dangerous one**, and showing one that has since been ruled out is a conversation.
  * We only ever drop what the record explicitly says is over.
  */
-const isCurrent = (resource: {
+export const isCurrent = (resource: {
     clinicalStatus?: { coding?: { code?: string }[]; text?: string };
 }): boolean => {
     const status = clinicalStatusOf(resource);
@@ -129,25 +132,30 @@ export const allergyRows = (allergies: readonly AllergyIntolerance[]): SummaryRo
 /** Conditions a patient still has. They OPEN - a condition is the `About` facet's own subject. */
 export const conditionRows = (conditions: readonly Condition[]): SummaryRow[] => {
     const current = conditions.filter(isCurrent);
-    return current
-        .map((condition) => {
-            const since = monthAndYear(condition.onsetDateTime ?? condition.recordedDate);
-            const who = condition.recorder?.display?.trim() || condition.asserter?.display?.trim();
-            // Two current conditions with one name (a problem-list entry and its visit diagnosis) say which is which.
-            const kind = twinKindWords(condition, current, (each) => textOf(each.code));
+    const rowOf = (condition: Condition): SummaryRow => {
+        const since = monthAndYear(condition.onsetDateTime ?? condition.recordedDate);
+        const who = condition.recorder?.display?.trim() || condition.asserter?.display?.trim();
+        // Two current conditions with one name (a problem-list entry and its visit diagnosis) say which is which.
+        const kind = twinKindWords(condition, current, (each) => textOf(each.code));
 
-            return {
-                id: condition.id ?? "",
-                title: textOf(condition.code) ?? "Condition",
-                detail: [kind, since && `Since ${since}`, who].filter(Boolean).join(" · ") || undefined,
-                // The NAME travels with the id. The stream matches on the id, and shows the name on
-                // the chip - including when the record holds nothing about this condition yet, which is
-                // exactly when a raw id would otherwise be all the reader got.
-                to: condition.id
-                    ? `/dashboard/patient?about=${encodeURIComponent(condition.id)}&name=${encodeURIComponent(textOf(condition.code) ?? "")}`
-                    : undefined,
-            };
-        });
+        return {
+            id: condition.id ?? "",
+            title: textOf(condition.code) ?? "Condition",
+            detail: [kind, since && `Since ${since}`, who].filter(Boolean).join(" · ") || undefined,
+            // History needs each record's ID, including records with no other events yet.
+            to: condition.id
+                ? `/dashboard/patient?about=${encodeURIComponent(condition.id)}&name=${encodeURIComponent(textOf(condition.code) ?? "")}`
+                : undefined,
+        };
+    };
+    return groupConditionRecords(current).map(group => {
+        const records = group.map(rowOf);
+        return records.length === 1 ? records[0] : {
+            id: records[0].id,
+            title: records[0].title,
+            records,
+        };
+    });
 };
 
 /**
@@ -161,14 +169,17 @@ export const conditionRows = (conditions: readonly Condition[]): SummaryRow[] =>
 export const medicationRows = (
     requests: readonly MedicationRequest[],
     statements: readonly MedicationStatement[] = [],
+    today: string = todayKey(),
 ): SummaryRow[] => [
     ...requests
-        .filter((request) => ["current", "elsewhere"].includes(requestMeaning(request).group))
+        .filter((request) => ["current", "elsewhere"].includes(requestMeaningOn(request, today).group))
         .map((request, index) => ({
             id: request.id ? `MedicationRequest/${request.id}` : `MedicationRequest#unidentified-${index}`,
             title: medicationNameOf(request) ?? "Medicine",
             detail: [
                 requestMeaning(request).group === "elsewhere" ? "Prescription still active at another health system" : "Prescription",
+                // An old prescription with no end date reads as current; its written date lets staff judge it.
+                request.authoredOn ? `Written ${formatDate(request.authoredOn)}` : undefined,
                 request.dosageInstruction?.[0]?.text?.trim(),
                 request.requester?.display?.trim(),
             ]
@@ -309,7 +320,7 @@ export const healthSummary = (input: {
     devices?: readonly Device[];
     devicesFailed?: boolean;
 }): SummarySection[] => [
-    { key: "allergies", label: "Allergies", rows: allergyRows(input.allergies) },
+    { key: "allergies", label: "Allergies", rows: allergyRows(input.allergies), emptyTitle: "No allergies recorded" },
     { key: "conditions", label: "Conditions", rows: conditionRows(input.conditions), opens: true },
     {
         key: "medications",

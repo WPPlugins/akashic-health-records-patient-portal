@@ -26,6 +26,8 @@ import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { formatFhirCodeableConcept } from '../utils/fhirCodeableConcept.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
 import { formatFhirPeriod } from '../utils/fhirPeriod.tsx';
+import { visitWhen, type AppointmentStartOf } from '../utils/visitWhen';
+import { formatDate } from '../utils/dateUtils';
 import { statusLabel } from '../utils/fhirStatusVocabulary.ts';
 import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedResource';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
@@ -34,6 +36,8 @@ import { useCacheOwner } from '../utils/cacheOwner';
 import { decodeVisitStartProof, isVisitStartOperationId, isVisitStartRuntimeScope, VisitStartScopeUnconfirmedError, type VisitStartProof } from '../utils/visitStartOperation';
 
 const API_URL = environment.fhirBaseApi;
+// SNOMED 308335008, the type every visit is created with; US Core requires one and no path knows a better one yet.
+const DEFAULT_ENCOUNTER_TYPE_CODE = '308335008';
 
 /**
  * Who asked for a read: a person, or an unattended timer.
@@ -647,16 +651,19 @@ export const useEncounterService = () => {
  * past that completed normally is the unremarkable case, and saying so on every row is how the useful
  * statuses (Cancelled, In progress) stop being noticed.
  */
-    const getEncounterDisplay = (encounter: Encounter): string => {
+    const getEncounterDisplay = (encounter: Encounter, startOf?: AppointmentStartOf): string => {
         if (!encounter) {
             return 'Visit';
         }
 
         const parts: string[] = [];
 
-        const encounterType = encounter.type && encounter.type.length > 0
-            ? encounter.type.map(type => formatFhirCodeableConcept(type)).join(', ')
-            : undefined;
+        // Every visit carries the required default type, whose name is a code name ("Patient encounter procedure"),
+        // so only a type someone wrote or chose is named.
+        const encounterType = (encounter.type ?? [])
+            .map(type => type.text?.trim() || (type.coding?.some(coding => coding.code === DEFAULT_ENCOUNTER_TYPE_CODE) ? '' : formatFhirCodeableConcept(type)))
+            .filter(Boolean)
+            .join(', ') || undefined;
         // "Visit" rather than "Encounter": the patient's word for it, and the card's standard is to speak
         // in the reader's terms rather than name the resource.
         parts.push(encounterType || 'Visit');
@@ -687,7 +694,9 @@ export const useEncounterService = () => {
             parts.push(label);
         }
 
-        const dateSuffix = encounter.period ? ` (${formatFhirPeriod(encounter.period)})` : '';
+        // A checked-in visit has no period yet, so fall back to its check-in time, then its booked start.
+        const when = encounter.period ? undefined : visitWhen(encounter, startOf);
+        const dateSuffix = encounter.period ? ` (${formatFhirPeriod(encounter.period)})` : when ? ` (${formatDate(when)})` : '';
 
         return `${parts.join(' · ')}${dateSuffix}`;
     };

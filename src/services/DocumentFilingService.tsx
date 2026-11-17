@@ -2,8 +2,15 @@ import { useCallback, useRef } from 'react';
 import type { DocumentReference } from 'fhir/r4';
 import { environment } from '../environments/environment';
 import type { SaveTransport } from '../utils/saveOperation';
+import { stackSessionStorage } from '../utils/stackScopedStorage';
 
 const API_URL = environment.fhirFoundationApi;
+export const documentAnswersRequest = (related: unknown): boolean => Array.isArray(related) && related.some((each) => {
+    if (!each || typeof each !== 'object') return false;
+    const reference = typeof each.reference === 'string' ? each.reference : each.reference?.reference;
+    return each.referenceType === 'Task' || (typeof reference === 'string' && /(^|\/)Task\//.test(reference));
+});
+
 export const FILING_SYSTEM = 'https://akashichealthrecords.com/fhir/NamingSystem/filing-operation';
 const STORE = 'akashic.documentFilings';
 
@@ -21,14 +28,14 @@ type Send = (uploadUrl: string, file: File, transport?: Partial<SaveTransport>, 
 
 const readStore = (): Remembered[] => {
     try {
-        const parsed = JSON.parse(sessionStorage.getItem(STORE) ?? '[]');
+        const parsed = JSON.parse(stackSessionStorage.getItem(STORE) ?? '[]');
         return Array.isArray(parsed) ? parsed : [];
     } catch {
         return [];
     }
 };
 const writeStore = (rows: Remembered[]) => {
-    try { sessionStorage.setItem(STORE, JSON.stringify(rows)); } catch { /* the server list still finds it */ }
+    try { stackSessionStorage.setItem(STORE, JSON.stringify(rows)); } catch { /* the server list still finds it */ }
 };
 /** Kept before the first request about it, so a closed form or a reload still finds the filing by its id. */
 export const rememberFiling = (row: Remembered) => {

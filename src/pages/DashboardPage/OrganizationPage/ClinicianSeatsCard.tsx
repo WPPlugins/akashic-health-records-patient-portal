@@ -61,6 +61,17 @@ export const getClinicianSeatHolders = (
     ))
     .map(({ practitioner }) => practitioner);
 
+// Whether this one joined clinician's own role holds an active seat.
+export const withSeat = (
+    invitee: { name: string; practitionerRoleId: string } | undefined,
+    practitionersList: PractitionerWithRoles[] | undefined,
+): { name: string; practitionerRoleId: string; seated: boolean } | undefined => invitee && {
+    ...invitee,
+    seated: (practitionersList ?? []).some(({ roles }) => (roles ?? []).some(
+        (role) => role.id === invitee.practitionerRoleId && role.active !== false && isClinicianEnabled(role),
+    )),
+};
+
 const ClinicianSeatsCard = ({ practitionersList, loading = false, className }: ClinicianSeatsCardProps) => {
     const seats = getClinicianSeatHolders(practitionersList);
     // Not `seats.length === 0 && loading` - the count itself is what must be withheld, not just the

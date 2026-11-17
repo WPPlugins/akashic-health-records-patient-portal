@@ -1,6 +1,6 @@
 // Pure presentation, same as VideoTileGrid: every action here is a context call. No SDK, no
 // transport, no fetch.
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useState, type ReactNode } from 'react';
 import { Mic, MicOff, PhoneOff, Square, Upload, Video, VideoOff } from 'lucide-react';
 import { useVideoServiceContext } from '../../services/VideoService';
 import { useAuthServiceContext } from '../../services/AuthService';
@@ -10,6 +10,8 @@ import { useMeetingBarPanels } from './meetingBarPanels';
 import { useEncounterFinisher } from './encounterFinish';
 import { finishBlockedMessage, isFinishRefusal } from '../../services/scribe/recordingDisposition';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
+import { useOptionalActiveEncounterContext } from '../../pages/DashboardPage/ClinicianOverviewPage/ActiveEncounterContext';
+import { encounterContext } from '../../services/video/videoContract';
 
 interface CallControlsProps {
     /** Present only for a viewer who may show a record item; the caller decides who that is. */
@@ -43,11 +45,16 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
     // Board 15: on a phone the call covers the encounter page, so its host finishes from here, through
     // the page's own finish. Absent when no encounter page has registered one for this call.
     const finishVisit = useEncounterFinisher(call.context?.startsWith('encounter#') ? call.context : undefined);
-    const [confirmingFinish, setConfirmingFinish] = useState(false);
+    const activeVisit = useOptionalActiveEncounterContext()?.active;
+    const callVisit = activeVisit?.encounter.id && encounterContext(activeVisit.encounter.id) === call.context ? activeVisit : undefined;
+    const patientName = callVisit?.item.patientName || callVisit?.encounter.subject?.display;
+    const [confirmingFinish, setConfirmingFinish] = useState<string>();
+    useLayoutEffect(() => setConfirmingFinish(undefined), [call.context]);
     // On a phone the call covers the page, so a refused End visit is said here, in the call.
     const [finishRefused, setFinishRefused] = useState<string | null>(null);
     const endVisit = async () => {
-        setConfirmingFinish(false);
+        if (!confirmingFinish || confirmingFinish !== call.context) return;
+        setConfirmingFinish(undefined);
         setFinishRefused(null);
         const outcome = await finishVisit?.();
         if (isFinishRefusal(outcome)) setFinishRefused(finishBlockedMessage(outcome.blocked));
@@ -165,6 +172,13 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
                         End for everyone
                     </button>
                 )}
+                {/* The call opens full screen over the encounter page, so its Finish is out of reach. */}
+                {!barPanels && isInitiator && finishVisit && callVisit && (
+                    <button type="button" className="btn btn-red-ghost" disabled={ending}
+                        onClick={() => setConfirmingFinish(call.context)}>
+                        End visit
+                    </button>
+                )}
             </div>
             )}
             {/* The phone bar gives every control an equal column, too narrow for this label. */}
@@ -175,25 +189,26 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
                     End for everyone
                 </button>
             )}
-            {barPanels && isInitiator && finishVisit && (
+            {barPanels && isInitiator && finishVisit && callVisit && (
                 <button type="button" className="btn btn-red-ghost w-full" disabled={ending}
-                    onClick={() => setConfirmingFinish(true)}>
+                    onClick={() => setConfirmingFinish(call.context)}>
                     End visit
                 </button>
             )}
-            {barPanels && finishRefused && (
+            {finishRefused && (
                 <p role="alert" className="ak-notice ak-notice--error ak-notice--sm m-0">{finishRefused}</p>
             )}
-            <Dialog open={confirmingFinish} onOpenChange={setConfirmingFinish}>
+            <Dialog open={!!confirmingFinish && confirmingFinish === call.context} onOpenChange={(open) => { if (!open) setConfirmingFinish(undefined); }}>
                 <DialogContent aria-describedby={undefined} className="ahr-call">
                     <DialogHeader>
-                        <DialogTitle>End the video visit and finish this encounter?</DialogTitle>
+                        <DialogTitle>Finish the visit for {patientName || 'this patient'}?</DialogTitle>
                     </DialogHeader>
                     <p className="text-sm">
                         This ends the call for everyone. Nobody can rejoin this ended visit. Your note’s draft or
                         filed state does not change.
                     </p>
                     <DialogFooter>
+                        <button type="button" className="btn btn-blue-ghost" onClick={() => setConfirmingFinish(undefined)}>Cancel</button>
                         <button type="button" className="btn btn-red"
                             onClick={() => void endVisit()}>
                             End and finish

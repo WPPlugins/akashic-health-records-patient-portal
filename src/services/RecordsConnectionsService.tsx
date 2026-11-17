@@ -244,10 +244,13 @@ export const useRecordsConnectionsService = () => {
         [get],
     );
 
-    /** Reads the patient's records into the request as one original; everything read is kept, or nothing. */
+    /**
+     * Reads the patient's records into the request as one original; everything read is kept, or nothing. A read that
+     * needs more time answers `paused`: nothing is received yet, and the same body sent again reads on.
+     */
     const startRetrieval = useCallback(
         async (requestId: string, body: RetrievalChoice & { operationId: string; expectedVersion: number }, scope?: RecordsCallScope) =>
-            post<{ intake: { intakeId: string }; request: RecordsRequest; evidence?: 'owed'; message?: string }>(
+            post<{ status?: 'paused'; intake: { intakeId: string }; request: RecordsRequest; evidence?: 'owed'; message?: string }>(
                 `${API_URL}/records/requests/${encodeURIComponent(requestId)}/retrievals`, body, sentUnder(scope),
             ),
         [post],

@@ -1,3 +1,4 @@
+import { SandboxDisabledNotice } from '../SandboxMode/SandboxDisabledNotice';
 import { HelpCircle } from 'lucide-react';
 
 import { useTenant } from '../../services/TenantService.tsx';
@@ -29,13 +30,13 @@ export const SandboxBanner = () => {
     const { kind } = useTenant();
     const resetsIn = useSandboxResetCountdown(kind === 'sandbox');
 
-    if (kind === 'production') return null;
+    if (kind === 'production') return <SandboxDisabledNotice />;
 
     if (kind === 'sandbox') {
         return (
             <div role="status" data-testid="sandbox-banner" className="sbx-banner">
                 <strong>Sandbox · no live patient data</strong>
-                <span>Changes here stay here.</span>
+                <span>Changes here stay here. No emails or texts are sent.</span>
                 <SandboxLandingNotice />
                 <span className="sbx-spacer" aria-hidden />
                 {resetsIn && <span data-testid="sandbox-reset-countdown">{resetsIn}</span>}

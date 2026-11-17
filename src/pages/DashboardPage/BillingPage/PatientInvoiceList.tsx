@@ -35,14 +35,15 @@ import { useFhirInvoiceBroadcast } from '../../../hooks';
 import { invoiceTotalCents } from '../../../utils/invoiceTransform';
 import { formatMoney } from '../../../utils/money';
 import { describeFetchFailure, isRetryableFailure } from '../../../utils/fetchFailureMessage';
-import { formatDate } from '../../../utils/dateUtils';
 import InvoiceDetail, { invoiceNumberOf } from './InvoiceDetail';
-import { invoiceRowLabel, invoiceState, newestShownFirst, pastDue, pastDueWithRemaining } from './invoiceDisplay';
+import { billDateLine, invoiceRowLabel, invoiceState, newestShownFirst, pastDue, pastDueWithRemaining } from './invoiceDisplay';
 import { isPartiallyPaid, remainingCents } from '../../../utils/paymentModel';
 import { useInvoiceLedgers } from './useInvoiceLedgers';
 import { InvoiceStatusMark, invoiceStateLabel } from './InvoiceStatusMark';
 import InvoiceEditor from './InvoiceEditor';
-import { usePaymentReturn } from './usePaymentReturn';
+import { usePaymentReturn, type PaymentReturnConfirmation } from './usePaymentReturn';
+import { compareVersions, viewerEpoch } from '../../../utils/writeThroughHold';
+import { dismissPaymentReturnEntry } from '../../../utils/paymentReturnEntry';
 import { useCurrentBillingAccess } from '../../../hooks/useCurrentBillingAccess.tsx';
 import { createdAtOrganization } from '../../../utils/createdAtOrganization';
 import { usePatientBills, type PatientBills } from './usePatientBills';
@@ -93,13 +94,13 @@ const PracticeReadNotes = ({ bills }: { bills: ReturnType<typeof usePatientBills
 };
 
 // Off the patients host there is no practice-by-practice read: the list reads as it always has.
-const NO_PRACTICE_BILLS: PatientBills = { loading: false, bills: [], failed: [], truncated: [], unresolved: 0, discoveryFailed: false, retry: () => undefined };
+const NO_PRACTICE_BILLS: PatientBills = { loading: false, bills: [], failed: [], truncated: [], unresolved: 0, discoveryFailed: false, retry: () => undefined, acceptRead: () => undefined };
 
 /** Only a read with nothing failed, cut short or unresolved may say there are no bills. */
 const answeredInFull = (bills: PatientBills) => bills.failed.length === 0 && bills.truncated.length === 0
     && bills.unresolved === 0 && !bills.discoveryFailed;
 
-const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practiceBills: hostBills }: PatientInvoiceListProps & { practiceBills?: PatientBills }) => {
+const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practiceBills: hostBills, onInvoicePaid }: PatientInvoiceListProps & { practiceBills?: PatientBills; onInvoicePaid?: () => void }) => {
     const { patientState } = usePatientServiceContext();
     const patientId = patientState?.id;
 
@@ -139,6 +140,8 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
     const [loadRefused, setLoadRefused] = useState(false);
     const [editorOpen, setEditorOpen] = useState(false);
     const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+    const [paymentReturn, setPaymentReturn] = useState<PaymentReturnConfirmation>();
+    const [returnBill, setReturnBill] = useState<{ id: string; practiceId: string; epoch: number }>();
     // Bumped by the payment-return poll to force a re-fetch once a payment is confirmed (the live
     // broadcast may also flip the row; both converging is fine).
     const [reloadNonce, setReloadNonce] = useState(0);
@@ -163,9 +166,19 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
     // Part paid comes from each issued bill's ledger, never a stored balance (partial-payment design item 12).
     const ledgers = useInvoiceLedgers(shownInvoices, billingReadable, reloadNonce, onPatientsHost ? practiceOf : undefined);
 
-    // Portal-only: on return from Stripe's hosted page, confirm the payment and refresh the list. Payment is not
-    // offered from the patients host yet, so nothing returns there.
-    usePaymentReturn(patientPay && !onPatientsHost, () => setReloadNonce((n) => n + 1));
+    // Portal-only: on return from Stripe's hosted page, confirm the payment and refresh the list.
+    usePaymentReturn(patientPay, (confirmation) => {
+        setPaymentReturn(confirmation);
+        if (confirmation.phase === 'confirming' && confirmation.invoiceId) {
+            setSelectedInvoice(null);
+            setReturnBill({ id: confirmation.invoiceId, practiceId: confirmation.practiceId, epoch: confirmation.epoch });
+            const next = new URLSearchParams(searchParams);
+            next.delete('invoice'); next.delete('session_id'); next.delete('practice');
+            setSearchParams(next, { replace: true });
+        }
+        if (confirmation.settled || confirmation.phase === 'invoice-paid') setReloadNonce((n) => n + 1);
+        if (confirmation.invoicePaid) onInvoicePaid?.();
+    });
 
     // Initial fetch, then merge into the shared cache so it agrees with what the broadcast hook above
     // will keep updating going forward (fetchInvoicesForPatient/setInvoiceList are deliberately left out
@@ -228,23 +241,36 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
     // A bill opened on the patients host belongs to the read that listed it: once that read is retired (another viewer
     // or subject) or no longer names the bill's owner, the opening closes and nothing of it is read or shown again.
     useEffect(() => {
-        if (onPatientsHost && selectedInvoice && !practiceOf.has(selectedInvoice.id as string)) setSelectedInvoice(null);
-    }, [onPatientsHost, selectedInvoice, practiceOf]);
+        if (!onPatientsHost || !selectedInvoice) return;
+        if (!practiceOf.has(selectedInvoice.id as string)) { setSelectedInvoice(null); return; }
+        const listed = shownInvoices.find(invoice => invoice.id === selectedInvoice.id);
+        if (listed && compareVersions(listed, selectedInvoice) === 1) setSelectedInvoice(listed);
+    }, [onPatientsHost, selectedInvoice, practiceOf, shownInvoices]);
 
     // Deep-link: when a "Payments due" task (or any link) lands here with ?invoice=<id>, auto-open that
     // invoice's detail once it is present in the fetched list, then strip the param so closing the dialog
     // does not immediately re-open it. Self-contained (patient-portal) mode only.
     useEffect(() => {
-        if (onOpenInvoice) return;
+        if (onOpenInvoice || returnBill) return;
         const wanted = searchParams.get('invoice');
         if (!wanted) return;
         const match = shownInvoices.find((invoice) => invoice.id === wanted);
         if (!match) return;
         setSelectedInvoice(match);
         const next = new URLSearchParams(searchParams);
-        next.delete('invoice');
+        next.delete('invoice'); next.delete('practice');
+        // The return poll strips this from history first. Do not restore the old provider marker
+        // from the router's earlier query snapshot while opening the paid bill.
+        next.delete('session_id');
         setSearchParams(next, { replace: true });
-    }, [searchParams, shownInvoices, onOpenInvoice, setSearchParams]);
+    }, [searchParams, shownInvoices, onOpenInvoice, setSearchParams, returnBill]);
+
+    const paymentReceived = paymentReturn?.settled && paymentReturn.epoch === viewerEpoch();
+    const activeReturn = returnBill?.epoch === viewerEpoch() ? returnBill : undefined;
+    const returnRetired = returnBill !== undefined && activeReturn === undefined;
+    const selectedId = returnRetired ? undefined : activeReturn?.id ?? selectedInvoice?.id;
+    const returnPhase = paymentReturn?.epoch === viewerEpoch() && paymentReturn.invoiceId === selectedId
+        ? paymentReturn.phase : undefined;
 
     // The open bill's state for its header, read the way its row reads it: from the ledger when that
     // read answered, else from the stored status and due date.
@@ -256,10 +282,12 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
         : false;
 
     const handleRowClick = (invoice: Invoice) => {
+        dismissPaymentReturnEntry(paymentReturn?.entryId);
         if (onOpenInvoice) {
             if (invoice.id) onOpenInvoice(invoice.id);
             return;
         }
+        setReturnBill(undefined);
         setSelectedInvoice(invoice);
     };
 
@@ -294,6 +322,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
 
     return (
         <div className="space-y-3">
+            {paymentReceived && !paymentReturn.invoiceId && <p role="status">Payment received</p>}
             {canManage && (
                 <div className="flex justify-end">
                     <button type="button" className="btn btn-blue" onClick={() => setEditorOpen(true)}>
@@ -376,7 +405,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                                 aria-label={invoiceRowLabel({
                                     number: String(invoiceNumberOf(invoice) ?? invoice.id),
                                     issuedBy: practice,
-                                    date: formatDate(invoice.date ?? invoice.meta?.lastUpdated),
+                                    date: billDateLine(invoice, state),
                                     total: formatMoney(invoiceTotalCents(invoice)),
                                     // The SAME word the row displays, from the same map.
                                     status: partPaid && remaining !== undefined
@@ -395,7 +424,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                                 {practice && <span className="ak-card__description ahr-bill-org">{practice}</span>}
                                 <span className="ahr-bill-l3">
                                     <span className="ak-card__description ahr-bill-date">
-                                        {formatDate(invoice.date ?? invoice.meta?.lastUpdated)}
+                                        {billDateLine(invoice, state)}
                                     </span>
                                     {/* The total only: tax is in the opened bill (Spencer 08-28, "tax goes
                                         away in the list views"). */}
@@ -436,8 +465,14 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
 
             {!onOpenInvoice && (
                 <Dialog
-                    open={selectedInvoice !== null}
-                    onOpenChange={(open) => { if (!open) setSelectedInvoice(null); }}
+                    open={!returnRetired && (selectedInvoice !== null || activeReturn !== undefined)}
+                    onOpenChange={(open) => { if (!open) {
+                        dismissPaymentReturnEntry(paymentReturn?.entryId);
+                        setSelectedInvoice(null); setReturnBill(undefined);
+                        const next = new URLSearchParams(searchParams);
+                        next.delete('invoice'); next.delete('session_id'); next.delete('practice');
+                        setSearchParams(next, { replace: true });
+                    } }}
                 >
                     <DialogContent showCloseButton={false} className="ahr-bill-dialog">
                         {/* The deck's bill header: the number, its state beside it, the close at the far
@@ -445,7 +480,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                         <DialogHeader className="ahr-bill-dialog-top">
                             <span className="ahr-bill-dialog-ttl">
                                 <DialogTitle>
-                                    Invoice {selectedInvoice ? (invoiceNumberOf(selectedInvoice) ?? selectedInvoice.id) : ''}
+                                    {selectedInvoice ? `Invoice ${invoiceNumberOf(selectedInvoice) ?? selectedInvoice.id}` : 'Your bill'}
                                 </DialogTitle>
                                 {selectedInvoice && (
                                     <InvoiceStatusMark
@@ -454,29 +489,43 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                                         className="ahr-bill-mark"
                                     />
                                 )}
+                                {selectedInvoice && (
+                                    <span className="ahr-bill-dialog-when">{billDateLine(selectedInvoice, invoiceState(selectedInvoice, headerOverdue))}</span>
+                                )}
                             </span>
                             <DialogClose aria-label="Close" className="ahr-bill-dialog-x">
                                 <X aria-hidden="true" />
                             </DialogClose>
                             <DialogDescription className="sr-only">Invoice details</DialogDescription>
                         </DialogHeader>
-                        {selectedInvoice && (
+                        {selectedId && (
                             <div className="ahr-bill-dialog-body">
+                            {paymentReceived && paymentReturn.invoiceId === selectedId && (
+                                <p role="status">Payment received</p>
+                            )}
+                            {returnPhase === 'confirming' && <p role="status">Confirming your payment…</p>}
+                            {returnPhase === 'unconfirmed' && <p role="status">Your payment is still being confirmed. Check this bill before paying again.</p>}
+                            {returnPhase === 'expired' && <p role="status">That payment did not go through. Nothing was charged.</p>}
                             <InvoiceDetail
                                 statusInHeader
-                                invoice={selectedInvoice}
+                                invoiceId={selectedId}
+                                invoice={selectedInvoice ?? undefined}
+                                refreshVersion={activeReturn ? reloadNonce : undefined}
                                 canManage={canManage}
                                 //: the Pay button additionally requires the PAY half of the
                                 // grant. A related person may be allowed to SEE the invoices without
                                 // being allowed to pay them, and `canPayBilling` is true for the
                                 // patient-self case, so self-pay is unchanged. InvoiceDetail itself
                                 // needs no change - it already derives its Pay button from patientPay.
-                                patientPay={patientPay && canPayBilling}
+                                patientPay={patientPay && canPayBilling && returnPhase !== 'confirming'}
                                 patientView={!canManage}
-                                practiceId={onPatientsHost ? practiceOf.get(selectedInvoice.id as string) : undefined}
+                                practiceId={onPatientsHost ? activeReturn?.practiceId ?? practiceOf.get(selectedId) : undefined}
                                 patientsHost={onPatientsHost}
                                 onChanged={(updated) => {
-                                    setSelectedInvoice(updated);
+                                    if (updated.id !== selectedId || (returnBill && returnBill.epoch !== viewerEpoch())) return;
+                                    const practiceId = activeReturn?.practiceId ?? practiceOf.get(selectedId);
+                                    if (onPatientsHost && practiceId) practiceBills.acceptRead(updated, practiceId);
+                                    setSelectedInvoice(current => current && current.id === updated.id && compareVersions(updated, current) === -1 ? current : updated);
                                     setInvoices((current) => current.map((invoice) => (invoice.id === updated.id ? updated : invoice)));
                                 }}
                             />
@@ -494,8 +543,9 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
 const PatientsHostInvoiceList = (props: PatientInvoiceListProps) => {
     const { patientState } = usePatientServiceContext();
     const { canView } = useCurrentBillingAccess();
-    const practiceBills = usePatientBills(patientState?.id, canView, 0);
-    return <InvoiceListBody {...props} practiceBills={practiceBills} />;
+    const [reloadNonce, setReloadNonce] = useState(0);
+    const practiceBills = usePatientBills(patientState?.id, canView, reloadNonce);
+    return <InvoiceListBody {...props} practiceBills={practiceBills} onInvoicePaid={() => setReloadNonce(nonce => nonce + 1)} />;
 };
 
 const PatientInvoiceList = (props: PatientInvoiceListProps) => (

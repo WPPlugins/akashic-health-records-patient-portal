@@ -32,6 +32,13 @@ interface Reservation {
 
 const owners = new Set<Registration>();
 const reserved = new Map<string, Reservation>();
+const finishListeners = new Set<() => void>();
+const publishFinish = () => finishListeners.forEach((listener) => listener());
+const subscribeFinish = (listener: () => void) => {
+    finishListeners.add(listener);
+    const leaveViewer = onViewerChange(listener);
+    return () => { finishListeners.delete(listener); leaveViewer(); };
+};
 
 /**
  * One visit as one signing-in sees it. The epoch moves on every change of person, acted-for subject or practice, so
@@ -81,10 +88,15 @@ export const admitFinish = (target: string, alive: () => boolean = () => true): 
     const epoch = viewerEpoch();
     const reservation: Reservation = { token: {}, alive: () => viewerEpoch() === epoch && alive() };
     reserved.set(target, reservation);
+    publishFinish();
     return {
         target,
         holds: () => reserved.get(target) === reservation && reservation.alive(),
-        release: () => { if (reserved.get(target) === reservation) reserved.delete(target); },
+        release: () => {
+            if (reserved.get(target) !== reservation) return;
+            reserved.delete(target);
+            publishFinish();
+        },
     };
 };
 
@@ -93,6 +105,10 @@ export const isFinishRefusal = (value: unknown): value is FinishRefusal =>
 
 /** A recording may not start while its visit is being finished. */
 export const finishReserved = (target: string): boolean => liveReservation(target) !== undefined;
+
+/** The same Finish reservation keeps every surface of its note still until the visit write settles. */
+export const useFinishReserved = (target: string): boolean =>
+    useSyncExternalStore(subscribeFinish, () => finishReserved(target));
 
 /** What a refused Finish tells the clinician; a second press of an admitted Finish says nothing. */
 export const finishBlockedMessage = (blocked: FinishRefusal['blocked']): string | null => {

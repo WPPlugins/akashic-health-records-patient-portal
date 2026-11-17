@@ -50,13 +50,15 @@ const todayKeyOf = (): string => {
 };
 
 export const RecordStream = () => {
-    const { events, showPractice, loading, error, partialError, measurementCount } = usePatientRecordStream();
+    const { events, showPractice, loading, error, partialError, measurementCount, failedParts, incompleteParts } = usePatientRecordStream();
     const [searchParams, setSearchParams] = useSearchParams();
-    // Medications sends vaccinations here with `?lens=now`: they live on the Now lens.
-    const [lens, setLens] = useState<Lens>(() => (searchParams.get("lens") === "now" ? "now" : "history"));
+
     // Back from a page History opened returns its filters and search, which this entry kept when the page opened.
     const returned = (useLocation().state as { history?: { filters: RecordFilters; query: string } } | null)?.history;
     const [ownFilters, setFilters] = useState<RecordFilters>(() => returned?.filters ?? {});
+    // Page 1 is the headings. The dated list shows only "everything about one condition", so clearing
+    // that condition returns to the headings.
+    const lens: Lens = ownFilters.about ? "history" : "now";
     // Under a record shell, Where IS the shell's practice: one choice, never two that can disagree. Every Where the
     // sheet offers goes to the shell, a practice from the record that is no longer one of the patient's included.
     const { governed, practice, choose } = useRecordPractice();
@@ -92,22 +94,16 @@ export const RecordStream = () => {
  */
     useEffect(() => {
         if (!searchParams.has("lens")) return;
-        if (searchParams.get("lens") === "now") setLens("now");
         const next = new URLSearchParams(searchParams);
         next.delete("lens");
         setSearchParams(next, { replace: true });
     }, [searchParams, setSearchParams]);
 
-    // A visit or result opened by its address belongs to History; left on Now, it would open onto nothing.
-    useEffect(() => {
-        if (detailOpen) setLens("history");
-    }, [detailOpen, location.pathname]);
 
     const about = searchParams.get("about");
     useEffect(() => {
         if (!about) return;
         setFilters({ about, aboutLabel: searchParams.get("name") ?? undefined });
-        setLens("history");
         const next = new URLSearchParams(searchParams);
         next.delete("about");
         next.delete("name");
@@ -153,14 +149,20 @@ export const RecordStream = () => {
     // Only a row that opens in the pane: a page of its own would carry the reader away from the record unasked.
     const firstOpenable = months.flatMap((month) => month.events).find((event) => event.to && opensInPane(event.to))?.to;
     useEffect(() => {
-        if (!twoPanes || lens !== "history" || detailOpen || loading || !firstOpenable) return;
+        if (!twoPanes || lens !== "history" || !filters.about || detailOpen || loading || !firstOpenable) return;
         if (searchParams.has("lens")) return;
         navigate(firstOpenable, { replace: true });
-    }, [twoPanes, lens, detailOpen, loading, firstOpenable, navigate, searchParams]);
-    const paneMode = lens === "history" && (twoPanes || detailOpen);
+    }, [twoPanes, lens, filters.about, detailOpen, loading, firstOpenable, navigate, searchParams]);
+    // Leaving one condition's records returns to the headings, with the condition chip cleared.
+    const backToHeadings = useCallback(() => {
+        setFilters({});
+        setQuery("");
+    }, []);
+    // A visit or result opens beside whichever list is showing, or in its place on a phone.
+    const paneMode = detailOpen || (lens === "history" && twoPanes);
 
     return (
-        <div className={detailOpen && lens === "history" ? "ahr-rs ahr-rs--open" : "ahr-rs"}>
+        <div className={detailOpen ? "ahr-rs ahr-rs--open" : "ahr-rs"}>
             {/* 🔻 NO HEADING HERE, AND THAT IS THE FIX RATHER THAN AN OMISSION.
                 🔴 Seen in a browser 2026-08-26: the page carried the title TWICE, stacked — the shell’s
                 own `h2` in `PatientPage.tsx:734`, then this one directly under it. Every source test
@@ -172,30 +174,17 @@ export const RecordStream = () => {
                 task list uses. ⛔ Not a row of chips: there are exactly two lenses and there will not
                 be a third, so a control that can grow is the wrong promise. */}
             {/* The shared segmented control draws it; the page keeps only the two equal columns. */}
-            <div role="tablist" aria-label="How to look at your record" className="ak-tabs ak-tabs--segmented ahr-rs-tabs">
-                {(["now", "history"] as const).map((value) => (
-                    <button
-                        key={value}
-                        type="button"
-                        role="tab"
-                        aria-selected={lens === value}
-                        data-state={lens === value ? "active" : "inactive"}
-                        onClick={() => setLens(value)}
-                        className="ak-tab"
-                    >
-                        {value === "now" ? "Now" : "History"}
-                    </button>
-                ))}
-            </div>
-
             <div
                 className={`${paneMode ? "ahr-rs-panes ahr-rs-panes--two" : "ahr-rs-panes"}${
-                    detailOpen && lens === "history" ? " ahr-rs-panes--open" : ""
+                    detailOpen ? " ahr-rs-panes--open" : ""
                 }`}
             >
             <div className="ahr-rs-list">
             {lens === "history" && (
                 <>
+                    <button type="button" onClick={backToHeadings} className="ak-link ahr-rs-tohead">
+                        Back to My Visits &amp; Results
+                    </button>
                     {/* 🔎 ONE BAR: a box that searches, and one control that opens every facet.
                         🚨 Spencer: *"all of these selects in a row won't work in the real world, they
                         already run off the screen."* ⇒ The facet count is fixed and the width is not, so
@@ -271,7 +260,7 @@ export const RecordStream = () => {
             )}
 
             {lens === "now" ? (
-                <HealthSummary />
+                <HealthSummary stream={{ events, loading, failedParts, incompleteParts }} />
             ) : loading ? (
                 /* A LOADING RECORD IS NOT AN EMPTY ONE, and on a health record the difference is
  between a slow page and a frightening one. */
@@ -320,7 +309,7 @@ export const RecordStream = () => {
                         title="No visits or results yet"
                         description={(measurementCount > 0 && READINGS_PATH
                             ? "Your readings and measurements are on their own page. "
-                            : "") + "Visits, results, prescriptions, conditions and readings appear here as they happen, from every practice you see. Your allergies and the medicines you take now are under Now."}
+                            : "") + "Visits, results, prescriptions, conditions and readings appear here as they happen, from every practice you see."}
                         action={
                             <div className="flex flex-wrap justify-center gap-2">
                                 {/* Readings that belong to no visit or result are not History events, and Now does not list them. */}
@@ -329,8 +318,8 @@ export const RecordStream = () => {
                                         Show readings
                                     </button>
                                 )}
-                                <button type="button" onClick={() => setLens("now")} className="btn btn-blue-ghost-sm">
-                                    Show Now
+                                <button type="button" onClick={backToHeadings} className="btn btn-blue-ghost-sm">
+                                    Back to My Visits &amp; Results
                                 </button>
                             </div>
                         }
@@ -352,15 +341,6 @@ export const RecordStream = () => {
                             name={aboutName}
                             events={shown}
                         />
-                    )}
-                    {/* Allergies and what is taken now are not events; say where they are. */}
-                    {!narrowed && (
-                        <p className="mb-3">
-                            Your allergies and the medicines you take now are under Now.{" "}
-                            <button type="button" onClick={() => setLens("now")} className="btn btn-blue-ghost-sm">
-                                Show Now
-                            </button>
-                        </p>
                     )}
                     {months.map((month) => (
                         <section key={month.key} aria-label={month.label}>
@@ -400,7 +380,7 @@ export const RecordStream = () => {
                 rendering either way. Everything the patient narrowed the record with - the chips, the
                 search term - is local state in this component, so the only thing that protects it is
                 not unmounting. */}
-            {lens === "history" && <RecordDetailOverlay />}
+            <RecordDetailOverlay />
             </div>
         </div>
     );

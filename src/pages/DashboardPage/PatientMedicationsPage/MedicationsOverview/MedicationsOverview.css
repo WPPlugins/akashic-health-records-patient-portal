@@ -170,3 +170,26 @@
   font-size: var(--ak-font-13);
   color: var(--ink-muted);
 }
+
+/* Medicines page 2: Current and History tabs, and History folded one row per medicine. */
+#akashic-health-records-patient-portal-root .ak-meds__tabs {
+  margin-bottom: 12px;
+}
+
+#akashic-health-records-patient-portal-root .ak-meds__group {
+  padding: 0 12px 12px;
+}
+
+#akashic-health-records-patient-portal-root .ak-meds__group-sum {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 12px 0;
+  cursor: pointer;
+}
+
+#akashic-health-records-patient-portal-root .ak-meds__group-name {
+  flex: 1 1 auto;
+  font-weight: var(--ak-heading-weight);
+}

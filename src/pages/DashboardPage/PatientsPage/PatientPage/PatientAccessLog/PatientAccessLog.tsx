@@ -8,6 +8,8 @@ import type { HistoryRow } from '../../../../../utils/history/collapseHistory';
 import { isRefusedRead } from '../../../../../utils/fetchFailureMessage';
 import { forThisViewer, ownedRead } from '../../../../../utils/ownedRead';
 import { onViewerChange, viewerEpoch } from '../../../../../utils/writeThroughHold';
+import { describeChange } from '../../../../../utils/history/describeChange';
+import { accessLogName, accessLogPatientText } from '../../../../../utils/accessLogDisplay';
 
 // How long the log may take before the screen says it could not be loaded.
 const ACCESS_LOG_READ_DEADLINE_MS = 20_000;
@@ -56,7 +58,7 @@ const describeRow = (row: HistoryRow): string => {
 
     return row.kind === 'access'
         ? 'accessed this record'
-        : `changed the patient's ${row.detail[0]?.resourceType ?? 'record'}`;
+        : accessLogPatientText(describeChange(row.detail[0]?.action, row.detail[0]?.resourceType, row.detail[0]?.outcome));
 };
 
 // The cross-org marker rides on the individual events, not the collapsed row, so it is read off the
@@ -210,7 +212,7 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
     }
 
     return (
-        <div className="space-y-3">
+        <div className="space-y-3 min-w-0 max-w-full [overflow-wrap:anywhere]">
             <p className="text-sm text-muted-foreground">
                 Who accessed and who changed this patient's record. Accesses are shown for your
                 organization; changes are shown from every practice that holds this record.
@@ -242,7 +244,7 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
 
             <div className="space-y-2">
                 {rows.map((row, index) => (
-                    <div key={`${row.actorReference ?? 'unknown'}-${row.from}-${index}`} className="rounded border p-3">
+                    <div key={`${row.actorReference ?? 'unknown'}-${row.from}-${index}`} className="rounded border p-3 min-w-0 max-w-full">
                         <div className="flex items-start gap-2">
                             {row.kind === 'session' ? (
                                 <LogIn className="size-4 mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -252,9 +254,9 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
                                 <PencilLine className="size-4 mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                             )}
 
-                            <div className="flex-1">
+                            <div className="flex-1 min-w-0">
                                 <p className="text-sm">
-                                    <span className="font-medium">{row.actorName}</span>
+                                    <span className="font-medium">{accessLogName(row.actorName, row.actorReference) || 'Name not recorded'}</span>
                                     {row.organizationName && (
                                         <span className="text-muted-foreground">
                                             {' · '}
@@ -281,6 +283,10 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
                                         {practiceLine(row)}
                                     </p>
                                 )}
+                                <details className="mt-2 min-w-0 max-w-full text-xs">
+                                    <summary className="cursor-pointer">Details</summary>
+                                    <pre className="mt-2 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(row.detail, null, 2)}</pre>
+                                </details>
                             </div>
                         </div>
                     </div>

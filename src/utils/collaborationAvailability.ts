@@ -9,6 +9,9 @@ import { useTenant } from '../services/TenantService.tsx';
  */
 export type CollaborationAvailability = 'available' | 'unavailable' | 'checking' | 'unknown';
 
+/** A role the practice did not give collaboration teams is told so, never that the list failed. */
+export const COLLABORATION_TEAMS_ROLE_DENIAL = "Your role does not include collaboration teams.";
+
 export const SANDBOX_TEAMS_UNAVAILABLE =
     'Collaboration teams are not available in the sandbox. Teams, their invitations and their messages work only in your live practice.';
 

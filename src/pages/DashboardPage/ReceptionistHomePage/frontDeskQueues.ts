@@ -51,7 +51,7 @@ export interface FrontDeskRow {
   queue: FrontDeskQueueKey;
   patientId: string;
   patientName: string;
-  /** Left-hand time column: the clock time today, or a weekday for something further out. */
+  /** Today's time, or a date and time for a future request. */
   time: string;
   /** The muted detail line. Never carries a clinical reason - see `roomsDetail` below. */
   detail: string;
@@ -324,10 +324,11 @@ const formatTime = (iso: string | undefined, now: number): string => {
 
   const date = new Date(at);
   if (at >= dayStart.getTime() && at < dayEnd.getTime()) {
-    return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+    return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short' });
   }
-  // Something further out - a self-booking two days away. The weekday is what a front desk reads.
-  return date.toLocaleDateString('en-US', { weekday: 'short' });
+  const day = date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const time = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short' });
+  return `${day}\n${time}`;
 };
 
 /**
@@ -471,6 +472,8 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
       // sitting there for an hour. No clock, and the state reads "ready" rather than "waiting".
       const since = startMs(item.encounter?.period?.start);
       const waitingMinutes = since === undefined ? 0 : minutesBetween(since, now);
+      const appointmentStart = startMs(item.appointment?.start);
+      const checkedInEarly = appointmentStart !== undefined && now < appointmentStart;
 
       // An incomplete task list is an EXCEPTION and rises to the state column, in amber as drawn; a complete
       // one is information and rides the detail line. Reconciles the spec's §3.0 ("every row that names a
@@ -487,9 +490,11 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
           }
         : waitingMinutes >= WAITING_ROOM_PATIENCE_MINUTES
           ? { label: 'waiting', tone: 'bad' as StateTone }
-          : rooming
-            ? { label: 'ready', tone: 'good' as StateTone }
-            : { label: 'checked in', tone: 'plain' as StateTone };
+          : checkedInEarly
+            ? { label: 'checked in early', tone: 'plain' as StateTone }
+            : rooming
+              ? { label: 'ready', tone: 'good' as StateTone }
+              : { label: 'checked in', tone: 'plain' as StateTone };
 
       queues.waitingRoom.push({
         ...base,
@@ -508,23 +513,30 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
 
     if (queue === 'still-to-come') {
       const tasks = taskInfo(summary);
+      // Owed agreements stop check-in, so the desk sorts them out before the patient arrives: the visit is
+      // listed under Needs attention rather than counted as nothing needing the desk.
+      if (flag) {
+        queues.needsYou.push({
+          ...base,
+          queue: 'needs-you',
+          detail: detailOf(practitioner, tasks?.label),
+          state: { label: flag, tone: 'warn' },
+          action: tasks?.outstanding ? { kind: 'send', label: 'Send' } : undefined,
+          rail: 'none',
+        });
+        continue;
+      }
       queues.stillToCome.push({
         ...base,
-        // The flag rides the detail line only when outstanding tasks hold the state column; otherwise
-        // the state column carries it and the line would repeat it.
-        detail: detailOf(practitioner, tasks?.label, tasks?.outstanding ? flag : undefined),
+        detail: detailOf(practitioner, tasks?.label),
         state: tasks?.outstanding
           ? {
               label: tasks.dueHereLabel ?? tasks.label,
               tone: 'warn',
             }
-          // Owed agreements are an exception too: check-in will stop on them. The detail line is too
-          // narrow at desk widths to show a marker at its end, so it takes the empty state column.
-          : flag
-            ? { label: flag, tone: 'warn' }
           // "Booked" carries NO marker at all. It is the default, and the absence of a marker is the
           // cleanest way to say nothing is wrong.
-            : { label: '', tone: 'plain' },
+          : { label: '', tone: 'plain' },
         action: tasks?.outstanding ? { kind: 'send', label: 'Send' } : undefined,
         rail: 'none',
       });

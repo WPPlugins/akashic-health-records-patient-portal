@@ -8,6 +8,7 @@ export type NotificationDestination =
     | { kind: 'appointment'; id: string }
     | { kind: 'task'; id: string }
     | { kind: 'message'; id: string }
+    | { kind: 'bill'; id: string }
     | { kind: 'record' }
     | { kind: 'home' };
 
@@ -68,6 +69,8 @@ export const destinationPath = (destination: NotificationDestination): string =>
             return '/dashboard/messages';
         case 'record':
             return '/dashboard/patient';
+        case 'bill':
+            return `/dashboard/my-invoices?invoice=${encodeURIComponent(destination.id)}`;
         default:
             return '/dashboard/home';
     }

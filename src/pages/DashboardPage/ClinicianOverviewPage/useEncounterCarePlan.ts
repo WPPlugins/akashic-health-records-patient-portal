@@ -1,3 +1,5 @@
+import { useOwnEntryAnswer } from '../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../utils/conditionContentClass';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CarePlan, Goal, Observation, Patient, Task } from 'fhir/r4';
 import {
@@ -77,6 +79,7 @@ export interface OtherPracticePlan {
 }
 
 export interface EncounterCarePlan {
+    ownEntry: ReturnType<typeof useOwnEntryAnswer>;
     /** This practice's current plan, the one Add writes to. Undefined offers a new plan, whatever others hold. */
     plan?: CarePlan;
     otherPracticePlans: OtherPracticePlan[];
@@ -118,6 +121,7 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
     const { listTeams } = useCollaborationTeamServiceContext();
 
     const [plan, setPlan] = useState<CarePlan | undefined>();
+    const ownEntry = useOwnEntryAnswer(`${patient?.id ?? ''}|${plan?.id ?? 'new'}|${plan?.meta?.versionId ?? ''}`, plan, !plan, OWN_ENTRY_PRODUCERS.CarePlan);
     const [othersCurrent, setOthersCurrent] = useState<CarePlan[]>([]);
     const [tasks, setTasks] = useState<Task[]>([]);
     const [goals, setGoals] = useState<Goal[]>([]);
@@ -367,6 +371,7 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
 
     // The deliberate check an unconfirmed change asks for. A read that fails or runs out of time keeps the hold.
     const reload = useCallback(async () => {
+        ownEntry.clear();
         const owner = writeScope.start();
         try {
             const read = await load(owner, true);
@@ -374,13 +379,13 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
         } finally {
             owner.retire();
         }
-    }, [load, writeScope, reconcile]);
+    }, [load, writeScope, reconcile, ownEntry.clear]);
 
     const startPlan = useCallback(async (title: string) => {
         if (!patient || !currentOrganizationId) return false;
         const draft = buildDraftCarePlan({ patient, title, organizationId: currentOrganizationId });
-        return write((transport) => createCarePlan(draft, transport), planSeen(draft, currentOrganizationId, lastRead.current?.plans));
-    }, [patient, currentOrganizationId, createCarePlan, write]);
+        return write((transport) => createCarePlan(draft, transport, ownEntry.source), planSeen(draft, currentOrganizationId, lastRead.current?.plans));
+    }, [patient, currentOrganizationId, createCarePlan, write, ownEntry.source]);
 
     const addInstruction = useCallback(async (input: Omit<NewInstructionInput, 'plan' | 'patient'>) => {
         if (!plan || !patient || isStopped(plan)) return false;
@@ -410,8 +415,8 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
     const shareWithTeam = useCallback(async (teamId: string | undefined) => {
         if (!plan || isStopped(plan)) return false;
         // Built on the plan held here, so written only over its version.
-        return write((transport) => updateCarePlan(withCarePlanTeam(plan, teamId), plan.meta?.versionId, transport), planMovedOn(plan), plan.id);
-    }, [plan, updateCarePlan, write]);
+        return write((transport) => updateCarePlan(withCarePlanTeam(plan, teamId), plan.meta?.versionId, transport, ownEntry.source), planMovedOn(plan), plan.id);
+    }, [plan, updateCarePlan, write, ownEntry.source]);
 
     /**
      * The patient's OTHER goals - the ones this plan does not already address.
@@ -473,8 +478,8 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
     // The moment the plan becomes the patient's to see. Draft until then, which is what the footer says.
     const giveToPatient = useCallback(async () => {
         if (!plan || isStopped(plan)) return false;
-        return write((transport) => updateCarePlan({ ...plan, status: 'active' }, plan.meta?.versionId, transport), planMovedOn(plan), plan.id);
-    }, [plan, updateCarePlan, write]);
+        return write((transport) => updateCarePlan({ ...plan, status: 'active' }, plan.meta?.versionId, transport, ownEntry.source), planMovedOn(plan), plan.id);
+    }, [plan, updateCarePlan, write, ownEntry.source]);
 
     const patientTeams = useMemo(
         () => teamsForPatient(teams, patient?.id),
@@ -484,6 +489,7 @@ export const useEncounterCarePlan = (patient?: Patient): EncounterCarePlan => {
     const sharing = useMemo(() => describePlanSharing(plan, teams), [plan, teams]);
 
     return {
+        ownEntry,
         plan,
         otherPracticePlans,
         activities,

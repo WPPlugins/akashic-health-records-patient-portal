@@ -1,4 +1,5 @@
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -153,16 +154,18 @@ export const useImmunizationService = () => {
         return get<Bundle<Immunization>>(`${API_URL}/Immunization/${id}/_history`, options);
     }, [get]);
 
-    const createImmunization = useCallback(async (immunization: Immunization, transport?: SaveTransport): Promise<Immunization> => {
+    // `source`: the clinician's own-entry answer; with it the server builds the record and records where it came from.
+    const createImmunization = useCallback(async (immunization: Immunization, transport?: SaveTransport, source?: EntrySource): Promise<Immunization> => {
         let params = new URLSearchParams();
 
         params.append('patient', extractReferenceId(immunization.patient) as string);
 
-        return post<Immunization>(`${API_URL}/Immunization?${params.toString()}`, immunization, { ...transport });
+        return post<Immunization>(`${API_URL}/Immunization?${params.toString()}`,
+            source ? ownEntryBody('nativeEntry', immunization, source) : immunization, { ...transport });
     }, [post, extractReferenceId]);
 
-    const updateImmunization = useCallback(async (immunization: Immunization): Promise<Immunization> => {
-        return put<Immunization>(`${API_URL}/Immunization/${immunization.id}`, immunization);
+    const updateImmunization = useCallback(async (immunization: Immunization, source?: EntrySource): Promise<Immunization> => {
+        return put<Immunization>(`${API_URL}/Immunization/${immunization.id}`, source ? ownEntryBody('nativeEdit', immunization, source) : immunization);
     }, [put]);
 
     const deleteImmunization = useCallback(async (immunization: Immunization): Promise<Immunization> => {
@@ -385,7 +388,7 @@ export const useImmunizationService = () => {
         formatDateTimeForInput
     ]);
 
-    const getImmunizationDisplay = (immunization: Immunization): string => {
+    const getImmunizationDisplay = (immunization: Immunization, withDate = true): string => {
         if (!immunization) {
             return 'Vaccine';
         }
@@ -405,7 +408,9 @@ export const useImmunizationService = () => {
         // that day, and a year or month as it was recorded rather than as a guessed day.
         let dateSuffix = '';
         const at = immunization.occurrenceDateTime;
-        if (at) {
+        if (!withDate) {
+            // The caller shows the date on its own line.
+        } else if (at) {
             const shown = at.includes('T')
                 ? `${formatDisplayDate(at)}, ${formatTimeOfDay(at)}`
                 : /^\d{4}-\d{2}-\d{2}$/.test(at) ? formatDisplayDate(at) : at;

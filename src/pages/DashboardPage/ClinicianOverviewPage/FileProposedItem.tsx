@@ -18,6 +18,18 @@ import { useObservationServiceContext } from '../../../services/ObservationServi
 import { OPERATION_NOT_SAVED_MESSAGE, OPERATION_REUSED_MESSAGE, OPERATION_UNAVAILABLE_MESSAGE, operationNotYetAdmitted, operationReused, operationUnconfirmed } from '../../../utils/observationOperation';
 import { RecoveryFull, RecoveryUnavailable } from '../../../utils/messaging/sendRecovery';
 import { useVisitNoteWriteAccess, withVisitNoteTransport } from './visitNoteWriteAccess';
+import { useOwnEntryAnswer } from '../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../utils/conditionContentClass';
+import { OwnEntryQuestion } from '../../../components/ui/own-entry-question';
+
+const SOURCE_PRODUCERS = {
+    allergy: OWN_ENTRY_PRODUCERS.AllergyIntolerance,
+    immunization: OWN_ENTRY_PRODUCERS.Immunization,
+    medication: OWN_ENTRY_PRODUCERS.MedicationRequest,
+    observation: OWN_ENTRY_PRODUCERS.Observation,
+    procedure: OWN_ENTRY_PRODUCERS.Procedure,
+};
+const NO_SOURCE_PRODUCERS = new Set<string>();
 
 /**
  * The one proposed item currently being added, and the write behind it.
@@ -55,6 +67,9 @@ export const FileProposedItem: React.FC<Props> = ({
     const fileRecordItem = useFileRecordItem();
     const signedIn = useAuthServiceContext();
     const { currentUser } = signedIn;
+    const producers = SOURCE_PRODUCERS[proposal.kind as keyof typeof SOURCE_PRODUCERS];
+    const ownEntry = useOwnEntryAnswer(JSON.stringify([proposal.id, patient?.id, proposal.prefilled]), undefined, true,
+        producers ?? NO_SOURCE_PRODUCERS);
     const writeAccess = useVisitNoteWriteAccess();
     const paused = Boolean(writeAccess && !writeAccess.allowed);
 
@@ -172,6 +187,7 @@ export const FileProposedItem: React.FC<Props> = ({
                 practitioner: currentUser?.fhir as Practitioner | undefined,
                 operation: { ...operation, transport: withVisitNoteTransport(operation.transport, writeAccess) },
                 operationId,
+                source: producers ? ownEntry.source : undefined,
             });
             if (operationId) reading.settled(operationId);
             if (!operation.belongs()) return;
@@ -244,6 +260,9 @@ export const FileProposedItem: React.FC<Props> = ({
             */
             error={error}
             notice={<>
+                {producers && ownEntry.asks && <OwnEntryQuestion name="proposed-item-source" value={ownEntry.source}
+                    onChange={ownEntry.setSource} editing={false}
+                    disabled={saving || paused || unconfirmed || Boolean(unlinked) || (isReading && Boolean(reading.earlier))} />}
                 {paused && <p role="status" className="ak-field-help">
                     {writeAccess?.state === 'checking' ? 'Checking who can write this visit note…' : <>
                         We could not check who can write this visit note.{' '}

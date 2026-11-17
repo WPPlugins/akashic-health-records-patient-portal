@@ -83,6 +83,11 @@ interface ExtendedQuestionnaireResponseItem extends QuestionnaireResponseItem {
 
 const API_URL = environment.fhirClinicalApi;
 
+const ANSWER_OPTION_KEYS: Record<string, string> = {
+    choice: 'valueCoding', 'open-choice': 'valueCoding',
+    integer: 'valueInteger', date: 'valueDate', time: 'valueTime', string: 'valueString',
+};
+
 const TAG_BASE_URL = 'https://akashichealthrecords.com/fhir/tags';
 const TAG_SYSTEMS = {
     QUESTIONNAIRE: `${TAG_BASE_URL}/questionnaire`,
@@ -304,6 +309,21 @@ export const useQuestionnaireService = () => {
         if (!isPinnedEdition(read, pin)) throw new Error(PIN_UNREADABLE);
         return read;
     }, [get]);
+
+    /**
+     * The form as these answers were given on it. Answers saved on a pinned edition are shown on that edition, since
+     * the latest one may ask different questions; answers with no edition use the form as it is now.
+     */
+    const fetchAnsweredQuestionnaire = useCallback(async (response: QuestionnaireResponse): Promise<Questionnaire> => {
+        const reference = response.questionnaire ?? '';
+        const version = response.extension?.find((extension: Extension) => extension.url === RESPONSE_EDITION_EXTENSION)?.valueId;
+        const questionnaireId = questionnaireIdFromReference(reference);
+        const organizationId = response.meta?.tag?.find((tag) => tag.system === TAG_SYSTEMS.ORGANIZATION)?.code;
+        if (version && questionnaireId && organizationId) {
+            return fetchQuestionnaireEdition({ questionnaireId, version }, { organizationId, admit: () => {} });
+        }
+        return fetchQuestionnaire(reference, organizationId);
+    }, [fetchQuestionnaire, fetchQuestionnaireEdition]);
 
     const fetchQuestionnaireHistory = useCallback(async (id: string, count: number = 20): Promise<Bundle<Questionnaire>> => {
         return get<Bundle<Questionnaire>>(`${API_URL}/Questionnaire/${id}/_history?_count=${count}`);
@@ -591,11 +611,17 @@ export const useQuestionnaireService = () => {
                 return { [valueKey]: value };
             });
 
-            transformedAnswerOption = (answerOption ?? [])
-                .filter((option: { initialSelected: boolean, value: any }) => option.value.code && option.value.display)
+            // FHIR lets only these types hold options, each in its own value type. Options left over
+            // from an earlier type are dropped, or the server refuses the whole questionnaire.
+            const optionKey = ANSWER_OPTION_KEYS[questionType] ?? '';
+            transformedAnswerOption = (optionKey ? answerOption ?? [] : [])
+                .filter((option: { initialSelected: boolean, value: any }) => optionKey === 'valueCoding'
+                    ? option.value?.code && option.value?.display
+                    : optionKey === 'valueInteger' ? Number.isInteger(option.value) : typeof option.value === 'string' && option.value !== '')
                 .map((option: { initialSelected: boolean, value: any }) => {
                     const answerOptionExtensions: Extension[] = [];
                     const { initialSelected, value } = option;
+                    if (optionKey !== 'valueCoding') return { initialSelected, [optionKey]: value };
                     const { score, ...withoutScore } = value;
 
                     // `if (score)` dropped a score of 0, the first answer of most scored instruments.
@@ -608,7 +634,7 @@ export const useQuestionnaireService = () => {
 
                     return {
                         initialSelected: initialSelected,
-                        [valueKey]: withoutScore,
+                        [optionKey]: withoutScore,
                         ...(answerOptionExtensions?.length && { extension: answerOptionExtensions })
                     };
                 });
@@ -1268,7 +1294,7 @@ export const useQuestionnaireService = () => {
         return get<Bundle<QuestionnaireResponse>>(`${API_URL}/QuestionnaireResponse/${id}/_history?_count=${count}`);
     }, [get]);
 
-    const createQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse, taskId?: string, transport?: Partial<SaveTransport>): Promise<QuestionnaireResponse> => {
+    const createQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse, taskId?: string, transport?: Partial<SaveTransport> & { organizationId?: string }): Promise<QuestionnaireResponse> => {
         let params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(resource.subject) as string);
@@ -1284,7 +1310,7 @@ export const useQuestionnaireService = () => {
         return post<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse?${params.toString()}`, resource, transport);
     }, [post, extractReferenceId]);
 
-    const updateQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse, transport?: Partial<SaveTransport>): Promise<QuestionnaireResponse> => {
+    const updateQuestionnaireResponse = useCallback(async (resource: QuestionnaireResponse, transport?: Partial<SaveTransport> & { organizationId?: string }): Promise<QuestionnaireResponse> => {
         return put<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse/${resource.id}`, resource, transport);
     }, [put]);
 
@@ -1673,6 +1699,7 @@ export const useQuestionnaireService = () => {
         fetchValueSets,
         fetchQuestionnaire,
         fetchQuestionnaireEdition,
+        fetchAnsweredQuestionnaire,
         fetchQuestionnaireHistory,
         createQuestionnaire,
         updateQuestionnaire,

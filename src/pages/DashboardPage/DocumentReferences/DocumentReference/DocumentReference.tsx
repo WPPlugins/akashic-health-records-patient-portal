@@ -1,3 +1,6 @@
+import { OwnEntryQuestion } from '../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../utils/conditionContentClass';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
@@ -23,7 +26,7 @@ import { Button } from '../../../../components/ui/button';
 import { SAVED_WITHHELD_MESSAGE } from '../../../../utils/documentListScope';
 import { isStaffExperience } from '../../../../utils/mountContext';
 import { isFiledOriginal, keepFiledLineage } from '../../../../utils/records/filedOriginal';
-import { filingOwnerOf, useDocumentFiling, type FilingTarget } from '../../../../services/DocumentFilingService';
+import { documentAnswersRequest, filingOwnerOf, useDocumentFiling, type FilingTarget } from '../../../../services/DocumentFilingService';
 import { useSaveScope } from '../../../../utils/saveOperation';
 
 interface EditDocumentReferencePageProps {
@@ -101,6 +104,8 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
     const ticketRef = useRef(0);
 
     const isNew = documentId === 'new';
+    const ownEntry = useOwnEntryAnswer(!isRoot ? `${patientState?.id}:${documentId}:${documentReference?.meta?.versionId ?? ''}` : undefined,
+        documentReference, isNew, OWN_ENTRY_PRODUCERS.DocumentReference);
     // A patient or helper sends a document only in answer to a practice's request, never from a blank form.
     const noStandingAdd = isNew && !isRoot && !!userRole && (userRole === USER_ROLES?.PATIENT || userRole === USER_ROLES?.RELATED_PERSON);
     const spacerMargin = '24px';
@@ -154,6 +159,8 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
     const methods = useForm({ defaultValues: emptyDocumentForm() });
 
     const { handleSubmit, reset } = methods;
+    const requestAnswer = documentAnswersRequest(methods.watch('context.related'));
+    const entrySource = !isRoot && patientState && !requestAnswer ? ownEntry.source : undefined;
 
     const init = useCallback((documentReference: DocumentReference) => {
         if (canonicalRef.current && canonicalRef.current.id === documentReference.id && compareVersions(documentReference, canonicalRef.current) === -1) return;
@@ -248,7 +255,7 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
 
         try {
             if (isNew) {
-                const created = await operation.step(() => createDocumentReference(transformToFhirDocumentReference(data, isRoot ? undefined : patientState, wpOrganization.current as Organization), { filingId: filing.filingId(), transport: operation.transport }), true);
+                const created = await operation.step(() => createDocumentReference(transformToFhirDocumentReference(data, isRoot ? undefined : patientState, wpOrganization.current as Organization), { filingId: filing.filingId(), transport: operation.transport, source: entrySource }), true);
                 if (!alive()) return;
                 if (!created) {
                     setSavedWithheld(true);
@@ -267,7 +274,7 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
                 const updated = await operation.step(() => updateDocumentReference(keepFiledLineage(documentReference, {
                     id: documentReference?.id,
                     ...transformToFhirDocumentReference(data, patientState, wpOrganization.current as Organization)
-                }), { filingId: filing.filingId(), transport: operation.transport }), true);
+                }), { filingId: filing.filingId(), transport: operation.transport, source: entrySource, basedOn: editedVersion }), true);
                 if (!alive()) return;
                 if (!updated?.id || !updated.meta?.versionId) {
                     setSavedWithheld(true);
@@ -275,6 +282,7 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
                     setSuccess(SAVED_WITHHELD_MESSAGE);
                     return;
                 }
+                ownEntry.clear();
                 init(updated);
                 setFilingRound((round) => round + 1);
             }
@@ -417,6 +425,8 @@ const DocumentReferenceInScope: React.FC<EditDocumentReferencePageProps> = ({ is
 
                         <ScrollableTab>
                             <ProfileLayoutContainer>
+                                {!isRoot && patientState && !requestAnswer && ownEntry.asks && <OwnEntryQuestion name="document-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                                    editing={ownEntry.editing} disabled={submitting || archived || locked} />}
                                 <FhirDocumentReference isRoot={isRoot}
                                                        elevated={true}
                                                        filing={filingTarget ? filing : undefined}

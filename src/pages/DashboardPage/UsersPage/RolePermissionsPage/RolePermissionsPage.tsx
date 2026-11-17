@@ -27,9 +27,10 @@ import {
     type RolePermissionChange,
     type RoleRow,
 } from '../../../../utils/rolePermissionMatrix.ts';
+import { isRetryableFailure, refusalSentence } from '../../../../utils/fetchFailureMessage';
 import './RolePermissionsPage.css';
 
-type CellStatus = { state: 'saving' } | { state: 'saved' } | { state: 'failed'; retry: RolePermissionChange };
+type CellStatus = { state: 'saving' } | { state: 'saved' } | { state: 'failed'; retry: RolePermissionChange; reason?: string; retryable: boolean };
 type Option = { value: string; label: string; detail?: string; disabled?: boolean };
 
 // admin-v2 "Edit a permission in place": one line under each choice, saying what that level grants
@@ -249,7 +250,8 @@ const RolePermissionsPage = () => {
                 }), 2500));
             } catch (saveError) {
                 console.error('Failed to save a role permission:', saveError);
-                setStatus((current) => ({ ...current, [cellKey]: { state: 'failed', retry: change } }));
+                setStatus((current) => ({ ...current, [cellKey]: {
+                    state: 'failed', retry: change, reason: refusalSentence(saveError), retryable: isRetryableFailure(saveError) } }));
             }
         });
     };
@@ -368,13 +370,16 @@ const RolePermissionsPage = () => {
                 return (
                     <DismissibleAlert key={cellKey} status="error" onDismiss={() => clearStatus(cellKey)}>
                         {roleName(row)} · {partLabel(part)}: Couldn&rsquo;t save. Permission is still {describeCurrent(row, cellKey)}.{' '}
-                        <button
-                            type="button"
-                            className="btn btn-blue-ghost"
-                            onClick={() => failed?.state === 'failed' && requestChange(row, cellKey, failed.retry)}
-                        >
-                            Try again
-                        </button>
+                        {failed?.state === 'failed' && failed.reason ? <>{failed.reason}{' '}</> : null}
+                        {failed?.state === 'failed' && (failed.retryable || !failed.reason) ? (
+                            <button
+                                type="button"
+                                className="btn btn-blue-ghost"
+                                onClick={() => requestChange(row, cellKey, failed.retry)}
+                            >
+                                Try again
+                            </button>
+                        ) : null}
                     </DismissibleAlert>
                 );
             })}

@@ -255,3 +255,8 @@
   padding-top: 2px;
 }
 
+#akashic-health-records-patient-portal-root .ahr-bill-dialog-when {
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--ink-muted);
+}

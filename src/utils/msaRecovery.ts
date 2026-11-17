@@ -1,5 +1,6 @@
 import type { AcceptMsaRequest } from '../services/BAAService';
 import type { MsaPreview } from './msaAgreement';
+import { legacyHoldKeys, legacyHoldMatches, legacyHoldPresent, LegacyHoldError, legacyLocal, stackLocalStorage } from './stackScopedStorage';
 
 export type HeldMsaOperation = { organizationId: string; actorId: string; request: AcceptMsaRequest; preview: MsaPreview };
 export const msaObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
@@ -50,21 +51,33 @@ const decodeHeld = (raw: string, organizationId: string, actorId: string): HeldM
 
 export const readHeldMsa = (organizationId: string, actorId: string): HeldMsaOperation | 'unavailable' | undefined => {
     try {
-        const raw = window.localStorage.getItem(heldMsaKey(organizationId, actorId));
+        const raw = stackLocalStorage.getItem(heldMsaKey(organizationId, actorId));
         if (raw) return decodeHeld(raw, organizationId, actorId);
         // Each act keeps its own record: a concurrent pointer clear cannot lose another window's reference.
         const prefix = heldMsaKey(organizationId, actorId) + '.op.';
         const keys: string[] = [];
-        for (let i = 0; i < window.localStorage.length; i += 1) {
-            const key = window.localStorage.key(i);
+        for (let i = 0; i < stackLocalStorage.length; i += 1) {
+            const key = stackLocalStorage.key(i);
             if (key?.startsWith(prefix)) keys.push(key);
         }
         for (const key of keys.sort()) {
-            const retained = window.localStorage.getItem(key);
+            const retained = stackLocalStorage.getItem(key);
             if (retained) return decodeHeld(retained, organizationId, actorId);
         }
-        return window.localStorage.getItem('akashic.msa.operation.' + organizationId) ? 'unavailable' : undefined;
+        return stackLocalStorage.getItem('akashic.msa.operation.' + organizationId) ? 'unavailable' : undefined;
     } catch { return 'unavailable'; }
+};
+
+// An acceptance kept before the last update, by this actor for this practice. It names no stack, so it is never resumed.
+const legacyMsaHeld = (organizationId: string, actorId: string): boolean => {
+    const key = heldMsaKey(organizationId, actorId);
+    const mine = (value: Record<string, unknown>, entryKey?: string) => entryKey === undefined
+        && value.organizationId === organizationId && value.actorId === actorId;
+    // The older marker named only the practice: it could never be resumed, and it still holds.
+    if (legacyHoldPresent(legacyLocal, 'akashic.msa.operation.' + organizationId)) return true;
+    const keys = legacyHoldKeys(legacyLocal, key);
+    if (keys === 'unreadable') return true;
+    return keys.some((found) => (found === key || found.startsWith(key + '.op.')) && legacyHoldMatches(legacyLocal, found, mine));
 };
 
 /** Only the original holder may be replaced or cleared; a late A never removes B's reference. */
@@ -74,16 +87,17 @@ export const writeHeldMsa = (organizationId: string, actorId: string, held: Held
     if (current === 'unavailable') throw new Error('The recovery reference could not be read.');
     if (current && current.request.operationId !== (held?.request.operationId ?? expectedOperationId)) return false;
     if (current && held && !sameMsaRequest(current.request, held.request)) return false;
+    if (!current && held && legacyMsaHeld(organizationId, actorId)) throw new LegacyHoldError();
     if (held) {
         const encoded = JSON.stringify(held);
         const recordKey = heldMsaRecordKey(organizationId, actorId, held.request.operationId);
-        window.localStorage.setItem(recordKey, encoded);
-        if (window.localStorage.getItem(recordKey) !== encoded) throw new Error('The recovery reference could not be saved.');
-        window.localStorage.setItem(key, encoded);
-        if (window.localStorage.getItem(key) !== encoded) throw new Error('The recovery reference could not be saved.');
+        stackLocalStorage.setItem(recordKey, encoded);
+        if (stackLocalStorage.getItem(recordKey) !== encoded) throw new Error('The recovery reference could not be saved.');
+        stackLocalStorage.setItem(key, encoded);
+        if (stackLocalStorage.getItem(key) !== encoded) throw new Error('The recovery reference could not be saved.');
     } else if (current) {
-        window.localStorage.removeItem(heldMsaRecordKey(organizationId, actorId, current.request.operationId));
-        window.localStorage.removeItem(key);
+        stackLocalStorage.removeItem(heldMsaRecordKey(organizationId, actorId, current.request.operationId));
+        stackLocalStorage.removeItem(key);
     }
     return true;
 };

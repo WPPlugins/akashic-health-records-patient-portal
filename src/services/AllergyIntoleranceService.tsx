@@ -1,4 +1,5 @@
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import { isAsOfIncomplete } from '../utils/searchTruncation';
 import { holdWrite, onViewerChange, overlayHeldBundle, startWrite, writtenSince } from '../utils/writeThroughHold';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
@@ -327,12 +328,14 @@ export const useAllergyIntoleranceService = () => {
     }, [get]);
 
     // `transport`: the save this belongs to. Its answer is published to the list only while that save still belongs.
-    const createAllergyIntolerance = useCallback(async (allergyIntolerance: AllergyIntolerance, transport?: SaveTransport): Promise<AllergyIntolerance> => {
+    // `source`: the clinician's own-entry answer; with it the server builds the record and records where it came from.
+    const createAllergyIntolerance = useCallback(async (allergyIntolerance: AllergyIntolerance, transport?: SaveTransport, source?: EntrySource): Promise<AllergyIntolerance> => {
         const params = new URLSearchParams();
 
         params.append('patient', extractReferenceId(allergyIntolerance.patient) as string);
 
-        const createdAllergyIntolerance = await post<AllergyIntolerance>(`${API_URL}/AllergyIntolerance?${params.toString()}`, allergyIntolerance, { ...transport });
+        const createdAllergyIntolerance = await post<AllergyIntolerance>(`${API_URL}/AllergyIntolerance?${params.toString()}`,
+            source ? ownEntryBody('nativeEntry', allergyIntolerance, source) : allergyIntolerance, { ...transport });
         transport?.admit('answer');
 
         // The create's answer can land after a newer version of it already arrived (by broadcast): it is published
@@ -371,7 +374,7 @@ export const useAllergyIntoleranceService = () => {
     // RecordChangedError: 412 another write landed first, 428 this page named no version.
     // `transport`: the save this belongs to - the request is admitted and cancelled with it, and its answer is put in
     // this service's lists only while the save still belongs to what is on screen.
-    const updateAllergyIntolerance = useCallback(async (allergyIntolerance: AllergyIntolerance, basedOn: string | undefined, transport?: SaveTransport): Promise<AllergyIntolerance> => {
+    const updateAllergyIntolerance = useCallback(async (allergyIntolerance: AllergyIntolerance, basedOn: string | undefined, transport?: SaveTransport, source?: EntrySource): Promise<AllergyIntolerance> => {
         const allergyIntoleranceId = allergyIntolerance.id;
 
         if (!allergyIntoleranceId) {
@@ -380,7 +383,8 @@ export const useAllergyIntoleranceService = () => {
         if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
 
         const startedIn = startWrite();
-        const responseAllergyIntolerance = await put<AllergyIntolerance>(`${API_URL}/AllergyIntolerance/${allergyIntoleranceId}`, allergyIntolerance, { headers: ifMatch(basedOn), ...transport })
+        const responseAllergyIntolerance = await put<AllergyIntolerance>(`${API_URL}/AllergyIntolerance/${allergyIntoleranceId}`,
+            source ? ownEntryBody('nativeEdit', allergyIntolerance, source) : allergyIntolerance, { headers: ifMatch(basedOn), ...transport })
             .catch((error: unknown) => { throw asRecordChanged(error); });
         transport?.admit();
 

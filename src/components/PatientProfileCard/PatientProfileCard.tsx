@@ -742,7 +742,8 @@ const PatientProfileCard = ({
                   <FHIRContactPointDisplay
                     contact={patient.telecom}
                     system="email"
-                    emptyText={absenceLabelFor(patient, "email") ?? DASH}
+                    // With no contact email, mail goes to the login email, so say that rather than show a dash.
+                    emptyText={absenceLabelFor(patient, "email") ?? (loginEmail ? "Same as login email" : DASH)}
                   />
                 }
               />
@@ -866,8 +867,8 @@ const PatientProfileCard = ({
                     <p className="mt-2 text-xs text-muted-foreground">
                       {/* The gate reads the patient's practices, which this desk only sees once the HIPAA
                           Authorization is recorded; Consent to Treat alone leaves the controls hidden. */}
-                      Record this patient&apos;s {CONSENT_INSTRUMENT_DEFINITIONS['hipaa-authorization'].name}, above,
-                      to enable login recovery for them.
+                      To help this patient with their login later, first record their{" "}
+                      {CONSENT_INSTRUMENT_DEFINITIONS['hipaa-authorization'].name} above.
                     </p>
                   )}
                 </div>
@@ -875,7 +876,7 @@ const PatientProfileCard = ({
               {patient.id && preferencesWithheld && (
                 <div className="ahr-patient-profile-card__field--full">
                   <div className="text-sm font-medium text-foreground">Appointment reminders</div>
-                  <p className="mt-1 text-sm text-muted-foreground">Reminder preference unavailable with this access.</p>
+                  <p className="mt-1 text-sm text-muted-foreground">You can see this after the patient&apos;s agreements are recorded.</p>
                 </div>
               )}
               {patient.id && !preferencesWithheld && !appointmentRemindersOn && (

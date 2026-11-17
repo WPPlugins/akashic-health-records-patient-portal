@@ -3,6 +3,7 @@ import { candidatesOf, needsPicker, orderZoneOptions, type ZoneCheck } from "../
 import { ComboboxControl } from "../ui/combobox-control";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
+import { timeZoneDisplayName } from "../../utils/practiceTimezone";
 import { FieldError } from "../ui/field";
 
 type LocationTimeZoneFieldProps = {
@@ -35,7 +36,10 @@ const LocationTimeZoneField = ({
   onCorrect,
   onRetry,
 }: LocationTimeZoneFieldProps) => {
-  const labelOf = (zone: string) => options.find((o) => o.value === zone)?.label ?? zone;
+  const labelOf = (zone: string) => {
+    const label = options.find((o) => o.value === zone)?.label;
+    return label && label !== zone ? label : timeZoneDisplayName(zone);
+  };
   const notice = NOTICE[check.state];
 
   return (

@@ -29,11 +29,15 @@
 
 // A demo tab keeps these in its own sessionStorage, so its sign-out sweeps only its own buckets.
 import { authStorageArea } from '../services/authStorage';
+import { environment } from '../environments/environment';
 
 export const DIRECT_THREAD_CACHE_KEY_PREFIX = 'akashic:direct-threads:';
 
+// Named for the stack and portal it was read from: Live and Sandbox share this origin, the sign-in and the
+// same ids, so a bucket written in Live must never be read back in Sandbox, or the reverse. The sign-in
+// prefix is the same in both modes; only the stack prefix tells them apart.
 export const directThreadCacheKey = (resourceType: string, id: string): string =>
-    `${DIRECT_THREAD_CACHE_KEY_PREFIX}${resourceType}:${id}`;
+    `${DIRECT_THREAD_CACHE_KEY_PREFIX}${environment.stackStoragePrefix}:${environment.sessionPortal}:${resourceType}:${id}`;
 
 /**
  * Remove every cached thread bucket on this browser. Called from AuthService.logout().

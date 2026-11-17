@@ -3,7 +3,7 @@
 // without rendering. Mirrors careAccess.helpers.ts's shape (pure derivations behind a component
 // that otherwise needs a service context to test end to end).
 import type { OrgAuthorizationStatusValue } from '../../services/OrgAuthorizationService.tsx';
-import { RECORDS_INSTRUMENT, type ConsentInstrumentId } from '../../config/consentInstruments.ts';
+import { CONSENT_INSTRUMENT_DEFINITIONS, RECORDS_INSTRUMENT, type ConsentInstrumentId } from '../../config/consentInstruments.ts';
 
 // Staff-facing status row label per spec §7.
 export const AUTHORIZATION_STATUS_LABELS: Record<OrgAuthorizationStatusValue, string> = {
@@ -22,6 +22,7 @@ export const authorizationStatusLabel = (
     status: OrgAuthorizationStatusValue,
     instrument: ConsentInstrumentId,
 ): string => {
+    if (status === 'active' && CONSENT_INSTRUMENT_DEFINITIONS[instrument].kind === 'acknowledgement') return 'Acknowledged';
     if (status !== 'none') return AUTHORIZATION_STATUS_LABELS[status];
     return instrument === RECORDS_INSTRUMENT ? 'Record access not authorized' : 'Not recorded';
 };

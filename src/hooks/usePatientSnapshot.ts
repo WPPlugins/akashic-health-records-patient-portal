@@ -10,6 +10,7 @@ import { forThisViewer, ownedRead, type ReadRequest } from '../utils/ownedRead';
 const DELETED_DISCOVERY_DEADLINE_MS = 20_000;
 import { useSnapshotRowLabels } from './useSnapshotRowLabels';
 import type { ReadOptions } from './anchorView/readOptions';
+import { isAnswerHistoryPending } from '../utils/answerHistoryPending';
 import {
     SNAPSHOT_TYPES,
     type SnapshotSection,
@@ -118,6 +119,8 @@ export interface BoundEntry {
     idsBeyondSearch?: (p: Patient, request?: ReadRequest) => Promise<string[]>;
     /** Deleted rows exist for this type but this user cannot discover them, so the result must say so. */
     deletedOutOfReach?: boolean;
+    /** A fresh by-id read, used only while the server says this item's history is not indexed yet. */
+    current?: (id: string, options?: ReadOptions) => Promise<Resource>;
 }
 
 /** The React-side dependencies `processSnapshotType` needs, passed in rather than closed over. */
@@ -226,6 +229,13 @@ export async function processSnapshotType(
                 schedule(async () => {
                     if (!isCurrent()) return;
                     const id = resource.id as string;
+                    const keep = (version: Resource, lastUpdated?: string) => items.push({
+                        resourceType: bound.resourceType,
+                        id,
+                        resource: version,
+                        label: bound.rowLabel(version),
+                        lastUpdated,
+                    });
                     try {
                         const hist = await bound.history(id, read?.());
                         if (!isCurrent()) return;
@@ -236,22 +246,29 @@ export async function processSnapshotType(
                             ? { kind: 'selected' as const, resource: mine, lastUpdated: mine.meta?.lastUpdated }
                             : fromHistory;
                         if (sel.kind === 'selected') {
-                            items.push({
-                                resourceType: bound.resourceType,
-                                id,
-                                resource: sel.resource,
-                                label: bound.rowLabel(sel.resource),
-                                lastUpdated: sel.lastUpdated,
-                            });
+                            keep(sel.resource, sel.lastUpdated);
                         } else if (sel.kind === 'truncated') {
                             truncatedCount += 1;
                         }
                         // sel.kind === 'omit' -> skip (didn't exist / deleted at T)
-                    } catch {
+                    } catch (err) {
                         // Per-resource isolation: one resource's history/select
-                        // failure doesn't fail the whole type. Fold it into
-                        // truncatedCount (both mean "couldn't reconstruct this item").
-                        truncatedCount += 1;
+                        // failure doesn't fail the whole type.
+                        if (!isAnswerHistoryPending(err) || !bound.current) {
+                            truncatedCount += 1;
+                            return;
+                        }
+                        // History not indexed yet: a fresh read of the live copy stood at T if it last changed by then.
+                        try {
+                            const live = await bound.current(id, read?.());
+                            if (!isCurrent()) return;
+                            const changed = live.meta?.lastUpdated;
+                            if (live.resourceType === bound.resourceType && live.id === id
+                                && changed && instant(changed) <= instant(asOfIso)) keep(live, changed);
+                            else truncatedCount += 1;
+                        } catch {
+                            truncatedCount += 1;
+                        }
                     }
                 }),
             ),
@@ -552,12 +569,15 @@ export function usePatientSnapshot(
                 (id, o) => docRefCtx.fetchDocumentReferenceHistory(id, o),
                 rowLabels['DocumentReference'],
             ),
-            entry(
-                'QuestionnaireResponse',
-                (p, o) => questionnaireResponseCtx.fetchQuestionnaireResponses(p, undefined, false, o),
-                (id, o) => questionnaireResponseCtx.fetchQuestionnaireResponseHistory(id, undefined, o),
-                rowLabels['QuestionnaireResponse'],
-            ),
+            {
+                ...entry(
+                    'QuestionnaireResponse',
+                    (p, o) => questionnaireResponseCtx.fetchQuestionnaireResponses(p, undefined, false, o),
+                    (id, o) => questionnaireResponseCtx.fetchQuestionnaireResponseHistory(id, undefined, o),
+                    rowLabels['QuestionnaireResponse'],
+                ),
+                current: (id, o) => questionnaireResponseCtx.fetchQuestionnaireResponse(id, { ...o, fresh: true }),
+            },
             entry(
                 'Coverage',
                 (p, o) => coverageCtx.fetchCoverages(p, o),

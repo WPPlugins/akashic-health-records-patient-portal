@@ -5,6 +5,9 @@ import { getPatientBandLine } from "../../../../components/PatientProfileCard/Pa
 import { formatFhirHumanName } from "../../../../utils/fhirHumanName.tsx";
 import PatientMark from "../../ReceptionistHomePage/PatientMark";
 import { useFhirAllergyIntolerances } from "../../../../hooks/useFhirAllergyIntolerances";
+import { useFhirClinicalLists } from "../../../../hooks/useFhirClinicalLists";
+import { useAuthServiceContext } from "../../../../services";
+import { allergiesEmptyTitle } from "../../../../utils/recordHeadings";
 import { ownedRead } from "../../../../hooks/usePatientRecordStream";
 import { allergyRows } from "../../../../utils/patientHealthSummary";
 import PresenceDot from "../../../../components/PresenceDot/PresenceDot";
@@ -85,9 +88,20 @@ const freshnessNote = (freshness: RecordFreshness | undefined): string =>
     : freshness === "not-updated" ? " (could not be updated after reauthorization)" : "";
 
 // Allergies ride the band on every section; another patient's list or a failed read never reads as none.
+// The receptionist's view is PHI-limited and reads no allergies, so it says nothing about them either way.
 export const PatientChartAllergies = () => {
+  const { userRole, USER_ROLES } = useAuthServiceContext();
+  return userRole === USER_ROLES.RECEPTIONIST ? null : <ChartAllergiesBand />;
+};
+
+const ChartAllergiesBand = () => {
   const allergies = useFhirAllergyIntolerances();
   const { standing } = useChartRecordStanding();
+  // The patient's "no known allergies" is a clinical list, read only on a practitioner's chart.
+  const { userRole, USER_ROLES } = useAuthServiceContext();
+  const practitioner = userRole === USER_ROLES.PRACTITIONER;
+  const lists = useFhirClinicalLists({ autoLoad: practitioner });
+  const saidNone = practitioner && lists.hasConfirmedNoKnownAllergies && !lists.error && !lists.incomplete;
   const read = ownedRead(allergies, allergies.allergyIntolerancesList);
   // A refusal is an answer, not a failed load.
   if (allergies.error && allergies.refused) {
@@ -106,7 +120,7 @@ export const PatientChartAllergies = () => {
   return names.length > 0 ? (
     <span className="ak-pill ak-pill--bad chart-band-allergy" data-testid="patient-chart-allergies">{names.join(" · ")}{incomplete ? " (list may be incomplete)" : ""}{freshnessNote(allergies.freshness)}</span>
   ) : (
-    <span className="ak-pill chart-band-allergy" data-state="none" data-testid="patient-chart-allergies">{availableRecordEmpty("No allergies recorded", standing, allergies.freshness)}</span>
+    <span className="ak-pill chart-band-allergy" data-state="none" data-testid="patient-chart-allergies">{availableRecordEmpty(allergiesEmptyTitle(saidNone, read.list.length), standing, allergies.freshness)}</span>
   );
 };
 

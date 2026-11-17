@@ -23,6 +23,7 @@ import "./RelatedPersonsPage.css";
 interface InboundAccessActionsProps {
   relatedPerson: RelatedPerson;
   displayName: string;
+  joined?: boolean;
   grant?: AuthorityGrant;
   onUpdatePermissions?: () => void;
   /** Opens what this person has opened or changed on the record. */
@@ -38,6 +39,7 @@ interface InboundAccessActionsProps {
 export const InboundAccessActions = ({
   relatedPerson,
   displayName,
+  joined,
   grant,
   onUpdatePermissions,
   onShowActivity,
@@ -51,7 +53,7 @@ export const InboundAccessActions = ({
   const [error, setError] = useState<string | null>(null);
 
   // An unanswered invitation has granted nothing yet, so ending it is withdrawing it.
-  const invited = inviteAnswerOf(relatedPerson) !== "accepted";
+  const invited = inviteAnswerOf(relatedPerson) !== "accepted" || joined === false;
   const kept = guardianKeepsGrant(relatedPerson);
   const keptNote = <p className="care-access-sub">{GUARDIAN_KEEPS_GRANT_MESSAGE}</p>;
   // Nothing can be revoked here once the grant is the guardian's to keep, or the guardianship has ended.

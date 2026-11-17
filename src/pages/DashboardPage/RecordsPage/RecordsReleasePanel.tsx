@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { summariseOmissions } from "../../../utils/records/structuredOmissionSummary";
 import { AlertCircle, ExternalLink, FileText, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import { Button } from "../../../components/ui/button.tsx";
@@ -6,7 +7,12 @@ import { CheckboxControl } from "../../../components/ui/checkbox-control.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import { Label } from "../../../components/ui/label.tsx";
 import { useListOwner } from "../../../hooks/useListOwner";
-import { useStaffPermissionServiceContext } from "../../../services";
+import { useNavigate } from "react-router-dom";
+import { useAuthServiceContext, useStaffPermissionServiceContext } from "../../../services";
+import { useOrganizationServiceContext } from "../../../services/OrganizationService";
+import { environment } from "../../../environments/environment";
+import { readPart2OnFile } from "../../../utils/part2Declaration";
+import { STAFF_WORKSPACES, type StaffWorkspace } from "../../../utils/staffRoleCatalog.ts";
 import { newOperationId, recordsConflict, type RecordsRequest } from "../../../services/RecordsService.tsx";
 import { HttpError } from "../../../services/HttpService.tsx";
 import {
@@ -17,7 +23,9 @@ import {
 import AthenaRecipientChooser from "./AthenaRecipientChooser.tsx";
 import { formatDate, formatDateTime } from "../../../utils/dateUtils";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
-import { NOT_OFFERED_NOTE, OFFERED, CATEGORY_LABEL, athenaWords, categoryLines, leftOutReasons } from "./releaseWords.ts";
+import { NOT_OFFERED_NOTE, OFFERED, CATEGORY_LABEL, athenaWords, categoryLines, leftOutForOrigin } from "./releaseWords.ts";
+import { afterColon, heldBackGroups, unnamedCount } from "../../../utils/records/heldBackRecords";
+import { useHeldBackReads } from "../../../hooks/useHeldBackReads";
 import { releaseBasisRefusal } from "./recordsWords.ts";
 import "./RecordsRelease.css";
 
@@ -51,6 +59,8 @@ const releaseHeldWords = (read: { released?: RecordsReleased; unreadable?: boole
 };
 
 const BUILDABLE = new Set(["in-progress", "awaiting-approval"]);
+/** How many held-back records each reason lists by name before counting the rest. */
+const HELD_BACK_SHOWN = 10;
 const SHOWN = new Set(["in-progress", "awaiting-approval", "approved", "delivering", "delivery-unconfirmed", "delivered"]);
 
 // A convenience only: the link is also shown, so a blocked window still leaves a way to the packet.
@@ -66,11 +76,67 @@ const faxWords = (receipt?: RecordsFaxAttempt, owed?: string): string | undefine
 };
 
 // A link ready in this view is not the recipient having the records; that is only ever confirmed by a person.
-const LINK_READY_NOTE = "Link ready. That is not delivery: confirm below once you know the recipient has the records.";
+const LINK_READY_NOTE = "Download link ready. Confirm receipt after the recipient has the records.";
 
 /** What a hand-over gave: the packet by its method, or the structured release, which only ever goes by download. */
 const handedWhat = (receipt: RecordsManualReceipt): string =>
-  receipt.format === STRUCTURED_FORMAT ? "download of the structured release" : `${receipt.kind} hand-over`;
+  receipt.format === STRUCTURED_FORMAT ? "download of the electronic records file" : `${receipt.kind} hand-over`;
+
+/**
+ * Records whose source cannot be cleared stay out. Without a Part 2 declaration that is everything this practice
+ * writes, so the note says what is missing and, for someone who holds Admin, opens the setting. The declaration is read
+ * fresh for each packet (`packet`): the practice held from sign-in does not see one saved since, so it is never used,
+ * and a read that fails says so rather than stating either answer.
+ */
+const Part2OriginNote = ({ packet }: { packet: string }) => {
+  const { currentOrganization, availableWorkspaces, activateWorkspace } = useAuthServiceContext();
+  const { fetchOrganizationAsCaller } = useOrganizationServiceContext();
+  const navigate = useNavigate();
+  const organizationId = currentOrganization?.id;
+  const [read, setRead] = useState<{ for: string; declared?: boolean }>();
+  const [attempt, setAttempt] = useState(0);
+  const key = (organizationId ?? "") + "#" + packet + "#" + attempt;
+  useEffect(() => {
+    if (!organizationId) return;
+    let live = true;
+    fetchOrganizationAsCaller(organizationId, environment.wpData?.installationId, organizationId).then(
+      (organization) => { if (live) setRead({ for: key, declared: readPart2OnFile(organization).kind === "declared" }); },
+      () => { if (live) setRead({ for: key }); },
+    );
+    return () => { live = false; };
+  }, [fetchOrganizationAsCaller, organizationId, key]);
+  const current = read?.for === key ? read : undefined;
+  if (!current) return <div className="records-note"><p>Checking this practice's Part 2 program status…</p></div>;
+  if (current.declared === undefined) {
+    return (
+      <div className="records-note">
+        <p>We could not check this practice's Part 2 program status, so we cannot say why some records were left out.</p>
+        <Button className="btn btn-blue-ghost" onClick={() => setAttempt((a) => a + 1)}>Try again</Button>
+      </div>
+    );
+  }
+  const declared = current.declared;
+  const holdsAdmin = (availableWorkspaces ?? []).some((workspace: string) => workspace === STAFF_WORKSPACES.ADMIN);
+  const openSetting = () => {
+    activateWorkspace(STAFF_WORKSPACES.ADMIN as StaffWorkspace);
+    navigate("/dashboard/organization/account?panel=part2");
+  };
+  return (
+    <div className="records-note">
+      {declared ? (
+        <p>Some records need their source or program status checked before they can be shared.</p>
+      ) : (
+        <>
+          <p>This practice has not said whether it runs a Part 2 substance use program, so nothing made here can be released yet.</p>
+          <p>Once it says it does not run one, the records it made here can be released.</p>
+          {holdsAdmin
+            ? <Button className="btn btn-blue-ghost" onClick={openSetting}>Set Part 2 program status</Button>
+            : <p>An administrator sets this in Practice account, under Part 2 program status.</p>}
+        </>
+      )}
+    </div>
+  );
+};
 
 /** A hand-over the server recorded with no link: when, what, and the server's reason, never "delivered". */
 const noLinkWords = (receipt: RecordsManualReceipt, reason: string): string =>
@@ -108,6 +174,25 @@ const handOverWords = (read: { status?: RecordsHandOverStatus; unreadable?: bool
 // opening of this request: once the view closes or moves to another request, viewer or session, a late answer
 // changes nothing and opens nothing.
 /** What a pinned packet holds at this request version: its scope, only its chosen categories, a newer request, or unread. */
+/** The step where a person records that the recipient has the records, kept apart from the status notes around it. */
+const ConfirmDelivery = ({ id, value, locked, onChange, resending, children }: {
+  id: string; value: string; locked: boolean; onChange: (next: string) => void; resending?: boolean; children: ReactNode;
+}) => (
+  <section className="records-confirm" aria-labelledby={`${id}-heading`}>
+    <h3 id={`${id}-heading`} className="records-confirm__heading">Confirm delivery</h3>
+    <div className="records-field">
+      <Label htmlFor={id} className="records-confirm__label">How did you confirm delivery? (required)</Label>
+      <p id={`${id}-hint`} className="records-confirm__hint">Enter how you know the recipient received the records.</p>
+      <Input id={id} className="records-confirm__input" value={value} disabled={locked} required aria-describedby={`${id}-hint`}
+        placeholder="For example: their front desk confirmed by phone" onChange={(event) => onChange(event.target.value)} />
+    </div>
+    <div className="records-confirm__action">{children}</div>
+    {resending && (
+      <p className="records-note">The last confirmation was not answered, so it is sent again as it was; it is recorded once.</p>
+    )}
+  </section>
+);
+
 type PinRead = { key: string; of: unknown } & (
   | { state: "read"; scope: RecordsPinnedScope }
   | { state: "access-changed"; categories: RecordsCategory[] }
@@ -267,6 +352,8 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
   const receiptHere = receiptOf?.key === openingKey ? receiptOf.receipt : undefined;
   const setReceiptHere = (receipt: RecordsManualReceipt) => setReceiptOf({ key: openingKey, receipt });
 
+  const heldBack = useHeldBackReads(manifest?.items, manifest?.digest);
+
   if (request.direction !== "incoming" || !SHOWN.has(request.state)) return null;
 
   const mayWork = canManage("records");
@@ -401,8 +488,8 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
       if (!current()) return;
       const conflict = recordsConflict(failure);
       if (conflict) setNotice(conflict.message);
-      else setError(failure instanceof ReleaseCallUnanswered ? "The structured release got no answer in time. Try opening it again."
-        : relayServerFailure(failure, "The structured release could not be opened."));
+      else setError(failure instanceof ReleaseCallUnanswered ? "The electronic records file did not open in time. Try again."
+        : relayServerFailure(failure, "The electronic records file could not be opened."));
     } finally {
       if (run.alive()) setBusy(undefined);
     }
@@ -584,7 +671,9 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
       ? { ...shownManifest, version: request.version, covers: categoryLines(shownManifest).map((l) => ({ label: l.label, included: l.included, status: l.status })) }
       : undefined;
   const lines = shownManifest ? categoryLines(shownManifest) : [];
-  const leftOut = shownManifest ? leftOutReasons(shownManifest) : [];
+  const leftOut = shownManifest ? heldBackGroups(shownManifest.items, heldBack.read) : [];
+  const leftOutCount = lines.reduce((sum, line) => sum + (line.status === "read-whole" ? line.withheld + line.unavailable : 0), 0);
+  const someUnread = lines.some((line) => line.status !== "read-whole");
   const sendLabel = request.recipient?.method === "athena-document" ? `Send to ${request.recipient.name} through athena`
     : request.recipient?.method === "fax" ? `Send fax to ${request.recipient.fax ?? "the recipient"}`
     : request.recipient?.method === "print" ? "Print packet" : "Download packet";
@@ -648,18 +737,31 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
           <Button className="btn btn-blue-ghost" disabled={Boolean(busy) || Boolean(cannotRelease)}
             aria-describedby={cannotRelease ? basisNoteId : undefined} onClick={() => void reviewStructured()}>
             {busy === "review-structured" ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <FileText className="h-4 w-4" aria-hidden="true" />}
-            Review structured release
+            Review electronic file
           </Button>
         </div>
       )}
 
       {pin && pinScope && (
-        <p className="records-note">
-          {`Packet ${pinScope.manifestId.slice(0, 12)} · ${shortDigest(pinScope.digest)} · request version ${pinScope.version}. `}
-          {`Covers: ${pinScope.covers.map((c) => `${c.label} (${itemsWord(c.included)}${c.status && c.status !== "read-whole" ? `, ${c.status === "truncated" ? "not read in full" : "unavailable"}` : ""})`).join("; ")}. `}
-          {pinScope.completeness === "available-through-cutoff" ? "Every chosen category was read in full" : "Some chosen categories are not read in full"}
-          {pinScope.cutoff ? `; records through ${formatDate(pinScope.cutoff)}.` : "."}
-        </p>
+        <div className="records-release__pin">
+        {/* The full summary below says the same once the packet itself is loaded. */}
+        {!shownManifest && (
+          <ul className="records-release__lines">
+            {pinScope.covers.map((c) => (
+              <li key={c.label}>
+                <span className="records-release__label">{c.label}</span>
+                <span className="records-release__count">
+                  {itemsWord(c.included)}{c.status && c.status !== "read-whole" ? (c.status === "truncated" ? ", not read in full" : ", could not be read") : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <details className="records-details">
+          <summary>Details</summary>
+          <p>{`Packet ${pinScope.manifestId.slice(0, 12)} · ${shortDigest(pinScope.digest)} · request version ${pinScope.version}`}</p>
+        </details>
+        </div>
       )}
       {pin && pinNow?.state === "access-changed" && (
         <p className="records-note">Access to this patient changed since this packet was built. Build it again before it can be approved.</p>
@@ -671,7 +773,7 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
             <Button asChild className="btn btn-blue-ghost">
               <a href={link.url} target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                {link.format === "fhir" ? "Open the structured release" : "Open the packet"}
+                {link.format === "fhir" ? "Open the electronic file" : "Open the packet"}
               </a>
             </Button>
           )}
@@ -687,35 +789,67 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
 
       {shownManifest && (
         <div className="records-release__summary">
+          <p className="records-release__subheading">What the packet holds</p>
+          {(leftOutCount > 0 || someUnread) && (
+            <p className="records-release__callout">
+              {leftOutCount > 0 && <>{leftOutCount === 1 ? "1 record is" : `${leftOutCount} records are`} left out of this packet. </>}
+              {someUnread && "Some categories could not be read in full, so their records are left out. "}
+              {request.state === "awaiting-approval" ? "Check the reasons below before you approve." : "The reasons are below."}
+            </p>
+          )}
           <dl className="records-facts">
             <dt>Records through</dt>
             <dd>{shownManifest.cutoff ? `${formatDate(shownManifest.cutoff)}, when this practice's access ends` : "The day the packet was built"}</dd>
-            <dt>Complete</dt>
-            <dd>{shownManifest.completeness === "available-through-cutoff" ? "Every chosen category was read in full" : "No: some categories are left out, below"}</dd>
+            <dt>Categories checked</dt>
+            <dd>{shownManifest.completeness === "available-through-cutoff" ? "Every chosen category was read in full" : "Some categories could not be read in full"}</dd>
           </dl>
           <ul className="records-release__lines">
             {lines.map((line) => (
               <li key={line.category}>
                 <span className="records-release__label">{line.label}</span>
                 <span className="records-release__count">
-                  {line.status === "read-whole"
-                    ? `${line.included} included` + (line.withheld + line.unavailable ? `, ${line.withheld + line.unavailable} left out` : "")
-                    : line.status === "truncated" ? "Not read in full, so left out" : `Left out: ${line.reason ?? "could not be read"}`}
+                  {line.status === "read-whole" ? (
+                    <>
+                      {line.included} included
+                      {line.withheld + line.unavailable > 0 && <strong className="records-release__left">, {line.withheld + line.unavailable} left out</strong>}
+                    </>
+                  ) : (
+                    <strong className="records-release__left">
+                      {line.status === "truncated" ? "Not read in full, so left out" : `Left out: ${line.reason ?? "could not be read"}`}
+                    </strong>
+                  )}
                 </span>
               </li>
             ))}
           </ul>
           {leftOut.length > 0 && (
             <>
-              <p className="records-note">Left out, and not named in the packet:</p>
-              <ul className="records-release__reasons">
-                {leftOut.map((entry) => <li key={entry.reason}>{entry.count} {entry.count === 1 ? "record" : "records"}: {entry.reason}</li>)}
+              <p className="records-release__subheading">Left out of the packet</p>
+              <p className="records-note">The packet does not mention these records.</p>
+              {heldBack.reading && <p className="records-note">Reading the names of these records…</p>}
+              <ul className="records-release__groups">
+                {leftOut.map((group) => {
+                  const named = group.items.filter((item) => item.name);
+                  const unnamed = unnamedCount(group.items);
+                  if (!named.length) return <li key={group.why} className="records-release__label">{unnamed} held back: {afterColon(group.items.length > 1 ? group.whyMany : group.why)}</li>;
+                  return (
+                    <li key={group.why}>
+                      <span className="records-release__label">Held back: {group.why}</span>
+                      <ul className="records-release__held">
+                        {named.slice(0, HELD_BACK_SHOWN).map((item) => <li key={item.key}>{item.type}: {item.name}</li>)}
+                        {named.length > HELD_BACK_SHOWN && <li>and {named.length - HELD_BACK_SHOWN} more</li>}
+                        {unnamed && <li>plus {unnamed}</li>}
+                      </ul>
+                    </li>
+                  );
+                })}
               </ul>
             </>
           )}
+          {leftOutForOrigin(shownManifest) && <Part2OriginNote packet={shownManifest.digest} />}
           {(shownManifest.files ?? []).length > 0 && (
             <>
-              <p className="records-note">Document files</p>
+              <p className="records-release__subheading">Document files</p>
               <ul className="records-release__reasons">
                 {(shownManifest.files ?? []).map((file, index) => (
                   <li key={`${file.reference}-${index}`}>
@@ -725,26 +859,44 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
               </ul>
             </>
           )}
-          <p className="records-note">Structured release (FHIR)</p>
+          <p className="records-release__subheading">Electronic records file (FHIR)</p>
           {!structured ? (
-            <p className="records-note">This packet was built without a structured release. Build it again to offer one.</p>
+            <p className="records-note">This packet was built without an electronic records file. Build it again to offer one.</p>
           ) : "refused" in structured ? (
-            <p className="records-note">No structured release could be made for this packet: {structured.refused}</p>
+            <>
+              <p className="records-note">An electronic records file could not be made for this packet. You can still approve and send the PDF packet.</p>
+              <details className="records-details">
+                <summary>Details</summary>
+                <p>{structured.refused}</p>
+              </details>
+            </>
           ) : (
             <>
               <p className="records-note">
-                {reviewNow?.sha256 === structured.sha256
-                  ? `Exact file reviewed: ${structured.sha256.slice(0, 12)}`
-                  : "Not reviewed yet. Review it to include it in the approval."}
+                {reviewNow?.sha256 === structured.sha256 ? "File reviewed." : "Review this file before including it."}
               </p>
               {structured.omissions.length > 0 ? (
                 <>
-                  <p className="records-note">What it does not carry:</p>
-                  <ul className="records-release__reasons">
-                    {structured.omissions.map((omission, index) => <li key={`${omission.where}-${index}`}>{omission.where}: {omission.reason}</li>)}
+                  <p className="records-release__subheading">Left out of this file</p>
+                  <ul className="records-release__groups">
+                    {summariseOmissions(structured.omissions, request.state === "awaiting-approval").map((group) => (
+                      <li key={group.key}>
+                        <span className="records-release__label">{group.heading}</span>
+                        <span>{group.text}</span>
+                      </li>
+                    ))}
                   </ul>
                 </>
-              ) : <p className="records-note">No omissions were recorded for it.</p>}
+              ) : <p className="records-note">Nothing was left out of this file.</p>}
+              <details className="records-details">
+                <summary>Details</summary>
+                <p>File identifier: {structured.sha256}</p>
+                {structured.omissions.length > 0 && (
+                  <ul>
+                    {structured.omissions.map((omission, index) => <li key={`${omission.where}-${index}`}>{omission.where}: {omission.reason}</li>)}
+                  </ul>
+                )}
+              </details>
             </>
           )}
         </div>
@@ -767,9 +919,9 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
             : <p className="records-note records-release__grow">Approving sends exactly this packet. Changing the details afterwards withdraws the approval.</p>}
           {!cannotRelease && (
             <div className="records-release__grow">
-              <CheckboxControl label="Also release the structured file (FHIR) you reviewed" checked={chosenNow}
+              <CheckboxControl label="Also release the electronic records file (FHIR) you reviewed" checked={chosenNow}
                 disabled={!canStep || Boolean(busy) || !reviewNow}
-                help={reviewNow ? undefined : "Review the structured release to include it. The PDF packet is always released."}
+                help={reviewNow ? undefined : "Review the electronic file to include it. The PDF packet is always released."}
                 onChange={(on: boolean) => setStructuredChosen(on ? reviewKey : undefined)} />
             </div>
           )}
@@ -795,7 +947,7 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
           {structuredApproved && (
             <Button className="btn btn-blue-tonal" disabled={!canStep || Boolean(busy)} onClick={() => void deliver("fhir")}>
               {spin("send-structured")}
-              Download structured release
+              Download electronic file
             </Button>
           )}
         </div>
@@ -825,17 +977,14 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
                 {spin("read-back")}
                 Read back
               </Button>
-              <div className="records-field records-release__grow">
-                <Label htmlFor="records-athena-confirmation">How the recipient confirmed *</Label>
-                <Input id="records-athena-confirmation" value={frozenNote ?? confirmation} disabled={!canStep || Boolean(busy) || frozenNote !== undefined}
-                  placeholder="For example: their front desk confirmed by phone"
-                  onChange={(event) => setConfirmation(event.target.value)} />
-              </div>
-              <Button className="btn btn-blue-tonal" disabled={!canStep || Boolean(busy) || (frozenNote ?? confirmation.trim()).length < 3}
-                onClick={() => void attest()}>
-                {spin("attest")}
-                Attest delivered
-              </Button>
+              <ConfirmDelivery id="records-athena-confirmation" value={frozenNote ?? confirmation}
+                locked={!canStep || Boolean(busy) || frozenNote !== undefined} onChange={setConfirmation}>
+                <Button className="btn btn-blue-tonal" disabled={!canStep || Boolean(busy) || (frozenNote ?? confirmation.trim()).length < 3}
+                  onClick={() => void attest()}>
+                  {spin("attest")}
+                  Attest delivered
+                </Button>
+              </ConfirmDelivery>
             </>
           )}
         </div>
@@ -854,22 +1003,15 @@ const RecordsReleasePanel = ({ request, canStep, onChanged, onReleased }: Props)
             <p className="records-note records-release__grow">{releasedWords(released, request.recipient)}</p>
           )}
           {mayRelease && releaseKnown && (!manual || mayAttest(handOverNow, Boolean(link))) && (
-            <>
-              <div className="records-field records-release__grow">
-                <Label htmlFor="records-release-confirmation">{manual ? "How you know the recipient received this packet *" : "How the recipient confirmed *"}</Label>
-                <Input id="records-release-confirmation" value={frozenNote ?? confirmation} disabled={!canStep || Boolean(busy) || frozenNote !== undefined}
-                  placeholder="For example: their front desk confirmed by phone"
-                  onChange={(event) => setConfirmation(event.target.value)} />
-              </div>
+            <ConfirmDelivery id="records-release-confirmation" value={frozenNote ?? confirmation}
+              locked={!canStep || Boolean(busy) || frozenNote !== undefined} onChange={setConfirmation}
+              resending={frozenNote !== undefined}>
               <Button className="btn btn-blue-tonal" disabled={!canStep || Boolean(busy) || (frozenNote ?? confirmation.trim()).length < 3}
                 onClick={() => void delivered()}>
                 {spin("delivered")}
                 Mark delivered
               </Button>
-              {frozenNote !== undefined && (
-                <p className="records-note records-release__grow">The last confirmation was not answered, so it is sent again as it was; it is recorded once.</p>
-              )}
-            </>
+            </ConfirmDelivery>
           )}
         </div>
       )}

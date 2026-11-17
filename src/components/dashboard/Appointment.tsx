@@ -1,3 +1,4 @@
+import { deferredView } from "../DeferredView/DeferredView";
 import {
   ArrowRight,
   CalendarCheck2,
@@ -17,7 +18,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "../ui/dialog";
-import PatientBookAppointment from "../../pages/DashboardPage/PatientsPage/PatientPage/PatientBookAppointment/PatientBookAppointment.tsx";
+const PatientBookAppointment = deferredView(() => import("../../pages/DashboardPage/PatientsPage/PatientPage/PatientBookAppointment/PatientBookAppointment.tsx"));
 import {
   useFhirAppointmentBroadcast,
   useFhirAppointments,

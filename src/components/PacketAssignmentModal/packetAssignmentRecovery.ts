@@ -4,6 +4,7 @@
 // It is released only on the server's own answer naming this operation's manifest as made or as ended for good.
 import { HttpError } from '../../services/HttpService';
 import type { PacketAssignmentRequest } from '../../services/QuestionnairePacketService';
+import { legacyHoldMatches, LegacyHoldError, legacyLocal, ownStackKey, stackLocalStorage } from '../../utils/stackScopedStorage';
 
 export interface PacketAssignmentOwner { author: string; route: string; practice: string }
 export interface HeldPacketAssignment { operationId: string; route: string; firstAt: number; request: PacketAssignmentRequest }
@@ -55,7 +56,7 @@ const isRequest = (value: unknown): value is PacketAssignmentRequest => {
 };
 
 function read(owner: PacketAssignmentOwner): HeldPacketAssignment[] {
-    const raw = localStorage.getItem(PREFIX + owner.author);
+    const raw = stackLocalStorage.getItem(PREFIX + owner.author);
     if (raw === null) return [];
     const list: unknown = JSON.parse(raw);
     const valid = Array.isArray(list) && list.length <= LIMIT && list.every((entry: HeldPacketAssignment) => entry
@@ -70,8 +71,8 @@ function read(owner: PacketAssignmentOwner): HeldPacketAssignment[] {
 
 function write(owner: PacketAssignmentOwner, list: HeldPacketAssignment[]): void {
     const raw = JSON.stringify(list);
-    localStorage.setItem(PREFIX + owner.author, raw);
-    if (localStorage.getItem(PREFIX + owner.author) !== raw) throw new Error('Packet assignment recovery could not be kept.');
+    stackLocalStorage.setItem(PREFIX + owner.author, raw);
+    if (stackLocalStorage.getItem(PREFIX + owner.author) !== raw) throw new Error('Packet assignment recovery could not be kept.');
     window.dispatchEvent(new CustomEvent(EVENT, { detail: owner.author }));
 }
 
@@ -99,6 +100,7 @@ export function reservePacketAssignment(
         const list = read(owner);
         const held = list.find((entry) => entry.route === owner.route);
         if (held) return { entry: held, fresh: false };
+        if (legacyHoldMatches(legacyLocal, PREFIX + owner.author, (entry) => entry.route === owner.route)) throw new LegacyHoldError();
         if (list.length >= LIMIT) throw new Error('Check earlier packet assignments before starting another.');
         const entry = { operationId: crypto.randomUUID(), route: owner.route, firstAt: Date.now(), request: canonical(request) };
         created?.(entry);
@@ -130,7 +132,7 @@ export function releasePacketAssignment(owner: PacketAssignmentOwner, operationI
 
 export function onPacketAssignmentRecoveryChange(owner: PacketAssignmentOwner, changed: () => void): () => void {
     const local = (event: Event) => { if ((event as CustomEvent<unknown>).detail === owner.author) changed(); };
-    const remote = (event: StorageEvent) => { if (event.key === null || event.key === PREFIX + owner.author) changed(); };
+    const remote = (event: StorageEvent) => { if (event.key === null || ownStackKey(event.key) === PREFIX + owner.author) changed(); };
     window.addEventListener(EVENT, local);
     window.addEventListener('storage', remote);
     return () => { window.removeEventListener(EVENT, local); window.removeEventListener('storage', remote); };

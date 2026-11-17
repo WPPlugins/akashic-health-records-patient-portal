@@ -9,16 +9,42 @@ import { ShowFieldHistoryToggle } from '../FieldHistory/ShowFieldHistoryToggle';
 import { PrintRecord } from '../ui/print-record';
 import { RecordEditedMarker } from '../FieldHistory/RecordEditedMarker';
 import { FieldGroup, Section } from '../FieldHistory/FieldLayout';
-import { useQuestionnaireServiceContext } from '../../services';
 import { QuestionnaireAnswers } from '../QuestionnaireAnswers/QuestionnaireAnswers';
-import { changedAnswerCount, previousSentVersion } from '../../utils/changedAnswers';
+import { changedAnswerCount } from '../../utils/changedAnswers';
+import { useQuestionnaireAnswerHistory } from '../../hooks/useQuestionnaireAnswerHistory';
+import { AnswerHistoryNotice } from '../QuestionnaireAnswers/AnswerHistoryNotice';
 import { statusLabel } from '../../utils/fhirStatusVocabulary';
+import { ANSWERS_WITHHELD_MESSAGE, answersWithheld } from '../../utils/answersWithheld';
+import { useOptionalEncounterServiceContext } from '../../services/EncounterService';
+import { describeEncounterForPicker } from '../../utils/encounterPickerLabel';
+
+// A linked visit carries only its reference, so the row names it from the visit itself, and stays hidden
+// when the visit cannot be read rather than saying "No name recorded".
+const useVisitLabel = (visit: QuestionnaireResponse['encounter'], enabled: boolean): string | undefined => {
+    const fetchEncounter = useOptionalEncounterServiceContext()?.fetchEncounter;
+    const named = visit?.display?.trim();
+    const id = visit?.reference?.startsWith('Encounter/') ? visit.reference.slice('Encounter/'.length) : undefined;
+    const [resolved, setResolved] = useState<{ id: string; reader: typeof fetchEncounter; label: string }>();
+    useEffect(() => {
+        setResolved(undefined);
+        if (!enabled || named || !id || !fetchEncounter) return;
+        let live = true;
+        fetchEncounter(id).then(
+            (encounter) => { if (live) setResolved({ id, reader: fetchEncounter, label: describeEncounterForPicker(encounter) }); },
+            () => undefined,
+        );
+        return () => { live = false; };
+    }, [enabled, named, id, fetchEncounter]);
+    return enabled ? named || (resolved && resolved.id === id && resolved.reader === fetchEncounter ? resolved.label : undefined) : undefined;
+};
 
 interface FhirQuestionnaireResponseDisplayProps {
     questionnaireResponse: QuestionnaireResponse;
     isOpen: boolean;
     onClose: () => void;
     title?: string;
+    /** Why a withheld response has no answers here; the role reason when not given. */
+    withheldMessage?: string;
 }
 
 // Closed, it renders nothing and asks for no services, so surfaces that mount it closed need no provider.
@@ -29,49 +55,14 @@ const QuestionnaireResponseDialog: React.FC<FhirQuestionnaireResponseDisplayProp
     questionnaireResponse,
     isOpen,
     onClose,
-    title = "Form answers"
+    title = "Form answers",
+    withheldMessage = ANSWERS_WITHHELD_MESSAGE,
 }) => {
-    const { fetchQuestionnaireResponseHistory } = useQuestionnaireServiceContext();
-    const [previous, setPrevious] = useState<QuestionnaireResponse | undefined>();
-    const [historyFailed, setHistoryFailed] = useState(false);
-    const [historyPending, setHistoryPending] = useState(false);
-    const [historyAttempt, setHistoryAttempt] = useState(0);
-    const responseId = questionnaireResponse?.id;
-    const versionId = questionnaireResponse?.meta?.versionId;
-
-    // The previous sent version, so each changed answer is read beside what it said before.
-    useEffect(() => {
-        setPrevious(undefined);
-        setHistoryFailed(false);
-        setHistoryPending(false);
-
-        if (!responseId) return;
-
-        let cancelled = false;
-
-        fetchQuestionnaireResponseHistory(responseId, 20)
-            .then((history) => {
-                if (cancelled) return;
-                const versions = (history.entry ?? [])
-                    .map((entry) => entry.resource)
-                    .filter((resource): resource is QuestionnaireResponse => Boolean(resource));
-
-                setPrevious(previousSentVersion(versions, versionId));
-            })
-            .catch((error: unknown) => {
-                if (cancelled) return;
-                const failure = error as { status?: unknown; body?: { code?: unknown } } | null | undefined;
-                if (failure?.status === 503 && failure.body?.code === 'ANSWER_HISTORY_PENDING') {
-                    setHistoryPending(true);
-                } else {
-                    setHistoryFailed(true);
-                }
-            });
-
-        return () => { cancelled = true; };
-    }, [responseId, versionId, historyAttempt, fetchQuestionnaireResponseHistory]);
+    const withheld = answersWithheld(questionnaireResponse);
+    const { previous, status: historyStatus, retry: retryHistory } = useQuestionnaireAnswerHistory(questionnaireResponse, !withheld);
 
     const changedCount = changedAnswerCount(questionnaireResponse, previous);
+    const visitLabel = useVisitLabel(questionnaireResponse.encounter, !withheld);
 
     return (
         <Dialog
@@ -88,38 +79,34 @@ const QuestionnaireResponseDialog: React.FC<FhirQuestionnaireResponseDisplayProp
                                 <DialogTitle>{title}</DialogTitle>
                                 {changedCount > 0 && <RecordEditedMarker resource={questionnaireResponse} />}
                             </div>
-                            <ShowFieldHistoryToggle />
+                            <ShowFieldHistoryToggle showLabel="Show edit history" hideLabel="Hide edit history" />
             <PrintRecord/>
                         </DialogHeader>
 
                         <FieldGroup>
-                            {renderField('Who the answers are about', <FhirReferenceDisplay references={questionnaireResponse.subject} />)}
+                            {!withheld && renderField('Patient', <FhirReferenceDisplay references={questionnaireResponse.subject} />)}
                             {renderField('Status', statusLabel(questionnaireResponse.status) ?? 'Unknown', 'status')}
                             {renderField('Date answered', formatDateTime(questionnaireResponse.authored), 'authored')}
-                            {renderField('Visit', <FhirReferenceDisplay references={questionnaireResponse.encounter} />)}
-                            {renderField('Recorded by', <FhirReferenceDisplay references={questionnaireResponse.author} />)}
-                            {renderField('Answered by', <FhirReferenceDisplay references={questionnaireResponse.source} />)}
+                            {/* Only a form assigned during a visit names one; an empty row reads as a missed link. */}
+                            {!withheld && visitLabel && renderField('Visit', visitLabel)}
+                            {!withheld && renderField('Entered by', <FhirReferenceDisplay references={questionnaireResponse.author} />)}
+                            {!withheld && renderField('Answered by', <FhirReferenceDisplay references={questionnaireResponse.source} />)}
                         </FieldGroup>
 
+                        {withheld ? (
+                            <Section title="Answers">
+                                <p className="text-sm" data-testid="answers-withheld">
+                                    {withheldMessage}. You can see whether and when this form was answered, but not the answers.
+                                </p>
+                            </Section>
+                        ) : (
                         <Section title="Answers">
                             {changedCount > 0 && (
                                 <p className="mb-2 text-sm" data-testid="answers-changed-count">
                                     {`${changedCount} ${changedCount === 1 ? 'answer was' : 'answers were'} changed after the form was first sent.`}
                                 </p>
                             )}
-                            {historyFailed && (
-                                <p className="mb-2 text-sm" data-testid="answers-history-failed">
-                                    We could not load earlier versions of these answers, so changes are not shown.
-                                </p>
-                            )}
-                            {historyPending && (
-                                <div className="mb-2 text-sm" data-testid="answers-history-pending">
-                                    <p>Earlier versions are not ready yet.</p>
-                                    <button type="button" className="btn btn-blue-ghost" onClick={() => setHistoryAttempt(attempt => attempt + 1)}>
-                                        Try again
-                                    </button>
-                                </div>
-                            )}
+                            <AnswerHistoryNotice status={historyStatus} onRetry={retryHistory} />
                             <QuestionnaireAnswers
                                 response={questionnaireResponse}
                                 previous={previous}
@@ -128,18 +115,19 @@ const QuestionnaireResponseDialog: React.FC<FhirQuestionnaireResponseDisplayProp
                                 previousOn={previous ? formatDateTime(previous.meta?.lastUpdated ?? previous.authored) : undefined}
                             />
                         </Section>
+                        )}
 
-                        <Section title="Care plan">
+                        {questionnaireResponse.basedOn?.length ? <Section title="Related care">
                             <FieldGroup>
-                                {renderField('Care plan these answers are for', <FhirReferenceDisplay references={questionnaireResponse.basedOn} />)}
+                                {renderField('Care plan', <FhirReferenceDisplay references={questionnaireResponse.basedOn} />)}
                             </FieldGroup>
-                        </Section>
+                        </Section> : null}
 
-                        <Section title="Part of">
+                        {questionnaireResponse.partOf?.length ? <Section title="Related test or procedure">
                             <FieldGroup>
-                                {renderField('Observation or procedure these answers belong to', <FhirReferenceDisplay references={questionnaireResponse.partOf} />)}
+                                {renderField('Test or procedure', <FhirReferenceDisplay references={questionnaireResponse.partOf} />)}
                             </FieldGroup>
-                        </Section>
+                        </Section> : null}
                     </FieldHistoryScope>
                 </FieldHistoryProvider>
             </DialogContent>

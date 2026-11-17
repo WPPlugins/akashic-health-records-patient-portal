@@ -22,6 +22,10 @@ import { useAuthServiceContext, useImmunizationServiceContext } from '../../../.
 import '../medicationRecords.css';
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
+import { recentVaccines } from '../../../../utils/recordHeadings';
+import { doseChecksFor } from '../../../../utils/vaccineDoseCheck';
+import { useFhirImmunizationEvaluations } from '../../../../hooks/useFhirImmunizationEvaluations';
+import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
 
 const Immunizations = () => {
     const navigate = useNavigate();
@@ -33,6 +37,14 @@ const Immunizations = () => {
     // The record's practice context: its own immunizations under a named practice; the empty state speaks for the whole record.
     const practiceView = useRecordPracticeView(immunizationsList, recordPracticeId);
     useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedImmunization(null); });
+    // The patient's page has Last 12 months and History tabs; the first counts what the Vaccines heading counts.
+    const viewerIsPatientSide = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
+    const [tab, setTab] = useState<RecordTab>('current');
+    const { recent } = recentVaccines(practiceView.shown, Date.now());
+    const older = practiceView.shown.filter((immunization) => !recent.includes(immunization));
+    const listed = !viewerIsPatientSide ? practiceView.shown : tab === 'current' ? recent : older;
+    // Each dose says whether a recorded check found it counts toward its series. The checks keep their own page.
+    const { immunizationEvaluationsList } = useFhirImmunizationEvaluations({ autoLoad: viewerIsPatientSide });
 
     useFhirImmunizationBroadcast();
     useFhirImmunizationTargetedBroadcast({
@@ -74,7 +86,8 @@ const Immunizations = () => {
             case 'entered-in-error':
                 return { text: 'Error', color: '#cc1818' };
             case 'not-done':
-                return { text: 'Not Done', color: '#cc1818' };
+                // Not given is not a fault, so it takes no alarm colour.
+                return { text: 'Not given' };
             default:
                 return { text: immunization.status.charAt(0).toUpperCase() + immunization.status.slice(1).replace('-', ' ') };
         }
@@ -83,11 +96,11 @@ const Immunizations = () => {
     return (
         <div>
 
+            {/* Only someone who can add gets this row; an empty one left a gap above the list. */}
+            {isAuthorizedToEdit() && (<>
             <Flex align="center" justify="space-between">
                 <FlexBlock>
                 </FlexBlock>
-                
-                {isAuthorizedToEdit() && (
                     <FlexItem>
                         <button
                             type="button"
@@ -98,9 +111,9 @@ const Immunizations = () => {
                             Add
                         </button>
                     </FlexItem>
-                )}
             </Flex>
             <Spacer margin="8"/>
+            </>)}
 
             <ResourceListStatus
                 loading={loading}
@@ -111,7 +124,7 @@ const Immunizations = () => {
  record made before the server was ever asked. */
                 attempted={attempted}
                 resourceLabel="vaccines"
-                emptyMessage="No vaccines found."
+                emptyMessage="No vaccines recorded"
                 onDismissError={clearError}
             />
 
@@ -121,14 +134,28 @@ const Immunizations = () => {
                 ) : (
                     <ScrollableTab>
                         <RecordPracticeNote view={practiceView} />
-                        {practiceView.shown.length !== 0 && (
+                        {viewerIsPatientSide && practiceView.shown.length !== 0 && (
+                            <RecordTabs
+                                tab={tab}
+                                onChange={setTab}
+                                label="Which vaccines to show"
+                                currentLabel="Last 12 months"
+                                currentCount={recent.length}
+                                historyCount={older.length}
+                            />
+                        )}
+                        {viewerIsPatientSide && listed.length === 0 && practiceView.shown.length !== 0 && (
+                            <p className="text-sm text-secondary">{tab === 'current' ? 'No vaccines in the last 12 months.' : 'No older vaccines recorded.'}</p>
+                        )}
+                        {listed.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {immunizationsNewestFirst(practiceView.shown).map((immunization: Immunization) => {
-                                    const displayTitle = getImmunizationDisplay(immunization);
+                                {immunizationsNewestFirst(listed).map((immunization: Immunization) => {
+                                    const displayTitle = getImmunizationDisplay(immunization, false);
                                     const { text: statusText, color: statusColor } = getStatusDisplay(immunization);
                                     const site = formatFhirCodeableConcept(immunization.site);
                                     const route = formatFhirCodeableConcept(immunization.route);
                                     const occurrenceDate = immunization.occurrenceDateTime ? formatDate(immunization.occurrenceDateTime) : '';
+                                    const doseChecks = viewerIsPatientSide ? doseChecksFor(immunizationEvaluationsList ?? [], immunization.id) : [];
 
                                     return (
                                         <Item key={immunization.id}
@@ -162,6 +189,9 @@ const Immunizations = () => {
                                                                     {occurrenceDate}
                                                                 </Text>
                                                             )}
+                                                            {doseChecks.map((words) => (
+                                                                <Text key={words} variant="muted" className="ahr-record-row__line">{words}</Text>
+                                                            ))}
                                                             <Text variant="muted" className="ahr-record-row__line"><SourcePractice resource={immunization} /></Text>
                                                         </FlexItem>
                                                         {isAuthorizedToEdit() && (

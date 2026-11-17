@@ -26,6 +26,7 @@ import { useServiceCategories } from '../../config/serviceCategories';
 import FhirCodeableConcept from '../FhirCodeableConcept/FhirCodeableConcept';
 import { describeCoupledRemoval, type CoupledRemovalDescription } from '../../utils/coupledRemoval';
 import CoupledRemovalConfirmDialog from '../CoupledRemovalConfirmDialog/CoupledRemovalConfirmDialog';
+import { commonRolesFirst } from '../../utils/rolePickerGroups';
 
 const ADMINISTRATOR_ROLE_CODE = 'healthcare-administrator';
 
@@ -101,7 +102,7 @@ const StaffRoleAssignmentFields = ({
     // removing it removes the workspace (reconciled on save), so the "a permission-floor coding never
     // exists without its authorizing workspace" invariant is upheld by the coupling rather than by
     // locking the chip against removal. Each carries a note naming the workspace it will bring with it.
-    const selectableRoleGroups = useMemo(() => (callerIsAdmin
+    const selectableRoleGroups = useMemo(() => commonRolesFirst(callerIsAdmin
         ? sortedRoleGroups
         : sortedRoleGroups.map((group) => ({
             ...group,
@@ -315,10 +316,10 @@ const StaffRoleAssignmentFields = ({
         <>
             <Heading level={6}>Organization roles</Heading>
             <Text variant="muted" size="small">
-                Choose every job function this staff member holds for the organization.{' '}
+                What does this person do here? Choose every role that fits.{' '}
                 {workspacesIn === 'section'
-                    ? 'Workspace access is set in the Workspace access section below.'
-                    : 'Workspace access is managed separately on the Workspaces tab.'}
+                    ? 'A workspace you chose above may already have added one.'
+                    : 'You choose their workspaces on the Workspaces tab.'}
             </Text>
             <Spacer margin="4" />
 

@@ -4,8 +4,8 @@ import { PatientMark } from './PatientMark.tsx';
 
 /**
  * One line per patient at desk widths: time, patient, detail, state and elapsed in fixed columns so each
- * forms a rail the eye can run down. The row never wraps; everything truncates. A phone stacks it into
- * two lines (see the page CSS).
+ * forms a rail the eye can run down. Future requests show the date above the time. A phone stacks
+ * the remaining cells into two lines (see the page CSS).
  *
  * Rows carry no action buttons. Every desk action on a visit is taken from its details overlay, which
  * the row opens.
@@ -42,7 +42,9 @@ export const FrontDeskQueueRow = ({ row, now, onOpen, photo }: FrontDeskQueueRow
         }
       }}
     >
-      <div className="ahr-fd-row__time ak-row__time">{row.time}</div>
+      <div className="ahr-fd-row__time ak-row__time">
+        {row.time.split("\n").map((line) => <span key={line} className="block">{line}</span>)}
+      </div>
 
       <div className="ahr-fd-row__name">
         <span className="ahr-fd-row__mark">
@@ -51,7 +53,7 @@ export const FrontDeskQueueRow = ({ row, now, onOpen, photo }: FrontDeskQueueRow
         <span className="ahr-fd-row__who ak-row__name">{row.patientName}</span>
       </div>
 
-      <div className="ahr-fd-row__detail ak-row__detail">{row.detail}</div>
+      <div className="ahr-fd-row__detail ak-row__detail" title={row.detail}>{row.detail}</div>
 
       <div className={`ahr-fd-row__state ak-row__state ak-row__state--${row.state.tone}`}>{row.state.label}</div>
 

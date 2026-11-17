@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import SetupHelpWidget from "./SetupHelpWidget.tsx";
-import { AssistantPanel } from "./AssistantPanel.tsx";
+import { deferredView } from "../DeferredView/DeferredView";
+import type { AssistantPanelProps } from "./AssistantPanel";
+const AssistantPanel = deferredView<AssistantPanelProps>(() => import("./AssistantPanel.tsx").then((module) => ({ default: module.AssistantPanel })));
 import { assistantSubject, useAssistantConversation } from "./useAssistantConversation.ts";
 import { useAuthServiceContext } from "../../services";
 import { useSupportTicketRequests, type SupportTicketOutcome, type SupportTicketRequest } from "./supportTicketRequest.ts";

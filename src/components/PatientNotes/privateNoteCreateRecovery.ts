@@ -1,3 +1,4 @@
+import { legacyHoldMatches, LegacyHoldError, legacyLocal, ownStackKey, stackLocalStorage } from '../../utils/stackScopedStorage';
 export interface DraftCleanupLocator { incarnation: string; version: number; revision: string }
 export interface PrivateNoteReference {
     operationId: string;
@@ -17,7 +18,7 @@ export async function privateNoteRecoveryOwner(author: string, scope: string, pa
         route: await digest(JSON.stringify(['private-note-create/v1', author, scope, patient])) };
 }
 function read(owner: PrivateNoteRecoveryOwner): PrivateNoteReference[] {
-    const raw = localStorage.getItem(PREFIX + owner.author);
+    const raw = stackLocalStorage.getItem(PREFIX + owner.author);
     if (raw === null) return [];
     const list: unknown = JSON.parse(raw);
     if (!Array.isArray(list) || list.length > 20 || !list.every((r: PrivateNoteReference) =>
@@ -30,8 +31,8 @@ function read(owner: PrivateNoteRecoveryOwner): PrivateNoteReference[] {
 }
 function write(owner: PrivateNoteRecoveryOwner, list: PrivateNoteReference[]): void {
     const raw = JSON.stringify(list);
-    localStorage.setItem(PREFIX + owner.author, raw);
-    if (localStorage.getItem(PREFIX + owner.author) !== raw) throw new Error('Private-note recovery could not be kept.');
+    stackLocalStorage.setItem(PREFIX + owner.author, raw);
+    if (stackLocalStorage.getItem(PREFIX + owner.author) !== raw) throw new Error('Private-note recovery could not be kept.');
     window.dispatchEvent(new CustomEvent('private-note-recovery-changed', { detail: owner.author }));
 }
 export function heldPrivateNote(owner: PrivateNoteRecoveryOwner): PrivateNoteReference | undefined {
@@ -46,6 +47,7 @@ export function reservePrivateNote(owner: PrivateNoteRecoveryOwner, cleanup?: Dr
         admit();
         const list = read(owner);
         if (list.some((r) => r.route === owner.route)) throw new Error('Check the earlier private-note save before starting another.');
+        if (legacyHoldMatches(legacyLocal, PREFIX + owner.author, (r) => r.route === owner.route)) throw new LegacyHoldError();
         if (list.length >= 20) throw new Error('Check earlier private-note saves before starting another.');
         const ref = { operationId: crypto.randomUUID(), route: owner.route, firstAt: Date.now(), ...(cleanup ? { cleanup } : {}) };
         write(owner, [...list, ref]);
@@ -61,7 +63,7 @@ export function releasePrivateNote(owner: PrivateNoteRecoveryOwner, operationId:
 
 export function onPrivateNoteRecoveryChange(owner: PrivateNoteRecoveryOwner, changed: () => void): () => void {
     const local = (event: Event) => { if ((event as CustomEvent<unknown>).detail === owner.author) changed(); };
-    const remote = (event: StorageEvent) => { if (event.key === null || event.key === PREFIX + owner.author) changed(); };
+    const remote = (event: StorageEvent) => { if (event.key === null || ownStackKey(event.key) === PREFIX + owner.author) changed(); };
     window.addEventListener('private-note-recovery-changed', local);
     window.addEventListener('storage', remote);
     return () => { window.removeEventListener('private-note-recovery-changed', local); window.removeEventListener('storage', remote); };

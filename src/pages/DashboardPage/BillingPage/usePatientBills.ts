@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Invoice, Organization } from 'fhir/r4';
 import { useInvoiceServiceContext, useOrganizationServiceContext } from '../../../services';
-import { onViewerChange } from '../../../utils/writeThroughHold';
+import { compareVersions, onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
 import { ownedRead } from '../../../utils/ownedRead';
+import { owningPracticeOf } from '../../../utils/billOwner';
 
 /** How many practices are read at once, and how long one practice's read (token, proof and every page) may take. */
 export const PRACTICE_READS_IN_FLIGHT = 3;
 export const PRACTICE_READ_DEADLINE_MS = 20_000;
 
-/** Online payment cannot return to the patients host yet, so a bill there says where it can be paid instead. */
+/** A bill on the patients host whose practice is unknown says where it can be paid instead. */
 export const PAY_FROM_PRACTICE_MESSAGE = 'Online payment is not available from this page yet. Pay this bill from your practice’s own patient portal, or at the practice.';
 
 export type PatientBill = { invoice: Invoice; practiceId: string; practiceName?: string };
@@ -28,13 +29,15 @@ export type PatientBills = {
     discoveryFailed: boolean;
     /** Read again only what is unfinished: every practice when none were found, else the failed ones. */
     retry: () => void;
+    /** Keep a verified practice-bound detail edition ahead of lagging searches. */
+    acceptRead: (invoice: Invoice, practiceId: string) => void;
 };
 
 const practicesOf = (organizations: Organization[]): Practice[] => organizations
     .filter((organization) => Boolean(organization.id))
     .map((organization) => ({ id: organization.id as string, name: organization.name?.trim() || undefined }));
 
-const EMPTY: Omit<PatientBills, 'retry'> = { loading: true, bills: [], failed: [], truncated: [], unresolved: 0, discoveryFailed: false };
+const EMPTY: Omit<PatientBills, 'retry' | 'acceptRead'> = { loading: true, bills: [], failed: [], truncated: [], unresolved: 0, discoveryFailed: false };
 
 /**
  * A patient's bills on the patients host, where no practice is named: the practices that could hold one are found
@@ -45,7 +48,7 @@ const EMPTY: Omit<PatientBills, 'retry'> = { loading: true, bills: [], failed: [
 export const usePatientBills = (patientId: string | undefined, enabled: boolean, reloadKey: number): PatientBills => {
     const { fetchBillingPractices } = useOrganizationServiceContext();
     const { fetchPatientInvoicesAtPractice } = useInvoiceServiceContext();
-    const [state, setState] = useState<Omit<PatientBills, 'retry'>>(EMPTY);
+    const [state, setState] = useState<Omit<PatientBills, 'retry' | 'acceptRead'>>(EMPTY);
     const generation = useRef(0);
     // Every request this hook has out, so a replacement or unmount cancels them all at once.
     const inFlight = useRef(new Set<AbortController>());
@@ -54,6 +57,30 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
     const [viewer, setViewer] = useState(0);
     const lastPractices = useRef<Practice[] | undefined>();
     const onlyFailed = useRef<Practice[] | undefined>();
+
+    const readScope = useMemo(() => ({ patientId, enabled, epoch: viewerEpoch(), editions: new Map<string, Invoice>() }), [patientId, enabled, viewer]);
+    const currentScope = useRef(readScope);
+    currentScope.current = readScope;
+    const ownsRead = () => currentScope.current === readScope && readScope.epoch === viewerEpoch() && enabled && Boolean(patientId);
+    const keyOf = (practiceId: string, invoiceId: string) => JSON.stringify([practiceId, invoiceId]);
+    const reconcile = (bills: PatientBill[]) => bills.map((bill) => {
+        const key = keyOf(bill.practiceId, bill.invoice.id as string);
+        const held = readScope.editions.get(key);
+        if (!held) return bill;
+        if (compareVersions(held, bill.invoice) === 1) return { ...bill, invoice: held };
+        if (compareVersions(bill.invoice, held) === 1) readScope.editions.set(key, bill.invoice);
+        return bill;
+    });
+    const acceptRead = (invoice: Invoice, practiceId: string) => {
+        if (!ownsRead() || !invoice.id || invoice.subject?.reference !== `Patient/${patientId}`) return;
+        const owner = owningPracticeOf(invoice);
+        if (owner && owner !== practiceId) return;
+        const key = keyOf(practiceId, invoice.id);
+        const held = readScope.editions.get(key);
+        if (held && compareVersions(invoice, held) === -1) return;
+        readScope.editions.set(key, invoice);
+        setState((current) => ownsRead() ? { ...current, bills: reconcile(current.bills) } : current);
+    };
 
     // Another person signed in, or another subject switched to: nothing read for the last one survives.
     useEffect(() => onViewerChange(() => {
@@ -122,7 +149,7 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
                 loading: false,
                 discoveryFailed: false,
                 // A retry keeps what the other practices already answered and replaces only what it read again.
-                bills: [...(retrying ? current.bills.filter((bill) => !readIds.has(bill.practiceId)) : []), ...fresh],
+                bills: reconcile([...(retrying ? current.bills.filter((bill) => !readIds.has(bill.practiceId)) : []), ...fresh]),
                 failed: [
                     ...(retrying ? current.failed.filter((practice) => !readIds.has(practice.id)) : []),
                     ...read.filter((entry) => 'failed' in entry).map((entry) => entry.practice),
@@ -151,5 +178,5 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
         setRetryKey((key) => key + 1);
     }, []);
 
-    return { ...state, retry };
+    return { ...state, retry, acceptRead };
 };

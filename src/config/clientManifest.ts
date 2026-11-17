@@ -1,3 +1,4 @@
+import { captureSandboxRequest, noteSandboxDisabled, sandboxRequestNamesOwner } from '../components/SandboxMode/sandboxAccessRevoked';
 import { environment } from '../environments/environment';
 import { demoTabAtLoad } from '../services/authStorage';
 import { noteDemoRefusal } from '../services/demoTab';
@@ -47,10 +48,17 @@ const withHeader = (headers: HeadersInit | undefined): HeadersInit => {
 export const withClientVersion = <T extends RequestInit>(url: string | URL, init: T = {} as T): T =>
     isAkashicApiUrl(String(url)) ? { ...init, headers: withHeader(init.headers) } : init;
 
-/** `fetch` for callers that cannot go through HttpService; it adds the client version on our API hosts. */
-export const akashicFetch = async (url: string | URL, init?: RequestInit): Promise<Response> => {
+/** Shared transport; HttpService handles demo refusals after admitting the answer to its owner. */
+export const fetchWithClientVersion = async (url: string | URL, init?: RequestInit): Promise<Response> => {
+    const owner = environment.inSandboxMode && isAkashicApiUrl(String(url)) ? captureSandboxRequest() : undefined;
     const response = await fetch(url, withClientVersion(url, init ?? {}));
-    // A demo tab hears a refusal that ends its visit here too, not only through HttpService.
+    if (owner && sandboxRequestNamesOwner(owner, init?.headers)) noteSandboxDisabled(response, owner);
+    return response;
+};
+
+/** `fetch` for callers that cannot go through HttpService. */
+export const akashicFetch = async (url: string | URL, init?: RequestInit): Promise<Response> => {
+    const response = await fetchWithClientVersion(url, init);
     if (demoTabAtLoad) void noteDemoRefusal(response.clone());
     return response;
 };

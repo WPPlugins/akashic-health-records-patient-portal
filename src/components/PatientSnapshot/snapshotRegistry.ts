@@ -42,7 +42,7 @@ export const SNAPSHOT_TYPES: SnapshotTypeMeta[] = [
   { resourceType: 'MedicationStatement', label: 'Medicines taken', section: 'Medications', hasDisplay: true },
   { resourceType: 'MedicationRequest', label: 'Prescriptions', section: 'Medications', hasDisplay: true },
   { resourceType: 'MedicationAdministration', label: 'Medicines given', section: 'Medications', hasDisplay: true },
-  { resourceType: 'MedicationDispense', label: 'Medicines dispensed', section: 'Medications', hasDisplay: true },
+  { resourceType: 'MedicationDispense', label: 'Medicines supplied', section: 'Medications', hasDisplay: true },
   { resourceType: 'Immunization', label: 'Vaccines', section: 'Medications', hasDisplay: true },
   { resourceType: 'ImmunizationEvaluation', label: 'Vaccine dose checks', section: 'Medications', hasDisplay: true },
   { resourceType: 'ImmunizationRecommendation', label: 'Vaccines due', section: 'Medications', hasDisplay: true },

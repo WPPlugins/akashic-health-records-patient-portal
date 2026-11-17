@@ -1,3 +1,5 @@
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
+import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isAsOfIncomplete } from '../utils/searchTruncation';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useMemo, useRef } from 'react';
@@ -31,6 +33,16 @@ import { belongsToList, type DocumentListScope } from '../utils/documentListScop
 import { holdDelete, holdGeneration, isWithheldReceipt, onViewerChange, overlayHeld, overlayHeldBundle, sameViewerSince, searchIsComplete, searchStartedOf, startWrite, viewerEpoch, writtenSince } from '../utils/writeThroughHold';
 
 const API_URL = environment.fhirFoundationApi;
+
+type DocumentWriteOptions = { filingId?: string; transport?: Partial<SaveTransport>; source?: EntrySource; basedOn?: string };
+
+const nativeDocumentQuery = (document: DocumentReference, filingId?: string): string => {
+    const params = new URLSearchParams();
+    const patientId = document.subject?.reference?.replace(/^Patient\//, '');
+    if (patientId) params.set('subject', patientId);
+    if (filingId) params.set('filingId', filingId);
+    return params.size ? '?' + params.toString() : '';
+};
 
 export const useDocumentReferenceService = () => {
     const { get, post, put, delete: del } = useHttpService();
@@ -258,9 +270,10 @@ export const useDocumentReferenceService = () => {
 
     // Undefined when the save succeeded but this viewer's read withholds the document (SAVED_WITHHELD_MESSAGE).
     // `filingId`: the staff filing the document's files were issued under; `transport`: the save it belongs to.
-    const createDocumentReference = useCallback(async (documentReference: DocumentReference, options: { filingId?: string; transport?: Partial<SaveTransport> } = {}): Promise<DocumentReference | undefined> => {
+    const createDocumentReference = useCallback(async (documentReference: DocumentReference, options: DocumentWriteOptions = {}): Promise<DocumentReference | undefined> => {
         const startedIn = startWrite();
-        const answer = await post<unknown>(`${API_URL}/DocumentReference`, underFiling(documentReference, options.filingId), { ...options.transport });
+        const answer = await post<unknown>(`${API_URL}/DocumentReference${options.source ? nativeDocumentQuery(documentReference, options.filingId) : ''}`,
+            options.source ? ownEntryBody('nativeEntry', documentReference, options.source) : underFiling(documentReference, options.filingId), { ...options.transport });
         options.transport?.admit?.();
         if (isWithheldReceipt(answer)) return undefined;
         const created = answer as DocumentReference;
@@ -275,8 +288,12 @@ export const useDocumentReferenceService = () => {
         return created;
     }, [post]);
 
-    const updateDocumentReference = useCallback(async (documentReference: DocumentReference, options: { filingId?: string; transport?: Partial<SaveTransport> } = {}): Promise<DocumentReference | undefined> => {
-        const updated = await put<unknown>(`${API_URL}/DocumentReference/${documentReference.id}`, underFiling(documentReference, options.filingId), { ...options.transport });
+    const updateDocumentReference = useCallback(async (documentReference: DocumentReference, options: DocumentWriteOptions = {}): Promise<DocumentReference | undefined> => {
+        if (options.source && !options.basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
+        const updated = await put<unknown>(`${API_URL}/DocumentReference/${documentReference.id}${options.source ? nativeDocumentQuery(documentReference, options.filingId) : ''}`,
+            options.source ? ownEntryBody('nativeEdit', documentReference, options.source) : underFiling(documentReference, options.filingId),
+            { ...(options.source && options.basedOn ? { headers: ifMatch(options.basedOn) } : {}), ...options.transport })
+            .catch((error: unknown) => { throw options.source ? asRecordChanged(error) : error; });
         options.transport?.admit?.();
         return isWithheldReceipt(updated) ? undefined : updated as DocumentReference;
     }, [put]);

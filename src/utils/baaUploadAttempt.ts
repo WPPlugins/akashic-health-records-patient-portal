@@ -1,3 +1,4 @@
+import { stackLocalStorage, legacyHoldMatches, legacyLocal } from './stackScopedStorage';
 /**
  * One custom-agreement upload attempt, as this browser remembers it.
  *
@@ -49,17 +50,22 @@ export const parseBaaUploadReference = (value: unknown): BaaUploadReference | un
 export type StoredReference =
     | { reference: BaaUploadReference }
     | { unproved: true }
+    /** One kept before the last update by this viewer, which names no stack: it is never recovered from here. */
+    | { legacy: true }
     | null;
 
 /** The open attempt for this practice and viewer: none, a complete one, or one that proves nothing. */
 export const loadBaaUploadReference = (practiceId: string, viewer: string | null, actorUserId: string | undefined): StoredReference => {
     let raw: string | null = null;
     try {
-        raw = window.localStorage.getItem(storageKey(practiceId));
+        raw = stackLocalStorage.getItem(storageKey(practiceId));
     } catch {
         return null;
     }
-    if (!raw) return null;
+    // This viewer's upload kept before the last update, checked whatever this stack's slot now holds for someone else.
+    const legacy = (): StoredReference => legacyHoldMatches(legacyLocal, storageKey(practiceId), (value, entryKey) => entryKey === undefined
+        && value.practiceId === practiceId && value.viewer === viewer && value.actorUserId === actorUserId) ? { legacy: true } : null;
+    if (!raw) return legacy();
     let parsed: unknown;
     try {
         parsed = JSON.parse(raw);
@@ -69,19 +75,19 @@ export const loadBaaUploadReference = (practiceId: string, viewer: string | null
     const reference = parseBaaUploadReference(parsed);
     if (!reference || reference.practiceId !== practiceId) return { unproved: true };
     // Another person's attempt in this browser is not this viewer's to recover or retire.
-    if (reference.viewer !== viewer || reference.actorUserId !== actorUserId) return null;
+    if (reference.viewer !== viewer || reference.actorUserId !== actorUserId) return legacy();
     return { reference };
 };
 
 /** Throws when it cannot be kept: an attempt that could not be remembered is not started. */
 export const saveBaaUploadReference = (reference: BaaUploadReference): void => {
-    window.localStorage.setItem(storageKey(reference.practiceId), JSON.stringify(reference));
+    stackLocalStorage.setItem(storageKey(reference.practiceId), JSON.stringify(reference));
 };
 
 export const clearBaaUploadReference = (practiceId: string, attemptId: string): void => {
     try {
-        const current = parseBaaUploadReference(JSON.parse(window.localStorage.getItem(storageKey(practiceId)) ?? 'null'));
-        if (!current || current.attemptId === attemptId) window.localStorage.removeItem(storageKey(practiceId));
+        const current = parseBaaUploadReference(JSON.parse(stackLocalStorage.getItem(storageKey(practiceId)) ?? 'null'));
+        if (!current || current.attemptId === attemptId) stackLocalStorage.removeItem(storageKey(practiceId));
     } catch {
         // Nothing kept, or nothing readable: nothing to clear.
     }

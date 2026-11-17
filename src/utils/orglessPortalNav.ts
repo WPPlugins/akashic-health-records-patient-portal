@@ -15,9 +15,10 @@ export const familyOpensOnOrglessPortal = (isPatient: boolean, helpsSomeone: boo
 
 // A patient's own Bills & payments has a job here too: the bills read on this host is served practice by practice,
 // with no practice on screen. Someone switched in for another person keeps reaching their bills only as the grant
-// offers, so it stays hidden while acting for someone.
+// offers, so it stays hidden while acting for someone. A patient's own forms open here on the same terms: each is
+// read and answered for the practice that asked for it.
 export const ownBillsOpenOnOrglessPortal = (isPatient: boolean, actingForSomeone: boolean): boolean =>
   isPatient && !actingForSomeone;
 
 export const shownOnOrglessPortal = (id: string, familyOpens: boolean, ownBillsOpen = false): boolean =>
-  !PRACTICE_BOUND_NAV_IDS.has(id) || (id === "related-persons" && familyOpens) || (id === "invoices" && ownBillsOpen);
+  !PRACTICE_BOUND_NAV_IDS.has(id) || (id === "related-persons" && familyOpens) || ((id === "invoices" || id === "tasks") && ownBillsOpen);

@@ -16,7 +16,7 @@ export const TIER_LABELS: Record<AuthorityTier, string> = {
 
 export const TIER_DESCRIPTIONS: Record<AuthorityTier, string> = {
     'assist-only': 'View-only — can see information but cannot act on the patient\'s behalf.',
-    'scheduling-forms': 'Can book/cancel appointments, complete questionnaires, upload intake documents, and enter coverage — no clinical or profile changes.',
+    'scheduling-forms': 'Can book/cancel appointments, complete questionnaires, upload intake documents, and enter coverage — no clinical or profile changes. Can also message the practice for you.',
     'full-proxy': 'Full patient parity — can act on the patient\'s behalf across the record.',
 };
 

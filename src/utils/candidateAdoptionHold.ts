@@ -1,3 +1,5 @@
+import { stackLocalStorage, legacyExactHold, LegacyHoldError, legacyLocal } from './stackScopedStorage';
+
 export interface CandidateAdoptionOwner {
     apiContext: string;
     storeContext: string;
@@ -81,7 +83,7 @@ const parseHold = (raw: string, owner: CandidateAdoptionOwner): CandidateAdoptio
 
 const browserDependencies = (): HoldDependencies => {
     let storage: Storage | undefined;
-    try { storage = globalThis.localStorage; } catch { /* Storage access can be refused before any operation starts. */ }
+    try { if (globalThis.localStorage) storage = stackLocalStorage; } catch { /* Storage access can be refused before any operation starts. */ }
     return { storage, locks: typeof navigator === 'undefined' ? undefined : navigator.locks };
 };
 
@@ -97,6 +99,11 @@ export const createCandidateAdoptionHoldStore = (dependencies: HoldDependencies 
         const raw = storage().getItem(laneKey(owner));
         return raw === null ? undefined : parseHold(raw, owner);
     };
+
+    // One kept before the last update, under this same owner and API, may still have been sent: it holds this lane only.
+    // Nothing saved since can settle it, because it is never resumed under the new key.
+    const legacyAdoptionHeld = (key: string): boolean => dependencies.storage === stackLocalStorage
+        && legacyExactHold(legacyLocal, key, (value) => value?.state === 'opened');
 
     const terminal = (held: CandidateAdoptionHold): CandidateAdoptionHold => ({
         version: 1, owner: held.owner, intentId: held.intentId, revision: held.revision, state: 'opened',
@@ -115,6 +122,7 @@ export const createCandidateAdoptionHoldStore = (dependencies: HoldDependencies 
             if (previous && (previous.state !== 'opened' || previous.intentId === intent.intentId)) {
                 throw new Error('An earlier adoption is still held for this practice.');
             }
+            if (legacyAdoptionHeld(key)) throw new LegacyHoldError();
             const revision = previous ? previous.revision + 1 : 1;
             if (!Number.isSafeInteger(revision)) throw new Error('Adoption revision is unavailable.');
             let held: CandidateAdoptionHold = { version: 1, owner, ...submitted, revision, state: 'reserved' };
@@ -200,6 +208,7 @@ export const createCandidateAdoptionHoldStore = (dependencies: HoldDependencies 
             if (held && held.state !== 'opened') {
                 throw new Error('An earlier add-to-practice result is still held. Check that original result before starting another registration.');
             }
+            if (legacyAdoptionHeld(laneKey(owner))) throw new LegacyHoldError();
             // Release admission after synchronous dispatch, rather than holding it through an unknown HTTP answer.
             return { answer: send() };
         });

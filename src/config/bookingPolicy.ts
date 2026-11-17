@@ -36,6 +36,25 @@ export const RETIRED_ORGANIZATION_NEW_PATIENT_EXAM_ROLES_EXTENSION_URL =
 export const ORGANIZATION_DEFAULT_APPOINTMENT_DURATION_EXTENSION_URL =
     'https://akashichealthrecords.com/fhir/StructureDefinition/organization-default-appointment-duration';
 
+// The practice's limits for patients booking and cancelling online. Byte-identical URLs across plugin + infra; the
+// server enforces them on patient self-booking and cancelling, and the front desk works outside them.
+export const ORGANIZATION_MINIMUM_NOTICE_HOURS_EXTENSION_URL =
+    'https://akashichealthrecords.com/fhir/StructureDefinition/organization-booking-minimum-notice-hours';
+export const ORGANIZATION_BOOKING_WINDOW_DAYS_EXTENSION_URL =
+    'https://akashichealthrecords.com/fhir/StructureDefinition/organization-booking-window-days';
+export const ORGANIZATION_CANCELLATION_CUTOFF_HOURS_EXTENSION_URL =
+    'https://akashichealthrecords.com/fhir/StructureDefinition/organization-cancellation-cutoff-hours';
+
+export const DEFAULT_BOOKING_LIMITS = { minimumNoticeHours: 2, bookingWindowDays: 90, cancellationCutoffHours: 0 };
+export const BOOKING_LIMIT_RANGES = {
+    minimumNoticeHours: { least: 0, most: 720 },
+    bookingWindowDays: { least: 1, most: 730 },
+    cancellationCutoffHours: { least: 0, most: 720 },
+} as const;
+
+const wholeIn = (value: unknown, fallback: number, range: { least: number; most: number }): number =>
+    typeof value === 'number' && Number.isInteger(value) && value >= range.least && value <= range.most ? value : fallback;
+
 // Pure reader - safe outside hook/React context (e.g. patient booking gating). Defaults:
 // require-new-patient-exam-first false, booking mode `direct`.
 export const getOrganizationPolicyFlags = (
@@ -45,6 +64,9 @@ export const getOrganizationPolicyFlags = (
     bookingMode: OrganizationBookingMode;
     requestStyle: OrganizationRequestStyle;
     defaultAppointmentDurationMinutes: number;
+    minimumNoticeHours: number;
+    bookingWindowDays: number;
+    cancellationCutoffHours: number;
 } => {
     const extensions = organization?.extension ?? [];
     const bookingModeCode = extensions.find(
@@ -69,5 +91,11 @@ export const getOrganizationPolicyFlags = (
         defaultAppointmentDurationMinutes:
             extensions.find((e) => e.url === ORGANIZATION_DEFAULT_APPOINTMENT_DURATION_EXTENSION_URL)
                 ?.valueInteger || 60,
+        minimumNoticeHours: wholeIn(extensions.find((e) => e.url === ORGANIZATION_MINIMUM_NOTICE_HOURS_EXTENSION_URL)?.valueInteger,
+            DEFAULT_BOOKING_LIMITS.minimumNoticeHours, BOOKING_LIMIT_RANGES.minimumNoticeHours),
+        bookingWindowDays: wholeIn(extensions.find((e) => e.url === ORGANIZATION_BOOKING_WINDOW_DAYS_EXTENSION_URL)?.valueInteger,
+            DEFAULT_BOOKING_LIMITS.bookingWindowDays, BOOKING_LIMIT_RANGES.bookingWindowDays),
+        cancellationCutoffHours: wholeIn(extensions.find((e) => e.url === ORGANIZATION_CANCELLATION_CUTOFF_HOURS_EXTENSION_URL)?.valueInteger,
+            DEFAULT_BOOKING_LIMITS.cancellationCutoffHours, BOOKING_LIMIT_RANGES.cancellationCutoffHours),
     };
 };

@@ -14,6 +14,10 @@ import { PrintableRegion, PrintRecord } from '../components/ui/print-record';
 import { useFhirMedicationRequestTargetedBroadcast, useActiveEncounterReference } from '../hooks';
 import { describeWriteFailure } from '../utils/fetchFailureMessage';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
+import { medicationRequestEdit } from '../utils/medicationRequestEdit';
+import { OwnEntryQuestion } from '../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../utils/conditionContentClass';
 
 interface MedicationRequestModalProps {
     isOpen: boolean;
@@ -45,8 +49,10 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
     const [submitting, setSubmitting] = useState(false);
     const [success, setSuccess] = useState<string | undefined>();
     const [error, setError] = useState<string | undefined>();
+    const [storedRequest, setStoredRequest] = useState(medicationRequest);
 
     const isNew = !medicationRequest;
+    const ownEntry = useOwnEntryAnswer(isOpen ? medicationRequest?.id ?? 'new' : undefined, storedRequest, isNew, OWN_ENTRY_PRODUCERS.MedicationRequest);
     // A RELATED PERSON IS A PATIENT VIEWER. This read
     // `userRole === USER_ROLES.PATIENT`, so a parent acting for a child was treated as
     // staff here while the matching page and FhirMedicationRequest itself both counted them.
@@ -73,7 +79,7 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
         }
     });
 
-    const { handleSubmit, reset } = methods;
+    const { handleSubmit, reset, formState: { dirtyFields } } = methods;
 
     // A REFUSED CLICK SAYS SO WHERE IT HAPPENED. The button is in the modal header, above a form that
     // can be several screens tall, and react-hook-form reports each problem inline beside its field -
@@ -82,6 +88,7 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
     const onInvalid = (errors: unknown) => setError(invalidSubmitMessage(errors));
 
     const init = useCallback((medicationRequest: MedicationRequest) => {
+        setStoredRequest(medicationRequest);
         reset(transformFromFhirMedicationRequest(medicationRequest));
     }, [transformFromFhirMedicationRequest, reset]);
 
@@ -95,6 +102,8 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
     useEffect(() => {
         if (medicationRequest) {
             init(medicationRequest);
+        } else {
+            setStoredRequest(undefined);
         }
     }, [medicationRequest, init]);
 
@@ -116,12 +125,15 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
             let result: MedicationRequest;
 
             if (isNew) {
-                result = await createMedicationRequest(transformToFhirMedicationRequest(data, patientState, encounterState, currentUser?.fhir));
+                result = await createMedicationRequest(transformToFhirMedicationRequest(data, patientState, encounterState, currentUser?.fhir), undefined, ownEntry.source);
+                ownEntry.clear();
             } else {
-                result = await updateMedicationRequest({
-                    id: medicationRequest?.id,
-                    ...transformToFhirMedicationRequest(data)
-                });
+                if (!storedRequest) return;
+                result = await updateMedicationRequest(medicationRequestEdit(
+                    storedRequest, transformToFhirMedicationRequest(data), dirtyFields,
+                ), ownEntry.source);
+                setStoredRequest(current => current === storedRequest ? result : current);
+                ownEntry.clear();
             }
 
             const successMsg = `Prescription ${isNew ? 'added' : 'saved'}.`;
@@ -204,9 +216,16 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
                                                            onClose={() => undefined}/>
                             </PrintableRegion>
                         ) : (
-                            <FhirMedicationRequest elevated={false}
-                                                   disabled={submitting}
-                                                   enableInlineActions={false}/>
+                            <>
+                                {ownEntry.asks && (
+                                    <OwnEntryQuestion name="prescription-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                                                      editing={ownEntry.editing} disabled={submitting}/>
+                                )}
+                                <FhirMedicationRequest elevated={false}
+                                                       originalRequest={storedRequest}
+                                                       disabled={submitting}
+                                                       enableInlineActions={false}/>
+                            </>
                         )}
                     </div>
                 </form>

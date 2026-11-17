@@ -27,11 +27,12 @@ interface FhirMedicationStatementDisplayProps {
   isOpen: boolean;
   onClose: () => void;
   title?: string;
+  details?: React.ReactNode;
 }
 
 export const FhirMedicationStatementDisplay: React.FC<
   FhirMedicationStatementDisplayProps
-> = ({ medicationStatement, isOpen, title }) => {
+> = ({ medicationStatement, isOpen, title, details }) => {
   if (!isOpen) return null;
 
   // / D5 - was a hand-rolled pill: a local STATUS_STYLES record of hardcoded hex pairs
@@ -80,7 +81,7 @@ export const FhirMedicationStatementDisplay: React.FC<
           <SheetHeader className="ak-overlay__header flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2">
               <span className="text-secondary">
-                {title || "Medication Statement Details"}
+                {title || "Medicine details"}
               </span>
               <RecordEditedMarker resource={medicationStatement} />
             </div>
@@ -104,14 +105,15 @@ export const FhirMedicationStatementDisplay: React.FC<
                   className="data-[state=active]:bg-surface data-[state=active]:border-b-[2px] data-[state=active]:border-b-primary rounded-none data-[state=active]:text-primary data-[state=active]:font-bold"
                   value="dosageDetails"
                 >
-                  Dosage Details
+                  How to take it
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="overview" className="space-y-4">
+                {details}
                 <FieldGroup>
                   <Field label="Status" value={statusPill} path="status" />
                   <Field
-                    label="Usage Type"
+                    label="Medication category"
                     value={
                       <FhirCodeableConceptDisplay
                         code={medicationStatement.category}
@@ -135,7 +137,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                     value={effectiveField.value}
                   />
                   <Field
-                    label="Date Asserted"
+                    label="Date reported"
                     value={
                       medicationStatement.dateAsserted
                         ? formatDateForDisplay(medicationStatement.dateAsserted)

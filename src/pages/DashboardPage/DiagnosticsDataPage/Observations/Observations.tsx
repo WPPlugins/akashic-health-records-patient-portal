@@ -62,10 +62,13 @@ import { Label } from "../../../../components/ui/label.tsx";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "../../../../components/ui/select.tsx";
+import { OBSERVATION_UNIT_GROUPS, unitGroupsFor } from "./observationUnits";
 import { Input } from "../../../../components/ui/input.tsx";
 import { Textarea } from "../../../../components/ui/textarea.tsx";
 import {
@@ -77,6 +80,7 @@ import {
 import { Alert, AlertDescription } from "../../../../components/ui/alert.tsx";
 import { formatFhirHumanName } from "../../../../utils/fhirHumanName.tsx";
 import SimpleReadingForm from "./SimpleReadingForm.tsx";
+import { withObservationSite } from "../../../../utils/observationBodySite";
 import {
   PATIENT_MEASUREMENTS,
   type PatientReadingInput,
@@ -96,14 +100,19 @@ import { describeEncounterForPicker } from '../../../../utils/encounterPickerLab
 import { keepStoredCode, keepStoredInstant, keepStoredQuantity, readingTakenAt, readingWhenWords, unitChoice } from '../../../../utils/observationEdit';
 import {
   bloodPressureFormStart, bloodPressureReading, clearsStoredValue, componentLabel, componentReadings, componentsForSave, componentValueText, componentsWithoutUnit,
-  enteredNumber, hasComponentValue, isBloodPressurePanel, MEASUREMENT_CHANGE_REFUSED, numberOverOtherValue, patientPairEdit, quantityText,
+  enteredNumber, hasComponentValue, isBloodPressurePanel, MEASUREMENT_CHANGE_REFUSED, numberOverOtherValue, patientPairEdit, quantityText, resultValueText,
 } from '../../../../utils/observationPanelValue';
 import { SourcePractice } from '../../../../components/ui/source-practice';
+import { isFromAnotherHealthSystem } from '../../../../utils/personalRecordSource';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 import { SELF_REPORTED_SOURCE_WORDS, selfReportedSourceOf } from '../../../../utils/selfReportedSource';
 import { laterThan } from '../../../../utils/writeThroughHold';
 import { GENERIC_ENTRY_HELD_NOTE, editDropsSourceNote, releasableOriginOf } from '../../../../utils/releaseOrigin';
+import { OwnEntryQuestion } from '../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../utils/conditionContentClass';
 import { VitalsForm } from '../../ClinicianOverviewPage/VitalsForm';
+import { vitalsVisit, vitalsVisitLine } from '../../../../utils/vitalsVisit';
 import { observationPractice } from '../../../../utils/observationPractice';
 import { pickableInterpretations } from '../../../../utils/observationInterpretation';
 import { shownUnit } from "../../../../utils/plainUnit";
@@ -192,9 +201,11 @@ const Observations = () => {
  * observation id to a patient id and could not match;
  * - every save from a chart ran `if (id) navigate(...)`, since the patient id is always truthy.
  */
-  const { observationId } = useParams<{ observationId: string }>();
+  const { observationId, encounterStateId } = useParams<{ observationId: string; encounterStateId: string }>();
   const { loading, error, refused, observationsList: listedObservations, refreshObservations } = useFhirObservations();
-  const { patientState } = usePatientServiceContext();
+  const { patientState, encounterState } = usePatientServiceContext();
+  // Vitals recorded while a visit is open belong to that visit.
+  const vitalsEncounter = vitalsVisit(encounterState, patientState?.id, encounterStateId);
   // An own report this patient just saved, as the server admitted it, stands in for its row until the list holds that
   // version or a later one. The list's own read again is quiet and no broadcast reaches a patient with no practice, so
   // without this the old row stays open to edit at the old value and version. Kept for this patient only.
@@ -248,6 +259,8 @@ const Observations = () => {
   const dayMissing = day && dayIds?.length ? dayIds.length - observationsList.filter(onDay).length : 0;
   useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedObservation(null); });
   const [openSheet, setOpenSheet] = useState(false);
+  // The usual unit of the test last picked from the search, kept with its code so another code shows the full list.
+  const [usualUnit, setUsualUnit] = useState<{ code: string; unit: string } | undefined>();
   // Staff recording vital signs they took: the typed native route that asks where they came from.
   const [openVitals, setOpenVitals] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -270,6 +283,7 @@ const Observations = () => {
   const createOperation = useObservationOperation("observation-sheet", operationPartiesOf(useAuthServiceContext(), patientState?.id), useObservationServiceContext());
   const newOpening = () => {
     sheetScope.renew();
+    ownEntry.clear();
     createOperation.retire();
     setSheetEnded(undefined);
     setSaveError(null);
@@ -290,6 +304,7 @@ const Observations = () => {
   // `reset(formValues)` in loadObservationForEdit and doesn't need this.
   const [editingObservation, setEditingObservation] =
     useState<Observation | null>(null);
+  const ownEntry = useOwnEntryAnswer(`${patientState?.id ?? ''}:${editingObservationId ?? 'new'}`, editingObservation ?? undefined, !isEditMode, OWN_ENTRY_PRODUCERS.Observation);
   // The patient's own report being changed, and where they said it came from; only that reading has the typed edit.
   const editingOwnReport = isEditMode && patientReportsForSelf ? selfReportedSourceOf(editingObservation ?? undefined) : undefined;
   const [observationStatus, setObservationStatus] = useState<IValueSet[]>([]);
@@ -922,7 +937,7 @@ const Observations = () => {
           observationData.id = editingObservationId;
         }
         // Written only over the version this form was opened on.
-        await operation.step(() => updateObservation(observationData, editingObservation?.meta?.versionId, operation.transport), true);
+        await operation.step(() => updateObservation(observationData, editingObservation?.meta?.versionId, operation.transport, ownEntry.source), true);
       } else {
         let operationId: string;
         try {
@@ -937,12 +952,13 @@ const Observations = () => {
         createdUnder = operationId;
         // A confirmed answer settles its own operation, even one that arrives after the sheet moved on.
         await operation.step(async () => {
-          const created = await createObservationOnce(observationData, operationId, operation.transport);
+          const created = await createObservationOnce(observationData, operationId, operation.transport, ownEntry.source);
           createOperation.settled(operationId);
           return created;
         }, true);
       }
 
+      ownEntry.clear();
       reset();
       setOpenSheet(false);
       setIsEditMode(false);
@@ -1094,7 +1110,7 @@ const Observations = () => {
     if (pressure) return pressure;
     // Comparison signs and zeros are part of a result: "<0.1", "0 - 5", "0/10".
     if (observation.valueQuantity) {
-      return quantityText(observation.valueQuantity) ?? "";
+      return resultValueText(observation.valueQuantity) ?? "";
     } else if (observation.valueCodeableConcept) {
       return formatFhirCodeableConcept(observation.valueCodeableConcept);
     } else if (observation.valueString) {
@@ -1124,8 +1140,9 @@ const Observations = () => {
     // Prefer CodeableConcept.text, but fall back to the coding display so
     // observations that only carry coding[].display (e.g. patient self-entered
     // readings) still show a category heading like "Vital Signs" / "Laboratory".
+    // The coding's own name comes first: some health systems put the category's whole definition in its text.
     return observation.category
-      .map((cat) => formatFhirCodeableConcept(cat) || getCodeableConceptDisplay(cat))
+      .map((cat) => getCodeableConceptDisplay(cat) || formatFhirCodeableConcept(cat))
       .filter(Boolean)
       .join(", ");
   };
@@ -1433,7 +1450,8 @@ const Observations = () => {
                   </SheetDescription>
                 </SheetHeader>
                 <div className="ak-overlay__body flex-1">
-                  <VitalsForm patient={patientState ?? undefined} rowKey="chart" askWhen />
+                  <p className="text-sm mb-3" data-testid="vitals-visit-line">{vitalsVisitLine(vitalsEncounter)}</p>
+                  <VitalsForm patient={patientState ?? undefined} encounter={vitalsEncounter} rowKey="chart" askWhen />
                 </div>
               </SheetContent>
             </Sheet>
@@ -1446,7 +1464,7 @@ const Observations = () => {
               <SheetHeader className="ak-overlay__header">
                 <SheetTitle className="ak-overlay__title flex gap-3">
                   <Stethoscope /> 
-                  {isEditMode ? "Edit Observation" : "New Observation"}
+                  {isEditMode ? "Edit result" : "Add a result"}
                 </SheetTitle>
               </SheetHeader>
 
@@ -1504,8 +1522,8 @@ const Observations = () => {
                         {isSaving
                           ? "Saving..."
                           : isEditMode
-                          ? "Update Observation"
-                          : "Save Observation"}
+                          ? "Update result"
+                          : "Save result"}
                       </Button>
                     </div>
                     {sheetEnded && <div className="pt-2">{sheetNotice}</div>}
@@ -1527,7 +1545,10 @@ const Observations = () => {
                         <AlertDescription>{saveError}</AlertDescription>
                       </Alert>
                     )}
-                    {(() => {
+                    {ownEntry.asks && <OwnEntryQuestion name="observation-own-entry" value={ownEntry.source}
+                      onChange={ownEntry.setSource} editing={ownEntry.editing}
+                      disabled={isSaving || Boolean(sheetEnded) || (!isEditMode && Boolean(createOperation.earlier))}/>}
+                    {!ownEntry.asks && (() => {
                       const origin = isEditMode ? releasableOriginOf(editingObservation) : undefined;
                       const note = !isEditMode ? GENERIC_ENTRY_HELD_NOTE : origin ? editDropsSourceNote(origin) : undefined;
                       return note && <p role="note" className="text-sm text-ink-muted">{note}</p>;
@@ -1650,11 +1671,15 @@ const Observations = () => {
                     </div>
 
                     <div className="space-y-2">
-                      <Label>Observation *</Label>
+                      <Label>Test *</Label>
                       <LoincCodeSearch
                         onSelect={(coding) => {
                           // A unit belongs to the concept it was chosen for: another concept starts unchosen.
-                          if (coding.code !== getValues("code.coding.0.code")) clearUnit("valueQuantity");
+                          if (coding.code !== getValues("code.coding.0.code")) {
+                            clearUnit("valueQuantity");
+                            if (coding.unit) setValue("valueQuantity.unit", coding.unit, { shouldDirty: true });
+                          }
+                          setUsualUnit(coding.unit ? { code: coding.code, unit: coding.unit } : undefined);
                           setValue("code.coding.0.system", coding.system, {
                             shouldDirty: true,
                           });
@@ -1724,7 +1749,7 @@ const Observations = () => {
                         ) : null;
                       })()}
                       <p className="text-xs text-muted-foreground">
-                        Enter a LOINC code and a name for the observation.
+                        Enter the test's LOINC code and name.
                       </p>
                     </div>
 
@@ -2069,17 +2094,12 @@ const Observations = () => {
                                       <SelectValue placeholder="Select unit" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                      <SelectItem value="mm[Hg]">
-                                        mm[Hg]
-                                      </SelectItem>
-                                      <SelectItem value="bpm">
-                                        /min (bpm)
-                                      </SelectItem>
-                                      <SelectItem value="kg">kg</SelectItem>
-                                      <SelectItem value="[lb_av]">lb</SelectItem>
-                                      <SelectItem value="cm">cm</SelectItem>
-                                      <SelectItem value="Cel">°C</SelectItem>
-                                      <SelectItem value="%">%</SelectItem>
+                                      {unitGroupsFor(usualUnit && (usualUnit.code === watch("code.coding.0.code") || usualUnit.unit === watch("valueQuantity.unit")) ? usualUnit.unit : undefined).map((group) => (
+                                        <SelectGroup key={group.label}>
+                                          <SelectLabel>{group.label}</SelectLabel>
+                                          {group.units.map((unit) => <SelectItem key={unit.value} value={unit.value}>{unit.label}</SelectItem>)}
+                                        </SelectGroup>
+                                      ))}
                                     </SelectContent>
                                   </Select>
                                 )}
@@ -2315,15 +2335,12 @@ const Observations = () => {
                                         <SelectValue placeholder="Select unit" />
                                       </SelectTrigger>
                                       <SelectContent>
-                                        <SelectItem value="mm[Hg]">
-                                          mm[Hg]
-                                        </SelectItem>
-                                        <SelectItem value="bpm">
-                                          /min (bpm)
-                                        </SelectItem>
-                                        <SelectItem value="kg">kg</SelectItem>
-                                        <SelectItem value="[lb_av]">lb</SelectItem>
-                                        <SelectItem value="cm">cm</SelectItem>
+                                        {OBSERVATION_UNIT_GROUPS.map((group) => (
+                                          <SelectGroup key={group.label}>
+                                            <SelectLabel>{group.label}</SelectLabel>
+                                            {group.units.map((unit) => <SelectItem key={unit.value} value={unit.value}>{unit.label}</SelectItem>)}
+                                          </SelectGroup>
+                                        ))}
                                       </SelectContent>
                                     </Select>
                                   )}
@@ -2953,8 +2970,9 @@ const Observations = () => {
                   >
                     <div className="flex justify-between items-center gap-2 text-xs">
                       <p className="text-primary font-semibold">{category}</p>
-                      {/* One coloured state: FHIR Observation.status has no "completed" value. */}
-                      <span
+                      {/* One coloured state: FHIR Observation.status has no "completed" value. A final reading is the normal
+                          case, so only an unusual status earns the badge. */}
+                      {observation.status !== "final" && <span
                         className={`p-0.5 px-2 ${
                           statusText === "Registered"
                             ? "bg-amber-soft text-amber-ink"
@@ -2962,13 +2980,16 @@ const Observations = () => {
                         }`}
                       >
                         {statusText}
-                      </span>
+                      </span>}
                     </div>
                     <div className="space-y-1 pb-2 border-b">
                       <p className="text-sm font-bold">
-                        {observation?.code?.text ||
-                          getCodeableConceptDisplay(observation?.code) ||
-                          "Observation"}
+                        {withObservationSite(
+                          observation?.code?.text ||
+                            getCodeableConceptDisplay(observation?.code) ||
+                            "Observation",
+                          observation,
+                        )}
                       </p>
                       {observation?.component &&
                         observation.component.length > 0 && (
@@ -2979,6 +3000,10 @@ const Observations = () => {
                               .join(" & ")}
                           </p>
                         )}
+                      {/* The value is what a clinician looks for, so it sits under the name, before the source lines. */}
+                      <p className="text-sm font-semibold text-ink-strong flex gap-1 items-center">
+                        <Heart size={15} aria-hidden="true" /> {observationValue || "Not provided"}
+                      </p>
                       <div className="flex gap-4 items-center text-secondary">
                         <span className="text-xs flex gap-1 items-center">
                           <Calendar size={15} />{" "}
@@ -3003,13 +3028,10 @@ const Observations = () => {
                       )}
                       <span className="text-xs flex gap-1 items-center pt-1"><SourcePractice resource={observation} /></span>
                     </div>
-                    <div className="flex justify-between text-secondary gap-2 items-center">
-                      <span className="flex gap-1 text-xs items-center">
-                        <Heart size={15} /> {observationValue || "Not provided"}
-                      </span>
+                    <div className="flex justify-end text-secondary gap-2 items-center">
                       {!proxyCannotAdd && (
                       <div className="flex gap-2 items-center">
-                        {!observationPractice(observation, readerOrganizationId).fromAnotherPractice && patientMayEdit(observation) && (
+                        {!observationPractice(observation, readerOrganizationId).fromAnotherPractice && !isFromAnotherHealthSystem(observation) && patientMayEdit(observation) && (
                         <Button
                           type="button"
                           variant="ghost"

@@ -1,7 +1,6 @@
 import React from 'react';
 import { EpisodeOfCare } from 'fhir/r4';
 import { FhirCodeableConceptDisplay } from '../../utils/fhirCodeableConcept';
-import { FhirCodeDisplay } from '../../utils/fhirCode';
 import { FhirPeriodDisplay } from '../../utils/fhirPeriod';
 import { FhirReferenceDisplay } from '../../utils/fhirReference';
 import { renderField } from '../../utils/renderField';
@@ -12,6 +11,13 @@ import { ShowFieldHistoryToggle } from '../FieldHistory/ShowFieldHistoryToggle';
 import { PrintRecord } from '../ui/print-record';
 import { RecordEditedMarker } from '../FieldHistory/RecordEditedMarker';
 import { FieldGroup, Section } from '../FieldHistory/FieldLayout';
+
+/** The course's status in plain words. */
+const STATUS_WORDS: Record<string, string> = {
+    planned: "Planned", waitlist: "On a waiting list", active: "Active", onhold: "On hold",
+    finished: "Finished", cancelled: "Cancelled", "entered-in-error": "Entered in error",
+};
+const statusWords = (status?: string) => (status ? STATUS_WORDS[status] ?? status : undefined);
 
 interface FhirEpisodeOfCareDisplayProps {
     episodeOfCare: EpisodeOfCare;
@@ -24,13 +30,13 @@ export const FhirEpisodeOfCareDisplay: React.FC<FhirEpisodeOfCareDisplayProps> =
                                                                                       episodeOfCare,
                                                                                       isOpen,
                                                                                       onClose,
-                                                                                      title = "Episode of Care Details"
+                                                                                      title = "Course of care"
                                                                                   }) => {
     const renderDiagnoses = () => {
         if (!episodeOfCare.diagnosis || episodeOfCare.diagnosis.length === 0) {
             return (
                 <p className="text-sm italic text-muted-foreground">
-                    No diagnoses recorded
+                    No conditions recorded
                 </p>
             );
         }
@@ -40,14 +46,14 @@ export const FhirEpisodeOfCareDisplay: React.FC<FhirEpisodeOfCareDisplayProps> =
                 {episodeOfCare.diagnosis.map((diagnosis, index) => (
                     <Card key={index}>
                         <CardHeader>
-                            <h5 className="text-sm font-semibold">Diagnosis {index + 1}</h5>
+                            <h5 className="text-sm font-semibold">Condition {index + 1}</h5>
                         </CardHeader>
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('Conditions/problems/diagnoses this episode of care is for', <FhirReferenceDisplay references={diagnosis.condition} />)}
-                                    {renderField('Role that this diagnosis has within the episode of care (e.g. admission, billing, discharge …)', <FhirCodeableConceptDisplay code={diagnosis.role} />)}
-                                    {renderField('Ranking of the diagnosis (for each role type)', diagnosis.rank?.toString())}
+                                    {renderField('Condition', <FhirReferenceDisplay references={diagnosis.condition} />)}
+                                    {renderField('Why it is listed', <FhirCodeableConceptDisplay code={diagnosis.role} />)}
+                                    {renderField('Order of importance', diagnosis.rank?.toString())}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -61,7 +67,7 @@ export const FhirEpisodeOfCareDisplay: React.FC<FhirEpisodeOfCareDisplayProps> =
         if (!episodeOfCare.statusHistory || episodeOfCare.statusHistory.length === 0) {
             return (
                 <p className="text-sm italic text-muted-foreground">
-                    No status history recorded
+                    No earlier statuses recorded
                 </p>
             );
         }
@@ -71,13 +77,13 @@ export const FhirEpisodeOfCareDisplay: React.FC<FhirEpisodeOfCareDisplayProps> =
                 {episodeOfCare.statusHistory.map((statusHistory, index) => (
                     <Card key={index}>
                         <CardHeader>
-                            <h5 className="text-sm font-semibold">Status History {index + 1}</h5>
+                            <h5 className="text-sm font-semibold">Earlier status {index + 1}</h5>
                         </CardHeader>
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('Status', <FhirCodeDisplay code={statusHistory.status} />)}
-                                    {renderField('Duration the EpisodeOfCare was in the specified status', <FhirPeriodDisplay period={statusHistory.period} />)}
+                                    {renderField('Status', statusWords(statusHistory.status))}
+                                    {renderField('Dates', <FhirPeriodDisplay period={statusHistory.period} />)}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -115,20 +121,20 @@ export const FhirEpisodeOfCareDisplay: React.FC<FhirEpisodeOfCareDisplayProps> =
                         </DialogHeader>
 
                         <FieldGroup>
-                            {renderField('Status', <FhirCodeDisplay code={episodeOfCare.status} />, 'status')}
-                            {renderField('Type/class - e.g. specialist referral, disease management', <FhirCodeableConceptDisplay code={episodeOfCare.type} multiple={true} />)}
-                            {renderField('Interval during responsibility is assumed', <FhirPeriodDisplay period={episodeOfCare.period} />)}
-                            {renderField('Care manager/care coordinator for the patient', <FhirReferenceDisplay references={episodeOfCare.careManager} />)}
-                            {renderField('Other practitioners facilitating this episode of care', <FhirReferenceDisplay references={episodeOfCare.team} />)}
+                            {renderField('Status', statusWords(episodeOfCare.status), 'status')}
+                            {renderField('What it is for', <FhirCodeableConceptDisplay code={episodeOfCare.type} multiple={true} />)}
+                            {renderField('Dates', <FhirPeriodDisplay period={episodeOfCare.period} />)}
+                            {renderField('Care coordinator', <FhirReferenceDisplay references={episodeOfCare.careManager} />)}
+                            {renderField('Others on the care team', <FhirReferenceDisplay references={episodeOfCare.team} />)}
                             {renderField('Patient', <FhirReferenceDisplay references={episodeOfCare.patient} />)}
-                            {renderField('Organization that assumes care', <FhirReferenceDisplay references={episodeOfCare.managingOrganization} />)}
+                            {renderField('Practice responsible', <FhirReferenceDisplay references={episodeOfCare.managingOrganization} />)}
                         </FieldGroup>
 
-                        <Section title="Diagnosis">
+                        <Section title="Conditions it is for">
                             {renderDiagnoses()}
                         </Section>
 
-                        <Section title="Status History">
+                        <Section title="Earlier statuses">
                             {renderStatusHistory()}
                         </Section>
                     </FieldHistoryScope>

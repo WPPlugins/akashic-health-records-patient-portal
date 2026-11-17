@@ -1,3 +1,4 @@
+import { LegacyHoldError, stackScopedName } from '../stackScopedStorage';
 // Only the id, its state and non-secret binding references are kept on the device; never the appointment or a token.
 
 export const BOOKING_OPERATION_HEADER = 'X-Booking-Operation';
@@ -37,6 +38,8 @@ export interface BookingOperationStorage {
     updateIf(next: BookingOperationEntry): Promise<boolean>;
     /** Removes the entry only while its key still holds this operation. */
     removeIf(key: string, operationId: string): Promise<boolean>;
+    /** Whether the database from before holds were kept per stack still has an operation under this key. Read only. */
+    legacyHeld?(key: string): Promise<boolean>;
 }
 
 /** This device could not keep the booking's operation id, so the booking was not sent. */
@@ -62,7 +65,8 @@ const openDatabase = (): Promise<IDBDatabase> =>
             reject(new Error('IndexedDB unavailable'));
             return;
         }
-        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        // One database per stack, so a booking held in Sandbox is never checked against the live practice.
+        const request = indexedDB.open(stackScopedName(DB_NAME), DB_VERSION);
         request.onupgradeneeded = () => {
             if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE);
         };
@@ -70,6 +74,32 @@ const openDatabase = (): Promise<IDBDatabase> =>
         request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
         request.onblocked = () => reject(new Error('IndexedDB open blocked'));
     });
+
+// The pre-release database names no stack, so its operations are only read; opening it never creates it. One that is
+// there but cannot be read may still hold this booking, so it holds; only a database that never existed is clear.
+const legacyBookingHeld = (key: string): Promise<boolean> => new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') { resolve(false); return; }
+    let absent = false;
+    const request = indexedDB.open(DB_NAME);
+    request.onupgradeneeded = (event) => {
+        absent = event.oldVersion === 0;
+        request.transaction?.abort();
+    };
+    request.onerror = () => resolve(!absent);
+    request.onblocked = () => resolve(true);
+    request.onsuccess = () => {
+        const db = request.result;
+        const done = (held: boolean) => { db.close(); resolve(held); };
+        if (!db.objectStoreNames.contains(STORE)) { done(false); return; }
+        try {
+            const read = db.transaction(STORE, 'readonly').objectStore(STORE).get(key);
+            read.onsuccess = () => done(isEntry(read.result));
+            read.onerror = () => done(true);
+        } catch {
+            done(true);
+        }
+    };
+});
 
 const isEntry = (value: unknown): value is BookingOperationEntry => {
     const entry = value as Partial<BookingOperationEntry> | null | undefined;
@@ -126,6 +156,7 @@ export const indexedDbBookingOperationStorage = (): BookingOperationStorage => (
         store.delete(key);
         return true;
     }),
+    legacyHeld: legacyBookingHeld,
 });
 
 export const memoryBookingOperationStorage = (): BookingOperationStorage => {
@@ -178,6 +209,8 @@ export const beginBookingOperation = async (
     now = Date.now(),
 ): Promise<{ entry: BookingOperationEntry; resumed: boolean }> => {
     const key = bookingOperationKey(binding);
+    // A booking left open before the last update may still have been made; it is never resumed from here.
+    if (!await findOpenBookingOperation(binding) && await storage.legacyHeld?.(key).catch(() => true)) throw new LegacyHoldError();
     try {
         const { entry, created } = await storage.getOrCreate({
             version: 1, key, operationId: crypto.randomUUID(), state: 'sending', startedAt: now,

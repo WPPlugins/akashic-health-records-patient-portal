@@ -81,7 +81,7 @@ export const formatMoney = (cents: number): string =>
   `$${(cents / 100).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`;
 
 /**
- * US date order: `Thu Aug 21, 2:30 pm`. Month before day - the market is the United States, and
+ * US date order: `Thu Aug 21, 2:30 PM`. Month before day - the market is the United States, and
  * day-first is silently ambiguous for the first twelve days of every month.
  */
 export const formatNextAppointment = (iso: string): string => {
@@ -93,8 +93,7 @@ export const formatNextAppointment = (iso: string): string => {
     .toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })
     .replace(/^(\w+),/, "$1");
   const time = when
-    .toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
-    .replace(/\s?([AP])M$/i, (_, meridiem: string) => ` ${meridiem.toLowerCase()}m`);
+    .toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   return `${day}, ${time}`;
 };
 

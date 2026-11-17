@@ -663,9 +663,9 @@ const RecordAuthorizationDialog = ({
                 <p className="mt-2 text-xs leading-snug text-amber-ink" data-testid="org-authorization-fallback">
                     {patientHasLogin === false
                         ? <>They have <b>no portal login</b>, so with them here —{' '}</>
-                        : <>If they <b>cannot</b> use the portal or <b>refuse</b> to —{' '}</>}
+                        : <>If they <b>cannot</b> or <b>will not</b> use the portal —{' '}</>}
                     <button type="button" className="underline underline-offset-2" onClick={openDialog}>
-                        record their agreement for them
+                        record their answer for them
                     </button>
                 </p>
                 )}

@@ -3,6 +3,8 @@ import { Button } from '../../../components/ui/button.tsx';
 import { Alert, AlertDescription } from '../../../components/ui/alert.tsx';
 import { useContractorAutopayService, type AgencyAutopayArrangement } from '../../../services/ContractorAutopayService.tsx';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
+import { useAuthServiceContext } from '../../../services/AuthService.tsx';
+import { paymentReturnSubject, retainPaymentReturn } from '../../../utils/paymentReturnSession';
 import { formatDayMonthYear } from '../../../utils/dateUtils';
 import { isSaveRetired, SaveRetiredError, useSaveScope } from '../../../utils/saveOperation';
 import {
@@ -35,6 +37,7 @@ const AgencyAutopaySection = ({ arrangements, organizationId, viewerId, canManag
     mayAccept?: boolean;
 }) => {
     const { acceptArrangement, checkSetup, continueSetup } = useContractorAutopayService();
+    const { credentialEpoch, actingAs } = useAuthServiceContext();
     const [busy, setBusy] = useState<string>();
     const [error, setError] = useState<string>();
     const [results, setResults] = useState<Record<string, AutopaySetupResult>>({});
@@ -82,7 +85,13 @@ const AgencyAutopaySection = ({ arrangements, organizationId, viewerId, canManag
             } else {
                 replaceAutopayHold(holder, attempt, { ...attempt, operationId: result.operationId, sent: true });
             }
-            if (result.state === 'ready' && result.url) { operation.admit(); window.location.assign(result.url); }
+            if (result.state === 'ready' && result.url) {
+                operation.admit();
+                // Stripe sends the owner back to this page; without this the signed-in owner is told to switch account.
+                const back = new URL(window.location.href); back.hash = '/dashboard/organization/account';
+                try { retainPaymentReturn(back.href, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId)); } catch { /* The return then asks for sign-in. */ }
+                window.location.assign(result.url);
+            }
             if (result.state === 'pending') setError('We cannot confirm this setup yet. Check contractor auto-pay before you accept again.');
             if (result.state === 'refused') setError(result.message || 'This offer could not be accepted. Check its current terms before trying again.');
         } catch (failure) {

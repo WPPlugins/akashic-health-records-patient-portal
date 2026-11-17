@@ -315,6 +315,10 @@ export const viewerEpoch = (): number => viewerSince;
 /** Who is viewing, as account, acted-as link and practice: the same string for the same viewer across a reload. */
 export const writeThroughViewer = (): string | null => currentViewer;
 
+/** Canonical account, acted-as link and practice key shared by profile admission and its readers. */
+export const viewerScope = (userId: string | undefined, relatedPersonId: string | undefined, organizationId: string | undefined): string | null =>
+    (userId ? `${userId}|${relatedPersonId ?? ''}|${organizationId ?? ''}` : null);
+
 /** A write to `route` was sent and its answer lost: it may have landed, so the route waits on a read of what is saved. */
 export const noteLostAnswer = (route: string): void => { lostAnswers.set(route, ++sequence); lostAnswersChanged(); };
 /** Whether `route` has a lost answer no read has settled yet. */

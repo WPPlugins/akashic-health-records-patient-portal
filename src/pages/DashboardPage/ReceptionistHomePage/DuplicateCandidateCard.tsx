@@ -38,9 +38,11 @@ interface Props {
     onDismiss: () => void;
     linking: boolean;
     allowCreate?: boolean;
+    /** "1 of 2" when more than one existing record overlaps, so the cards can be told apart. */
+    position?: string;
 }
 
-export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, linking, allowCreate = true }: Props) {
+export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, linking, allowCreate = true, position }: Props) {
     // A phone-only hit is the household case the matcher is known to produce. Steer AWAY from linking:
     // the cost of a wrong link is a stranger's record adopted into this practice.
     //
@@ -68,12 +70,12 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
         <div className="ahr-dup" role="alert">
             <div>
                 <p className="ahr-dup__title">
-                    {sameAccount ? "This person already has an Akashic account" : "Possible existing record"}
+                    {sameAccount ? "This person already has an Akashic account" : position ? `Possible existing record ${position}` : "Possible existing record"}
                 </p>
                 <p className="ahr-dup__text">
                     {sameAccount
                         ? "That email address is how they sign in, so this is them. Add them to this practice rather than creating a second record."
-                        : "Someone is already registered with Akashic whose details overlap with what you entered."}
+                        : "Someone is already registered with Akashic whose details overlap with what you entered. To protect their privacy, you only see which of your entries match their record."}
                 </p>
             </div>
 
@@ -87,11 +89,11 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
                             <dd>{field.value}</dd>
                             {field.matches ? (
                                 <span className="ahr-dup__verdict ahr-dup__verdict--same">
-                                    <Check aria-hidden="true" /> matches
+                                    <Check aria-hidden="true" /> matches their record
                                 </span>
                             ) : (
                                 <span className="ahr-dup__verdict">
-                                    <X aria-hidden="true" /> differs
+                                    <X aria-hidden="true" /> not the same
                                 </span>
                             )}
                         </div>

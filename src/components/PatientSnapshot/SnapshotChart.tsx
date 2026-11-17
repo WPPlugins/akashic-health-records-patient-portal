@@ -286,7 +286,9 @@ export function SnapshotChart({
 
                 {result.truncatedCount > 0 && (
                     <p className="text-xs italic text-muted-foreground">
-                        {result.truncatedCount} item(s) couldn&apos;t be reconstructed at this date.
+                        {result.truncatedCount === 1
+                            ? '1 item could not be shown for this date.'
+                            : `${result.truncatedCount} items could not be shown for this date.`}
                     </p>
                 )}
 

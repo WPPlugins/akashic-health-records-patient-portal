@@ -1,5 +1,6 @@
 import { HttpError } from './HttpService.tsx';
 import { writeThroughViewer } from '../utils/writeThroughHold';
+import { stackSessionStorage, legacyHoldMatches, LegacyHoldError, legacySession } from '../utils/stackScopedStorage';
 
 /**
  * A guardian's add-a-child or invite-a-co-guardian request as the server answers it. The same id sent again finishes the
@@ -39,7 +40,7 @@ let inMemory: Kept[] = [];
 
 const readKept = (): Kept[] => {
     try {
-        const raw = window.sessionStorage.getItem(STORE_KEY);
+        const raw = stackSessionStorage.getItem(STORE_KEY);
         const parsed = raw ? JSON.parse(raw) : [];
         return Array.isArray(parsed) ? parsed.filter((kept: Kept) => typeof kept?.requestId === 'string' && typeof kept?.viewer === 'string') : inMemory;
     } catch {
@@ -49,7 +50,7 @@ const readKept = (): Kept[] => {
 const writeKept = (kept: Kept[]): void => {
     inMemory = kept;
     try {
-        window.sessionStorage.setItem(STORE_KEY, JSON.stringify(kept));
+        stackSessionStorage.setItem(STORE_KEY, JSON.stringify(kept));
     } catch {
         // The in-memory copy still carries the request through this page.
     }
@@ -66,6 +67,11 @@ export const keptGuardianRequest = (flow: GuardianProducerFlow, childId = ''): s
 export const keepGuardianRequest = (flow: GuardianProducerFlow, childId: string, requestId: string): void => {
     const viewer = writeThroughViewer();
     if (!viewer) return;
+    const mine = (kept: Kept) => kept.viewer === viewer && kept.flow === flow && kept.childId === childId;
+    // A request kept before the last update may still have been sent; it is never resent, and no second one starts.
+    if (!readKept().some(mine) && legacyHoldMatches(legacySession, STORE_KEY, (kept) => mine(kept) && kept.requestId !== requestId)) {
+        throw new LegacyHoldError();
+    }
     writeKept([...readKept().filter((kept) => !(kept.viewer === viewer && kept.flow === flow && kept.childId === childId)), { viewer, flow, childId, requestId }]);
 };
 

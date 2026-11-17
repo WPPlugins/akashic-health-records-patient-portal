@@ -30,8 +30,8 @@ export const GiveClinicianSeatButton = ({ onGive, className = '' }: {
 const SEAT_WORDS: Record<EffectiveSeat, string> = {
     none: 'None',
     held: 'Held',
-    'free-keeper': 'Held. Keeps the free seat while your subscription is lapsed.',
-    kept: 'Not in use. Kept for when your subscription resumes.',
+    'free-keeper': 'Held. Uses the free clinician seat.',
+    kept: 'Not in use. This clinician does not have the free seat.',
     checking: 'Checking…',
     unknown: "Can't be confirmed right now.",
 };

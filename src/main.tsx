@@ -1,3 +1,4 @@
+import { deferredView } from "./components/DeferredView/DeferredView";
 import { createRoot } from "react-dom/client";
 import domReady from "./utils/domReady.ts";
 import { StrictMode } from "react";
@@ -7,11 +8,14 @@ import App from "./App.tsx";
 import { getMountContext } from "./utils/mountContext.ts";
 import { warnIfRunningSupersededCode } from "./utils/staleDocumentCheck.ts";
 import { captureNotificationLink } from "./utils/notificationLink.ts";
+import { capturePaymentReturnEntry } from './utils/paymentReturnEntry';
+import { capturePortalArrival, isPortalArrivalAbandoned, installPortalArrivalHistoryCustody } from './utils/portalArrival';
+import { captureFounderSignInEmail } from "./utils/verifiedEmailHandoff";
 import { HashRouter } from "react-router-dom";
 import { demoAppOrigin, demoPageFor } from "./utils/demoEntrance.ts";
-import DemoVisit from "./pages/Demo/DemoVisit.tsx";
-import DemoLanding from "./pages/Demo/DemoLanding.tsx";
-import DemoEntryPage from "./pages/Demo/DemoEntryPage.tsx";
+const DemoVisit = deferredView(() => import("./pages/Demo/DemoVisit.tsx"));
+const DemoLanding = deferredView(() => import("./pages/Demo/DemoLanding.tsx"));
+const DemoEntryPage = deferredView(() => import("./pages/Demo/DemoEntryPage.tsx"));
 
 domReady(() => {
     const mountElement = document.getElementById('akashic-health-records-patient-portal-root')!;
@@ -33,7 +37,16 @@ domReady(() => {
     // control is visible.
     mountElement.dataset.akashicMount = getMountContext();
 
+    if (isPortalArrivalAbandoned()) {
+        createRoot(mountElement).render(<main className="mx-auto max-w-xl p-8"><h1>Page closed</h1><p>You can close this tab.</p></main>);
+        return;
+    }
+
     // Before the router reads the address, so a notification link is held rather than routed.
+    installPortalArrivalHistoryCustody();
+    capturePortalArrival();
+    capturePaymentReturnEntry();
+    captureFounderSignInEmail();
     captureNotificationLink();
 
     const root = createRoot(mountElement);

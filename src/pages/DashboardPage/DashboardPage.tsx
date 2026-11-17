@@ -27,6 +27,7 @@ import { readOperatingScope } from "../../utils/operatingScope";
 import { isOrglessPatientsHost } from "../../utils/hostedMount";
 import {
   diagnosticsQueueLabel,
+  lensFor,
   workspaceWorksTheBench,
   workspaceWorksTheDiagnosticQueue,
 } from "../../utils/diagnosticOrderQueue.ts";
@@ -259,7 +260,7 @@ const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
     // Two destinations of their own in the approved nav, so they are named here rather than left to
     // the fallback, which title-cases the path segment and produced "Care Provision" - a phrase that
     // appears nowhere a patient can see.
-    "/dashboard/patient/medications": { label: "Medications", parent: "/dashboard" },
+    "/dashboard/patient/medications": { label: "Medicines", parent: "/dashboard" },
     "/dashboard/patient/care-provision": { label: "Care plans", parent: "/dashboard" },
     // Goals is NOT named here. It is a record destination, so `patientRecordBreadcrumbs()` below
     // already supplies it from the same table the drawer renders - which is the point: a destination
@@ -1563,9 +1564,9 @@ const DashboardPage = () => {
         activeMatch: "prefix",
         onClick: () => navigate("/dashboard/inbound-requisitions"),
       });
-      // Laboratory results that came back electronically and could not be matched on their own: the same arrivals
-      // work, on the same predicate.
-      items.push({
+      // Laboratory results that came back electronically and could not be matched on their own: lab arrivals
+      // work, so the imaging hat is not shown it.
+      if (lensFor(activeUserRole) !== "imaging") items.push({
         id: "held-lab-results",
         label: "Lab results to match",
         icon: <FlaskConical className="size-5" />,
@@ -1932,6 +1933,14 @@ const DashboardPage = () => {
               to: "/dashboard/organization/account",
               activeMatch: "prefix",
               onClick: () => navigate("/dashboard/organization/account"),
+            },
+            {
+              id: "organization-forms",
+              label: "Website forms",
+              icon: <FileText className="size-5" />,
+              to: "/dashboard/questionnaires",
+              activeMatch: "prefix",
+              onClick: () => navigate("/dashboard/questionnaires"),
             },
             // Where a practice adds its labs and the practices that read its studies; the page's own guard.
             ...(canManageStaffSection("organization") && offersDiagnosticsSetup(readDiagnosticsDeclaration(currentOrganization)) ? [{

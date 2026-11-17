@@ -1,8 +1,7 @@
 import { useCallback } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
-import { awaitWritten, holdWrite, noteWrite, startWrite } from '../utils/writeThroughHold';
-import type { QuestionnaireResponse } from 'fhir/r4';
+import { awaitWritten, startWrite } from '../utils/writeThroughHold';
 
 const API_URL = environment.fhirBaseApi;
 
@@ -164,20 +163,11 @@ export const useFormSubmissionsService = () => {
         async (id: string, patientId: string): Promise<AttachSubmissionResult> => {
             const startedIn = startWrite();
             const attached = await post<AttachSubmissionResult>(`${API_URL}/form-submissions/${id}/convert`, { patientId });
-            noteWrite('QuestionnaireResponse');
-            // The attach answers with ids only. A read by id sees the new answer at once, where the search lags;
-            // holding it lists it until the search catches up. The attach stands even when that read fails; the
-            // answer's id is then kept, and the next list read asks for it again rather than serving a lagging search.
-            try {
-                const answer = await get<QuestionnaireResponse>(`${environment.fhirClinicalApi}/QuestionnaireResponse/${attached.questionnaireResponseId}`);
-                holdWrite(answer, Date.now(), startedIn);
-            } catch (error) {
-                awaitWritten('QuestionnaireResponse', attached.questionnaireResponseId, Date.now(), startedIn, patientId);
-                console.error('The attached answer could not be read back yet; the next list read asks for it again.', error);
-            }
+            // Conversion is committed. The chart list reads this id if search has not caught up.
+            awaitWritten('QuestionnaireResponse', attached.questionnaireResponseId, Date.now(), startedIn, patientId);
             return attached;
         },
-        [get, post],
+        [post],
     );
 
     /**

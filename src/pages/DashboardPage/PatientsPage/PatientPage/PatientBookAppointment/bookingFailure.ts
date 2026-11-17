@@ -13,9 +13,12 @@ export const bookingFailure = (error: unknown): string => {
     return answered ? relayServerFailure(error, FALLBACK) : FALLBACK;
 };
 
-// A 403 is the practice refusing what was chosen, not a failure to retry: the server's own sentence,
-// as a denial, for the patient to read where they choose again. Undefined for anything else.
+// A 403, or a time outside the practice's online booking limits, is the practice refusing what was chosen,
+// not a failure to retry: the server's own sentence, as a denial, for the patient to read where they choose
+// again. Undefined for anything else.
 export const bookingRefusal = (error: unknown): string | undefined => {
-    if ((error as { status?: unknown } | null)?.status !== 403) return undefined;
+    const answer = error as { status?: unknown; body?: { code?: unknown } } | null;
+    const outsideLimits = answer?.status === 409 && answer.body?.code === 'BOOKING_RULE';
+    if (answer?.status !== 403 && !outsideLimits) return undefined;
     return asDenial(relayServerFailure(error, FALLBACK));
 };

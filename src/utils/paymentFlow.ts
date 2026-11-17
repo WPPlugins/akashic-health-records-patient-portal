@@ -11,15 +11,32 @@ import { formatMoney, parseDollarsToCents } from './money';
 //
 // We KEEP the current route (window.location.hash) because the app is a HashRouter SPA: dropping the
 // hash would return the patient to the default route instead of the invoices page where the return poll
-// is mounted. We DROP any existing query string (callers pass window.location.{origin,pathname,hash}) so
-// a stale session_id is never re-sent. The server appends `session_id={CHECKOUT_SESSION_ID}` itself and
+// is mounted. Invoice checkout preserves the physical WordPress query (including page_id), removes old
+// provider markers, and names the chosen bill. Three-argument callers keep their existing addresses.
+// The server appends `session_id={CHECKOUT_SESSION_ID}` itself and
 // validates only the HOST against the org's configured portal host, so path + fragment are free to vary.
 export const buildCheckoutUrls = (
     origin: string,
     pathname: string,
     hash: string,
+    invoiceId?: string,
+    search = '',
+    practiceId?: string,
 ): { successUrl: string; cancelUrl: string } => {
-    const base = `${origin}${pathname}${hash}`;
+    const original = `${origin}${pathname}${hash}`;
+    if (!invoiceId) return { successUrl: original, cancelUrl: original };
+    const target = new URL(`${origin}${pathname}${search}${hash}`);
+    const [route, query = ''] = target.hash.slice(1).split(/\?(.*)/s, 2);
+    const params = new URLSearchParams(query);
+    for (const part of [target.searchParams, params]) {
+        part.delete('session_id'); part.delete('ak_arrival');
+        if (part.get('pay') === 'cancelled') part.delete('pay');
+    }
+    params.set('invoice', invoiceId);
+    // The patients host has no current practice, so its return names the practice whose checkout it is.
+    if (practiceId) params.set('practice', practiceId); else params.delete('practice');
+    target.hash = route + '?' + params.toString();
+    const base = target.href;
     return { successUrl: base, cancelUrl: base };
 };
 

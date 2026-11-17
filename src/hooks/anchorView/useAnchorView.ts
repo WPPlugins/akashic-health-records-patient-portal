@@ -1,11 +1,11 @@
-// One original view per workspace instance, reached on the same host as the Encounter it starts, so the view, its
-// receipts and the Start all name one datastore. The instance id lives only in memory: a reload opens a new view.
+// One original view per workspace instance. Its routes live on the clinical API; every API reads one datastore, so the
+// view, its receipts and the Encounter write still agree. The instance id lives only in memory: a reload opens a new view.
 import { useEffect, useMemo, useState } from 'react';
 import { environment } from '../../environments/environment.ts';
 import { useHttpService } from '../../services/HttpService.tsx';
 import { createAnchorView, type AnchorView, type ViewScope } from './anchorView';
 
-const API_URL = environment.fhirBaseApi;
+const API_URL = environment.fhirClinicalApi;
 
 const newInstanceId = (): string => `ws-${crypto.randomUUID()}`;
 

@@ -75,7 +75,7 @@ const instantsNamedBy = (value: string): { from: number; until: number } | undef
     return { from: at, until: at + 1 };
 };
 
-const periodStanding = (role: PractitionerRole, now: number): 'current' | Exclude<NotHeldReason, 'deactivated'> => {
+export const periodStanding = (role: Pick<PractitionerRole, 'period'>, now: number): 'current' | Exclude<NotHeldReason, 'deactivated'> => {
     const { start, end } = role.period ?? {};
     if (start !== undefined) {
         const named = instantsNamedBy(start);

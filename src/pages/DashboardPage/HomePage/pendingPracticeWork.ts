@@ -43,6 +43,24 @@ export const practicesWaitingOnYou = (
 
 const PRACTICE_RELATIONSHIP_SYSTEM = "https://akashichealthrecords.com/fhir/CodeSystem/practice-relationship";
 
+export interface PracticeAwaitingAgreements {
+  id: string;
+  name: string;
+  portalUrl?: string;
+}
+
+/** The practice a task came from, when that practice is still waiting on the patient's agreements. */
+export const practiceAwaitingAgreements = (practices: Organization[], task: Task): PracticeAwaitingAgreements | undefined => {
+  const organizationId = taskOrganizationId(task);
+  const organization = organizationId ? practices.find((practice) => practice.id === organizationId) : undefined;
+  if (!organizationId || !organization || agreementsUnknown(organization)) return undefined;
+  return {
+    id: organizationId,
+    name: organization.name?.trim() || task.requester?.display || "Your practice",
+    portalUrl: getPatientPortalUrl(organization) || getHostedPatientPortalUrl(organization),
+  };
+};
+
 /** The server could not read this practice's agreement states, so what it is owed is unknown. */
 export const agreementsUnknown = (organization: Organization): boolean =>
   Boolean(organization.meta?.tag?.some(

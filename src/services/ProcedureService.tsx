@@ -1,3 +1,5 @@
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
+import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
@@ -157,16 +159,20 @@ export const useProcedureService = () => {
         return get<Bundle<Procedure>>(`${API_URL}/Procedure/${id}/_history`, options);
     }, [get]);
 
-    const createProcedure = useCallback(async (procedure: Procedure, transport?: SaveTransport): Promise<Procedure> => {
+    const createProcedure = useCallback(async (procedure: Procedure, transport?: SaveTransport, source?: EntrySource): Promise<Procedure> => {
         let params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(procedure.subject) as string);
 
-        return post<Procedure>(`${API_URL}/Procedure?${params.toString()}`, procedure, { ...transport });
+        return post<Procedure>(`${API_URL}/Procedure?${params.toString()}`, source ? ownEntryBody('nativeEntry', procedure, source) : procedure, { ...transport });
     }, [post, extractReferenceId]);
 
-    const updateProcedure = useCallback(async (procedure: Procedure): Promise<Procedure> => {
-        return put<Procedure>(`${API_URL}/Procedure/${procedure.id}`, procedure);
+    const updateProcedure = useCallback(async (procedure: Procedure, basedOn?: string, transport?: SaveTransport, source?: EntrySource): Promise<Procedure> => {
+        if (source && !basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
+        return put<Procedure>(`${API_URL}/Procedure/${procedure.id}`,
+            source ? ownEntryBody('nativeEdit', procedure, source) : procedure,
+            { ...(source && basedOn ? { headers: ifMatch(basedOn) } : {}), ...transport })
+            .catch((error: unknown) => { throw source ? asRecordChanged(error) : error; });
     }, [put]);
 
     const deleteProcedure = useCallback(async (procedure: Procedure): Promise<Procedure> => {

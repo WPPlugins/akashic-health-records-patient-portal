@@ -3,10 +3,11 @@ import type { Appointment, Task } from "fhir/r4";
 import { useFhirAppointments, useFhirTasks } from "../../../hooks";
 import { hasPatientFacingTaskScreen, isOutstandingTask, isPatientsOwnTask } from "../../../services";
 import { usePatientUnpaidInvoices } from "./usePatientUnpaidInvoices.tsx";
-import { isOrglessPatientsHost } from "../../../utils/hostedMount";
+import { useBillsPayableHere } from "./useBillsPayableHere";
 import { wasCancelledByThePatientsOwnAnswer, wasDeclinedByPractice } from "../../../utils/appointmentCancellation";
 import { deriveUrgentNotice, type UrgentSources } from "./urgentNotice.ts";
 import type { UrgentNotice } from "./patientHomeBanner.ts";
+import { patientTaskTitle } from "../../../utils/taskName.ts";
 
 /**
  * Reads the three things that raise an urgent notice from the records the home already holds.
@@ -66,6 +67,7 @@ export const usePatientUrgentNotice = (now: Date = new Date()): UrgentNotice | u
   const { appointmentsList } = useFhirAppointments({ autoLoad: false });
   const { tasksList } = useFhirTasks({ autoLoad: false });
   const unpaid = usePatientUnpaidInvoices();
+  const billsPayableHere = useBillsPayableHere();
 
   return useMemo(() => {
     const sources: UrgentSources = {
@@ -79,8 +81,7 @@ export const usePatientUrgentNotice = (now: Date = new Date()): UrgentNotice | u
         dueDate: invoice.dueDate,
         failed: invoice.failed,
       })),
-      // The patients host has no online payment yet; its bills page only shows the bill.
-      billsPayableHere: !isOrglessPatientsHost(),
+      billsPayableHere,
       // "Any task assigned to them marked urgent that isn't resolved yet" - `isOutstandingTask` is the
       // same predicate the Tasks card and the summary band use, so "unresolved" means one thing.
       urgentTasks: (tasksList ?? [])
@@ -90,7 +91,7 @@ export const usePatientUrgentNotice = (now: Date = new Date()): UrgentNotice | u
             isPatientsOwnTask(task) && isOutstandingTask(task) && URGENT_PRIORITIES.has(task.priority))
         .map((task: Task) => ({
           id: task.id as string,
-          title: task.description ?? task.code?.text ?? "Your practice needs you",
+          title: patientTaskTitle(task, tasksList ?? []),
           // Where the queue sends the same task: a form or custom task opens the patient's own screen,
           // in place. The chart route is the staff-shaped Task record, and only a legacy task falls to it.
           route: hasPatientFacingTaskScreen(task) ? `/dashboard/home/task/${task.id}` : `/dashboard/patient/tasks/${task.id}`,
@@ -99,5 +100,5 @@ export const usePatientUrgentNotice = (now: Date = new Date()): UrgentNotice | u
     };
 
     return deriveUrgentNotice(sources, now);
-  }, [appointmentsList, tasksList, unpaid, now]);
+  }, [appointmentsList, tasksList, unpaid, billsPayableHere, now]);
 };

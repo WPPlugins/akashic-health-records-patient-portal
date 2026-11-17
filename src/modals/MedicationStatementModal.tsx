@@ -1,3 +1,7 @@
+import { isSaveRetired, outcomeUnknown, useSaveScope } from '../utils/saveOperation';
+import { OwnEntryQuestion } from '../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../utils/conditionContentClass';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Flex, FlexItem } from '../components/ui/flex';
 import { DismissibleAlert } from '../components/ui/dismissible-alert';
@@ -39,10 +43,20 @@ export const MedicationStatementModal: React.FC<MedicationStatementModalProps> =
     } = useMedicationStatementServiceContext();
 
     const [submitting, setSubmitting] = useState(false);
+    const [saveResult, setSaveResult] = useState<'saved' | 'unconfirmed'>();
     const [success, setSuccess] = useState<string | undefined>();
     const [error, setError] = useState<string | undefined>();
 
     const isNew = !medicationStatement;
+    const editorOwner = isOpen ? `${patientState?.id}:${medicationStatement?.id ?? 'new'}` : undefined;
+    const ownEntry = useOwnEntryAnswer(editorOwner ? `${editorOwner}:${medicationStatement?.meta?.versionId ?? ''}` : undefined,
+        medicationStatement, isNew, OWN_ENTRY_PRODUCERS.MedicationStatement);
+    const saveScope = useSaveScope(editorOwner, () => {
+        setSubmitting(false);
+        setSaveResult(undefined);
+        setSuccess(undefined);
+        setError(undefined);
+    });
     const modalTitle = title || `${isNew ? 'Record a medicine taken' : 'Edit medicine taken'}`;
 
     const methods = useForm({
@@ -98,6 +112,8 @@ export const MedicationStatementModal: React.FC<MedicationStatementModalProps> =
             return;
         }
 
+        if (saveResult) return;
+        const operation = saveScope.start();
         setSubmitting(true);
         setSuccess(undefined);
         setError(undefined);
@@ -106,29 +122,43 @@ export const MedicationStatementModal: React.FC<MedicationStatementModalProps> =
             let result: MedicationStatement;
 
             if (isNew) {
-                result = await createMedicationStatement(transformToFhirMedicationStatement(data, patientState, encounterState));
+                result = await operation.step(() => createMedicationStatement(
+                    transformToFhirMedicationStatement(data, patientState, encounterState), operation.transport, ownEntry.source), true);
             } else {
-                result = await updateMedicationStatement({
+                result = await operation.step(() => updateMedicationStatement({
                     id: medicationStatement?.id,
                     ...transformToFhirMedicationStatement(data, patientState)
-                }, medicationStatement?.meta?.versionId);
+                }, medicationStatement?.meta?.versionId, operation.transport, ownEntry.source), true);
             }
 
+            setSaveResult('saved');
+            ownEntry.clear();
             const successMsg = `Medicine taken ${isNew ? 'added' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
             setTimeout(() => {
+                if (!operation.belongs()) return;
                 setSuccess(undefined);
                 onClose();
             }, 1500);
         } catch (err: any) {
+            if (isSaveRetired(err)) return;
+            if (outcomeUnknown(err)) {
+                const message = isNew
+                    ? 'We are not sure this record was saved. Close this and check the list before trying again.'
+                    : 'We are not sure your changes were saved. Close and reopen this record to check before trying again.';
+                setSaveResult('unconfirmed');
+                setError(message);
+                onError?.(message);
+                return;
+            }
             console.error(`Error ${isNew ? 'creating' : 'updating'} medication statement:`, err);
             const errorMsg = describeWriteFailure(err, 'We could not save this record');
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {
-            setSubmitting(false);
+            if (operation.belongs()) setSubmitting(false);
         }
     };
 
@@ -147,7 +177,7 @@ export const MedicationStatementModal: React.FC<MedicationStatementModalProps> =
                             type="button"
                             className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
                             onClick={handleSubmit(onSubmit, onInvalid)}
-                            disabled={submitting}
+                            disabled={submitting || Boolean(saveResult)}
                         >
                             {isNew ? 'Create' : 'Update'}
                         </button>
@@ -169,9 +199,12 @@ export const MedicationStatementModal: React.FC<MedicationStatementModalProps> =
                         </DismissibleAlert>
                     )}
 
+                    {ownEntry.asks && <OwnEntryQuestion name="medication-statement-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                        editing={ownEntry.editing} disabled={submitting || Boolean(saveResult)} />}
+
                     <div style={{ paddingBottom: 16 }}>
                         <FhirMedicationStatement elevated={false}
-                                                 disabled={submitting}
+                                                 disabled={submitting || Boolean(saveResult)}
                                                  enableInlineActions={false}/>
                     </div>
                 </form>

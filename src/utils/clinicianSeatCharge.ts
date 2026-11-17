@@ -324,7 +324,11 @@ export const isSeatPriceChanged = (error: unknown): boolean => {
  * is sent no seat changes until it is paid again. Undefined when either answer is not known: nothing is said about
  * money that was not read.
  */
-export function describeSeatRemovalBilling(billingStatus: string | null | undefined, seat: SeatStanding | null): string | undefined {
+export function describeSeatRemovalBilling(
+    billingStatus: string | null | undefined,
+    seat: SeatStanding | null,
+    { enabledClinicians, seatPriceCents }: Partial<Pick<ClinicianSeatChargeInput, 'enabledClinicians' | 'seatPriceCents'>> = {},
+): string | undefined {
     if (!billingStatus) return undefined;
     if (billingStatus === 'free_basic') {
         return 'Your practice is on Free Basic with no paid subscription, so removing the seat changes nothing on your bill.';
@@ -332,6 +336,15 @@ export function describeSeatRemovalBilling(billingStatus: string | null | undefi
     if (seat?.standing === 'lapsed') {
         return 'Your subscription has lapsed, so removing the seat changes nothing on your bill now. It will not be billed when you pay again.';
     }
-    if (seat?.standing === 'paid') return 'Your subscription stops being charged for the seat within the hour.';
+    if (seat?.standing === 'paid') {
+        if (enabledClinicians === 1) {
+            return 'This clinician seat is included at no monthly charge.';
+        }
+        if (enabledClinicians === undefined || enabledClinicians < 1 || seatPriceCents === undefined) {
+            return 'Check Subscription after saving for the updated clinician seat charge.';
+        }
+        const remainingSeatTotalCents = Math.max(0, enabledClinicians - 2) * seatPriceCents;
+        return `Estimated monthly charge for clinician seats after removal: ${formatMoney(remainingSeatTotalCents)}, down ${formatMoney(seatPriceCents)}.`;
+    }
     return undefined;
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Spinner } from "../../components/ui/spinner";
 import { useLocation, useNavigate } from 'react-router-dom';
 import { signInReturnPath } from '../../components/SignInReturn/signInReturn.tsx';
+import { getNotificationLinkToken } from '../../utils/notificationLink';
 import { InputControl } from '../../components/ui/input-control';
 import { DismissibleAlert } from '../../components/ui/dismissible-alert';
 import { Heading } from '../../components/ui/heading';
@@ -16,7 +17,7 @@ import { Patient } from 'fhir/r4';
 import { RelatedPatientSelector } from '../../components';
 import { isPatientExperience } from '../../utils/mountContext';
 import PracticeDoorCard from './PracticeDoorCard';
-import { takeSignInHandoff } from '../../utils/verifiedEmailHandoff';
+import { peekSignInHandoff, takeSignInHandoff } from '../../utils/verifiedEmailHandoff';
 import { environment } from '../../environments/environment';
 import './LoginPage.css';
 import { AKASHIC_SUPPORT_ADDRESS } from '../../config/support';
@@ -36,8 +37,8 @@ const isTransientSendFailure = (error: unknown): boolean => {
 
 const LoginPage = () => {
     const navigate = useNavigate();
-    const afterSignIn = signInReturnPath(useLocation().state);
-    const { login, admitSignIn, initiateAuth, signInWithPassword, respondToAuthChallenge, resendConfirmationCode, confirmSignUp, setLoggedInAs, wpOrganization } = useAuthServiceContext();
+    const requestedReturnPath = signInReturnPath(useLocation().state);
+    const { login, admitSignIn, initiateAuth, signInWithPassword, respondToAuthChallenge, resendConfirmationCode, confirmSignUp, setLoggedInAs: setSessionKind, wpOrganization, portalArrivalReturnPath } = useAuthServiceContext();
     // Every provider call that can answer with tokens is admitted first; only that admission may commit its answer.
     const admitThisSignIn = () => admitSignIn(isPatientExperience() ? 'Patient' : undefined);
 
@@ -104,6 +105,7 @@ const LoginPage = () => {
     // A send that failed for a reason any address could meet (network, rate limit, delivery), so the step offers a retry.
     const [sendFailed, setSendFailed] = useState(false);
     const [codeRefused, setCodeRefused] = useState(false);
+    const [codeSubmitted, setCodeSubmitted] = useState(false);
     // The confirmation code was accepted; the code now on its way is the second, sign-in one.
     const [addressConfirmed, setAddressConfirmed] = useState(false);
     const spacerMargin = '24px';
@@ -127,7 +129,24 @@ const LoginPage = () => {
         return () => clearInterval(id);
     }, [resendAvailableAt]);
 
-    const [handoffOnArrival] = useState(takeSignInHandoff);
+    // StrictMode can repeat the initializer, so consume the handoff only after render.
+    const [handoffOnArrival] = useState(peekSignInHandoff);
+    const afterSignIn = portalArrivalReturnPath?.startsWith('/') ? portalArrivalReturnPath
+        : handoffOnArrival.helperInvitation ? '/dashboard/related-persons' : requestedReturnPath;
+    const notificationArrival = Boolean(getNotificationLinkToken());
+    const mounted = useRef(false);
+    useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    const setLoggedInAs = (kind?: 'Patient' | 'RelatedPerson') => {
+        // A rejected send from a retired login page cannot clear the replacement's identity kind.
+        if (mounted.current) setSessionKind(kind);
+    };
+    const finishSignIn = () => {
+        // The link gate owns navigation across the sign-in. Its accepted destination may
+        // already have committed while login() finishes reading the profile.
+        if (mounted.current && !notificationArrival && !getNotificationLinkToken()) navigate(afterSignIn);
+    };
+    const handoffStarted = useRef(false);
+    useEffect(() => { takeSignInHandoff(); }, []);
     const verifiedEmailOnArrival = handoffOnArrival.email;
     const methods = useForm({
         defaultValues: {
@@ -141,6 +160,7 @@ const LoginPage = () => {
     const { control, handleSubmit, reset } = methods;
 
     const openCodeStep = (email: string, challengeNameValue?: ChallengeNameType, sessionValue?: string) => {
+        setCodeSubmitted(false);
         setSigninEmail(email);
         setChallengeName(challengeNameValue ?? 'EMAIL_OTP');
         setSession(sessionValue ?? '');
@@ -208,7 +228,7 @@ const LoginPage = () => {
                 const passwordTicket = await admitThisSignIn();
                 const tokens = await signInWithPassword(email, password);
                 await login(tokens, passwordTicket);
-                navigate(afterSignIn);
+                finishSignIn();
                 return;
             }
 
@@ -228,7 +248,7 @@ const LoginPage = () => {
              */
             if (response.AuthenticationResult) {
                 await login(response.AuthenticationResult, ticket);
-                navigate(afterSignIn);
+                finishSignIn();
                 return;
             }
 
@@ -250,7 +270,7 @@ const LoginPage = () => {
 
                 if (answered.AuthenticationResult) {
                     await login(answered.AuthenticationResult, ticket);
-                    navigate(afterSignIn);
+                    finishSignIn();
                     return;
                 }
 
@@ -325,6 +345,12 @@ const LoginPage = () => {
         }
     };
 
+    useEffect(() => {
+        if (!handoffOnArrival.sendCode || !handoffOnArrival.email || handoffStarted.current) return;
+        handoffStarted.current = true;
+        void handleSignIn({ email: handoffOnArrival.email });
+    }, [handoffOnArrival, handleSignIn]);
+
     const handleOtpVerification = async (data: any) => {
         const { otpCode } = data;
         setIsLoading(true);
@@ -361,7 +387,7 @@ const LoginPage = () => {
 
             if (response.AuthenticationResult) {
                 await login(response.AuthenticationResult, ticket);
-                navigate(afterSignIn);
+                finishSignIn();
             } else if (response.ChallengeName === 'CUSTOM_CHALLENGE' && response.ChallengeParameters?.challengeType === 'PATIENT_SELECTION') {
                 const patientsData = JSON.parse(response.ChallengeParameters.patients);
                 const patients = patientsData.entry?.map((entry: any) => entry.resource) || [];
@@ -416,7 +442,7 @@ const LoginPage = () => {
 
             if (response.AuthenticationResult) {
                 await login(response.AuthenticationResult, ticket);
-                navigate(afterSignIn);
+                finishSignIn();
             }
         } catch (error: any) {
             setError(describeAuthError(error).message);
@@ -444,6 +470,7 @@ const LoginPage = () => {
         setAuthMode(mode);
         setError('');
         setCodeRefused(false);
+        setCodeSubmitted(false);
         setResendAvailableAt(0);
         setSecondsUntilResend(0);
         // Leaving it set would greet somebody who went "Wrong address? Start again" with a success
@@ -631,10 +658,10 @@ const LoginPage = () => {
                                                           inputMode="numeric"
                                                           autoComplete="one-time-code"
                                                           label="Code"
-                                                          aria-invalid={fieldState.error ? true : undefined}
-                                                          aria-describedby={fieldState.error ? "login-code-error" : undefined}/>
+                                                          aria-invalid={fieldState.error && codeSubmitted ? true : undefined}
+                                                          aria-describedby={fieldState.error && codeSubmitted ? "login-code-error" : undefined}/>
 
-                                            {fieldState.error && (
+                                            {fieldState.error && codeSubmitted && (
                                                 <div id="login-code-error">
                                                     <DismissibleAlert status="error">
                                                         Code is required
@@ -793,6 +820,20 @@ const LoginPage = () => {
         return null;
     };
 
+    const patientRecovery = (
+        <div className="ahr-login__recovery">
+            {authMode === 'signin-otp' && renderUnfinishedSignupRoute()}
+            {renderSwitchModeButton()}
+            <button
+                type="button"
+                className="btn btn-stripped ahr-login__alt w-full justify-center"
+                onClick={() => navigate('/recover-by-phone')}
+            >
+                Lost access to your email? Recover with your phone
+            </button>
+        </div>
+    );
+
     // One full screen, so the card centres in the viewport and the page ground reaches its foot.
     return (
         <PracticeDoorCard
@@ -840,8 +881,14 @@ const LoginPage = () => {
                 </DismissibleAlert>
             )}
 
+            {handoffOnArrival.helperInvitation && authMode === 'signin' && (
+                <DismissibleAlert status="info">You were invited to help someone. Sign in to see who invited you in Family &amp; caregivers. This link does not give access to their account.</DismissibleAlert>
+            )}
             {handoffOnArrival.verified && verifiedEmailOnArrival && authMode === 'signin' && !error && (
                 <DismissibleAlert status="success">Your account is ready. Sign in to continue.</DismissibleAlert>
+            )}
+            {handoffOnArrival.signupRequested && verifiedEmailOnArrival && authMode === 'signin' && !error && (
+                <DismissibleAlert status="info">Your signup request was received. We’re requesting your sign-in code.</DismissibleAlert>
             )}
 
             {error && (
@@ -865,15 +912,19 @@ const LoginPage = () => {
                     {/* The deck puts the label 32px under the heading's top (a 28px line box and
                         4px); the shared section title draws a 20px line box with no margin, so the
                         form keeps a 12px gap (P01 return). */}
-                    <form className="mt-3" onSubmit={handleSubmit(onSubmit)}>
+                    <form className="mt-3" onSubmit={(event) => {
+                        if (authMode === 'signin-otp') setCodeSubmitted(true);
+                        void handleSubmit(onSubmit)(event);
+                    }}>
                         {!(authMode === 'signin-otp' && codeRefused) && (<>
                             {renderForm()}
-                            {renderActionButton()}
-                            {renderResendButton()}
+                            <div className="ahr-login__actions" role="group" aria-label="Sign-in actions">
+                                {renderActionButton()}
+                                {' '}
+                                {renderResendButton()}
+                            </div>
                         </>)}
                     </form>
-                    {/* An unconfirmed account is sent no login code; the way back to its verification is here. */}
-                    {authMode === 'signin-otp' && renderUnfinishedSignupRoute()}
                 </FormProvider>
             )}
 
@@ -893,14 +944,12 @@ const LoginPage = () => {
 
             {isPatientExperience() && (
                 <>
-                    {renderSwitchModeButton()}
-                    <button
-                        type="button"
-                        className="btn btn-stripped ahr-login__alt w-full justify-center"
-                        onClick={() => navigate('/recover-by-phone')}
-                    >
-                        Lost access to your email? Recover with your phone
-                    </button>
+                    {authMode === 'signin-otp' ? (
+                        <details className="ahr-login__code-help" open={codeRefused || undefined}>
+                            <summary>More sign-in options</summary>
+                            {patientRecovery}
+                        </details>
+                    ) : patientRecovery}
                     <Spacer margin={spacerMargin}/>
                 </>
             )}

@@ -1,7 +1,8 @@
 import { useCallback } from "react";
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import type { SaveTransport } from "../utils/saveOperation";
 import type { ServiceRequest } from "fhir/r4";
-import { useHttpService } from "../services/HttpService.tsx";
+import { UnreadableWriteAnswerError, useHttpService } from "../services/HttpService.tsx";
 import { environment } from "../environments/environment.ts";
 import type { IValueSet } from "../services";
 import type { DiagnosticOrderKind } from "../utils/diagnosticOrderQueue";
@@ -69,20 +70,8 @@ export const usePlaceDiagnosticOrder = () => {
     // the order before persisting it, so the 201 body is the server's own version -- which is
     // what lets a caller show the new order without re-reading it. See the screen for why that
     // matters.
-    async (request: PlaceDiagnosticOrderRequest, transport?: SaveTransport): Promise<ServiceRequest> =>
-      post<ServiceRequest>(
-        // ON THE CLINICAL API, NOT THE BASE ONE. ServiceRequest is declared only in
-        // 03-fhir-clinical.yaml; the base gateway has no such resource. Sending it there is not a
-        // permission failure but a route that does not exist, and API Gateway answers an unmatched
-        // resource with 403 and no CORS headers -- so it surfaces as a forbidden OPTIONS preflight
-        // and reads exactly like an authorization problem, which is the wrong thing to look at.
-        //
-        // The patient goes in the QUERY STRING as well as the body, and that is not redundancy: this
-        // route is gated on patient access and that gate runs in an API Gateway request authorizer,
-        // which never receives a body. Without it the call is refused before a handler sees it, and
-        // the browser is told only that it is not authorized.
-        `${environment.fhirClinicalApi}/ServiceRequest?subject=${encodeURIComponent(`Patient/${request.patientId}`)}`,
-        {
+    async (request: PlaceDiagnosticOrderRequest, transport?: SaveTransport, source?: EntrySource): Promise<ServiceRequest> => {
+      const resource = {
           resourceType: "ServiceRequest",
           status: "active",
           intent: "order",
@@ -110,9 +99,15 @@ export const usePlaceDiagnosticOrder = () => {
                 ],
               }
             : {}),
-        },
+        };
+      const answer = await post<ServiceRequest>(
+        `${environment.fhirClinicalApi}/ServiceRequest?subject=${encodeURIComponent(`Patient/${request.patientId}`)}`,
+        source === undefined ? resource : ownEntryBody('nativeEntry', resource, source),
         transport,
-      ),
+      );
+      if (answer?.resourceType !== 'ServiceRequest' || typeof answer.id !== 'string' || !answer.id.trim()) throw new UnreadableWriteAnswerError();
+      return answer;
+    },
     [post],
   );
 };

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PractitionerRole } from 'fhir/r4';
 import type { ClinicianSeatSave } from '../../hooks/useClinicianSeatCreate';
-import { useOptionalBillingContext } from '../../services/BillingContext';
+import { holdBillingLimitPrompt, useOptionalBillingContext } from '../../services/BillingContext';
+import { isBillingLimitRefusal } from '../../utils/billingLimitRefusal';
 import { useOptionalStaffPermissionServiceContext } from '../../services/StaffPermissionService';
 import { useAuthServiceContext } from '../../services/AuthService';
 import { usePractitionerRoleServiceContext } from '../../services/PractitionerRoleService';
 import { useHttpService } from '../../services/HttpService';
-import { startAddOnCheckout } from '../../lib/billingCheckout';
+import { practiceBillingAddress, startAddOnCheckout } from '../../lib/billingCheckout';
+import { PracticeBillingAddress } from '../PracticeBillingAddress';
 import { clinicianSeatScopeDigest } from '../../utils/clinicianSeatCreate';
 import { scopeDigest } from '../../utils/messaging/sendRecovery';
 import { claimSavedClinicianCheckout } from '../../utils/savedClinicianCheckout';
@@ -18,6 +20,7 @@ import { isSaveTimedOut } from '../../utils/saveOperation';
 import { ClinicianSeatConfirmDialog } from './ClinicianSeatField';
 import { viewerEpoch } from '../../utils/writeThroughHold';
 import { StripeCheckoutModal } from '../../pages/SubscriptionPage/StripeCheckoutModal';
+import { legacySession, stackSessionStorage } from '../../utils/stackScopedStorage';
 
 export interface SavedClinicianSeatActionsProps {
     roleId: string;
@@ -53,7 +56,10 @@ export const SavedClinicianSeatActions = (props: SavedClinicianSeatActionsProps)
 };
 
 const SavedSeatAction = (props: SavedClinicianSeatActionsProps & { billing: Billing }) => {
-    const { checkClinicianSeat, updatePractitionerRole } = usePractitionerRoleServiceContext();
+    const { currentUser, currentOrganization } = useAuthServiceContext();
+    const address = practiceBillingAddress(currentOrganization);
+    const [usePracticeAddress, setUsePracticeAddress] = useState(false);
+    const { checkClinicianSeat, readPractitionerRole, updatePractitionerRole } = usePractitionerRoleServiceContext();
     const { post } = useHttpService();
     const current = useRef(props); current.current = props;
     const live = useRef<ClinicianSeatSave>();
@@ -124,20 +130,35 @@ const SavedSeatAction = (props: SavedClinicianSeatActionsProps & { billing: Bill
                 if (money !== moneyNow()) throw new Error('The billing details changed. Confirm the current price again.');
             } };
             if (charge.startsSubscription) {
+                // Asked of the server first: its refusal keeps this seat waiting, so it is assigned once the checkout is paid.
+                const release = holdBillingLimitPrompt('clinicianSeats');
+                try {
+                    const result = await owner.step(() => updatePractitionerRole(setClinicianEnabled({ ...role, active: true }, true), {
+                        transport, organizationId: owner.clientScope.organizationId, expectedVersion: role.meta!.versionId,
+                    }), true);
+                    owned(owner); await owner.step(async () => { await props.onRole(result, owner); }); owned(owner);
+                    setMessage('The saved role has an enabled clinician seat.');
+                    return;
+                } catch (error: unknown) {
+                    if (!isBillingLimitRefusal(error)) throw error;
+                } finally {
+                    release();
+                }
                 setCheckoutRequested(scopeKey(owner));
                 const scope = await owner.step(() => clinicianSeatScopeDigest(owner.clientScope));
                 const receipt = await owner.step(() => scopeDigest(['saved-clinician-checkout-v1', scope, props.roleId]));
                 transport.admit();
                 const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
-                claimSavedClinicianCheckout(window.sessionStorage, receipt, navigation?.type !== 'reload');
+                claimSavedClinicianCheckout(stackSessionStorage, receipt, navigation?.type !== 'reload', legacySession);
                 const result = await owner.step(() => startAddOnCheckout(<T,>(url: string, data: unknown) => {
                     owned(owner);
                     if (money !== moneyNow()) throw new Error('The billing details changed. Confirm the current price again.');
                     return post<T>(url, data, { ...transport, organizationId: owner.clientScope.organizationId });
-                }, 'clinicianSeats', props.billing.addOnPricing?.unitPriceCents, props.billing.clinicianCount), true);
+                }, 'clinicianSeats', props.billing.addOnPricing?.unitPriceCents, props.billing.clinicianCount, currentUser?.cognito?.email, props.roleId,
+                usePracticeAddress ? address : undefined), true);
                 owned(owner);
                 if (result.clientSecret) { setCheckout({ owner, secret: result.clientSecret }); setCheckoutVisible(true); }
-                else if (result.updated) setMessage('The subscription change was accepted. Check the saved role and enable it separately.');
+                else if (result.updated) setMessage('The subscription change was accepted. The clinician seat is assigned in a moment.');
                 else throw new Error('The payment form is unavailable. Check billing before trying again.');
             } else {
                 const result = await owner.step(() => updatePractitionerRole(setClinicianEnabled({ ...role, active: true }, true), {
@@ -157,14 +178,27 @@ const SavedSeatAction = (props: SavedClinicianSeatActionsProps & { billing: Bill
     const paymentComplete = async () => {
         if (!mounted.current || !checkout?.owner.isCurrentScope()) return;
         setPaid(scopeKey(checkout.owner)); setCheckout(undefined);
-        setMessage('Payment completed. Check the saved role, then explicitly enable it when billing is confirmed.');
+        setMessage('Payment received. Assigning the clinician seat…');
         const owner = props.beginSave(); live.current = owner;
+        const notYet = 'Your payment went through, but the seat is not assigned yet. Press Enable saved role to finish. You will not be charged twice.';
         try {
-            owned(owner);
-            await owner.step(() => props.billing.refreshBilling({ signal: owner.transport.signal, deadline: Date.now() + 30_000 }));
-            owned(owner);
-        } catch { /* Payment remains distinct from subscription and seat confirmation. */ }
-        finally { owner.retire(); }
+            // Payment marks the seat paid and the administrator's page assigns it; this waits a bounded while for that.
+            for (const until = Date.now() + 130_000; Date.now() < until;) {
+                owned(owner);
+                await owner.step(() => props.billing.refreshBilling({ signal: owner.transport.signal, deadline: Date.now() + 30_000 })).catch(() => undefined);
+                const role = await owner.step(() => readPractitionerRole(props.roleId)).catch(() => undefined);
+                owned(owner);
+                if (role && isClinicianEnabled(role)) {
+                    await owner.step(async () => { await props.onRole(role, owner); }); owned(owner);
+                    setMessage('The saved role has an enabled clinician seat.');
+                    return;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 5_000));
+            }
+            setMessage(notYet);
+        } catch {
+            if (owner.belongs()) setMessage(notYet);
+        } finally { owner.retire(); }
     };
     return <>
         <button type="button" className="btn" disabled={busy || props.disabled || Boolean(checkout?.owner.isCurrentScope())} onClick={() => { void prepare(); }}>Enable saved role</button>
@@ -173,7 +207,9 @@ const SavedSeatAction = (props: SavedClinicianSeatActionsProps & { billing: Bill
         {message && <p role="status">{message}</p>}
         <ClinicianSeatConfirmDialog open={Boolean(prepared?.owner.isCurrentScope())} seatCharge={charge}
             onOpenChange={open => { if (!open) { prepared?.owner.retire(); setPrepared(undefined); } }}
-            onConfirm={() => { void confirm(); }} />
+            onConfirm={() => { void confirm(); }}>
+            {charge.startsSubscription && <PracticeBillingAddress address={address} checked={usePracticeAddress} onChange={setUsePracticeAddress} />}
+        </ClinicianSeatConfirmDialog>
         {checkout?.owner.isCurrentScope() && checkoutVisible && <StripeCheckoutModal clientSecret={checkout.secret}
             onDismiss={() => { setCheckoutVisible(false); }} onPaymentComplete={() => { void paymentComplete(); }} />}
     </>;

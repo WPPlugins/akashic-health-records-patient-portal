@@ -17,13 +17,14 @@ const MyRecordsConnections = () => {
   const practiceName = currentOrganization?.name?.trim() || "Your practice";
   const [connectionsChanged, setConnectionsChanged] = useState(0);
   const [importableChanged, setImportableChanged] = useState(0);
+  const [show, setShow] = useState<{ connectionId: string; ask: number }>();
   return (
     <>
     <ConnectionsScreen audience={{
       me: isPatient ? "Patient/" + currentUser!.fhir!.id : undefined,
       personal,
-      searchIssuers: personal,
-      ...(personal ? { searchCatalogue: searchPatientCatalogue } : {}),
+      searchIssuers: true,
+      searchCatalogue: searchPatientCatalogue,
       ...(personal ? { checkAttempt: personalAttempt, cancelAttempt: personalCancelAttempt, connectionPage: personalConnectionsPage } : { confirmLink: confirmPatientLink }),
       mayWork: isPatient && (personal || Boolean(currentOrganization?.id)),
       refusal: !isPatient
@@ -45,8 +46,10 @@ const MyRecordsConnections = () => {
         try { return await switchOffOwnConnection(...args); } finally { setImportableChanged(count => count + 1); }
       },
       changed: connectionsChanged,
+      show,
     }} />
-    {personal && isPatient && <PersonalImports onConnectionChanged={() => setConnectionsChanged(count => count + 1)} connectionsChanged={importableChanged} />}
+    {personal && isPatient && <PersonalImports onConnectionChanged={() => setConnectionsChanged(count => count + 1)} connectionsChanged={importableChanged}
+      onReconnect={connectionId => setShow(now => ({ connectionId, ask: (now?.ask ?? 0) + 1 }))} />}
     </>
   );
 };

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { usePractitionerServiceContext } from '../services';
+import { useAuthServiceContext, usePractitionerServiceContext } from '../services';
 
 import { describeFetchFailure, isRetryableFailure } from '../utils/fetchFailureMessage';
 import { usePracticeUnlocked } from '../utils/practiceUnlocked';
@@ -11,6 +11,8 @@ interface UseFhirPractitionersOptions {
     /** The mount's read skips the held list, for a screen whose doors depend on who is on staff now. */
     refreshOnMount?: boolean;
 }
+
+const noPractitioners: UseFhirPractitionersReturn['practitionersList'] = [];
 
 interface UseFhirPractitionersReturn {
     loading: boolean;
@@ -46,14 +48,19 @@ export const useFhirPractitioners = (options: UseFhirPractitionersOptions = {}):
         refreshOnMount = false
     } = options;
 
-    const { fetchPractitionersWithPolling, readCurrentPractitioners, practitionersBundle, practitionersList } = usePractitionerServiceContext();
+    const { fetchPractitionersWithPolling, readCurrentPractitioners: readStaff, practitionersBundle, practitionersList } = usePractitionerServiceContext();
+    const { currentUser } = useAuthServiceContext();
+    const staffId = currentUser?.fhir?.resourceType === 'Practitioner' ? currentUser.fhir.id : undefined;
+    const viewer = useRef(staffId);
+    viewer.current = staffId;
 
     // Loading from the first render, so nothing decides on the held list before the fresh one arrives.
-    const [loading, setLoading] = useState(autoLoad && refreshOnMount);
+    const [loading, setLoading] = useState(!!staffId && autoLoad && refreshOnMount);
     const [error, setError] = useState<string | undefined>();
     const [errorIsPermissionDenial, setErrorIsPermissionDenial] = useState(false);
 
     const loadPractitioners = useCallback(async (force = false) => {
+        if (!staffId) return;
         setLoading(true);
         setError(undefined);
         setErrorIsPermissionDenial(false);
@@ -61,15 +68,22 @@ export const useFhirPractitioners = (options: UseFhirPractitionersOptions = {}):
         try {
             await fetchPractitionersWithPolling(force || forceReload);
         } catch (err) {
+            if (viewer.current !== staffId) return;
             console.error('Failed to load practitioners:', err);
             setError(describeFetchFailure(err, errorMessage));
             // The same question `describeFetchFailure` just answered, kept as a fact so a caller does not
             // have to read the sentence back to find out.
             setErrorIsPermissionDenial(!isRetryableFailure(err));
         } finally {
-            setLoading(false);
+            if (viewer.current === staffId) setLoading(false);
         }
-    }, [fetchPractitionersWithPolling, errorMessage, forceReload]);
+    }, [fetchPractitionersWithPolling, errorMessage, forceReload, staffId]);
+
+    const readCurrentPractitioners = useCallback(async () => {
+        if (!staffId) return { list: noPractitioners, complete: false };
+        const result = await readStaff();
+        return viewer.current === staffId ? result : { list: noPractitioners, complete: false };
+    }, [staffId, readStaff]);
 
     // A read refused while the practice waited for its owner is asked again once it is unlocked.
     usePracticeUnlocked(() => {
@@ -85,23 +99,28 @@ export const useFhirPractitioners = (options: UseFhirPractitionersOptions = {}):
     // so someone who joined the practice since is not missing until a full reload.
     const askedOnMount = useRef(false);
     useEffect(() => {
-        if (!autoLoad) return;
+        askedOnMount.current = false;
+        setLoading(false);
+        clearError();
+    }, [staffId, clearError]);
+    useEffect(() => {
+        if (!autoLoad || !staffId) return;
 
         if (!practitionersBundle || forceReload || !askedOnMount.current) {
             const mountAsk = !askedOnMount.current;
             askedOnMount.current = true;
             loadPractitioners(mountAsk && refreshOnMount);
         }
-    }, [autoLoad, practitionersBundle, forceReload, loadPractitioners]);
+    }, [autoLoad, staffId, practitionersBundle, forceReload, loadPractitioners]);
 
     return {
-        loading,
-        error,
-        errorIsPermissionDenial,
+        loading: !!staffId && loading,
+        error: staffId ? error : undefined,
+        errorIsPermissionDenial: !!staffId && errorIsPermissionDenial,
         loadPractitioners,
         readCurrentPractitioners,
         clearError,
-        practitionersBundle,
-        practitionersList
+        practitionersBundle: staffId ? practitionersBundle : null,
+        practitionersList: staffId ? practitionersList : noPractitioners
     };
 };

@@ -43,6 +43,11 @@ export interface PracticeHostname {
     branding?: Extension[];
 }
 
+export interface PracticeDirectory {
+    practices: Array<{ name: string; hostname: string; url: string }>;
+    more: boolean;
+}
+
 
 // The address this practice holds, or the plain fact that it holds none.
 export interface MyPracticeHostname {
@@ -135,6 +140,11 @@ export const useOrganizationService = () => {
             `${environment.liveFhirBaseApi}/practice-hostname/${encodeURIComponent(label)}`,
             { bypassAuth: true, bypassOrganization: true }
         );
+    }, [get]);
+
+    const findPracticePortals = useCallback(async (query: string, options?: { signal?: AbortSignal }): Promise<PracticeDirectory> => {
+        return get<PracticeDirectory>(`${environment.fhirBaseApi}/practice-directory?${new URLSearchParams({ q: query })}`,
+            { ...options, bypassOrganization: true });
     }, [get]);
 
 /**
@@ -706,8 +716,8 @@ const updateOrganization = useCallback(async (organization: Organization, transp
      */
     const listSinchFaxServices = useCallback(
         async (transport?: SaveTransport) =>
-            put<{ services: SinchFaxService[] }>(`${API_URL}/fax-settings`, { vendorId: 'sinch', step: 'services' }, { ...transport }),
-        [put],
+            get<{ services: SinchFaxService[] }>(`${API_URL}/fax-settings/sinch/services`, { ...transport }),
+        [get],
     );
 
     /**
@@ -931,6 +941,7 @@ const updateOrganization = useCallback(async (organization: Organization, transp
 
         fetchWordPressOrganization,
         resolvePracticeHostname,
+        findPracticePortals,
         claimPracticeHostname,
         fetchMyPracticeHostname,
         fetchOrganization,

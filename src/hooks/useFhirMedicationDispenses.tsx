@@ -35,7 +35,7 @@ interface UseFhirMedicationDispensesReturn {
 export const useFhirMedicationDispenses = (options: UseFhirMedicationDispensesOptions = {}): UseFhirMedicationDispensesReturn => {
     const {
         autoLoad = true,
-        errorMessage = "Failed to load medication dispenses",
+        errorMessage = "Could not load medicines supplied",
         forceReload = false
     } = options;
 

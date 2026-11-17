@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useReminderClearance } from '../../../components/Chat/useReminderClearance';
-import type { Encounter, Patient } from 'fhir/r4';
+import type { Encounter, Organization, Patient } from 'fhir/r4';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { readOpenVisit } from './openVisitState';
 import { useAuthServiceContext } from '../../../services/AuthService';
@@ -10,6 +10,7 @@ import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 import { roleTier, type ClinicalTier } from '../../../utils/roleTier';
 import { holdsClinicianSeat } from '../../../utils/clinicianEnabled';
 import { CLINICIAN_SEAT_GRANTED_BY } from '../../../utils/recordEditability';
+import { useOptionalStaffPermissionServiceContext } from '../../../services/StaffPermissionService';
 import { getPractitionerRolePrimaryCoding } from '../../../utils/staffRoleCatalog';
 import { useClinicianDay } from './useClinicianDay';
 import { useOpenEncounterActions } from './useOpenEncounterActions';
@@ -30,7 +31,7 @@ import type { OwedWorkRow } from './owedWork';
 import { resultToReviewPath } from './owedWork';
 import { usePatientNamesByIds } from '../../../hooks/useAppointmentPatientNames';
 import { useContainerWidth } from '../../../hooks/useContainerWidth';
-import { nextCandidateKey, selectionAfterQueueChange } from './nextCandidate';
+import { nextCandidateKey, selectionAfterQueueChange, RETURNING_TO_VISIT } from './nextCandidate';
 import { usePatientTaskTallies } from '../../../hooks/usePatientTaskTallies';
 import { useAppointmentPatientNames } from '../../../hooks/useAppointmentPatientNames';
 import { useActiveEncounterContext } from './ActiveEncounterContext';
@@ -38,21 +39,33 @@ import { deriveStatus, type QueueItem } from './encounterLifecycle';
 import { usePracticeRoomingRead } from './usePracticeRooming';
 import { useFhirLocations } from '../../../hooks/useFhirLocations';
 import { onlyVirtual } from '../../../utils/roomLocation';
+import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
 
 // Explain the missing mode without directing the clinician to purchase a seat. The mode is named only
 // once the practice's rooming is known (undefined while its rooms are still being read).
 export const ClinicalModeNotice = ({ seated, rooming: roomsInUse }: { seated: boolean; rooming: boolean | undefined }) => {
+    // Someone who can give seats is told to give themselves one, not to ask an administrator.
+    const maySeat = useOptionalStaffPermissionServiceContext()?.canManage('clinicians') === true;
     if (seated) return null;
 
     return (
         <div className="basis-full">
             {roomsInUse !== undefined && (
                 <p className="ak-card__meta">
-                    I am: <span className="text-ink-strong">{supportModeLabel(roomsInUse)}</span>
+                    Current view: <span className="text-ink-strong">{supportModeLabel(roomsInUse)}</span>
+                </p>
+            )}
+            {roomsInUse !== undefined && (
+                <p className="ak-field-help">
+                    {roomsInUse
+                        ? 'Assign a room, record vitals and mark patients ready for their visit.'
+                        : 'Record vitals and mark patients ready for their visit.'}
                 </p>
             )}
             <p className="ak-field-help">
-                Seeing your own patients needs a clinician seat. {CLINICIAN_SEAT_GRANTED_BY}
+                {maySeat
+                    ? 'You have no clinician seat. Turn one on for yourself under Staff, or switch to the Administrator workspace.'
+                    : `You have no clinician seat. ${CLINICIAN_SEAT_GRANTED_BY}`}
             </p>
         </div>
     );
@@ -126,7 +139,7 @@ const useClock = (): Date => {
 };
 
 const ClinicianOverviewPage: React.FC = () => {
-  const { currentUser, practitionerRoles, selectedPractitionerRole } = useAuthServiceContext();
+  const { currentUser, practitionerRoles, selectedPractitionerRole, wpOrganization } = useAuthServiceContext();
   const navigate = useNavigate();
   const location = useLocation();
   const { fetchPatient, setEncounterState, setPatientState } = usePatientServiceContext();
@@ -208,6 +221,8 @@ const ClinicianOverviewPage: React.FC = () => {
   const {
     active: openEncounter, setActive, clearActive,
   } = useActiveEncounterContext();
+  const practiceId = (wpOrganization?.current as Organization | null | undefined)?.id;
+  const visitOpenings = useSaveScope(`${practiceId ?? ''}|${selectedPractitionerRole?.id ?? ''}|${openEncounter?.encounter.id ?? ''}`);
 
   const now = useClock();
 
@@ -227,7 +242,7 @@ const ClinicianOverviewPage: React.FC = () => {
   // looking at the encounter would never fire for them.
 
 
-  const [selectedKey, setSelectedKey] = useState<string | undefined>();
+  const [selectedKey, setSelectedKey] = useState<string | undefined>(() => readOpenVisit(location.state) ? RETURNING_TO_VISIT : undefined);
   const [patient, setPatient] = useState<Patient | undefined>();
   const patientToken = useRef(0);
   // PURE VIEW STATE - whether the queue is railed to 64px to give the visit room. Spencer, 2026-08-05:
@@ -293,7 +308,7 @@ const ClinicianOverviewPage: React.FC = () => {
   // only actually ENTERING the other patient parks it. Unmounting the workspace is safe now because
   // sub-task 1 moved the draft store and the active slot above the router, so nothing is lost.
   // Rooming never opens the seeing-patients workspace; without a seat there is no other mode.
-  const showWorkspace = tier !== 'support' && Boolean(openEncounter) && selectedKey === openEncounter?.item.key;
+  const showWorkspace = !readOpenVisit(location.state) && tier !== 'support' && Boolean(openEncounter) && selectedKey === openEncounter?.item.key;
 
   // (B47) - an action that WROTE an encounter tells the board what it wrote, then refreshes.
   // The refresh alone was never enough: it re-runs a search, and HealthLake is ~30s stale after a write,
@@ -342,8 +357,15 @@ const ClinicianOverviewPage: React.FC = () => {
   // handed only the patient its selected row names: never A's chart, age or vitals capture under B's heading.
   const admittedPatient = selected && patient?.id === selected.patientId ? patient : undefined;
 
+  const selectPatient = useCallback((item: QueueItem) => {
+    visitOpenings.renew();
+    setOwedPanel(undefined);
+    setDayOverlayOpen(false);
+    setSelectedKey(item.key);
+  }, [visitOpenings]);
   // Enter the in-place workspace (called by EncounterFocusPanel's actions instead of navigating).
   const handleEnter = useCallback((encounter: Encounter, item: QueueItem) => {
+    visitOpenings.renew();
     setSelectedKey(item.key);
     //: entering an encounter PARKS whichever one was active as `onleave` - there is only ever one
     // active encounter. Fire-and-forget: the park must never gate opening the next patient's chart.
@@ -354,7 +376,7 @@ const ClinicianOverviewPage: React.FC = () => {
     setEncounterState(encounter); // so ConditionModal + the note hook auto-link to this encounter
     // Only trust `patient` if it actually matches this item; otherwise undefined (safe-fail, never a wrong patient).
     setPatientState(patient?.id === item.patientId ? patient : undefined);
-  }, [setEncounterState, setPatientState, patient, setActive]);
+  }, [setEncounterState, setPatientState, patient, setActive, visitOpenings]);
 
   /**
  * - open the encounter a stagnant draft is waiting on.
@@ -372,16 +394,25 @@ const ClinicianOverviewPage: React.FC = () => {
   // reminder needs this same door and has no scribe draft to hand it. Widening the parameter is honest -
   // nothing in here ever looked at anything else.
   const openDraftEncounter = useCallback(async (draft: { encounterId: string; patientId: string }) => {
+    // A slower return must not reopen a visit after a newer choice or after leaving this overview.
+    visitOpenings.renew();
+    const opening = visitOpenings.start();
     // If today's board already holds it, enter the queue's own object rather than a synthesised twin -
     // same encounter, but the row stays selected and the queue keeps its own status/room/appointment.
     const queued = queue.find((q) => q.encounter?.id === draft.encounterId);
-    if (queued?.encounter) { handleEnter(queued.encounter, queued); return; }
-
     try {
-      const encounter = await fetchEncounter(draft.encounterId);
-      // The patient is resolved but NOT awaited into the entry decision: a name is presentation, and
-      // failing to load one must not stop a clinician reaching a note that is about to expire.
-      const record = await fetchPatient(draft.patientId).catch(() => undefined);
+      if (queued?.encounter) {
+        if (queued.patientId !== draft.patientId || queued.encounter.subject?.reference !== `Patient/${draft.patientId}`) throw new Error('Visit patient mismatch');
+        opening.admit();
+        handleEnter(queued.encounter, queued);
+        return;
+      }
+      const encounter = await opening.step(() => fetchEncounter(draft.encounterId, false, opening.transport));
+      if (encounter.id !== draft.encounterId || encounter.subject?.reference !== `Patient/${draft.patientId}`) throw new Error('Visit patient mismatch');
+      // A failed name read must not stop entry into this exact visit; an ended opening still stops it.
+      const record = await opening.step(() => fetchPatient(draft.patientId, false, undefined, false, opening.transport).catch(() => undefined));
+      if (record && (record.resourceType !== 'Patient' || record.id !== draft.patientId)) throw new Error('Visit patient mismatch');
+      opening.admit();
       // Setting the page's patient BEFORE entering lets the existing "keep patientState pointed at the
       // OPEN encounter's patient as it resolves" effect do its job - `handleEnter` reads a stale closure
       // and will null it out first, which that effect then corrects on the next render.
@@ -395,22 +426,24 @@ const ClinicianOverviewPage: React.FC = () => {
         atISO: encounter.period?.start,
       });
     } catch (err) {
+      if (isSaveRetired(err) || !opening.belongs()) return;
       // Never fail silently here. A dead click is the exact defect this card exists to remove, and a
       // deleted or unreachable encounter must not look identical to a button that was never wired.
       console.error('Failed to open the encounter for a waiting draft', err);
       window.alert('Could not open that visit. The note is still waiting — please try again.');
+    } finally {
+      opening.retire();
     }
-  }, [queue, handleEnter, fetchEncounter, fetchPatient]);
+  }, [queue, handleEnter, fetchEncounter, fetchPatient, visitOpenings]);
 
   /**
  * A PAST VISIT, ASKED FOR FROM THE CHART (View encounter): open it through the same door as a waiting
  * draft, once, then clear the ask so a re-render or a back-navigation does not open it again.
  */
-  const askedVisit = useRef<string | undefined>(undefined);
   useEffect(() => {
     const asked = readOpenVisit(location.state);
-    if (!asked || askedVisit.current === asked.encounterId) return;
-    askedVisit.current = asked.encounterId;
+    if (!asked) return;
+    setSelectedKey(RETURNING_TO_VISIT);
     void openDraftEncounter(asked);
     navigate(location.pathname, { replace: true, state: null });
   }, [location.state, location.pathname, openDraftEncounter, navigate]);
@@ -457,11 +490,12 @@ const ClinicianOverviewPage: React.FC = () => {
   // already refreshed. Refreshing again would bump the board's tick counter twice in one turn and run the
   // whole day-fetch a second time for nothing.
   const exitToSwitchboard = useCallback((closedKey: string) => {
+    visitOpenings.renew();
     clearActive();
     setEncounterState(undefined);
     setPatientState(undefined);
     setSelectedKey(nextCandidateKey(queue, closedKey)); // preview, not enter
-  }, [queue, setEncounterState, setPatientState, clearActive]);
+  }, [queue, setEncounterState, setPatientState, clearActive, visitOpenings]);
 
   /**
  * - the workspace's own writes go through the SAME reporting rule as the focus panel's.
@@ -571,7 +605,7 @@ const ClinicianOverviewPage: React.FC = () => {
               <WaitingOnYouCard
                 work={owedWork.work}
                 openRowId={owedPanel}
-                onOpenRow={(id) => setOwedPanel((current) => (current === id ? undefined : id))}
+                onOpenRow={(id) => { visitOpenings.renew(); setOwedPanel((current) => (current === id ? undefined : id)); }}
                 /* §6 - at portrait width the full card costs three patients' worth of the visible day,
  so it becomes one line. It does not disappear: this is the ONLY place the card changes
  shape, and hiding owed work to make room for the day inverts what the card is for. */
@@ -585,7 +619,7 @@ const ClinicianOverviewPage: React.FC = () => {
                   items={queue}
                   tier={tier}
                   selectedKey={selectedKey}
-                  onSelect={(i: QueueItem) => { setOwedPanel(undefined); setSelectedKey(i.key); }}
+                  onSelect={selectPatient}
                   taskCountByRowKey={taskCountByRowKey}
                   patientNames={queuePatientNames}
                   virtualLocationId={virtualLocationId}
@@ -599,7 +633,7 @@ const ClinicianOverviewPage: React.FC = () => {
  moved, so this restores the chart the practitioner was already looking at.
  And at portrait width it closes the DAY overlay: the overlay covers the very panel
  the patient was chosen to see. */
-                  onSelect={(i: QueueItem) => { setOwedPanel(undefined); setDayOverlayOpen(false); setSelectedKey(i.key); }}
+                  onSelect={selectPatient}
                   collapsed={queueRailed && !dayOverlayOpen}
                   rooming={roomsInUse}
                   /* VIEW ONLY. Expanding the queue used to clear the open encounter - so a layout toggle
@@ -694,13 +728,13 @@ const ClinicianOverviewPage: React.FC = () => {
                       loading={loading}
                       taskCountByRowKey={taskCountByRowKey}
                       patientNames={queuePatientNames}
-                      onSelect={(i: QueueItem) => { setOwedPanel(undefined); setSelectedKey(i.key); }}
+                      onSelect={selectPatient}
                       onChanged={handleChanged}
                       onEnter={handleEnter}
                       rooming={roomsInUse}
                     />
                 : countCards
-                  ? <OverviewEmptyState loading={loading} items={queue} tier={tier} work={owedWork.work} onOpenOwed={setOwedPanel} />
+                  ? <OverviewEmptyState loading={loading} items={queue} tier={tier} work={owedWork.work} onOpenOwed={(id) => { visitOpenings.renew(); setOwedPanel(id); }} />
                   : <FocusPanelPlaceholder loading={loading} queueCount={queue.length} practice={tier === 'support'} />}
           </div>
         </div>

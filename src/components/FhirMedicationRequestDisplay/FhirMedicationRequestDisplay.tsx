@@ -22,13 +22,19 @@ import { Field } from "../FieldHistory/Field";
 import { FieldGroup } from "../FieldHistory/FieldLayout";
 import { StatusBadge } from "../ui/status";
 import { medicationNameOf } from "../../utils/medicationName";
-import { isFormalOrder } from "../../utils/medicationMeaning";
+import { isFormalOrder, medicationSourcePerson } from "../../utils/medicationMeaning";
+import { isFromAnotherHealthSystem } from "../../utils/personalRecordSource";
+import { PersonalRecordSource } from "../ui/personal-record-source";
+import { useSubjectBirthDate } from "../../services/PatientService";
+import { isPlaceholderDate } from "../../utils/placeholderDate";
+import { formatDateTime } from "../../utils/dateUtils";
 
 interface FhirMedicationRequestDisplayProps {
   medicationRequest: MedicationRequest;
   isOpen: boolean;
   onClose: () => void;
   title?: string;
+  details?: React.ReactNode;
 }
 
 // What kind of order this is, in plain words; an unlisted code shows as sent.
@@ -51,13 +57,15 @@ const Row: React.FC<React.ComponentProps<typeof Field> & { when: unknown }> = ({
 
 export const FhirMedicationRequestDisplay: React.FC<
   FhirMedicationRequestDisplayProps
-> = ({ medicationRequest, isOpen, title }) => {
+> = ({ medicationRequest, isOpen, title, details }) => {
+  const birthDate = useSubjectBirthDate(medicationRequest);
   if (!isOpen) return null;
 
   // / D5 - was a hand-rolled pill: a local STATUS_STYLES record of hardcoded hex pairs
   // applied as an INLINE STYLE, with the raw FHIR code as the text. Colour-only, non-token, and one
   // of twelve near-identical copies. <StatusBadge> carries the shared word plus D5's colour AND shape.
   const statusPill = <StatusBadge status={medicationRequest.status} />;
+  const imported = isFromAnotherHealthSystem(medicationRequest);
 
   // reported[x] is polymorphic: a boolean flag or a reference to who/what reported it.
   const renderReported = (): React.ReactNode => {
@@ -140,12 +148,14 @@ export const FhirMedicationRequestDisplay: React.FC<
                   className="data-[state=active]:bg-surface data-[state=active]:border-b-[2px] data-[state=active]:border-b-primary rounded-none data-[state=active]:text-primary data-[state=active]:font-bold"
                   value="dosageDetails"
                 >
-                  Dosage Details
+                  How to take it
                 </TabsTrigger>
               </TabsList>
               <TabsContent forceMount value="overview" className="space-y-4">
+                {imported && <PersonalRecordSource resource={medicationRequest} showClinicalDetails={false} />}
+                {details}
                 <FieldGroup>
-                  <Field label="Status" value={statusPill} path="status" />
+                  <Field label={imported ? "Status in this chart" : "Status"} value={statusPill} path="status" />
                   <Row
                     when={medicationRequest.intent}
                     label="Type"
@@ -206,7 +216,11 @@ export const FhirMedicationRequestDisplay: React.FC<
                     label="Date written"
                     value={
                       medicationRequest.authoredOn
-                        ? formatDateForDisplay(medicationRequest.authoredOn)
+                        ? imported && isPlaceholderDate(medicationRequest.authoredOn, birthDate)
+                          ? "Not given"
+                          : imported
+                            ? formatDateTime(medicationRequest.authoredOn)
+                            : formatDateForDisplay(medicationRequest.authoredOn)
                         : undefined
                     }
                     path="authoredOn"
@@ -231,10 +245,19 @@ export const FhirMedicationRequestDisplay: React.FC<
                   />
                   <Row
                     when={medicationRequest.requester}
-                    label="Who ordered it"
+                    label={isFormalOrder(medicationRequest.intent) ? "Ordered by" : "Named on record"}
                     value={
                       <FhirReferenceDisplay
-                        references={medicationRequest.requester}
+                        references={imported ? medicationSourcePerson(medicationRequest.requester) : medicationRequest.requester}
+                      />
+                    }
+                  />
+                  <Row
+                    when={medicationRequest.recorder}
+                    label="Recorded by"
+                    value={
+                      <FhirReferenceDisplay
+                        references={imported ? medicationSourcePerson(medicationRequest.recorder) : medicationRequest.recorder}
                       />
                     }
                   />
@@ -252,7 +275,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                   />
                   <Row
                     when={medicationRequest.reportedBoolean ?? medicationRequest.reportedReference}
-                    label="Reported, not recorded first-hand"
+                    label={medicationRequest.reportedReference ? "Reported by" : "Reported by someone else"}
                     value={renderReported()}
                   />
                 </FieldGroup>
@@ -542,7 +565,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     label="Who should give it"
                     value={
                       <FhirReferenceDisplay
-                        references={medicationRequest.performer}
+                        references={imported ? medicationSourcePerson(medicationRequest.performer) : medicationRequest.performer}
                       />
                     }
                   />

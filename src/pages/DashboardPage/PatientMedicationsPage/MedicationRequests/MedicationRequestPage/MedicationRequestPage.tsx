@@ -19,10 +19,12 @@ import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
 import { mayEditRecord } from '../../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../../utils/seatStanding';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
-import { isFromAnotherHealthSystem } from '../../../../../utils/personalRecordSource';
 import { medicationNameOf } from '../../../../../utils/medicationName';
 import { unnamedRequest } from '../../../../../utils/medicationMeaning';
-import { PersonalRecordSource } from '../../../../../components/ui/personal-record-source';
+import { medicationRequestEdit } from '../../../../../utils/medicationRequestEdit';
+import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../../utils/conditionContentClass';
 
 const EditMedicationRequestPage: React.FC = () => {
     const { medicationRequestId } = useParams<{ medicationRequestId: string }>();
@@ -71,6 +73,7 @@ const EditMedicationRequestPage: React.FC = () => {
 
     const mayWrite = !isPatient && seat.mayEdit;
     const isNew = medicationRequestId === 'new';
+    const ownEntry = useOwnEntryAnswer(medicationRequestId, medicationRequest, isNew, OWN_ENTRY_PRODUCERS.MedicationRequest);
     const spacerMargin = '24px';
 
     const methods = useForm({
@@ -90,7 +93,7 @@ const EditMedicationRequestPage: React.FC = () => {
         }
     });
 
-    const { handleSubmit, reset } = methods;
+    const { handleSubmit, reset, formState: { dirtyFields } } = methods;
 
     const init = useCallback((medicationRequest: MedicationRequest) => {
         reset(transformFromFhirMedicationRequest(medicationRequest));
@@ -147,14 +150,16 @@ const EditMedicationRequestPage: React.FC = () => {
 
         try {
             if (isNew) {
-                await createMedicationRequest(transformToFhirMedicationRequest(data, patientState, encounterState, currentUser?.fhir));
+                await createMedicationRequest(transformToFhirMedicationRequest(data, patientState, encounterState, currentUser?.fhir), undefined, ownEntry.source);
 
                 navigate('..', { relative: 'path' });
             } else {
-                await updateMedicationRequest({
-                    id: medicationRequest?.id,
-                    ...transformToFhirMedicationRequest(data)
-                });
+                if (!medicationRequest) return;
+                const result = await updateMedicationRequest(medicationRequestEdit(
+                    medicationRequest, transformToFhirMedicationRequest(data), dirtyFields,
+                ), ownEntry.source);
+                setMedicationRequest(current => current === medicationRequest ? result : current);
+                ownEntry.clear();
             }
 
             setSuccess(`Prescription ${isNew ? 'added' : 'saved'}.`);
@@ -256,15 +261,20 @@ const EditMedicationRequestPage: React.FC = () => {
                                     could not select or copy their own record. */}
                                 {!mayWrite && medicationRequest ? (
                                     <PrintableRegion>
-                                        {/* An imported request names where it came from: its source, edition and the retained original. */}
-                                        {isFromAnotherHealthSystem(medicationRequest) && <PersonalRecordSource resource={medicationRequest} />}
                                         <FhirMedicationRequestDisplay medicationRequest={medicationRequest}
                                                                    isOpen={true}
                                                                    onClose={() => undefined}/>
                                     </PrintableRegion>
                                 ) : (
-                                    <FhirMedicationRequest elevated={true}
-                                                           disabled={submitting}/>
+                                    <>
+                                        {ownEntry.asks && (
+                                            <OwnEntryQuestion name="prescription-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                                                              editing={ownEntry.editing} disabled={submitting}/>
+                                        )}
+                                        <FhirMedicationRequest elevated={true}
+                                                               originalRequest={medicationRequest}
+                                                               disabled={submitting}/>
+                                    </>
                                 )}
                             </ProfileLayoutContainer>
                         </ScrollableTab>

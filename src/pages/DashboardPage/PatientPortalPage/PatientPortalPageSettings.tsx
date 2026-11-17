@@ -1,3 +1,4 @@
+import { PortalLink } from '../../../components/PortalDeparture/PortalLink';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ExternalLink, Loader2 } from 'lucide-react';
 import { useAuthServiceContext } from '../../../services/AuthService.tsx';
@@ -582,15 +583,15 @@ const PatientPortalPageSettings = ({ embedded = false, onPagesChange }: {
 
     // Each address with the kind of door it is. On a WordPress site its own page is the main sign-in page
     // and the hosted address works beside it, so the page comes first there.
-    const renderAddresses = (links: { source: string; href?: string }[]) => (
+    const renderAddresses = (links: { source: string; href?: string }[], audience: 'patient' | 'staff') => (
         <>
             {links
                 .filter((link): link is { source: string; href: string } => Boolean(link.href))
                 .map((link) => (
                     <div className="ahr-patient-portal-page__address" key={link.source}>
                         <span className="ak-card__meta">{link.source}</span>
-                        <a
-                            href={link.href}
+                        <PortalLink
+                            href={link.href} audience={audience}
                             target="_blank"
                             rel="noreferrer"
                             className="ak-link ahr-patient-portal-page__link"
@@ -598,7 +599,7 @@ const PatientPortalPageSettings = ({ embedded = false, onPagesChange }: {
                             <ExternalLink className="ahr-patient-portal-page__permalink-icon" />
                             {/* Breaks fall only after a separator, so the address never splits mid-word or strands its slash. */}
                             <span>{addressParts(link.href).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}<span className="ahr-patient-portal-page__link-part">{part}</span></Fragment>)}</span>
-                        </a>
+                        </PortalLink>
                     </div>
                 ))}
         </>
@@ -690,7 +691,7 @@ const PatientPortalPageSettings = ({ embedded = false, onPagesChange }: {
                 {links.some((link) => link.href) ? (
                     <div className="ahr-patient-portal-page__row-value">
                         {restricted && <span className="ak-status-line ak-status-line--success ahr-patient-portal-page__state">URL saved</span>}
-                        {renderAddresses(links)}
+                        {renderAddresses(links, type)}
                         {offerPractice ? renderSavedLinkDiffers(type, saved as string, practice as string, 'practice') : null}
                         {renderHeld(type)}
                     </div>
@@ -725,7 +726,7 @@ const PatientPortalPageSettings = ({ embedded = false, onPagesChange }: {
                 ) : page?.status === 'owned' ? (
                     <>
                     <div className="ahr-patient-portal-page__row-value">
-                        {renderAddresses([{ source: WORDPRESS, href: page.url }, { source: HOSTED, href: hostedUrl(type) }])}
+                        {renderAddresses([{ source: WORDPRESS, href: page.url }, { source: HOSTED, href: hostedUrl(type) }], type)}
                         {storedUrl(type) && storedUrl(type) !== page.url && isPublicPortalAddress(page.url) ? renderSavedLinkDiffers(type, storedUrl(type) as string, page.url) : null}
                         {renderHeld(type)}
                     </div>

@@ -1,3 +1,4 @@
+import { stackSessionStorage } from './stackScopedStorage';
 // A public-form notification settings save sent with no answer yet, per practice. It may have landed, and nothing on
 // the client can prove it no longer will: no clock does, and a lost connection does not cancel the write. So no form
 // offers another save until the request's own answer arrives; a read showing the settings it sent does not say which
@@ -19,7 +20,7 @@ const STORAGE_KEY = 'akashic.unconfirmedFormNotificationSaves';
 let fallback: Record<string, UnconfirmedFormNotificationSave> = {};
 const readAll = (): Record<string, UnconfirmedFormNotificationSave> => {
     try {
-        const raw = window.sessionStorage.getItem(STORAGE_KEY);
+        const raw = stackSessionStorage.getItem(STORAGE_KEY);
         return raw ? { ...fallback, ...JSON.parse(raw) } : { ...fallback };
     } catch {
         return { ...fallback };
@@ -28,7 +29,7 @@ const readAll = (): Record<string, UnconfirmedFormNotificationSave> => {
 const writeAll = (all: Record<string, UnconfirmedFormNotificationSave>) => {
     fallback = all;
     try {
-        window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+        stackSessionStorage.setItem(STORAGE_KEY, JSON.stringify(all));
     } catch {
         // The in-memory copy above stands in.
     }

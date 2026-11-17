@@ -1,3 +1,4 @@
+import { legacyExactHold, legacyLocal, stackLocalStorage } from './stackScopedStorage';
 // Invoicing durable checkout (F07/F08/J01) - the client half shared by the authenticated portal and
 // the no-login pay link. Two jobs: classify ANY settled answer from POST /payment/checkout or
 // /payment/link/pay by its own typed `result`/`code`, never by HTTP status alone or a message
@@ -157,6 +158,10 @@ export class CheckoutStorageUnavailable extends Error {}
 const PREFIX = 'akashic.invoiceCheckoutAttempt.';
 const slot = (viewer: string, practiceId: string, invoiceId: string) => `${PREFIX}${viewer}.${practiceId}.${invoiceId}`;
 
+/** Whether a checkout for this invoice was left unresolved before the last update; it is never sent again from here. */
+export const legacyCheckoutHeld = (viewer: string, practiceId: string, invoiceId: string): boolean =>
+    legacyExactHold(legacyLocal, slot(viewer, practiceId, invoiceId));
+
 const parseAttempt = (raw: string | null): CheckoutAttempt | null => {
     if (!raw) return null;
     try {
@@ -176,7 +181,7 @@ const parseAttempt = (raw: string | null): CheckoutAttempt | null => {
 export const readCheckoutAttempt = (viewer: string, practiceId: string, invoiceId: string): CheckoutAttempt | null => {
     let raw: string | null;
     try {
-        raw = window.localStorage.getItem(slot(viewer, practiceId, invoiceId));
+        raw = stackLocalStorage.getItem(slot(viewer, practiceId, invoiceId));
     } catch (storageError) {
         throw new CheckoutStorageUnavailable(storageError instanceof Error ? storageError.message : String(storageError));
     }
@@ -190,8 +195,8 @@ export const writeCheckoutAttempt = (
 ): void => {
     const name = slot(viewer, practiceId, invoiceId);
     try {
-        if (attempt) window.localStorage.setItem(name, JSON.stringify(attempt));
-        else window.localStorage.removeItem(name);
+        if (attempt) stackLocalStorage.setItem(name, JSON.stringify(attempt));
+        else stackLocalStorage.removeItem(name);
     } catch (storageError) {
         throw new CheckoutStorageUnavailable(storageError instanceof Error ? storageError.message : String(storageError));
     }
@@ -207,10 +212,10 @@ export const findCheckoutAttemptBySession = (
 ): CheckoutAttempt | null => {
     try {
         const prefix = `${PREFIX}${viewer}.${practiceId}.`;
-        for (let i = 0; i < window.localStorage.length; i += 1) {
-            const key = window.localStorage.key(i);
+        for (let i = 0; i < stackLocalStorage.length; i += 1) {
+            const key = stackLocalStorage.key(i);
             if (!key || !key.startsWith(prefix)) continue;
-            const attempt = parseAttempt(window.localStorage.getItem(key));
+            const attempt = parseAttempt(stackLocalStorage.getItem(key));
             if (attempt?.sessionId === sessionId) return attempt;
         }
     } catch {

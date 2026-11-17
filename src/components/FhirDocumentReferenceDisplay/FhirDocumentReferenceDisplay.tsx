@@ -150,7 +150,7 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
     const archived = isArchived(documentReference);
     const renderDescriptionValue = () => {
         if (!documentReference.description) {
-            return '-';
+            return forPatient ? '-' : 'Not recorded';
         }
         return (
             <div className="max-h-[120px] overflow-y-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-2 text-sm">
@@ -163,7 +163,7 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
         if (!documentReference.content || documentReference.content.length === 0) {
             return (
                 <p className="text-sm italic text-muted-foreground">
-                    No content recorded
+                    {forPatient ? 'No content recorded' : 'No files recorded'}
                 </p>
             );
         }
@@ -173,16 +173,15 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                 {documentReference.content.map((content, index) => (
                     <Card key={index}>
                         <CardHeader>
-                            {/* A patient reads "File"; staff keep the record's own structure. */}
                             <h5 className="text-sm font-semibold">
                                 {forPatient
                                     ? (documentReference.content.length > 1 ? `File ${index + 1}` : 'File')
-                                    : `Content ${index + 1}`}
+                                    : `File ${index + 1}`}
                             </h5>
                         </CardHeader>
                         <CardContent>
                             <div className="mb-6">
-                                {!forPatient && <h6 className="mb-3 text-sm font-semibold">Document Attachment</h6>}
+                                {!forPatient && <h6 className="mb-3 text-sm font-semibold">File details</h6>}
 
                                 {content.attachment ? (
                                     <Card className="bg-muted/30 border-0 ak-card-flat">
@@ -197,7 +196,7 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                                                         </p>
                                                         <div className="mt-1">
                                                             <p className="text-sm text-muted-foreground">
-                                                                {forPatient ? patientFileType(content.attachment.contentType) : content.attachment.contentType || 'Unknown type'}
+                                                                {patientFileType(content.attachment.contentType)}
                                                                 {content.attachment.size ? ` • ${formatFileSize(content.attachment.size)}` : null}
                                                             </p>
                                                         </div>
@@ -238,7 +237,7 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                                         {forPatient
                                             // `format` is a Coding; a patient reads what was recorded, or that nothing was.
                                             ? renderField('Format', content.format?.display || content.format?.code || 'Format not specified')
-                                            : renderField('Format', <FhirCodeableConceptDisplay code={content.format} emptyText="-" />)}
+                                            : renderField('Format', <FhirCodeableConceptDisplay code={content.format} emptyText="Not recorded" />)}
                                     </FieldGroup>
                                 </div>
                             </div>
@@ -266,16 +265,16 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                             <h5 className="text-sm font-semibold">
                                 {forPatient
                                     ? (documentReference.relatesTo!.length > 1 ? `Related document ${index + 1}` : 'Related document')
-                                    : `Related Document ${index + 1}`}
+                                    : `Related document ${index + 1}`}
                             </h5>
                         </CardHeader>
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField(forPatient ? 'How it relates' : 'Relationship Type', <FhirCodeDisplay code={relatesTo.code} />)}
+                                    {renderField('How it relates', <FhirCodeDisplay code={relatesTo.code} />)}
                                     {forPatient
                                         ? renderField('Document', <PatientReferences references={[relatesTo.target]} />)
-                                        : renderField('Target of the relationship', <FhirReferenceDisplay references={relatesTo.target} />)}
+                                        : renderField('Document', <FhirReferenceDisplay references={relatesTo.target} />)}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -286,14 +285,14 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
     };
 
     // No reader is shown the credentials placeholder for a coded field nobody filled in.
-    const notRecorded = forPatient ? 'Not recorded' : '-';
+    const notRecorded = 'Not recorded';
 
     // Callers keep this display mounted closed, often with no document selected yet.
     if (!isOpen) return null;
 
     // What a patient or helper reads about where a document came from: only what it records, in plain words. An
     // empty field is left out rather than named, since its technical name ("Main clinical acts documented",
-    // "Kind of facility where patient was seen") is all it would say. Staff keep every field and its technical label.
+    // "Kind of facility where patient was seen") is all it would say. Staff keep every field.
     const context = documentReference.context;
     const hasRefs = (references?: unknown[]) => (references?.length ?? 0) > 0;
     const eventWords = patientConceptWords(context?.event);
@@ -319,7 +318,7 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                             push back into that space. */}
                         <DialogHeader className="flex-row flex-wrap items-center justify-between gap-4 pr-12 text-left sm:text-left">
                             <div className="flex items-center gap-2">
-                                <DialogTitle>{title ?? (forPatient ? 'Document details' : 'Document Reference Details')}</DialogTitle>
+                                <DialogTitle>{title ?? 'Document details'}</DialogTitle>
                                 <RecordEditedMarker resource={documentReference} />
                             </div>
                             {/* At phone width four controls outrun the dialog, so they wrap rather than run under its edge. */}
@@ -376,24 +375,24 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                                 </>
                             ) : (
                                 <>
-                                    {renderField('Status', <FhirCodeDisplay code={documentReference.status} />, 'status')}
-                                    {renderField('Document Status', <FhirCodeDisplay code={documentReference.docStatus} />, 'docStatus')}
+                                    {renderField('Record status', documentReference.status ? <FhirCodeDisplay code={documentReference.status} /> : notRecorded, 'status')}
+                                    {renderField('Document stage', documentReference.docStatus ? <FhirCodeDisplay code={documentReference.docStatus} /> : notRecorded, 'docStatus')}
                                 </>
                             )}
                             {forPatient
                                 ? renderField('Type', <FhirCodeableConceptDisplay code={documentReference.type} emptyText="Type not specified" />, 'type.coding[0].display')
-                                : renderField('Document Type', <FhirCodeableConceptDisplay code={documentReference.type} emptyText="-" />, 'type.coding[0].display')}
+                                : renderField('Type', <FhirCodeableConceptDisplay code={documentReference.type} emptyText="Not recorded" />, 'type.coding[0].display')}
                             {forPatient
                                 ? renderField('Category', patientConceptWords(documentReference.category))
-                                : renderField('Document Category', <FhirCodeableConceptDisplay code={documentReference.category} multiple={true} emptyText="-" />)}
-                            {renderField('Document Date', formatDate(documentReference.date), 'date')}
+                                : renderField('Category', <FhirCodeableConceptDisplay code={documentReference.category} multiple={true} emptyText="Not recorded" />)}
+                            {renderField(forPatient ? 'Document Date' : 'Date', formatDate(documentReference.date), 'date')}
                             {renderField('Description', renderDescriptionValue(), 'description')}
                             {forPatient
                                 ? renderField('Security labels', patientConceptWords(documentReference.securityLabel))
-                                : renderField('Document security-tags', <FhirCodeableConceptDisplay code={documentReference.securityLabel} multiple={true} emptyText="-" />)}
+                                : renderField('Privacy labels', <FhirCodeableConceptDisplay code={documentReference.securityLabel} multiple={true} emptyText="Not recorded" />)}
                         </FieldGroup>
 
-                        <Section title={forPatient ? 'Files' : 'Content'}>
+                        <Section title="Files">
                             {renderContent()}
                         </Section>
 
@@ -422,25 +421,25 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                         <>
                         <Section title="Authors">
                             <FieldGroup>
-                                {renderField('Who and/or what authored the document', <FhirReferenceDisplay references={documentReference.author} />)}
+                                {renderField('Created by', <FhirReferenceDisplay references={documentReference.author} />)}
                             </FieldGroup>
                         </Section>
 
-                        <Section title="Related Documents">
+                        <Section title="Related documents">
                             {renderRelatesTo()}
                         </Section>
 
-                        <Section title="Context">
+                        <Section title="About this document">
                             <FieldGroup>
-                                {renderField('Encounters', <FhirReferenceDisplay references={documentReference.context?.encounter} />)}
+                                {renderField('Visits', <FhirReferenceDisplay references={documentReference.context?.encounter} />)}
                                 {/* WHAT THE DOCUMENT IS ABOUT, when that is a resource rather than a visit - the plan a
                                     photograph of an insurance card was filed beside. Without it the card reads as a loose
                                     file in a list, which is the thing filing it beside the Coverage was meant to prevent. */}
                                 {renderField('Related to', <FhirReferenceDisplay references={documentReference.context?.related} />)}
-                                {renderField('Main clinical acts documented', <FhirCodeableConceptDisplay code={documentReference.context?.event} multiple={true} emptyText={notRecorded} />)}
-                                {renderField('Kind of facility where patient was seen', <FhirCodeableConceptDisplay code={documentReference.context?.facilityType} emptyText={notRecorded} />, 'context.facilityType.coding[0].display')}
-                                {renderField('Additional details about where the content was created (e.g. clinical specialty)', <FhirCodeableConceptDisplay code={documentReference.context?.practiceSetting} emptyText={notRecorded} />, 'context.practiceSetting.coding[0].display')}
-                                {renderField('Time of service that is being documented', <FhirPeriodDisplay period={documentReference.context?.period} />)}
+                                {renderField('What it records', <FhirCodeableConceptDisplay code={documentReference.context?.event} multiple={true} emptyText={notRecorded} />)}
+                                {renderField('Facility type', <FhirCodeableConceptDisplay code={documentReference.context?.facilityType} emptyText={notRecorded} />, 'context.facilityType.coding[0].display')}
+                                {renderField('Specialty', <FhirCodeableConceptDisplay code={documentReference.context?.practiceSetting} emptyText={notRecorded} />, 'context.practiceSetting.coding[0].display')}
+                                {renderField('Dates of care', <FhirPeriodDisplay period={documentReference.context?.period} />)}
                             </FieldGroup>
                         </Section>
                         </>

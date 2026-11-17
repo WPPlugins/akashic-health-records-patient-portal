@@ -326,7 +326,7 @@ export const FhirMedicationStatement: React.FC<FhirMedicationStatementProps> = (
                                                              context="partOf"
                                                              referenceTypes={[
                                                                  { name: 'Medicine given', key: 'MedicationAdministration' },
-                                                                 { name: 'Medicine dispensed', key: 'MedicationDispense' },
+                                                                 { name: 'Medicine supplied', key: 'MedicationDispense' },
                                                                  { name: 'Medicine taken', key: 'MedicationStatement' },
                                                                  { name: 'Procedure', key: 'Procedure' },
                                                                  { name: 'Observation', key: 'Observation' }

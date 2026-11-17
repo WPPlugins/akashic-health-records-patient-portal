@@ -148,7 +148,10 @@ export const useHealthcareServiceService = () => {
     );
 
     const createHealthcareService = useCallback(async (healthcareService: HealthcareService): Promise<HealthcareService> => {
+        const startedIn = startWrite();
         const result = await post<HealthcareService>(`${API_URL}/HealthcareService`, healthcareService);
+        // Held like an edit, so the lagging search cannot drop a service just made and invite a duplicate.
+        holdWrite(result, Date.now(), startedIn);
         setLastUpserted(result.id ?? null);
         setShouldReload(true);
         return result;

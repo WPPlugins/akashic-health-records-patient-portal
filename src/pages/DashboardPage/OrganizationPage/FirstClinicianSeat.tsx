@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { OverlayActions } from "../../../components/ui/overlay-actions";
 import { DismissibleAlert } from "../../../components/ui/dismissible-alert";
 import { ClinicianSeatConfirmDialog } from "../../../components/ClinicianSeat/ClinicianSeatField";
 import { usePractitionerRoleServiceContext } from "../../../services/PractitionerRoleService";
-import { useBillingContext } from "../../../services/BillingContext.tsx";
+import { onBillingPaymentComplete, useBillingContext } from "../../../services/BillingContext.tsx";
 import { isClinicianEnabled, setClinicianEnabled } from "../../../utils/clinicianEnabled";
 import { notifyPractitionerRolesChanged } from "../../../utils/practitionerRolesChanged";
 import { HttpError } from "../../../services/HttpService";
@@ -14,6 +14,8 @@ import { isBillingLimitRefusal } from "../../../utils/billingLimitRefusal";
 
 const ELLIPSIS = String.fromCharCode(8230);
 const DOT = String.fromCharCode(183);
+const SEAT_SETTLE_MS = 130_000;
+const SEAT_SETTLE_POLL_MS = 5_000;
 
 /** Step 5 once a practitioner is eligible: the seat is assigned here, and a paid one is priced and confirmed first. */
 export const SEAT_NEEDS_THE_GRANT = "Assigning a clinician seat needs Clinician seats for your role. A practice administrator sets that under Role Permissions.";
@@ -36,6 +38,10 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
   // Set once the server refuses the included seat, so a lagging refresh cannot show it as free again.
   const [includedTaken, setIncludedTaken] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  // A paid seat is assigned by the server-kept request once its checkout is paid; this step shows when it lands.
+  const awaitingPayment = useRef(false);
+  const [settling, setSettling] = useState<{ since: number; check: number } | null>(null);
+  const [paidUnassigned, setPaidUnassigned] = useState(false);
   const seatCharge = describeClinicianSeatCharge({
     enabledClinicians: clinicianCount,
     seatPriceCents: addOnPricing?.unitPriceCents?.clinicianSeats,
@@ -59,7 +65,8 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
       onAssigned();
     } catch (error) {
       if (isBillingLimitRefusal(error)) {
-        // The app-wide billing modal reports this refusal and offers checkout.
+        // The app-wide billing modal offers checkout.
+        awaitingPayment.current = true;
       } else if (isSeatPriceChanged(error)) {
         setIncludedTaken(true);
         await Promise.resolve(refreshBilling({ seatChanged: true })).catch(() => undefined);
@@ -79,10 +86,41 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
     }
   };
 
+  useEffect(() => onBillingPaymentComplete((upgradeTarget) => {
+    if (upgradeTarget !== "clinicianSeats" || !awaitingPayment.current) return;
+    awaitingPayment.current = false;
+    setPaidUnassigned(false);
+    setSettling({ since: Date.now(), check: 0 });
+  }), []);
+
+  useEffect(() => {
+    if (!settling) return;
+    let live = true;
+    const landed = (role: Awaited<ReturnType<typeof readPractitionerRole>>) => {
+      if (!live || !isClinicianEnabled(role)) return false;
+      setSettling(null);
+      notifyPractitionerRolesChanged(role);
+      onAssigned();
+      return true;
+    };
+    if (Date.now() - settling.since >= SEAT_SETTLE_MS) {
+      setSettling(null);
+      setPaidUnassigned(true);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void Promise.resolve(refreshBilling({ seatChanged: true })).catch(() => undefined)
+        .then(() => readPractitionerRole(practitionerRoleId).then(landed, () => false))
+        .then((done) => { if (live && !done) setSettling((current) => current && { since: current.since, check: current.check + 1 }); });
+    }, settling.check === 0 ? 0 : SEAT_SETTLE_POLL_MS);
+    return () => { live = false; window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settling]);
+
   if (!mayAssign) {
     return (
       <div className="first-clinician__form">
-        {showHeading && <h3 className="first-clinician__heading">Assign the first clinician seat</h3>}
+        {showHeading && <h3 className="first-clinician__heading">Assign a clinician seat</h3>}
         <p className="first-clinician__detail">{name}</p>
         <p className="first-clinician__detail">{SEAT_NEEDS_THE_GRANT}</p>
         <OverlayActions className="first-clinician__form-actions">
@@ -94,9 +132,19 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
 
   return (
     <div className="first-clinician__form">
-      {showHeading && <h3 className="first-clinician__heading">Assign the first clinician seat</h3>}
+      {showHeading && <h3 className="first-clinician__heading">Assign a clinician seat</h3>}
       <p className="first-clinician__detail">{name}</p>
       {problem && <DismissibleAlert status="error" onDismiss={() => setProblem(null)}>{problem}</DismissibleAlert>}
+      {settling && <p className="first-clinician__detail" role="status">{`Payment received. Assigning the seat${ELLIPSIS}`}</p>}
+      {paidUnassigned && !settling && (
+        <DismissibleAlert status="warning">
+          Your payment went through, but the seat is not assigned yet.{" "}
+          <button type="button" className="btn btn-blue-ghost" disabled={saving}
+            onClick={() => { setPaidUnassigned(false); setSettling({ since: Date.now(), check: 0 }); }}>
+            Check again
+          </button>
+        </DismissibleAlert>
+      )}
       <div className="first-clinician__seat-note">
         <b>Ready for seat assignment</b>
         <span>{eligibility}</span>
@@ -121,13 +169,13 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
       )}
       <p className="first-clinician__hint">Assigning a seat does not finish appointment setup. Services and availability are next.</p>
       <OverlayActions className="first-clinician__form-actions">
-        <button type="button" className="btn btn-blue-ghost" onClick={onBack} disabled={saving}>Back</button>
+        <button type="button" className="btn btn-blue-ghost" onClick={onBack} disabled={saving || !!settling}>Back</button>
         {seatState === "included" && (
           <button type="button" className="btn btn-green" disabled={saving} onClick={() => void assign(true)}>
             {saving ? `Assigning${ELLIPSIS}` : "Assign included seat"}
           </button>
         )}
-        {seatState === "paid" && (
+        {seatState === "paid" && !settling && !paidUnassigned && (
           <button type="button" className="btn btn-green" disabled={saving} onClick={() => setConfirming(true)}>
             {saving ? `Assigning${ELLIPSIS}` : "Assign paid seat"}
           </button>

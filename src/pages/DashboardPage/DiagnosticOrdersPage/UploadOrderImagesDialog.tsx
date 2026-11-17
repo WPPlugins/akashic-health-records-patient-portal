@@ -11,7 +11,7 @@ import {
 import { Button } from "../../../components/ui/button.tsx";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import type { DiagnosticOrderQueueRow } from "../../../hooks/useDiagnosticOrderQueue.ts";
-import { useImagingUploadService, type OwnedRequest, type ReconcileAnswer } from "../../../services/ImagingUploadService.tsx";
+import { filingHoldNextStep, ScanStillRunningError, useImagingUploadService, type OwnedRequest, type ReconcileAnswer } from "../../../services/ImagingUploadService.tsx";
 import { useOptionalAuthServiceContext } from "../../../services/AuthService.tsx";
 import { authSessionId } from "../../../services/authStorage";
 import { SaveRetiredError, isSaveRetired, startOwnedSave, useSaveScope, type SaveOperation } from "../../../utils/saveOperation";
@@ -50,7 +50,10 @@ const UploadOrderImagesDialog = ({
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const [progress, setProgress] = useState<{ done: number; total: number }>();
-  const [phase, setPhase] = useState<"choose" | "uploading" | "filing" | "filed" | "processing" | "conflict">("choose");
+  const [phase, setPhase] = useState<"choose" | "uploading" | "scanning" | "filing" | "filed" | "processing" | "conflict" | "held" | "unscanned">("choose");
+  // The uploaded files whose malware check outlasted the wait: starting them again sends no file twice.
+  const [startAgain, setStartAgain] = useState<() => Promise<{ importJobId: string }>>();
+  const [heldNotice, setHeldNotice] = useState<string>();
   const [filed, setFiled] = useState<ImageCount>();
   const [error, setError] = useState<string>();
   // This opening, its order, practice and sign-in own the upload and every check of it; closing retires them.
@@ -64,6 +67,7 @@ const UploadOrderImagesDialog = ({
   const orderId = row.orderId;
   const target = { orderId };
   const onProgress = (done: number, total: number) => setProgress({ done, total });
+  const onScanWait = () => setPhase("scanning");
 
   const waitForImages = async (): Promise<ImageCount | undefined> => {
     for (let attempt = 1; attempt <= POLL_ATTEMPTS; attempt++) {
@@ -101,6 +105,12 @@ const UploadOrderImagesDialog = ({
 
   // What a check found, for this upload only: a conflict waits for a person, anything else waits for the count.
   const settle = async (upload: SaveOperation, importJobId: string, answer: ReconcileAnswer | "unavailable") => {
+    // Finished but not filed: waiting for a count would only say "still filing" for good.
+    if (typeof answer === "object" && "kind" in answer && answer.kind === "filing-held") {
+      setHeldNotice(answer.message + " " + filingHoldNextStep(answer.document, true));
+      setPhase("held");
+      return;
+    }
     if (typeof answer === "object" && "kind" in answer) {
       setConflict({ upload, jobId: importJobId, message: answer.message });
       setPhase("conflict");
@@ -129,6 +139,12 @@ const UploadOrderImagesDialog = ({
       ({ importJobId } = await send());
     } catch (failure) {
       if (!upload.belongs()) return;
+      const again = failure instanceof ScanStillRunningError ? failure.startAgain : undefined;
+      if (again) {
+        setStartAgain(() => again);
+        setPhase("unscanned");
+        return;
+      }
       setError(relayServerFailure(failure, "The images were not uploaded. Nothing was filed against this order."));
       setPhase("choose");
       return;
@@ -175,22 +191,25 @@ const UploadOrderImagesDialog = ({
   const onFolder = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (files.length) void run(() => uploadStudy(files, target, onProgress));
+    if (files.length) void run(() => uploadStudy(files, target, onProgress, { onScanWait }));
   };
 
   const onZip = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (file) void run(() => uploadStudyFromZip(file, target, onProgress));
+    if (file) void run(() => uploadStudyFromZip(file, target, onProgress, { onScanWait }));
   };
 
-  const uploading = phase === "uploading";
+  const uploading = phase === "uploading" || phase === "scanning";
   const status = {
     choose: undefined,
     uploading: progress ? "Uploading " + progress.done + " of " + progress.total : "Reading the files...",
+    scanning: "Uploaded. Checking the files for malware. This can take a few minutes...",
+    unscanned: "The files are uploaded, but the malware check has not finished yet. Start the import in a minute.",
     filing: "Uploaded. Waiting for the study to be filed against this order...",
     filed: filed ? imagesLine(filed) : undefined,
     processing: "Uploaded. The study is still being filed, and its image count will appear on the order shortly. Do not upload it again.",
+    held: heldNotice,
     conflict: conflict?.message,
   }[phase];
 
@@ -236,6 +255,11 @@ const UploadOrderImagesDialog = ({
                 <Upload className="h-4 w-4" />
                 Upload folder
               </Button>
+            </>
+          ) : phase === "unscanned" && startAgain ? (
+            <>
+              <Button className="btn btn-blue-ghost" onClick={onClose}>Close</Button>
+              <Button className="btn btn-blue" onClick={() => void run(startAgain)}>Start import</Button>
             </>
           ) : phase === "conflict" ? (
             <>

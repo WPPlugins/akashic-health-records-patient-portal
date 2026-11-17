@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { CheckCircle2, ChevronRight } from "lucide-react";
 import { usePatientQueue, usePatientQueueStatus, queueTotal } from "./usePatientQueue.ts";
-import { LIST_ROUTE_FOR_KIND, type RankedItem } from "./patientQueue.ts";
+import { LIST_ROUTE_FOR_KIND, type QueueTierView, type RankedItem } from "./patientQueue.ts";
 import { EmptyState } from "../../../components/ui/empty-state.tsx";
 import { OrgBadge } from "../../../components/ui/org-badge.tsx";
 import { DueLine } from "../../../components/ui/row-meta.tsx";
@@ -222,21 +222,27 @@ const CouldNotCheck = ({ className = "" }: { className?: string }) => (
  * the banner and the queue together and can see both, and reading it here would give this component a
  * service dependency it does not otherwise have.
  */
-export const PatientQueue = ({
-  urgentBannerOffersMessaging = false,
-  canMessage = true,
-  setupBannerOffersItems = false,
-  packetRead,
-  readerIsHelper = false,
-}: {
+export type PatientQueueProps = {
   urgentBannerOffersMessaging?: boolean;
   setupBannerOffersItems?: boolean;
   canMessage?: boolean;
   /** The page's packet read, when a packet form is listed. A packet is grouped only once its summary is known. */
   packetRead?: PatientPacketSummaries;
   readerIsHelper?: boolean;
-} = {}) => {
-  const tiers = usePatientQueue(undefined, packetRead?.packets, readerIsHelper);
+};
+
+export const PatientQueue = (props: PatientQueueProps = {}) => {
+  const tiers = usePatientQueue(undefined, props.packetRead?.packets, props.readerIsHelper ?? false);
+  return <PatientQueueView {...props} tiers={tiers} />;
+};
+
+export const PatientQueueView = ({
+  urgentBannerOffersMessaging = false,
+  canMessage = true,
+  setupBannerOffersItems = false,
+  packetRead,
+  tiers,
+}: PatientQueueProps & { tiers: QueueTierView[] }) => {
   const packetNote = !packetRead ? null : packetRead.failed ? (
     <p className="ak-status-line" role="note" data-testid="queue-packets-unread">
       We couldn&rsquo;t check your packets just now, so their forms are listed one by one.
@@ -320,8 +326,42 @@ export const PatientQueue = ({
   // error**, not on anything about the empty state. The parent already renders the banner and the queue
   // as siblings and can answer this once; the queue stays renderable with nothing but a router.
   // Defaulted to `false` so every existing call site - and the 618 guard - keeps working untouched.
+  // Outside both views at the same place, so the last task finishing and emptying the queue does not
+  // close the open task and the "saved" message it is showing.
+  const dialogs = (
+    <>
+        <PatientAppointmentDialog
+          open={opened?.opens?.kind === "appointment"}
+          onOpenChange={(next) => !next && setOpened(undefined)}
+          appointment={opened?.opens?.kind === "appointment" ? opened.opens.appointment : undefined}
+          practitionerName={opened?.practitionerName}
+          organizationName={opened?.organizationName}
+        />
+
+        <PatientMessageDialog
+          open={opened?.opens?.kind === "message"}
+          onOpenChange={(next) => !next && setOpened(undefined)}
+          request={opened?.opens?.kind === "message" ? opened.opens.request : undefined}
+        />
+
+        <PatientTaskDialog
+          open={opened?.opens?.kind === "task"}
+          onOpenChange={(next) => !next && setOpened(undefined)}
+          taskId={opened?.opens?.kind === "task" ? opened.opens.taskId : undefined}
+        />
+
+        <PatientReferralDialog
+          referral={openedReferralId ? referrals?.find((referral) => referral.id === openedReferralId) : undefined}
+          onClose={() => setOpened(undefined)}
+          onMarkBooked={markBooked}
+          onDeclineInvite={declineInvite}
+        />
+    </>
+  );
+
   if (total === 0) {
     return (
+      <>
       <section aria-label="What needs you" className="space-y-3">
         {/* A CARD WITH A HEADER BAR, MATCHING THE APPOINTMENT CARD BESIDE IT — and this is the half
             that fixes the LOOK rather than the copy.
@@ -374,10 +414,13 @@ export const PatientQueue = ({
           )}
         </div>
       </section>
+      {dialogs}
+      </>
     );
   }
 
   return (
+    <>
     <section aria-label="What needs you" className="space-y-3">
       {/* ONE HEADING WITH THE COUNT BESIDE IT, replacing the "N things need you." lead line and the
           Now / Before end of day / This week bands beneath it. Spencer's 2026-08-24 mockup.
@@ -424,33 +467,9 @@ export const PatientQueue = ({
         ))}
       </div>
 
-      <PatientAppointmentDialog
-        open={opened?.opens?.kind === "appointment"}
-        onOpenChange={(next) => !next && setOpened(undefined)}
-        appointment={opened?.opens?.kind === "appointment" ? opened.opens.appointment : undefined}
-        practitionerName={opened?.practitionerName}
-        organizationName={opened?.organizationName}
-      />
-
-      <PatientMessageDialog
-        open={opened?.opens?.kind === "message"}
-        onOpenChange={(next) => !next && setOpened(undefined)}
-        request={opened?.opens?.kind === "message" ? opened.opens.request : undefined}
-      />
-
-      <PatientTaskDialog
-        open={opened?.opens?.kind === "task"}
-        onOpenChange={(next) => !next && setOpened(undefined)}
-        taskId={opened?.opens?.kind === "task" ? opened.opens.taskId : undefined}
-      />
-
-      <PatientReferralDialog
-        referral={openedReferralId ? referrals?.find((referral) => referral.id === openedReferralId) : undefined}
-        onClose={() => setOpened(undefined)}
-        onMarkBooked={markBooked}
-        onDeclineInvite={declineInvite}
-      />
     </section>
+    {dialogs}
+    </>
   );
 };
 

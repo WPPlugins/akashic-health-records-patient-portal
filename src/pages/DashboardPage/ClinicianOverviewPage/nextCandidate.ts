@@ -1,5 +1,7 @@
 import type { QueueItem, QueueStatus } from './encounterLifecycle';
 
+export const RETURNING_TO_VISIT = 'returning-to-visit';
+
 // Preference tiers for what to preview after a close (design §3.5).
 const TIERS: QueueStatus[][] = [
   ['in-progress', 'onleave'], // resume what you're juggling
@@ -42,6 +44,7 @@ export const selectionAfterQueueChange = (
   selectedKey: string | undefined,
   activeKey: string | undefined,
 ): SelectionOutcome => {
+  if (selectedKey === RETURNING_TO_VISIT) return { kind: 'keep' };
   if (activeKey !== undefined && selectedKey === activeKey) return { kind: 'keep' };
   if (items.length === 0) return { kind: 'clear' };
   if (items.some((i) => i.key === selectedKey)) return { kind: 'keep' };

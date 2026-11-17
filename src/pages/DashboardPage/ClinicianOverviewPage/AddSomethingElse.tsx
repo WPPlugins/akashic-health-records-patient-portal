@@ -41,6 +41,8 @@ interface Props {
     specialty?: readonly ProposalKind[];
     /** A kind, and whatever the picked thing prefills - empty when the kind itself was chosen. */
     onChoose: (kind: ProposalKind, prefilled: Record<string, unknown>) => void;
+    /** Opens the document form for this patient; left out, no document choice is offered. */
+    onAddDocument?: () => void;
 }
 
 const KIND_LABEL: Partial<Record<ProposalKind, string>> = {
@@ -80,7 +82,17 @@ const ThingRow: React.FC<{ thing: RecordThing; term: string; onChoose: Props['on
     );
 };
 
-export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialty, onChoose }) => {
+// A document is a file, not a coded item, so it is offered by name rather than found in the record search.
+const DocumentRow: React.FC<{ onAddDocument: () => void }> = ({ onAddDocument }) => (
+    <li>
+        <button type="button" className="w-full rounded-md border border-border px-2.5 py-2 text-left text-sm hover:bg-accent" onClick={onAddDocument}>
+            Document<span className="ml-1.5 text-muted-foreground">&mdash; opens its own form</span>
+        </button>
+    </li>
+);
+const DOCUMENT_WORDS = ['document', 'file', 'letter', 'scan', 'upload'];
+
+export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialty, onChoose, onAddDocument }) => {
     const [query, setQuery] = useState('');
     const { searching, things, unavailable } = useRecordThingSearch(query);
     // At 390 the field is about 170px, and the drawn hint was cut at "...or type". A phone gets the field's
@@ -90,6 +102,8 @@ export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialt
     const searchId = useId();
     const typed = query.trim() !== '';
     const kinds = shortList(recents, specialty);
+    const needle = query.trim().toLowerCase();
+    const documentMatches = Boolean(onAddDocument) && needle.length >= 3 && DOCUMENT_WORDS.some((word) => word.startsWith(needle) || needle.includes(word));
 
     return (
         <section className="space-y-2">
@@ -118,7 +132,9 @@ export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialt
                         Silently showing them reads as "these are your matches" and sends somebody
                         hunting for what they typed among four rows with nothing to do with it.
                     */}
-                    {!searching && things.length === 0 && (
+                    {documentMatches && <ul className="space-y-1"><DocumentRow onAddDocument={onAddDocument!} /></ul>}
+
+                    {!searching && things.length === 0 && !documentMatches && (
                         <p className="text-sm text-muted-foreground">
                             Nothing matches &ldquo;{query.trim()}&rdquo;. Try a different word.
                         </p>
@@ -193,6 +209,7 @@ export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialt
                                     </button>
                                 </li>
                             ))}
+                            {onAddDocument && <DocumentRow onAddDocument={onAddDocument} />}
                         </ul>
                     </div>
                 </>

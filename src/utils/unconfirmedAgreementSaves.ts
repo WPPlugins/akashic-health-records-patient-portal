@@ -1,4 +1,5 @@
 import type { ConsentInstrumentId } from '../config/consentInstruments.ts';
+import { legacyHoldMatches, legacySession, stackSessionStorage } from './stackScopedStorage';
 
 // A practice agreement wording save sent with no answer yet, per practice and document. It may have made a new version,
 // and nothing on the client can prove it no longer will: no clock does, and a lost connection does not cancel the
@@ -19,7 +20,7 @@ const STORAGE_KEY = 'akashic.unconfirmedAgreementSaves';
 let fallback: Record<string, UnconfirmedAgreementSave> = {};
 const readAll = (): Record<string, UnconfirmedAgreementSave> => {
     try {
-        const raw = window.sessionStorage.getItem(STORAGE_KEY);
+        const raw = stackSessionStorage.getItem(STORAGE_KEY);
         return raw ? { ...fallback, ...JSON.parse(raw) } : { ...fallback };
     } catch {
         return { ...fallback };
@@ -28,12 +29,20 @@ const readAll = (): Record<string, UnconfirmedAgreementSave> => {
 const writeAll = (all: Record<string, UnconfirmedAgreementSave>) => {
     fallback = all;
     try {
-        window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+        stackSessionStorage.setItem(STORAGE_KEY, JSON.stringify(all));
     } catch {
         // The in-memory copy above stands in.
     }
 };
 const keyFor = (organizationId: string | undefined, instrument: ConsentInstrumentId) => `${organizationId ?? ''}|${instrument}`;
+
+/**
+ * Whether a save of this document sent before the last update may still be unanswered. Each save makes a new version,
+ * so another one waits; the old entry is only read, never resent or cleared.
+ */
+export const legacyAgreementSaveHeld = (organizationId: string | undefined, instrument: ConsentInstrumentId): boolean =>
+    legacyHoldMatches(legacySession, STORAGE_KEY, (entry, entryKey) => entryKey === keyFor(organizationId, instrument)
+        && entry.answer !== 'saved' && entry.answer !== 'refused');
 
 export const unconfirmedAgreementSave = (organizationId: string | undefined, instrument: ConsentInstrumentId): UnconfirmedAgreementSave | undefined =>
     readAll()[keyFor(organizationId, instrument)];

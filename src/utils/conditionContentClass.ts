@@ -114,19 +114,37 @@ export function classificationOf(condition: Condition | undefined): Classificati
 
 const NATIVE_PRODUCERS = new Set(['native-condition', 'native-condition-edit']);
 
+/** The producers of each record type's own entries and own edits, as the server stamps them. */
+export const OWN_ENTRY_PRODUCERS = {
+    ServiceRequest: new Set(['native-service-request']),
+    AllergyIntolerance: new Set(['native-allergy', 'native-allergy-edit']),
+    Immunization: new Set(['native-immunization', 'native-immunization-edit']),
+    MedicationRequest: new Set(['native-prescription', 'native-prescription-edit']),
+    MedicationStatement: new Set(['native-medication-statement', 'native-medication-statement-edit']),
+    Procedure: new Set(['native-procedure', 'native-procedure-edit']),
+    Observation: new Set(['native-observation', 'native-observation-edit']),
+    DiagnosticReport: new Set(['native-diagnostic-report', 'native-diagnostic-report-edit']),
+    CarePlan: new Set(['native-care-plan', 'native-care-plan-edit']),
+    ClinicalImpression: new Set(['native-clinical-impression', 'native-clinical-impression-edit']),
+    DocumentReference: new Set(['native-document-reference', 'native-document-reference-edit']),
+} as const;
+
+type WithEvidence = { extension?: Condition['extension'] } | undefined;
+
 /** The clinician and practice whose own native entry this is, by the server's latest evidence; otherwise undefined. */
-export function nativeAuthorOf(condition: Condition | undefined): { author: string; organization: string } | undefined {
+export function nativeAuthorOf(condition: WithEvidence, producers: ReadonlySet<string> = NATIVE_PRODUCERS): { author: string; organization: string } | undefined {
     const evidence = (condition?.extension ?? []).filter((e) => e.url === SHARE_ORIGIN_EVIDENCE_URL);
     const latest = evidence[evidence.length - 1];
-    if (!latest || !NATIVE_PRODUCERS.has(sub(latest, 'producer')?.valueString ?? '') || sub(latest, 'path')?.valueCode !== 'native-entry') return undefined;
+    if (!latest || !producers.has(sub(latest, 'producer')?.valueString ?? '') || sub(latest, 'path')?.valueCode !== 'native-entry') return undefined;
     const author = sub(latest, 'actor')?.valueReference?.reference;
     const organization = sub(latest, 'organization')?.valueReference?.reference;
     return author && organization ? { author, organization } : undefined;
 }
 
 /** Whether this viewer, at this practice, is the author the server would let classify or own-edit this record. */
-export const isOwnNativeEntry = (condition: Condition | undefined, practitionerId: string | undefined, organizationId: string | undefined) => {
-    const native = nativeAuthorOf(condition);
+export const isOwnNativeEntry = (condition: WithEvidence, practitionerId: string | undefined, organizationId: string | undefined,
+    producers: ReadonlySet<string> = NATIVE_PRODUCERS) => {
+    const native = nativeAuthorOf(condition, producers);
     return Boolean(native && practitionerId && organizationId
         && native.author === `Practitioner/${practitionerId}` && native.organization === `Organization/${organizationId}`);
 };

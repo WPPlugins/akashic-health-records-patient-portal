@@ -317,6 +317,16 @@ export function siteZonesLabelFor(instant: Date, sites: Location[], organization
         .formatToParts(instant).find((p) => p.type === 'timeZoneName')?.value ?? viewerZone;
 }
 
+/** A zone's everyday name, such as "Central Time"; the code itself when the browser has no name for it. */
+export function timeZoneDisplayName(zone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longGeneric' })
+      .formatToParts(new Date()).find((part) => part.type === 'timeZoneName')?.value ?? zone;
+  } catch {
+    return zone;
+  }
+}
+
 export function viewerZoneLabelFor(instant: Date, practiceZone: string | null | undefined): string | null {
     if (!practiceZone) return null;
     if (!viewerDiffersFromPractice(instant, practiceZone)) return null;

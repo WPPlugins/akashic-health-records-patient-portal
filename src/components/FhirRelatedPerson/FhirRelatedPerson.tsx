@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useId } from "react";
 import { DismissibleAlert } from '../ui/dismissible-alert';
 import { useFormContext, useWatch, Controller } from "react-hook-form";
 import { useValueSetServiceContext } from "../../services";
@@ -56,6 +56,7 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
   patientVoice = false,
 }) => {
   const { control, setValue } = useFormContext();
+  const nameFieldId = useId();
   const inviteTier = useWatch({ control, name: "tier" }) as AuthorityTier | undefined;
   const inviteSeesInvoices = useWatch({ control, name: "allowBillingView" }) === true;
   const { fetchValueSet, valueSetUrls } = useValueSetServiceContext();
@@ -166,6 +167,7 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
           )}
         />
         <div className="ahr-family-invite-rel">
+          {!isNew && <p className="text-sm text-ink-muted">This name is shown in your family &amp; caregivers list. It does not change their account name.</p>}
           <FhirCodeableConcept
             label="Relationship"
             context="relationship"
@@ -175,6 +177,7 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
             disabled={disabled}
             useShadcn={true}
           />
+          <p className="text-sm text-ink-muted">Choose all relationships that apply. Your selections appear below the field.</p>
         </div>
         {isNew && (
           <>
@@ -197,7 +200,7 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
               )}
             />
             <p className="care-access-group">Separately</p>
-            {(inviteTier ?? "assist-only") === "assist-only" && (
+            {(inviteTier ?? "assist-only") === "assist-only" ? (
               <Controller
                 name="allowMessaging"
                 control={control}
@@ -208,7 +211,7 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
                   </div>
                 )}
               />
-            )}
+            ) : <p className="text-sm text-ink-muted">Messaging the practice for you is included with this level.</p>}
             <Controller
               name="allowBillingView"
               control={control}
@@ -293,8 +296,9 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
             render={({ field, fieldState }) => (
               <>
                 <Field>
-                  <FieldLabel>{patientVoice ? "First name" : "First Name"}</FieldLabel>
+                  <FieldLabel htmlFor={`${nameFieldId}-first`}>{patientVoice ? "First name" : "First Name"}</FieldLabel>
                   <Input
+                    id={`${nameFieldId}-first`}
                     placeholder="Enter name"
                     {...field}
                     className="rounded h-9"
@@ -321,8 +325,9 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
             render={({ field, fieldState }) => (
               <>
                 <Field>
-                  <FieldLabel>{patientVoice ? "Last name" : "Last Name"}</FieldLabel>
+                  <FieldLabel htmlFor={`${nameFieldId}-last`}>{patientVoice ? "Last name" : "Last Name"}</FieldLabel>
                   <Input
+                    id={`${nameFieldId}-last`}
                     placeholder="Enter name"
                     {...field}
                     className="rounded h-9"

@@ -24,6 +24,7 @@ export const useRefreshSessionOrganization = () => {
             return undefined;
         }
         transport?.admit();
+        if (fresh?.resourceType !== 'Organization' || fresh.id !== id) return undefined;
         if (wpOrganization.current?.id === id) setWpOrganization(fresh);
         return fresh;
     }, [wpOrganization, setWpOrganization, fetchOrganizationAsCaller]);

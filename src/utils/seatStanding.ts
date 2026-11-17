@@ -109,4 +109,4 @@ export const effectiveSeat = (configured: boolean, practitionerId: string | unde
     return seat.freeSeatPractitionerId === practitionerId ? 'free-keeper' : 'kept';
 };
 
-export const LAPSED_SEAT_REASON = "Your practice's subscription has lapsed, so only the clinician who keeps the free seat can do this. An administrator can choose who keeps it in Staff, on that clinician's Workspaces tab.";
+export const LAPSED_SEAT_REASON = "Your practice has one free clinician seat. An administrator can assign it in Staff, on that clinician's Workspaces tab.";

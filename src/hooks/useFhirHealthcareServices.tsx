@@ -28,7 +28,7 @@ export const useFhirHealthcareServices = (options: UseFhirHealthcareServicesOpti
     } = options;
 
     const { wpOrganization } = useAuthServiceContext();
-    const { fetchHealthcareServicesWithPolling, healthcareServicesBundle, healthcareServicesList } = useHealthcareServiceServiceContext();
+    const { fetchHealthcareServicesWithPolling, healthcareServicesBundle, healthcareServicesList, shouldReload } = useHealthcareServiceServiceContext();
 
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
@@ -65,10 +65,12 @@ export const useFhirHealthcareServices = (options: UseFhirHealthcareServicesOpti
         if (!autoLoad) return;
         if (!wpOrganization.current) return;
 
-        if (!healthcareServicesBundle || forceReload) {
+        // A service added, changed or removed since the last read marks the list stale; read it again so pickers
+        // such as the hours form offer it.
+        if (!healthcareServicesBundle || forceReload || shouldReload) {
             loadHealthcareServices();
         }
-    }, [autoLoad, wpOrganization, healthcareServicesBundle, forceReload, loadHealthcareServices]);
+    }, [autoLoad, wpOrganization, healthcareServicesBundle, forceReload, shouldReload, loadHealthcareServices]);
 
     return {
         loading,

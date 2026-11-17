@@ -79,7 +79,7 @@ interface OwedJob {
     owner: string;
     record?: OwedUpload;
     importJobId?: string;
-    state: 'start-unknown' | 'processing' | 'held' | 'conflict' | 'unresolved';
+    state: 'start-unknown' | 'processing' | 'held' | 'not-filed' | 'conflict' | 'unresolved';
     message: string;
     unchecked?: boolean;
 }

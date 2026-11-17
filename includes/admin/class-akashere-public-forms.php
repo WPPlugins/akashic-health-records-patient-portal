@@ -7,14 +7,26 @@ class AKASHERE_Public_Forms {
         add_action('wp_ajax_akashere_save_public_form', array($this, 'save_public_form'));
         add_action('wp_ajax_akashere_get_public_forms', array($this, 'get_public_forms'));
         add_action('wp_ajax_akashere_delete_public_form', array($this, 'delete_public_form'));
+        add_action('wp_ajax_nopriv_akashere_save_public_form', array($this, 'save_public_form'));
+        add_action('wp_ajax_nopriv_akashere_get_public_forms', array($this, 'get_public_forms'));
+        add_action('wp_ajax_nopriv_akashere_delete_public_form', array($this, 'delete_public_form'));
+    }
+
+    private static function authorize($action, $target, $wp_capability) {
+        if (AKASHERE_Publishing_Authority::presents_akashic_session()) {
+            AKASHERE_Publishing_Authority::require_for($action, $target);
+            return;
+        }
+
+        check_ajax_referer('akashere_portal_pages');
+
+        if (!current_user_can($wp_capability)) {
+            wp_send_json_error('insufficient_permissions', 403);
+        }
     }
 
     public function save_public_form() {
-        check_ajax_referer('akashere_portal_pages');
-
-        if (!current_user_can('publish_pages')) {
-            wp_send_json_error('insufficient_permissions', 403);
-        }
+        self::authorize('public-form.save', 'public form', 'publish_pages');
 
         $questionnaire_id = isset($_POST['questionnaire_id']) ? sanitize_text_field(wp_unslash($_POST['questionnaire_id'])) : '';
         $handle = isset($_POST['handle']) ? sanitize_text_field(wp_unslash($_POST['handle'])) : '';
@@ -46,11 +58,7 @@ class AKASHERE_Public_Forms {
     }
 
     public function get_public_forms() {
-        check_ajax_referer('akashere_portal_pages');
-
-        if (!current_user_can('edit_pages')) {
-            wp_send_json_error('insufficient_permissions', 403);
-        }
+        self::authorize('public-forms.read', 'public forms', 'edit_pages');
 
         $forms = get_option('akashere_public_forms', array());
         $forms = is_array($forms) ? $forms : array();
@@ -73,11 +81,7 @@ class AKASHERE_Public_Forms {
     }
 
     public function delete_public_form() {
-        check_ajax_referer('akashere_portal_pages');
-
-        if (!current_user_can('publish_pages')) {
-            wp_send_json_error('insufficient_permissions', 403);
-        }
+        self::authorize('public-form.delete', 'public form', 'publish_pages');
 
         $questionnaire_id = isset($_POST['questionnaire_id']) ? sanitize_text_field(wp_unslash($_POST['questionnaire_id'])) : '';
         if ('' === $questionnaire_id) {

@@ -37,6 +37,9 @@ import { useMyProxies } from '../../../../hooks/useMyProxies';
 import { describeProxyCannotAddToRecord, mayAddToRecordAsProxy, proxyStanding } from '../../../../utils/proxyFormAuthority';
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
+import { isCurrent } from '../../../../utils/patientHealthSummary';
+import { isAllergyPlaceholder } from '../../../../utils/allergyPlaceholder';
+import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
 
 const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomePage?: boolean; elevated?: boolean }) => {
     const { standing: recordStanding } = useChartRecordStanding();
@@ -56,6 +59,12 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
     // The record's practice context: its own allergies under a named practice; the empty state speaks for the whole record.
     const practiceView = useRecordPracticeView(allergyIntolerancesList, recordPracticeId);
+    // The patient's page has Current and History tabs; Current is what the Allergies heading counts.
+    const viewerIsPatientSide = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
+    const [tab, setTab] = useState<RecordTab>('current');
+    const currentAllergies = practiceView.shown.filter((allergy) => isCurrent(allergy) && !isAllergyPlaceholder(allergy));
+    const pastAllergies = practiceView.shown.filter((allergy) => !currentAllergies.includes(allergy));
+    const listed = !viewerIsPatientSide ? practiceView.shown : tab === 'current' ? currentAllergies : pastAllergies;
     useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedAllergyIntolerance(null); });
     // An allergy the list no longer holds (removed, or retired with a read that could not show it) is not kept open.
     const selectedGone = Boolean(selectedAllergyIntolerance) && !loading
@@ -246,9 +255,21 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
                 ) : (
                     <ScrollableTab>
                         <RecordPracticeNote view={practiceView} />
-                        {practiceView.shown.length !== 0 && (
+                        {viewerIsPatientSide && practiceView.shown.length !== 0 && (
+                            <RecordTabs
+                                tab={tab}
+                                onChange={setTab}
+                                label="Which allergies to show"
+                                currentCount={currentAllergies.length}
+                                historyCount={pastAllergies.length}
+                            />
+                        )}
+                        {viewerIsPatientSide && listed.length === 0 && practiceView.shown.length !== 0 && (
+                            <p className="text-sm text-secondary">{tab === 'current' ? 'No current allergies recorded.' : 'No past allergy records.'}</p>
+                        )}
+                        {listed.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {practiceView.shown.map((allergyIntolerance: AllergyIntolerance) => {
+                                {listed.map((allergyIntolerance: AllergyIntolerance) => {
                                     const displayTitle = getAllergyIntoleranceDisplay(allergyIntolerance);
                                     const isHighCriticality = allergyIntolerance.criticality === 'high';
 

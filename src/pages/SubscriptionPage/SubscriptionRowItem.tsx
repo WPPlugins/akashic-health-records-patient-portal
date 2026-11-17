@@ -42,7 +42,7 @@ const Meter: React.FC<{ used: number; limit: number; label: string; atLimit: boo
     </div>
 );
 
-export const SubscriptionRowItem: React.FC<Props> = ({ row, draftQuantity, changed, onChange }) => {
+export const SubscriptionRowItem: React.FC<Props & { confirmingPurchase?: boolean }> = ({ row, draftQuantity, changed, onChange, confirmingPurchase = false }) => {
     const enabled = draftQuantity > 0;
 
     return (
@@ -151,7 +151,7 @@ export const SubscriptionRowItem: React.FC<Props> = ({ row, draftQuantity, chang
                             type="button"
                             className="btn btn-blue-ghost"
                             aria-label={`Remove one ${row.name} block`}
-                            disabled={draftQuantity <= 0}
+                            disabled={confirmingPurchase || draftQuantity <= 0}
                             onClick={() => onChange(row.key, Math.max(0, draftQuantity - 1))}
                         >
                             −
@@ -161,6 +161,7 @@ export const SubscriptionRowItem: React.FC<Props> = ({ row, draftQuantity, chang
                             type="button"
                             className="btn btn-blue-ghost"
                             aria-label={`Add one ${row.name} block`}
+                            disabled={confirmingPurchase}
                             onClick={() => onChange(row.key, draftQuantity + 1)}
                         >
                             +
@@ -181,7 +182,7 @@ export const SubscriptionRowItem: React.FC<Props> = ({ row, draftQuantity, chang
                         // for something nobody can use. `disabled` rather than hidden: a row that
                         // vanishes cannot say why it is gone, and the price stays visible so the
                         // practice can still see what it will cost when it opens.
-                        disabled={Boolean(row.unavailableReason)}
+                        disabled={confirmingPurchase || Boolean(row.unavailableReason)}
                         title={row.unavailableReason}
                         // Width, not min-width. The On state has an icon, which makes it match the
                         // icon-only tap-target rule in index.css, and that rule's min-width:24px beats
@@ -193,7 +194,7 @@ export const SubscriptionRowItem: React.FC<Props> = ({ row, draftQuantity, chang
                                 : 'btn btn-blue-ghost'
                         } ${row.unavailableReason ? 'cursor-not-allowed opacity-[.45]' : ''}`}
                     >
-                        {enabled ? <><Check size={14} /> On</> : 'Off'}
+                        {confirmingPurchase ? 'Checking' : enabled ? <><Check size={14} /> On</> : 'Off'}
                     </button>
                 )}
             </div>

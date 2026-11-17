@@ -328,6 +328,7 @@ const BenchPage = () => {
                 withdrawn={!mayRelease}
                 // The control records are this page's own strip, at its top.
                 onOpenControls={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+                onCheckEntry={releasing ? () => enterResult(releasing) : undefined}
             />
         </div>
     );

@@ -1,4 +1,5 @@
 import './PatientBookAppointment.css';
+import { prepareBooking } from "../../../../../utils/booking/prepareBooking";
 import {
   useCallback,
   useEffect,
@@ -49,6 +50,7 @@ import {
 } from "../../../../../hooks";
 import { useServiceCatalogueBasis } from "../../../../../hooks/useServiceCatalogueBasis";
 import { useAwayBookingCatalog } from "../../../../../hooks/useAwayBookingCatalog";
+import { usePracticeClinicians } from "../../../../../hooks/usePracticeClinicians";
 import { useKeyedRead } from "../../../../../hooks/useKeyedRead";
 import { formatFhirHumanName } from "../../../../../utils/fhirHumanName.tsx";
 import {
@@ -147,6 +149,7 @@ import { resolveBookingLocationRef, withLocationDisplay } from "../../../../../u
 import { isOrgWideRole } from "../../../../../utils/locationAssignments";
 import {
   intervalEndDate,
+  formatInstantForViewer,
   resolveBookingTimeZone,
   viewerTimeZone,
 } from "../../../../../utils/practiceTimezone";
@@ -319,10 +322,11 @@ function isTimeSlotAvailable(
   dateStr: string,
   availabilityEvents: AvailabilityWindow[],
   durationMinutes: number = 30,
+  earliest: Date = new Date(),
+  latest?: Date,
 ): boolean {
   if (!dateStr || availabilityEvents.length === 0) return false;
 
-  const now = new Date();
   const slotDateTime = new Date(`${dateStr}T${slotTime}:00`);
   const slotEndDateTime = new Date(slotDateTime.getTime() + durationMinutes * 60000);
 
@@ -336,7 +340,8 @@ function isTimeSlotAvailable(
     return (
       slotDateTime >= eventStart &&
       slotEndDateTime <= eventEnd &&
-      slotDateTime >= now
+      slotDateTime >= earliest &&
+      (!latest || slotDateTime <= latest)
     );
   });
 }
@@ -408,7 +413,10 @@ const PatientBookAppointment = ({
   } = useScheduleServiceContext();
   const schedulesList = away ? away.schedules : sharedSchedulesList;
   const { practitionersList: sharedPractitionersList } = usePractitionerServiceContext();
-  const practitionersList = away ? away.practitioners : sharedPractitionersList;
+  // A patient never holds the shared staff list, so their own practice's people are read under it.
+  const home = usePracticeClinicians(viewerIsPatient && !awayOrganization ? bookingOrg?.id : undefined);
+  const practitionersList = away ? away.practitioners : viewerIsPatient ? home.practitioners : sharedPractitionersList;
+  const refreshHomeClinicians = home.refresh;
   // Org locations - used to surface bookable sites for a practitioner whose role is scoped to
   // "All locations" (an empty PractitionerRole.location), which otherwise contributes no options.
   const { locationsList: sharedLocationsList } = useFhirLocations({ autoLoad: !awayOrganization });
@@ -464,6 +472,7 @@ const PatientBookAppointment = ({
 
   // State management
   const [submitting, setSubmitting] = useState(false);
+  const [submitProgress, setSubmitProgress] = useState("");
   // const [success, setSuccessState] = useState<string | undefined>();
   // const [error, setError] = useState<string | undefined>();
   const [selectedSchedule, setSelectedSchedule] = useState<Schedule | null>(
@@ -875,6 +884,7 @@ const PatientBookAppointment = ({
   useEffect(() => {
     const refresh = () => {
       if (orgOverride) void refreshAwayClinicians?.();
+      else if (viewerIsPatient) void refreshHomeClinicians();
       else void loadPractitioners(true);
     };
     const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
@@ -886,10 +896,10 @@ const PatientBookAppointment = ({
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [orgOverride, refreshAwayClinicians, loadPractitioners]);
+  }, [orgOverride, refreshAwayClinicians, viewerIsPatient, refreshHomeClinicians, loadPractitioners]);
   useFhirAppointments({ autoLoad: !awayOrganization });
   const schedulesLoading = away ? away.loading : sharedSchedulesLoading;
-  const practitionersLoading = away ? away.loading : sharedPractitionersLoading;
+  const practitionersLoading = away ? away.loading : viewerIsPatient ? home.loading : sharedPractitionersLoading;
   // Hold the selection cascade behind a single skeleton while the schedule + practitioner data loads, so the
   // fields appear together instead of Reason/Practitioner popping in a second before Care type/Location.
   const isBookingDataLoading = schedulesLoading || practitionersLoading;
@@ -1305,11 +1315,21 @@ const PatientBookAppointment = ({
   // Distinct future dates the practitioner is available (from the schedule's availability windows), for the
   // Date select. availabilityEvents are already filtered to real availability, so time-off days and
   // non-working weekdays never appear.
+  // The practice limits how soon and how far ahead patients may book online; the server refuses anything outside them.
+  const { minimumNoticeHours, bookingWindowDays } = orgPolicy;
+  const onlineBookingBounds = useCallback(() => {
+    const nowMs = Date.now();
+    return {
+      earliest: new Date(nowMs + minimumNoticeHours * 3600000),
+      latest: new Date(nowMs + bookingWindowDays * 86400000),
+    };
+  }, [minimumNoticeHours, bookingWindowDays]);
+
   const availableDates = useMemo(() => {
     if (availabilityEvents.length === 0) return [];
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
-    const now = new Date();
+    const { earliest: now, latest } = onlineBookingBounds();
     // Group by date value in a single pass so the site label below can look at EVERY event on a date, not
     // just the first one encountered for it.
     const dayByDate = new Map<string, Date>();
@@ -1317,7 +1337,7 @@ const PatientBookAppointment = ({
     for (const event of availabilityEvents) {
       const day = new Date(event.start);
       day.setHours(0, 0, 0, 0);
-      if (day < todayStart) continue;
+      if (day < todayStart || day > latest) continue;
       const value = formatDateOnly(day);
       // - A DAY WHOSE HOURS ARE OVER IS NOT AN AVAILABLE DATE.
       //
@@ -1365,7 +1385,7 @@ const PatientBookAppointment = ({
     }
     dates.sort((a, b) => a.value.localeCompare(b.value));
     return dates;
-  }, [availabilityEvents, isMultiSiteAnyLocation]);
+  }, [availabilityEvents, isMultiSiteAnyLocation, onlineBookingBounds, appointmentDurationMinutes]);
 
   // Bookable start times for the selected date, for the Time select: the 30-minute grid filtered to slots
   // that fit an availability window (duration-aware) and are not already busy - the same rule the old pill
@@ -1387,12 +1407,6 @@ const PatientBookAppointment = ({
     // Nothing is offered until the busy times are known: pending or failed is not free.
     if (busyRead.status !== "ready") return [];
     const dateStr = formatDateOnly(selectedDate);
-    const to12h = (t: string) => {
-      const [h, m] = t.split(":").map(Number);
-      const period = h >= 12 ? "PM" : "AM";
-      const displayHours = h % 12 || 12;
-      return `${displayHours}:${m.toString().padStart(2, "0")} ${period}`;
-    };
     // Site labels on individual times ( §3.3.1) are only worth showing when THIS date itself spans
     // more than one site - a single-site date already carries the site on its date label (Step 1 above), so
     // repeating it per time would be redundant. Determine that once, up front, from the date's own tagged
@@ -1429,6 +1443,7 @@ const PatientBookAppointment = ({
  */
     const options: { value: string; label: string }[] = [];
     const seen = new Set<string>();
+    const { earliest, latest } = onlineBookingBounds();
 
     for (const event of availabilityEvents) {
       if (formatDateOnly(new Date(event.start)) !== dateStr) continue;
@@ -1458,11 +1473,13 @@ const PatientBookAppointment = ({
             dateStr,
             availabilityEvents,
             appointmentDurationMinutes,
+            earliest,
+            latest,
           )
         )
           continue;
         seen.add(slot);
-        let label = to12h(slot);
+        let label = formatInstantForViewer(pickedTimeInstant(dateStr, slot));
         if (dateSpansMultipleSites) {
           const site = resolveBlockForSlotRef.current?.(dateStr, slot)?.locationRef?.display;
           if (site) label += ` · ${site}`;
@@ -1483,6 +1500,7 @@ const PatientBookAppointment = ({
     appointmentDurationMinutes,
     isMultiSiteAnyLocation,
     schedulesList,
+    onlineBookingBounds,
   ]);
 
   // A picked time is actionable only while the current read is ready and still offers it. A newer read that no
@@ -2662,8 +2680,11 @@ const PatientBookAppointment = ({
     // offers and would mislabel the appointment with services the patient didn't book; (3) only when no
     // single service was chosen (e.g. "Any service") fall back to the block's schedule-level Visit
     // service as a last resort, so the appointment still carries a coded serviceType rather than none.
-    const chosenServiceType = block?.serviceRef
-      ? healthcareServicesList.find((s) => s.id === block.serviceRef!.id)?.type
+    // A block with no service of its own falls back to the service the patient picked, so a namesake cannot make it ambiguous.
+    const chosenServiceId = block?.serviceRef?.id
+      ?? (healthcareServicesList.some((s) => s.id === selectedServiceFilter) ? selectedServiceFilter : undefined);
+    const chosenServiceType = chosenServiceId
+      ? healthcareServicesList.find((s) => s.id === chosenServiceId)?.type
       : undefined;
     const resolvedServiceType =
       data.serviceType && data.serviceType.length > 0
@@ -2748,7 +2769,7 @@ const PatientBookAppointment = ({
     // instead by the front desk being outside this gate entirely, so a practice can always book anyone.
 
     // The one catalogue service the patient chose travels with its coding, so the server can tell it from a namesake.
-    return block?.serviceRef?.id ? withSelectedServiceRef(payload, block.serviceRef.id) : payload;
+    return chosenServiceId ? withSelectedServiceRef(payload, chosenServiceId) : payload;
   };
 
   // Validate and move to review. A stale local conflict is refreshed before blocking.
@@ -2829,6 +2850,8 @@ const PatientBookAppointment = ({
     }
 
     setSubmitting(true);
+    setSubmitProgress(selfBookingAuthorizationGate === "not-required"
+      ? "Checking your bookings…" : "Saving your agreements and checking your bookings…");
     // Cleared at the START of each attempt rather than on success. A reason that outlives the attempt
     // it described is its own defect: the patient fixes the problem, confirms again, and is left reading
     // the old sentence while the booking succeeds behind it.
@@ -2843,8 +2866,12 @@ const PatientBookAppointment = ({
       // they DECLINED ( - without the authorization there is no lawful way to reach the record,
       // so there is no service to perform), when they have not answered, when the question could not be
       // shown to them, or when recording their agreement failed. See SelfBookingAuthorization.tsx.
+      let latestConflict: Appointment | undefined;
       try {
-        await selfBookingAuthorizationRef.current?.recordAnswer();
+        latestConflict = await prepareBooking(
+          () => selfBookingAuthorizationRef.current?.recordAnswer(),
+          refreshSelfBookingConflict,
+        );
       } catch (authorizationError) {
         if (authorizationError instanceof SelfBookingAuthorizationRefusal) {
           // Deliberately NOT rethrown into the generic handler below: this is not a failed
@@ -2859,9 +2886,7 @@ const PatientBookAppointment = ({
         throw authorizationError;
       }
 
-      // Refresh immediately before creating a Slot. The API remains the final guard,
-      // but this avoids leaving a temporary busy Slot when an existing booking is already known.
-      const latestConflict = await refreshSelfBookingConflict();
+      // Both prerequisites finished before any Slot write. The API still checks conflicts atomically.
 
       if (latestConflict) {
         showSelfBookingGuardMessage(latestConflict, unblockedOtherPractitionerCount);
@@ -2924,6 +2949,7 @@ const PatientBookAppointment = ({
       }
 
       // Create slot first
+      setSubmitProgress("Preparing your chosen time…");
       const newSlot: Slot = await createSlot(
         transformToFhirSlot(slotData, slotSchedule),
         orgOverride,
@@ -2948,6 +2974,7 @@ const PatientBookAppointment = ({
         // which staff use and which is not touched by this change) - so a staff member's session never
         // carries a patient's stashed token along.
         const cta = getCampaignCtaAttribution();
+        setSubmitProgress(heldForReview ? "Sending your appointment request…" : "Confirming your appointment…");
         const sent = await booking.send(operation, (operationId) => createAppointment(
           appointmentPayload,
           cta,
@@ -3132,16 +3159,12 @@ const PatientBookAppointment = ({
   // Format time for display
   const formatTimeForDisplay = (timeString: string, dateString: string = watchDate) => {
     if (!timeString) return "Not selected";
-    const [hours, minutes] = timeString.split(":");
-    const hour = parseInt(hours);
-    const period = hour >= 12 ? "PM" : "AM";
-    const displayHour = hour % 12 || 12;
-    // The zone is appended ONLY when the patient is on a different clock from the practice - see
-    // viewerZoneNotice. A converted time that does not say which clock it is on is worse than no
-    // conversion, because nothing tells the patient it happened.
-    const label = zoneLabelForVisit(dateString, timeString);
-    const zone = label ? ` ${label}` : "";
-    return `${displayHour}:${minutes} ${period}${zone}`;
+    try {
+      const instant = pickedTimeInstant(dateString, timeString);
+      return Number.isNaN(instant.getTime()) ? "Not selected" : formatInstantForViewer(instant);
+    } catch {
+      return "Not selected";
+    }
   };
 
 
@@ -3194,11 +3217,12 @@ const PatientBookAppointment = ({
 
   const bookingSeatChecking = viewerIsPatient && seatStanding === null;
   const bookingSeatUnavailable = viewerIsPatient && seatStanding?.standing === 'unknown';
+  const cliniciansUnread = viewerIsPatient && !away && home.failed;
   const bookingDataPending = isBookingDataLoading || bookingSeatChecking ||
     (requireNewPatientExamGate && derivedPatientType === "loading") ||
     (restrictToNewPatientExam && healthcareServicesLoading);
   // A practice with nothing bookable online gets its refusal alone: no how-to note, no Clear All, no Book.
-  const offersNothingOnline = !bookingDataPending && !bookingSeatUnavailable && serviceFilterOptions.length === 0;
+  const offersNothingOnline = !bookingDataPending && !bookingSeatUnavailable && !cliniciansUnread && serviceFilterOptions.length === 0;
 
   // No progress bar: removed 2026-07-28 (Spencer). The answered-step summary grid above the live question
   // already shows position - how far you've come and what's left - so a 2px bar added nothing. Its
@@ -3342,6 +3366,11 @@ const PatientBookAppointment = ({
                 <div className="space-y-3 py-2">
                   <Skeleton className="h-12 w-full rounded" />
                   <Skeleton className="h-12 w-full rounded" />
+                </div>
+              ) : cliniciansUnread ? (
+                <div role="status" className="ak-notice flex-wrap" data-testid="clinicians-unread">
+                  We could not check which practitioners are available.
+                  <button type="button" className="btn btn-blue ml-2" onClick={() => void refreshHomeClinicians()}>Retry</button>
                 </div>
               ) : bookingSeatUnavailable ? (
                 <div role="status" className="ak-notice flex-wrap">
@@ -4115,7 +4144,7 @@ const PatientBookAppointment = ({
                   </h3>
                   <p className="self-booking-done-sub">
                     {bookingConfirmation.pendingPracticeConfirmation
-                      ? `${bookingConfirmation.locationLabel} will confirm the time with you. Until then it shows as pending on your appointments.`
+                      ? `${bookingConfirmation.locationLabel} will confirm the time with you. Until then, it shows on your appointments as waiting for the practice to confirm.`
                       : "It is on your appointments now. You do not need to do anything else."}
                   </p>
                 </div>
@@ -4251,14 +4280,19 @@ const PatientBookAppointment = ({
                   className="btn btn-green"
                 >
                   {submitting
-                    ? asksAsRequest
-                      ? "Submitting..."
+                    ? heldForReview
+                      ? "Sending request..."
                       : "Booking..."
-                    : asksAsRequest
+                    : heldForReview
                       ? "Send request"
                       : "Confirm booking"}
                 </button>
               </div>
+              {submitting && (
+                <p className="ak-status-line" role="status">
+                  {submitProgress}
+                </p>
+              )}
               {selfBookingAuthorizationGate === "unanswered" && (
                 <p className="self-booking-whynot" data-testid="self-booking-whynot">
                   Please answer the agreements above before confirming.

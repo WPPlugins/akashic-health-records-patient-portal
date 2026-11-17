@@ -1,10 +1,11 @@
+import { PortalLink } from './PortalLink';
 import { SquareArrowRight } from "lucide-react";
 
 /**
  * LEAVING FOR ANOTHER PRACTICE'S PORTAL, drawn the one way Spencer settled.
  *
  * > **Spencer, 2026-08-30, ruling on the practice switcher:** the copy sits ABOVE and the button is
- * > right-aligned in its own shaded card, and the line reads *"You will need to sign in again at
+ * > right-aligned in its own shaded card, and the line reads *"Continue with the same account at
  * > <domain>/patient-portal"* with no heading over it.
  *
  * THE PORTAL IS NOT A THIRD CONTACT BUTTON. Message and Call reach a practice from where the patient
@@ -22,7 +23,7 @@ import { SquareArrowRight } from "lucide-react";
 export const PortalDepartureCard = ({ portalUrl }: { portalUrl: string }) => (
   <div className="flex flex-col gap-2.5 rounded-lg border border-warning/30 bg-amber-soft px-3 py-2.5">
     <span className="text-[12px] leading-snug text-muted-foreground">
-      You will need to sign in again at{" "}
+      Continue with the same account at{" "}
       {/* The address wraps as a unit. Broken across a line as "patient-" / "portal" it reads as two
           things, and it is the one string a patient may need to type. */}
       {/* The scheme goes, and so does a trailing slash. Neither is information a patient acts on, and
@@ -38,8 +39,8 @@ export const PortalDepartureCard = ({ portalUrl }: { portalUrl: string }) => (
      * Leaving a departure to another practice's portal AMBER is the standard's own reading of it - a
      * non-primary act - and the card around it is already the amber card.
      */}
-    <a
-      href={portalUrl}
+    <PortalLink
+      href={portalUrl} audience="patient"
       target="_blank"
       rel="noreferrer noopener"
       className="btn btn-amber-sm inline-flex items-center gap-1.5 self-end whitespace-nowrap"
@@ -50,7 +51,7 @@ export const PortalDepartureCard = ({ portalUrl }: { portalUrl: string }) => (
           new tab that opens unannounced strands a screen-reader user: back does not return them, and
           nothing said they had moved. The practice switcher had no such text and gained it here. */}
       <span className="sr-only">(opens in a new tab)</span>
-    </a>
+    </PortalLink>
   </div>
 );
 

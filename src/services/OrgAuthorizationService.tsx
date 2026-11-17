@@ -215,6 +215,15 @@ export const useOrgAuthorizationService = () => {
         return read;
     }, [get]);
 
+    // Fresh answering authority for a save, without re-reading every instrument's history.
+    const getAnswerEligibility = useCallback(async (patientId?: string, organizationId?: string, transport?: SaveTransport): Promise<Pick<OrgConsentStatusesResponse, 'answerEligibility'>> => {
+        const params = new URLSearchParams({ answerEligibility: 'only' });
+        if (patientId) params.set('patient', patientId);
+        const answer = await get<Pick<OrgConsentStatusesResponse, 'answerEligibility'>>(`${API_URL}/org-authorization?${params}`, { ...(organizationId ? { organizationId } : {}), ...transport });
+        transport?.admit();
+        return answer;
+    }, [get]);
+
     // GET {orgAuthorizationApi}/org-authorization/agreement -> {version, uri, text}. The current
     // organization's authorization-to-treat agreement, versioned so a stale client-held
     // agreedVersion can be detected server-side (see attest's 409 'stale' below).
@@ -403,7 +412,7 @@ export const useOrgAuthorizationService = () => {
         return documentReference.id;
     }, [post]);
 
-    return { getStatus, getConsentStatuses, getAgreement, getAgreements, agree, withdraw, decline, attest, uploadSignedForm };
+    return { getStatus, getConsentStatuses, getAnswerEligibility, getAgreement, getAgreements, agree, withdraw, decline, attest, uploadSignedForm };
 };
 
 const OrgAuthorizationServiceContext = createContext<ReturnType<typeof useOrgAuthorizationService> | undefined>(undefined);

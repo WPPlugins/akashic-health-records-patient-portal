@@ -25,8 +25,8 @@ import { environment } from '../../../../environments/environment.ts';
 import {
     CHECK_UNAVAILABLE, EARLIER_UNCONFIRMED, NOT_TRACKED, NOT_YET_CONFIRMED, SIGN_AGAIN_WARNING, SIGN_UNCONFIRMED,
     intentDigest, observeBaa, onHeldAttemptsChange, readHeldAttempts, receiptStanding, reserveAttempt, settleAttempt, signReceiptOf, updateAttempt,
-    type BaaObservation, type HeldRead, type SignProof, type SignScope,
-} from './baaSignOutcome';
+    type BaaObservation, type HeldRead, type SignProof, type SignScope, legacySignHeld } from './baaSignOutcome';
+import { LEGACY_HOLD_MESSAGE } from '../../../../utils/stackScopedStorage';
 import './BaaSignModal.css';
 
 export interface BaaSignFormParts {
@@ -248,6 +248,10 @@ const BaaSignForm = ({ pdfTemplateUrl, htmlTemplateUrl, published, onSigned, onD
         const edition = agreement?.version ?? null;
         const kept = { v: 1 as const, edition, priorSignedAt: null, intentDigest: null, createdAt: new Date().toISOString() };
         // Kept before anything is awaited: a reload while the signature is out still finds it.
+        if (scope && legacySignHeld(scope)) {
+            setError(LEGACY_HOLD_MESSAGE);
+            return;
+        }
         let own = scope ? reserveAttempt(scope, kept) : undefined;
         if (!scope || !own) {
             setError(NOT_TRACKED);

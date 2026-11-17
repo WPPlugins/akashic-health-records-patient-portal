@@ -1,6 +1,10 @@
 import type { ClinicalImpression, Condition, DiagnosticReport, DocumentReference, Encounter, Observation } from "fhir/r4";
-import { bloodPressureReading, componentReadings, componentValueText, isBloodPressurePanel, quantityText } from './observationPanelValue';
+import { bloodPressureReading, componentReadings, componentValueText, isBloodPressurePanel, resultValueText } from './observationPanelValue';
 import { referenceTarget } from "./referenceTarget";
+import { visitWhen, type AppointmentStartOf } from "./visitWhen";
+import { withObservationSite } from "./observationBodySite";
+import { isLaboratoryObservation, isVitalSignObservation, reportedObservationIds } from './observationGrouping';
+import { withheldText } from './returnedPublication';
 
 /**
  * WHAT ONE VISIT PRODUCED - the container half of the approved record.
@@ -69,6 +73,11 @@ export interface VisitResult {
     /** "CBC panel" - the report's own words. */
     label: string;
     when?: string;
+    resourceType?: 'Observation';
+    value?: string;
+    valuePath?: VisitVital['valuePath'];
+    interpretation?: string;
+    reassuring?: boolean;
 }
 
 export interface VisitDetail {
@@ -81,6 +90,7 @@ export interface VisitDetail {
     reason?: string;
     notes: VisitNote[];
     vitals: VisitVital[];
+    readings: VisitVital[];
     diagnoses: VisitDiagnosis[];
     documents: VisitDocument[];
     results: VisitResult[];
@@ -102,7 +112,7 @@ export const vitalValue = (observation: Observation): string | undefined => {
     const pressure = bloodPressureReading(observation);
     if (pressure) return pressure;
     // Through the shared quantity text, so a comparison sign ("<0.1") or a zero is never dropped.
-    const single = quantityText(observation.valueQuantity);
+    const single = resultValueText(observation.valueQuantity);
     if (single !== undefined) return single;
     // Any other recorded answer (range, ratio, coded, yes/no, whole number, text) through the same shared helper.
     const own = componentValueText(observation)?.trim();
@@ -129,6 +139,19 @@ const interpretationOf = (observation: Observation): { text?: string; reassuring
 /** Active-equivalent statuses. Anything else is worth saying out loud next to the diagnosis. */
 const STILL_ACTIVE = new Set(["active", "recurrence", "relapse"]);
 
+const visitReading = (observation: Observation): VisitVital => {
+    const { text, reassuring } = interpretationOf(observation);
+    return {
+        id: observation.id ?? '',
+        label: withObservationSite(observation.code?.text?.trim() || observation.code?.coding?.[0]?.display?.trim() || '', observation),
+        value: vitalValue(observation) ?? '',
+        valuePath: observation.valueQuantity?.value !== undefined && !isBloodPressurePanel(observation) ? 'valueQuantity' : 'component',
+        interpretation: text,
+        reassuring,
+    };
+};
+const hasReading = (reading: VisitVital): boolean => reading.label.length > 0 && reading.value.length > 0;
+
 export const buildVisitDetail = (
     encounter: Encounter,
     impressions: readonly ClinicalImpression[],
@@ -136,12 +159,16 @@ export const buildVisitDetail = (
     conditions: readonly Condition[] = [],
     documents: readonly DocumentReference[] = [],
     reports: readonly DiagnosticReport[] = [],
+    startOf?: AppointmentStartOf,
 ): VisitDetail => {
     const encounterId = encounter.id ?? "";
+    const linkedReadings = observations.filter((observation) => belongsTo(encounterId, observation.encounter)
+        && !['cancelled', 'entered-in-error'].includes(observation.status) && !withheldText(observation));
+    const reported = reportedObservationIds(reports, observations);
 
     return {
         id: encounterId,
-        when: encounter.period?.start,
+        when: visitWhen(encounter, startOf),
         clinician: encounter.participant?.[0]?.individual?.display?.trim(),
         practice: encounter.serviceProvider?.display?.trim(),
         reason: encounter.reasonCode?.[0]?.text?.trim() || encounter.type?.[0]?.text?.trim(),
@@ -158,21 +185,9 @@ export const buildVisitDetail = (
             // bordered box under "What your clinician wrote" says something was written and withheld.
             .filter((note) => note.text.length > 0),
 
-        vitals: observations
-            .filter((observation) => belongsTo(encounterId, observation.encounter))
-            .map((observation) => {
-                const { text, reassuring } = interpretationOf(observation);
-                return {
-                    id: observation.id ?? "",
-                    label: observation.code?.text?.trim() || observation.code?.coding?.[0]?.display?.trim() || "",
-                    value: vitalValue(observation) ?? "",
-                    valuePath: observation.valueQuantity?.value !== undefined && !isBloodPressurePanel(observation) ? "valueQuantity" as const : "component" as const,
-                    interpretation: text,
-                    reassuring,
-                };
-            })
-            // Same rule: a row with no name or no value is not a reading, it is a hole with a border.
-            .filter((vital) => vital.label.length > 0 && vital.value.length > 0),
+        vitals: linkedReadings.filter(isVitalSignObservation).map(visitReading).filter(hasReading),
+        readings: linkedReadings.filter((observation) => !isVitalSignObservation(observation) && !isLaboratoryObservation(observation))
+            .map(visitReading).filter(hasReading),
 
         /*
          * WHAT THE CLINICIAN CONCLUDED - and it is the plainest thing a visit produces.
@@ -230,7 +245,7 @@ export const buildVisitDetail = (
             .filter((document) => document.label.length > 0),
 
         // Joined only by the report's encounter, never by the day it was drawn.
-        results: reports
+        results: [...reports
             .filter((report) => belongsTo(encounterId, report.encounter))
             .map((report) => ({
                 id: report.id ?? "",
@@ -240,5 +255,10 @@ export const buildVisitDetail = (
                 when: report.effectiveDateTime || report.issued,
             }))
             .filter((result) => result.id.length > 0 && result.label.length > 0),
+            ...linkedReadings.filter((observation) => isLaboratoryObservation(observation) && !reported.has(observation.id ?? ''))
+                .map((observation) => ({ ...visitReading(observation), resourceType: 'Observation' as const,
+                    when: observation.effectiveDateTime ?? observation.effectivePeriod?.start ?? observation.effectiveInstant }))
+                .filter((result) => result.id.length > 0 && hasReading(result)),
+        ],
     };
 };

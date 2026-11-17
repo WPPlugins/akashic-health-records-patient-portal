@@ -1,3 +1,5 @@
+import { finishReserved, recordingTarget } from '../../../services/scribe/recordingDisposition';
+import type { EntrySource } from '../../../utils/ownEntryBody';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Encounter, Patient } from 'fhir/r4';
 import { useEncounterNotesContext, type NoteRefusal } from './EncounterNotesContext';
@@ -76,6 +78,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
 
   const patientId = patient?.id;
   const encounterId = encounter?.id;
+  const noteTarget = recordingTarget(patientId, encounterId);
 
   // A save or review belongs to the patient, visit and person signed in it started for: once any of them moves on, it
   // is retired and its answer marks nothing here, including after A -> B -> A.
@@ -110,6 +113,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
       setText(entry.draft);
       setStatus(statusFor(entry.draft, entry.committedSummary));
     });
+    return () => { api.setSource?.(encounterId, undefined); };
   }, [patientId, encounterId, opening, loadAttempt]);
 
   const retryLoad = useCallback(() => setLoadAttempt((n) => n + 1), []);
@@ -127,7 +131,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
   const conflictRef = useRef(false);
 
   const flushDraft = useCallback(async () => {
-    if (!patientId || !encounterId) return;
+    if (!patientId || !encounterId || finishReserved(noteTarget)) return;
     const token = tokenRef.current;
     setDraftStatus('draft-saving');
     const outcome = await notesRef.current.persistDraft(patientId, encounterId);
@@ -149,10 +153,10 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
     } else {
       setDraftStatus('draft-failed');
     }
-  }, [patientId, encounterId]);
+  }, [patientId, encounterId, noteTarget]);
 
   const onChange = useCallback((next: string) => {
-    if (!encounterId) return;
+    if (!encounterId || finishReserved(noteTarget)) return;
     setText(next);
     notesRef.current.setDraft(encounterId, next);
     setStatus(statusFor(next, notesRef.current.getEntry(encounterId)?.committedSummary ?? ''));
@@ -162,7 +166,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
 
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => { void flushDraft(); }, NOTE_DRAFT_DEBOUNCE_MS);
-  }, [encounterId, flushDraft, loaded]);
+  }, [encounterId, noteTarget, flushDraft, loaded]);
 
   // Encounter-scoped: a pending save belongs to the encounter it was typed in, and a timer that survived
   // the switch would push one patient's note under another patient's ids.
@@ -192,7 +196,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
  * already there verbatim, appending it again is certainly wrong.
  */
   const appendDraft = useCallback((jobId: string, body: string) => {
-    if (!encounterId) return;
+    if (!encounterId || finishReserved(noteTarget)) return;
     const api = notesRef.current;
     const entry = api.getEntry(encounterId);
     const next = appendDraftNote(entry?.draft ?? '', body);
@@ -200,10 +204,11 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
     api.setDraft(encounterId, next);
     api.markDraftMerged(encounterId, jobId, opening);
     setStatus(statusFor(next, entry?.committedSummary ?? ''));
-  }, [encounterId, opening]);
+  }, [encounterId, opening, noteTarget]);
 
   const mergeDraft = useCallback((jobId: string, draftText: string, draftCreatedAtMs?: number): DraftMerge => {
     if (!encounterId) return 'none';
+    if (finishReserved(noteTarget)) return 'held';
     const api = notesRef.current;
     const entry = api.getEntry(encounterId);
     const marked = entry?.mergedDraftJobId === jobId && entry.markerScope === opening;
@@ -232,7 +237,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
     api.markDraftMerged(encounterId, jobId, opening);
     setStatus(statusFor(next, entry?.committedSummary ?? ''));
     return 'appended';
-  }, [encounterId, opening]);
+  }, [encounterId, opening, noteTarget]);
 
   // Affirmative only: an unloaded or unreadable note, or one with neither the exact block nor a confirmed write of
   // this recording, proves nothing.
@@ -249,7 +254,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
   // resolving the draft on a FAILED save would destroy the generated note and leave nothing to retry
   // with. A void return would have made "did it save?" unanswerable from the caller.
   const saveToRecord = useCallback(async (): Promise<boolean> => {
-    if (!patientId || !encounterId) return false;
+    if (!patientId || !encounterId || finishReserved(noteTarget)) return false;
     const token = tokenRef.current;
     const operation = scope.start();
     setStatus('saving');
@@ -268,12 +273,12 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
       setStatus(notesRef.current.getEntry(encounterId)?.refused ?? refusalOf(err) ?? 'error');
       return false;
     }
-  }, [patientId, encounterId, scope, writeAccess]);
+  }, [patientId, encounterId, noteTarget, scope, writeAccess]);
 
   // Review the saved note on purpose, after a refused or unconfirmed save; it becomes the basis of the next save.
   const reviewSaved = useCallback(async () => {
     const review = notesRef.current.reviewSaved;
-    if (!encounterId || !review) return;
+    if (!encounterId || !review || finishReserved(noteTarget)) return;
     const token = tokenRef.current;
     const operation = scope.start();
     setReviewing(true);
@@ -289,7 +294,7 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
     } finally {
       if (operation.belongs()) setReviewing(false);
     }
-  }, [encounterId, scope]);
+  }, [encounterId, noteTarget, scope]);
 
   const entry = encounterId ? notesRef.current.getEntry(encounterId) : undefined;
   // A refused or unconfirmed save stays said, through typing and remounts, until the saved note is reviewed; a review
@@ -297,7 +302,23 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
   const shownStatus = status !== 'saving' && entry?.refused ? entry.refused
     : status === 'saved' && entry?.reviewed ? 'unsaved' : status;
 
+  const setSource = (source: EntrySource) => {
+    if (!encounterId || finishReserved(noteTarget)) return;
+    notesRef.current.setSource(encounterId, source);
+    setReviews((n) => n + 1);
+  };
+
+  const onExternalInput = () => {
+    if (!encounterId || finishReserved(noteTarget)) return;
+    notesRef.current.setDraft(encounterId, notesRef.current.getEntry(encounterId)?.draft ?? '', true);
+    setReviews((n) => n + 1);
+  };
+
   return {
+    onExternalInput,
+    source: entry?.source,
+    setSource,
+    editing: Boolean(entry?.note?.id),
     text,
     onChange,
     status: shownStatus,

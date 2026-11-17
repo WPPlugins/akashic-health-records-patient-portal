@@ -15,6 +15,8 @@ export interface IValueSet {
     system: string;
     code: string;
     display: string;
+    /** The UCUM unit LOINC gives as usual for a test, on a test search result. */
+    unit?: string;
 }
 
 const valueSetUrls: { [key: string]: string } = {
@@ -397,6 +399,8 @@ const API_URL = environment.apiUrl;
 export interface LoincCatalogueQuestion {
     code: string;
     text: string;
+    /** The LOINC long common name, shown in the search list only. */
+    name?: string | null;
     datatype: string | null;
     answers: { code: string | null; display: string; sequence: number | null; score: number | null }[];
     units: { unit: string }[];

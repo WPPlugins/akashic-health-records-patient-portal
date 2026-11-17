@@ -52,6 +52,10 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
   const [candidates, setCandidates] = useState<ImportCandidate[]>([]);
   // The import and attempt the items on screen were read for; another reading's items are never offered under this one.
   const [itemsOf, setItemsOf] = useState<string>();
+  // Where the next page of this reading starts; none once the last page is on screen.
+  const [nextPage, setNextPage] = useState<string>();
+  const [paging, setPaging] = useState(false);
+  const pagingNow = useRef(false);
   const readingOf = (r: RecordsImport) => r.importId + "#" + r.attempt;
   const [loaded, setLoaded] = useState(false);
   // Only the matched patient's own birth date, and only while that patient is the one open here.
@@ -87,9 +91,10 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
     }
   }, [lives, request.organizationId]);
 
-  const show = (answer: { import: RecordsImport; candidates: ImportCandidate[] }) => {
+  const show = (answer: { import: RecordsImport; candidates: ImportCandidate[]; cursor?: string }) => {
     setRecord(answer.import);
     setCandidates(answer.candidates);
+    setNextPage(answer.cursor);
     setItemsOf(readingOf(answer.import));
     if (answer.import.state === "recognizing") readingSince.current ??= Date.now();
   };
@@ -144,6 +149,8 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
     const timer = window.setTimeout(() => {
       if (ended.current) return;
       if (document.hidden) { setWaiting("hidden"); return; }
+      // Started again once; if that fails it stays stopped, and Check again starts it again.
+      if (unfinishedStructured(record)) { setWaiting("stopped"); void begin(); return; }
       read(record.importId).catch((failure) => {
         failed(failure, "Whether the reading finished could not be checked.");
         setWaiting("stopped");
@@ -158,6 +165,7 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
 
   const checkAgain = async () => {
     if (!record) return;
+    if (unfinishedStructured(record)) { await begin(); return; }
     setError(undefined);
     readingSince.current = Date.now();
     setWaiting("polling");
@@ -168,6 +176,10 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
       setWaiting("stopped");
     }
   };
+
+  // A structured original is read by the request that starts it, with no worker behind it: one left reading was
+  // interrupted, and starting it again finishes it from what it already stored. A scanned one has a worker; it is waited on.
+  const unfinishedStructured = (shown: RecordsImport) => mayWork && shown.adapter === "fhir-bundle" && shown.state === "recognizing";
 
   const operationFor = (slot: string, key: string) => {
     if (pending.current[slot]?.key !== key) pending.current[slot] = { key, operationId: newOperationId() };
@@ -200,6 +212,30 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
     } catch (failure) {
       console.error("Error reading an outside records import:", failure);
       failed(failure, "The items read from this original could not be loaded.");
+    }
+  };
+
+  // The next page is added below what is on screen, so items being corrected or decided stay as they are.
+  const loadMore = async () => {
+    if (!record || !nextPage || pagingNow.current) return;
+    pagingNow.current = true;
+    setPaging(true);
+    setError(undefined);
+    const reading = readingOf(record);
+    try {
+      const answer = await owned(() => getImport(request.requestId, record.importId, { cursor: nextPage }));
+      if (!answer || readingOf(answer.import) !== reading) return;
+      setCandidates((shown) => {
+        const seen = new Set(shown.map((c) => c.candidateId));
+        return [...shown, ...answer.candidates.filter((c) => !seen.has(c.candidateId))];
+      });
+      setNextPage(answer.cursor);
+    } catch (failure) {
+      console.error("Error reading more outside records:", failure);
+      failed(failure, "More records could not be loaded. Try again.");
+    } finally {
+      pagingNow.current = false;
+      setPaging(false);
     }
   };
 
@@ -301,7 +337,10 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
       {record?.state === "ready" && itemsOf === readingOf(record) && (
         <>
           <p className="records-import__summary">
-            {candidates.length ? "Review each item against the original before adding it." : "Nothing in this original could be offered as an item."}
+            {!candidates.length ? "Nothing in this original could be offered as an item."
+              : record.counts && record.counts.candidates > candidates.length
+                ? `${record.counts.candidates} items were read from this original. Review each item against the original before adding it.`
+                : "Review each item against the original before adding it."}
           </p>
           {record.sourcePatient && (record.sourcePatient.name || record.sourcePatient.birthDate) && (
             <p className="records-note">
@@ -321,6 +360,14 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
                 busy={busy === candidate.candidateId} onDecide={(choice) => void decide(candidate, choice)} />
             ))}
           </ul>
+          {nextPage && (
+            <div className="records-actions">
+              <p className="records-note">Showing {candidates.length} of {record.counts?.candidates ?? candidates.length}.</p>
+              <Button className="btn btn-blue-ghost" disabled={paging} onClick={() => void loadMore()}>
+                {paging && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}More records to review
+              </Button>
+            </div>
+          )}
         </>
       )}
     </section>

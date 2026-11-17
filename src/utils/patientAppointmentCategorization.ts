@@ -100,7 +100,8 @@ export const isAppointmentHappeningNow = (appointment: Appointment, now: Date = 
 /**
  * Split a patient's appointments into upcoming vs past for the patient-facing surfaces (the home
  * "Upcoming Appointments" card and the Appointments page), so both stay consistent:
- * - hidden (cancelled / no-show / entered-in-error): shown in neither list.
+ * - cancelled or missed, with a time: past, so a patient can still see what happened to it.
+ * - entered-in-error, or cancelled with no time: shown in neither list.
  * - `fulfilled`, or any active appointment already in the past: past/history.
  * - active (booked / pending / proposed / arrived / checked-in / waitlist) in the future: upcoming.
  * - cancelled because the PRACTICE declined the request, for a time still ahead: notConfirmed.
@@ -121,8 +122,14 @@ export const categorizePatientAppointments = (
     if (HIDDEN_STATUSES.has(appointment.status)) {
       // A DECLINED REQUEST IS STILL HIDDEN FROM BOTH LISTS - it is not an upcoming visit and it is not
       // a visit that happened. It gets its own answer, while the time it asked for is still ahead.
-      if (wasDeclinedByPractice(appointment) && stillWorthTelling(appointment, now)) {
-        notConfirmed.push(appointment);
+      if (wasDeclinedByPractice(appointment)) {
+        if (stillWorthTelling(appointment, now)) notConfirmed.push(appointment);
+        continue;
+      }
+      // A visit the patient or practice cancelled, or one that was missed, is history rather than gone:
+      // "No appointments yet" after cancelling the only one told the patient it never existed.
+      if (appointment.status !== "entered-in-error" && !Number.isNaN(new Date(appointment.start as string).getTime())) {
+        past.push(appointment);
       }
       continue;
     }

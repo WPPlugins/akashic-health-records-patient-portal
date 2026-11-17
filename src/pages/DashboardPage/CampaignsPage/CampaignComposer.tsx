@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { campaignReadinessWords } from './campaignReadinessWords';
 import { Megaphone, AlertTriangle, Lock } from 'lucide-react';
 import { useCampaignServiceContext, type Campaign, type CampaignCtaStyle, type ConditionCatalogueRow, type CampaignCapabilities, type CampaignChannel, type CampaignCommand } from '../../../services/CampaignService';
 import { selectedConditionRows, toggleConditionRow } from './campaignConditions';
@@ -229,6 +230,7 @@ export default function CampaignComposer() {
     const [touched, setTouched] = useState<{ name?: boolean; subject?: boolean; body?: boolean }>({});
     const leave = (field: 'name' | 'subject' | 'body') => () => setTouched((held) => ({ ...held, [field]: true }));
     const [saveError, setSaveError] = useState<string | null>(null);
+    const [saved, setSaved] = useState<{ owner: string; fields: string } | null>(null);
 
     // Audience count + send/schedule
     // `useAudienceCount` is a HOOK - called here, unconditionally, alongside every other hook in
@@ -256,7 +258,7 @@ export default function CampaignComposer() {
     const [confirming, setConfirming] = useState<'send' | 'schedule' | 'resume' | null>(null);
 
     useEffect(() => {
-        setSaving(false); setActionBusy(null); setActionRefusal(null); setConfirming(null); commandInFlight.current = null;
+        setSaving(false); setSaved(null); setActionBusy(null); setActionRefusal(null); setConfirming(null); commandInFlight.current = null;
         if (!id) { setCampaign(null); setName(''); setSubject(''); setBody(''); setSmsBody(''); setEmailSelected(true); setSmsSelected(false); setCtaEnabled(false); setCtaLabel(''); setCtaStyle('button'); setDraft(EMPTY_DRAFT); setLoadedOwner(ownerKey); setPhase('loaded'); return; }
         const read = saves.start();
         setPhase('loading');
@@ -427,6 +429,7 @@ export default function CampaignComposer() {
         const transport = { ...save.transport, admit };
         setSaving(true);
         setSaveError(null);
+        setSaved(null);
         try {
             const payload = {
                 name: trimmedName,
@@ -444,6 +447,7 @@ export default function CampaignComposer() {
                 const updated = await save.step(() => updateCampaign(id, payload, transport, campaign?.recordVersion), true);
                 admit();
                 setCampaign(updated);
+                setSaved({ owner: ownerKey, fields: JSON.stringify(savedSendFields(updated)) });
             } else {
                 const created = await save.step(() => createCampaign(payload, transport), true);
                 admit();
@@ -1217,8 +1221,8 @@ export default function CampaignComposer() {
 
                             {state.kind === 'counted' && (
                                 <span className="ak-body">
-                                    <strong>{state.eligible}</strong> eligible people in this approved audience
-                                     ({state.matched} matched before opt-in and suppression).
+                                    {state.matched} {state.matched === 1 ? 'patient matches' : 'patients match'} this audience.{' '}
+                                    <strong>{state.eligible}</strong> can get this message.
                                 </span>
                             )}
                         </div>
@@ -1246,7 +1250,18 @@ export default function CampaignComposer() {
                         {campaign && (
                             <>
                                 {readinessKnown && previewChannels.some(channel => capabilities?.readiness[channel]?.reason === 'quiet-hours') && <p className="ak-field-help">This campaign can be queued now. Dispatch waits until your practice&apos;s sending hours open.</p>}
-                                {!readinessKnown && <p className="ak-field-help">Every selected channel must be ready before a new dispatch can be approved. {selectedChannels.map(channel => capabilities?.readiness[channel]?.reason).filter(Boolean).join(' ')}</p>}
+                                {!readinessKnown && (() => {
+                                    const blocked = [...new Set(selectedChannels.filter(channel => capabilities?.readiness[channel]?.state === 'blocked')
+                                        .map(channel => capabilities?.readiness[channel]?.reason))].map(campaignReadinessWords);
+                                    const setup = blocked.find(words => words.setup)?.setup;
+                                    return (
+                                        <p className="ak-field-help">
+                                            You can send once every channel you picked is ready. {[...new Set(blocked.map(words => `${words.reason} ${words.remedy}`))].join(' ')}
+                                            {blocked.some(words => words.subscription) && <> <Link to="/dashboard/subscription">Open Subscription</Link></>}
+                                            {setup && <> <Link to={setup}>Open Marketing email setup</Link></>}
+                                        </p>
+                                    );
+                                })()}
                                 {actionRefusal && (
                                     <div className="ak-notice ak-notice--error">
                                         <p>{actionRefusal.message}</p>
@@ -1316,6 +1331,10 @@ export default function CampaignComposer() {
 
             {!readOnly && (
                 <div className="flex items-center justify-end gap-3">
+                    {saved?.owner === ownerKey && !saving && !saveError && !unsaved && campaign && campaign.campaignId === id
+                        && saved.fields === JSON.stringify(savedSendFields(campaign)) && (
+                        <span role="status" className="ak-field-help">Saved</span>
+                    )}
                     {saveError && (
                         <DismissibleAlert status="error" onDismiss={() => setSaveError(null)} className="flex-1">
                             {saveError}

@@ -17,6 +17,7 @@ import { describeAuditEvent } from '../../../utils/auditEventRow';
 import { nextAuditPage, type AuditActionCode } from '../../../utils/auditEventQuery';
 import { forThisViewer, ownedRead } from '../../../utils/ownedRead';
 import { onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
+import { accessLogName, accessLogOutcome, accessLogResource } from '../../../utils/accessLogDisplay';
 
 // How long a page of the log may take before the screen says it could not be loaded.
 const AUDIT_READ_DEADLINE_MS = 20_000;
@@ -38,12 +39,6 @@ const AUDIT_READ_DEADLINE_MS = 20_000;
  *   the narrowing runs on the SERVER    auditEventSearchParams, so a day that is not today is reachable
  *   one page at a time, with more on request
  *
- * AND THE ROW IS NO LONGER A LINK. It navigated to /dashboard/audit-events/{id}, which is not a declared
- * route - App.tsx registers audit-events and nothing under it - so every click fell through to the
- * dashboard redirect and landed on the Organization page. A control that silently takes you somewhere
- * unrelated is worse than no control, and with the row now carrying the resource, the actor and the
- * subject there is nothing a detail view would add. fetchAuditEvent stays in the service for whoever
- * builds one.
  */
 
 const ACTIONS: { code: AuditActionCode; label: string }[] = [
@@ -51,16 +46,12 @@ const ACTIONS: { code: AuditActionCode; label: string }[] = [
     { code: 'R', label: 'Read' },
     { code: 'U', label: 'Update' },
     { code: 'D', label: 'Delete' },
-    { code: 'E', label: 'Execute' },
+    { code: 'E', label: 'Other activity' },
 ];
 
 const ACTION_LABELS: Record<string, string> = Object.fromEntries(
     ACTIONS.map(({ code, label }) => [code, label]),
 );
-
-const OUTCOMES: Record<number, string> = {
-    0: 'Success', 4: 'Minor Failure', 8: 'Serious Failure', 12: 'Major Failure',
-};
 
 /**
  * The full instant, because the time of day is what separates one of today's entries from another.
@@ -189,7 +180,7 @@ const AuditEventsPage = () => {
     const isNarrowed = Boolean(applied.from || applied.to || applied.action);
 
     return (
-        <Card>
+        <Card className="min-w-0 max-w-full">
             <CardHeader>
                 <Flex align="center" justify="space-between">
                     <FlexItem>
@@ -197,25 +188,25 @@ const AuditEventsPage = () => {
                     </FlexItem>
                 </Flex>
             </CardHeader>
-            <CardBody className="ak-page-body">
-                <div className="flex flex-wrap items-end gap-3 mb-4">
-                    <label className="flex flex-col gap-1 text-sm">
+            <CardBody className="ak-page-body min-w-0 max-w-full">
+                <div className="flex min-w-0 flex-wrap items-end gap-3 mb-4">
+                    <label className="flex min-w-0 max-w-full flex-col gap-1 text-sm">
                         From
                         <input type="date" value={fromInput} aria-label="From date"
                                onChange={(e) => setFromInput(e.target.value)}
-                               className="border rounded px-2 py-1" />
+                               className="border rounded px-2 py-1 min-w-0 max-w-full" />
                     </label>
-                    <label className="flex flex-col gap-1 text-sm">
+                    <label className="flex min-w-0 max-w-full flex-col gap-1 text-sm">
                         To
                         <input type="date" value={toInput} aria-label="To date"
                                onChange={(e) => setToInput(e.target.value)}
-                               className="border rounded px-2 py-1" />
+                               className="border rounded px-2 py-1 min-w-0 max-w-full" />
                     </label>
-                    <label className="flex flex-col gap-1 text-sm">
+                    <label className="flex min-w-0 max-w-full flex-col gap-1 text-sm">
                         Action
                         <select value={actionInput} aria-label="Action"
                                 onChange={(e) => setActionInput(e.target.value as AuditActionCode | '')}
-                                className="border rounded px-2 py-1">
+                                className="border rounded px-2 py-1 min-w-0 max-w-full">
                             <option value="">All actions</option>
                             {ACTIONS.map(({ code, label }) => (
                                 <option key={code} value={code}>{label}</option>
@@ -227,15 +218,14 @@ const AuditEventsPage = () => {
 
                 {failed && (
                     <DismissibleAlert status="error">
-                        The access log could not be loaded, so this is not a record of what happened.
-                        Try again in a moment.
+                        We could not load the access log. Try again in a moment.
                     </DismissibleAlert>
                 )}
 
                 {!loading && !failed && auditEvents.length === 0 && (
                     <DismissibleAlert status="info">
                         {isNarrowed
-                            ? 'Nothing was recorded matching that.'
+                            ? 'No activity matches these filters.'
                             : 'No activity has been recorded for this practice yet.'}
                     </DismissibleAlert>
                 )}
@@ -245,41 +235,44 @@ const AuditEventsPage = () => {
                 ) : (
                     <>
                         {auditEvents.length !== 0 && (
-                            <ItemGroup isBordered isSeparated isRounded size='large'>
+                            <ItemGroup isBordered isSeparated isRounded size='large' className="min-w-0 max-w-full">
                                 {auditEvents.map((auditEvent: AuditEvent) => {
                                     const row = describeAuditEvent(auditEvent);
+                                    const subject = row.subject
+                                        ? auditEvent.entity?.find(entity => entity.what?.reference === row.subject)
+                                        : undefined;
+                                    const actorName = (row.actor && staffNames.get(row.actor)) || accessLogName(row.who, row.actor);
+                                    const subjectName = accessLogName(subject?.what?.display || subject?.name, row.subject);
                                     return (
-                                        <Item key={auditEvent.id}>
+                                        <Item key={auditEvent.id} className="min-w-0 max-w-full [overflow-wrap:anywhere]">
                                             <Flex>
                                                 <FlexBlock className="min-w-0">
                                                     <Flex align="center" justify="space-between" wrap gap="4px 16px">
                                                         <FlexItem>
                                                             <Text>
-                                                                {ACTION_LABELS[auditEvent.action || ''] || auditEvent.action || ''}
-                                                                {row.what ? ' ' + row.what : ''}
+                                                                {ACTION_LABELS[auditEvent.action || ''] || 'Activity'}
+                                                                {' · '}{accessLogResource(row.resourceType)}
                                                             </Text>
                                                         </FlexItem>
                                                         <FlexItem>
-                                                            <Text>{(row.actor && staffNames.get(row.actor)) || row.who || ''}</Text>
+                                                            <Text>{actorName || 'Name not recorded'}</Text>
                                                         </FlexItem>
                                                         <FlexItem>
-                                                            <Text>{row.subject || ''}</Text>
+                                                            <Text>{subjectName || (row.subject ? 'Patient record' : '')}</Text>
                                                         </FlexItem>
                                                         <FlexItem>
                                                             <Text>{whenOf(auditEvent)}</Text>
                                                         </FlexItem>
                                                         <FlexItem>
                                                             <Text>
-                                                                {auditEvent.outcome !== undefined
-                                                                    ? OUTCOMES[auditEvent.outcome] || 'Outcome ' + auditEvent.outcome
-                                                                    : ''}
+                                                                {accessLogOutcome(auditEvent.outcome)}
                                                             </Text>
                                                         </FlexItem>
                                                     </Flex>
-                                                    {row.description && (
-                                                        // A description can be one unbroken search string; it wraps rather than widening the page.
-                                                        <Text className="block [overflow-wrap:anywhere]">{row.description}</Text>
-                                                    )}
+                                                    <details className="mt-2 min-w-0 max-w-full text-xs">
+                                                        <summary className="cursor-pointer">Details</summary>
+                                                        <pre className="mt-2 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(auditEvent, null, 2)}</pre>
+                                                    </details>
                                                 </FlexBlock>
                                             </Flex>
                                         </Item>

@@ -22,7 +22,7 @@ import {
     shouldConfirmClinicianSeatCharge,
     shouldConfirmClinicianSeatRemoval,
 } from '../../../../../utils/clinicianSeatCharge';
-import { ClinicianSeatField, ClinicianSeatConfirmDialog, ClinicianSeatWithheldNote } from '../../../../../components/ClinicianSeat/ClinicianSeatField';
+import { ClinicianSeatField, ClinicianSeatConfirmDialog, ClinicianSeatWithheldNote, seatWithheldWords } from '../../../../../components/ClinicianSeat/ClinicianSeatField';
 import FreeSeatKeeper from './FreeSeatKeeper.tsx';
 import { ClinicianSeatRemovalDialog } from './ClinicianSeatRemovalDialog';
 import { asksToGiveClinicianSeat } from '../../../../../components/ClinicianSeat/ClinicianSeatStatus';
@@ -152,6 +152,7 @@ const StaffWorkspacesPage = () => {
     };
     const {
         USER_ROLES,
+        availableWorkspaces,
         currentOrganization,
         getCognitoGroup,
         upsertCurrentUserPractitionerRole,
@@ -171,6 +172,7 @@ const StaffWorkspacesPage = () => {
     // Only true Cognito admins may grant or revoke the Admin workspace. A delegated staff:manage actor
     // (e.g. HR) manages every other workspace but cannot mint or remove admins.
     const isAdminActor = activeWorkspace === USER_ROLES.ADMIN;
+    const holdsAdmin = !isAdminActor && (availableWorkspaces ?? []).some((workspace: string) => workspace === USER_ROLES.ADMIN);
 
     // - enabling a clinician SEAT is a separate authority from managing staff, because it commits
     // the practice to a recurring charge. `staff: manage` (which HR holds) is deliberately NOT enough.
@@ -307,7 +309,7 @@ const StaffWorkspacesPage = () => {
     // the phrase "a paid seat" - it never said fifty dollars.
     // The confirm fires ONLY when the seat is being turned ON. Gating every save behind a money dialog
     // would train admins to dismiss it, which is how a confirmation stops protecting anything.
-    const { addOnPricing, clinicianCount, refreshBilling, billingStatus, entitlements } = useBillingContext();
+    const { addOnPricing, clinicianCount, clinicianCountSettling, refreshBilling, billingStatus, entitlements } = useBillingContext();
     const [pendingSeatConfirm, setPendingSeatConfirm] = useState<(() => void) | null>(null);
     const [seatRemovalOpen, setSeatRemovalOpen] = useState(false);
     // Whether the last save actually landed. The submit handler swallows its own failure so the form can
@@ -549,12 +551,15 @@ const StaffWorkspacesPage = () => {
                     setClinicianSeatOn(savedClinicianEnabled);
                 }
 
-                setError(outcome.error);
+                // Refused only because the seat is not paid for yet: the checkout opens next, so say what it is for.
+                const onlySeatUnpaid = seatAwaitingPayment.current !== null && failedRoleIds.length >= roles.length
+                    && settled.every((result) => result.status === 'fulfilled' || (result.reason as { status?: number } | null)?.status === 402);
+                setError(onlySeatUnpaid ? `Nothing was saved yet. Pay for the clinician seat to add ${staffName}.` : outcome.error);
                 return;
             }
 
+            // Stays until dismissed or the next save, so a save is never missed.
             setSuccess('Workspaces saved.');
-            window.setTimeout(() => setSuccess(undefined), 3_000);
         } catch (saveError) {
             console.error('Failed to update workspace assignments:', saveError);
             setError('We could not save the workspaces. Try again.');
@@ -608,6 +613,7 @@ const StaffWorkspacesPage = () => {
         const waiting = seatAwaitingPayment.current;
         if (upgradeTarget !== 'clinicianSeats' || !waiting) return;
         seatAwaitingPayment.current = null;
+        setError(undefined);
         if (!sameSeatSaveTarget(waiting, currentSeatTarget.current())) return;
         setSeatPaidUnassigned(null);
         setSeatSettling({ target: waiting, since: Date.now(), check: 0 });
@@ -670,10 +676,17 @@ const StaffWorkspacesPage = () => {
     const grantRequested = asksToGiveClinicianSeat(state);
     const grantHandled = useRef(false);
     const [grantPending, setGrantPending] = useState(false);
+    const [grantRefused, setGrantRefused] = useState(false);
     useEffect(() => {
         if (!grantRequested || grantHandled.current || roles.length === 0) return;
         if (savedClinicianEnabled) {
             grantHandled.current = true;
+            return;
+        }
+        // The press came from a workspace that cannot add this seat: say so at the top instead of doing nothing.
+        if (!canManageClinicianSeats && billingStatus !== null) {
+            grantHandled.current = true;
+            setGrantRefused(true);
             return;
         }
         if (!canManageClinicianSeats || !practitionerWorkspaceSelected || billingStatus === null) return;
@@ -710,6 +723,8 @@ const StaffWorkspacesPage = () => {
                     onOpenChange={setSeatRemovalOpen}
                     onConfirmed={handleSeatRemovalConfirmed}
                     billingStatus={billingStatus}
+                    enabledClinicians={clinicianCountSettling ? undefined : clinicianCount}
+                    seatPriceCents={addOnPricing?.unitPriceCents?.clinicianSeats}
                 />
             )}
             <ClinicianSeatConfirmDialog
@@ -746,6 +761,15 @@ const StaffWorkspacesPage = () => {
                     <>
                         <DismissibleAlert status="error" onDismiss={() => setError(undefined)}>
                             {error}
+                        </DismissibleAlert>
+                        <Spacer margin="4" />
+                    </>
+                )}
+
+                {grantRefused && (
+                    <>
+                        <DismissibleAlert status="warning" onDismiss={() => setGrantRefused(false)}>
+                            {seatWithheldWords({ free: seatCharge.chargeCents === 0, holdsAdmin, managesClinicians: canManage('clinicians') })}
                         </DismissibleAlert>
                         <Spacer margin="4" />
                     </>
@@ -806,6 +830,8 @@ const StaffWorkspacesPage = () => {
                             )}
                             {clinicianSeatWithheld && (
                                 <ClinicianSeatWithheldNote
+                                    holdsAdmin={holdsAdmin}
+                                    managesClinicians={canManage('clinicians')}
                                     practitionerWorkspaceSelected={practitionerWorkspaceSelected}
                                     free={seatCharge.chargeCents === 0}
                                     seated={savedClinicianEnabled}

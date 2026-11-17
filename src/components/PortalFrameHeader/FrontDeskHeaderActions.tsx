@@ -52,17 +52,19 @@ export const FrontDeskHeaderActions = ({ grants, frontDesk }: { grants: FrontDes
 
   return (
     <div className="ak-frame-desk-actions" data-testid="front-desk-header-actions">
-      {/* A button shaped like a field: the matching lives in the search dialog. */}
+      {/* A button shaped like a field: the matching lives in the search dialog. On a phone it is the icon alone,
+          so the row keeps room for the practice name instead of squeezing the word to "Se...". */}
       {grants.search && (
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-[7px] border border-[var(--line)] bg-[var(--paper)] px-2.5 py-1.5 text-left text-[12.5px] text-faint"
+          aria-label="Search patients"
+          className="flex h-8 w-8 flex-none items-center justify-center gap-2 rounded-[7px] border border-[var(--line)] bg-[var(--paper)] text-left text-[12.5px] text-faint sm:h-auto sm:w-auto sm:min-w-0 sm:flex-1 sm:justify-start sm:px-2.5 sm:py-1.5"
           onClick={openSearch}
         >
           <Search size={14} className="shrink-0" aria-hidden="true" />
-          <span className="truncate lg:hidden">Search</span>
+          <span className="hidden truncate sm:inline lg:hidden">Search</span>
           <span className="hidden truncate lg:inline">Search name, phone, or date of birth</span>
-          <kbd className="ml-auto rounded border border-[var(--line)] bg-[var(--surface)] px-[5px] font-[inherit] text-[10.5px] text-faint">
+          <kbd className="ml-auto hidden rounded border border-[var(--line)] bg-[var(--surface)] px-[5px] font-[inherit] text-[10.5px] text-faint sm:inline-block">
             /
           </kbd>
         </button>

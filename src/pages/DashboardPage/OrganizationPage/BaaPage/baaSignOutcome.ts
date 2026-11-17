@@ -1,3 +1,4 @@
+import { legacyHoldKeys, legacySession, stackSessionStorage } from '../../../../utils/stackScopedStorage';
 // What a signature attempt on the practice's BAA is known to have done, and what the server shows now.
 //
 // THE PLAIN SIGN ROUTE CARRIES NO ATTEMPT IDENTITY. Only this attempt's own valid answer proves this attempt
@@ -41,7 +42,13 @@ export interface OwnAttempt extends HeldAttempt {
 const scopePrefix = (scope: SignScope): string =>
     `${PREFIX}${encodeURIComponent(scope.practiceId)}.${encodeURIComponent(scope.viewer)}.${encodeURIComponent(scope.apiOrigin)}.`;
 
-const sessionStore = (): Storage => window.sessionStorage;
+const sessionStore = (): Storage => stackSessionStorage;
+
+/** Whether this viewer left a signature for this practice and API unconfirmed before the last update. Read only. */
+export const legacySignHeld = (scope: SignScope): boolean => {
+    const keys = legacyHoldKeys(legacySession, scopePrefix(scope));
+    return keys === 'unreadable' || keys.length > 0;
+};
 
 const ISO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
 

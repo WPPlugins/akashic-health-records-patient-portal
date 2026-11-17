@@ -71,12 +71,12 @@ const InvoiceStatusModal = ({
             <AlertDialogContent>
                 <AlertDialogHeader>
                     <AlertDialogTitle>
-                        {isVoid ? 'Void this invoice?' : 'Record this invoice as paid?'}
+                        {isVoid ? 'Void this invoice?' : 'Record full payment?'}
                     </AlertDialogTitle>
                     <AlertDialogDescription>
                         {isVoid
                             ? 'This stops the invoice from being collected on. Nothing is deleted. Choose a reason:'
-                            : `This records the remaining ${paidAmount ?? 'balance'} as received and closes the invoice.`}
+                            : `Record the remaining ${paidAmount ?? 'balance'} as paid.`}
                     </AlertDialogDescription>
                 </AlertDialogHeader>
 
@@ -110,7 +110,7 @@ const InvoiceStatusModal = ({
                         disabled={invalid || submitting}
                         onClick={handleConfirm}
                     >
-                        {submitting ? (isVoid ? 'Voiding…' : 'Recording…') : isVoid ? 'Void' : 'Mark as Paid'}
+                        {submitting ? (isVoid ? 'Voiding…' : 'Recording…') : isVoid ? 'Void' : 'Record full payment'}
                     </button>
                 </AlertDialogFooter>
             </AlertDialogContent>

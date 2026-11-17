@@ -65,12 +65,21 @@ export const quantityText = (quantity: Quantity | undefined, withUnit = true): s
     return `${quantity.comparator ?? ''}${quantity.value}${withUnit && unit ? ` ${unit}` : ''}`;
 };
 
+/**
+ * One result as a person reads it. A number sent with no unit says so rather than reading as a bare number: another
+ * health system may send "5.1" for an A1C, and no unit is supplied for it here.
+ */
+export const resultValueText = (quantity: Quantity | undefined): string | undefined => {
+    const text = quantityText(quantity);
+    return text !== undefined && !shownUnit(quantity) ? `${text} (no unit given)` : text;
+};
+
 const conceptText = (concept: { text?: string; coding?: { display?: string; code?: string }[] } | undefined): string | undefined =>
     concept?.text || concept?.coding?.find((coding) => coding.display)?.display || concept?.coding?.find((coding) => coding.code)?.code;
 
 /** What a component recorded, whichever value it holds; undefined only when it holds none. */
 export const componentValueText = (component: ObservationComponent): string | undefined => {
-    if (component.valueQuantity) return quantityText(component.valueQuantity);
+    if (component.valueQuantity) return resultValueText(component.valueQuantity);
     if (component.valueCodeableConcept) return conceptText(component.valueCodeableConcept) ?? 'a coded value';
     if (component.valueString !== undefined) return component.valueString;
     if (component.valueBoolean !== undefined) return component.valueBoolean ? 'Yes' : 'No';

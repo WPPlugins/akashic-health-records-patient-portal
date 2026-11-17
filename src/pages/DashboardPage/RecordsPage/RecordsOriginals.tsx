@@ -39,6 +39,8 @@ const STATE_WORDS: Record<RecordsIntake["state"], string> = {
 
 // An upload and its check run as one action, so it gets longer than a single save.
 const ACTION_LIFETIME_MS = 10 * 60 * 1000;
+// A paused read is sent again shortly: the server already spent its time reading, so there is no reason to wait long.
+const CONTINUE_AFTER_MS = 1000;
 
 // One panel per request and the practice that holds it: a different one is a new panel, so nothing from the
 // last one shows here, and every call it makes is sent under that practice.
@@ -251,6 +253,18 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
     }
   }, [lives, scopeOf]);
 
+  // A long read pauses with what it has read; the same operation is sent again until the whole original is kept. A
+  // paused answer is never received: only an answer for the whole original goes on to be checked.
+  const untilKept = async (body: RetrievalChoice & RecordsWrite, scope: ReferralRequestScope) => {
+    for (;;) {
+      const answer = await startRetrieval(request.requestId, body, scope);
+      if (answer.status !== "paused" || !stillOpen(scope)) return answer;
+      setNotice("Still bringing in records from the other health system. This can take a few minutes.");
+      await new Promise((done) => window.setTimeout(done, CONTINUE_AFTER_MS));
+      if (!stillOpen(scope)) return answer;
+    }
+  };
+
   // Reads the patient's records through the connection into this request, then checks what was kept like any upload.
   // The same choice on the same version is one operation, so a lost answer is replayed and never read twice; a changed
   // choice is a new one. It belongs to the patient the request is matched to when it starts, and ends with them.
@@ -269,7 +283,7 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
     try {
       const kept = await step("retrieve:" + JSON.stringify(choice), (write, scope) => {
         sent = { ...write, ...choice };
-        return startRetrieval(request.requestId, sent, scope);
+        return untilKept(sent, scope);
       }, { ...request, version: at }, attempt);
       if (!kept || !stillOpen(attempt)) return;
       setRetrievingOpen(false);
@@ -290,7 +304,7 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
     retrievals.current.add(attempt);
     attempt.signal.addEventListener("abort", () => retrievals.current.delete(attempt), { once: true });
     try {
-      const kept = await step("replay-" + intake.intakeId, (_write, scope) => startRetrieval(request.requestId, body, scope), request, attempt);
+      const kept = await step("replay-" + intake.intakeId, (_write, scope) => untilKept(body, scope), request, attempt);
       if (!kept || !stillOpen(attempt)) return;
       setOwed(kept.evidence === "owed" ? { body, message: kept.message ?? OWED_RETRIEVAL } : undefined);
       await check(kept.intake.intakeId, kept.request, attempt);
@@ -415,7 +429,7 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
               <span className="records-row__who">
                 {intake.channel === "fax" ? "Received fax" : intake.channel === "connection" ? "Retrieved through a connection" : "Uploaded original"}
               </span>
-              <span className="records-row__state">{STATE_WORDS[intake.state]}</span>
+              <span className="records-row__state">{intake.paused ? "Not every record has been read yet" : STATE_WORDS[intake.state]}</span>
               <span className="records-row__meta">Added {formatDateTime(intake.createdAt)}</span>
               {intake.retrieval && <span className="records-row__meta">{retrievalLine(intake.retrieval)}</span>}
               {intake.retrieval && notOfferedLine(intake.retrieval) && <span className="records-row__meta">{notOfferedLine(intake.retrieval)}</span>}
@@ -427,7 +441,7 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
                   !intake.operationId
                     ? <span className="records-row__meta">This retrieval was kept before its operation was recorded, so it cannot be checked again here.</span>
                     : me && intake.createdBy === me
-                      ? <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void replay(intake)}>Check again</Button>
+                      ? <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void replay(intake)}>{intake.paused ? "Continue" : "Check again"}</Button>
                       : <span className="records-row__meta">Only the person who started this retrieval can check it again.</span>
                 )}
                 {intake.state !== "awaiting-upload" && (

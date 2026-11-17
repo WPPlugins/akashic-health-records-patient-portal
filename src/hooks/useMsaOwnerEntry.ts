@@ -6,6 +6,7 @@ import { referencesPractitioner } from '../components/OrganizationOwnerNotice/ow
 import { msaEntry, type MsaEntry } from '../utils/msaAgreement';
 import { authSessionId } from '../services/authStorage';
 import { SaveRetiredError, useSaveScope } from '../utils/saveOperation';
+import { environment } from '../environments/environment';
 
 /** Fired by an MSA acceptance, so the owner's entry reads its standing again. */
 export const MSA_ACCEPTED_EVENT = 'akashic:msa-accepted';
@@ -44,7 +45,7 @@ export const useMsaOwnerEntry = (enabled: boolean): { entry: MsaEntry; retry: ()
   const { currentUser, currentOrganization } = useAuthServiceContext();
   const { fetchOwner } = useOrganizationOwnerService();
   const { getBaa } = useBAAService();
-  const organizationId = enabled ? currentOrganization?.id : undefined;
+  const organizationId = enabled && !environment.inSandboxMode ? currentOrganization?.id : undefined;
   const practitionerId = currentUser?.fhir?.resourceType === 'Practitioner' ? currentUser.fhir.id : undefined;
   const { key: viewerKey, start } = useMsaReadScope(organizationId);
   const key = organizationId && practitionerId ? viewerKey + '|' + practitionerId : undefined;

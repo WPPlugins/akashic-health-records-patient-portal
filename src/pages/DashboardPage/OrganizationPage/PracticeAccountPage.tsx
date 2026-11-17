@@ -27,8 +27,9 @@ import { PRACTICE_CLOSURE_PATH } from "./PracticeClosure/closureText";
 import { isUnderClosure, usePracticeClosure } from "../../../services/PracticeClosureService";
 import { readOperatingScope } from "../../../utils/operatingScope";
 import "./PracticeAccountPage.css";
+import WordPressConnectionSection from './WordPressConnectionSection';
 
-type Panel = "agency" | "owner" | "autopay" | "part2";
+type Panel = "agency" | "owner" | "autopay" | "part2" | "wordpress";
 
 const formatMoney = (cents: number) =>
   new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(cents / 100);
@@ -85,13 +86,14 @@ const PracticeAccountPage = () => {
   const [panel, setPanel] = useState<Panel | null>(null);
   // A billing warning may link straight to contractor access; it opens once, and only where that row is offered.
   const [searchParams] = useSearchParams();
-  const askedForAgency = searchParams.get("panel") === "agency";
+  const askedFor = searchParams.get("panel");
+  const linkedPanel: Panel | null = askedFor === "agency" || askedFor === "part2" ? askedFor : null;
   const openedFromLink = useRef(false);
   useEffect(() => {
-    if (openedFromLink.current || !askedForAgency || !isAdminWorkspace) return;
+    if (openedFromLink.current || !linkedPanel || !isAdminWorkspace) return;
     openedFromLink.current = true;
-    setPanel("agency");
-  }, [askedForAgency, isAdminWorkspace]);
+    setPanel(linkedPanel);
+  }, [linkedPanel, isAdminWorkspace]);
   const autopayViewer = `${currentUser?.fhir?.resourceType}/${currentUser?.fhir?.id}|${actingAs?.relatedPersonId ?? ""}|${actingAsSessionRef?.current ?? ""}`;
   const autopayOwner = JSON.stringify([currentOrganization?.id, autopayViewer, isAdminWorkspace, canManageOrganization]);
   const autopayScope = useSaveScope(autopayOwner);
@@ -325,6 +327,7 @@ const PracticeAccountPage = () => {
           />
         )}
         {isAdminWorkspace && <AccountRow icon={UsersRound} title="Contractor access" details={[agencySummary]} onOpen={() => setPanel("agency")} />}
+        {isAdminWorkspace && canManageOrganization && currentOrganization?.id && <AccountRow icon={Share2} title="Connect WordPress" details={["Connect a website to this practice for public forms and portals."]} onOpen={() => setPanel("wordpress")} />}
         {isAdminWorkspace && Array.isArray(arrangements) && arrangements.length > 0 && (
           <AccountRow
             icon={Wallet}
@@ -372,9 +375,9 @@ const PracticeAccountPage = () => {
       <Sheet open={panel !== null} onOpenChange={(open) => !open && setPanel(null)}>
         <SheetContent className="ak-panel gap-0 sm:max-w-none">
           <SheetHeader className="ak-overlay__header">
-            <SheetTitle>{panel === "agency" ? "Contractor access" : panel === "autopay" ? "Contractor auto-pay" : panel === "part2" ? "Part 2 program status" : "Practice owner"}</SheetTitle>
+            <SheetTitle>{panel === "wordpress" ? "Connect WordPress" : panel === "agency" ? "Contractor access" : panel === "autopay" ? "Contractor auto-pay" : panel === "part2" ? "Part 2 program status" : "Practice owner"}</SheetTitle>
             <SheetDescription>
-              {panel === "agency"
+              {panel === "wordpress" ? "Use your existing practice on your WordPress website." : panel === "agency"
                 ? "Who from an outside contractor can manage this practice."
                 : panel === "autopay"
                   ? "What your contractor may charge for its services, and the card it uses."
@@ -384,6 +387,9 @@ const PracticeAccountPage = () => {
             </SheetDescription>
           </SheetHeader>
           <div className="ak-overlay__body flex-1">
+          {panel === "wordpress" && isAdminWorkspace && canManageOrganization && currentOrganization?.id && (
+            <WordPressConnectionSection key={currentOrganization.id} organizationId={currentOrganization.id} />
+          )}
           {panel === "agency" && (
             <ContractorAccessSection key={`${currentOrganization?.id ?? ""}|${currentUser?.fhir?.resourceType}/${currentUser?.fhir?.id}`} organizationId={currentOrganization?.id} viewerIsOwner={viewerIsOwner} onRowsRead={setContractors} />
           )}

@@ -1,3 +1,4 @@
+import { formatInstantForViewer } from "../../../utils/practiceTimezone";
 import { useMemo } from "react";
 import { Appointment } from "fhir/r4";
 import { CalendarCheck2, CalendarDays, Clock4, HousePlus } from "lucide-react";
@@ -8,7 +9,6 @@ import { cancellationExplanation } from "../../../utils/appointmentCancellation"
 import { Skeleton } from "../../../components/ui/skeleton";
 import {
   formatDateForDisplay,
-  formatTimeForDisplay,
   getDaysDifference,
 } from "../../../lib/utils";
 import {
@@ -36,10 +36,11 @@ export default function WorkspaceAppointments({
   const { wpOrganization } = useAuthServiceContext();
   const { loading, error, answered, listIsThisPatients, appointmentsList } =
     useFhirAppointments();
-  const { upcoming, past } = useMemo(
-    () => categorizePatientAppointments(appointmentsList),
-    [appointmentsList],
-  );
+  // The shared split files cancelled visits as past; here they have their own section, so they are listed once.
+  const { upcoming, past } = useMemo(() => {
+    const split = categorizePatientAppointments(appointmentsList);
+    return { upcoming: split.upcoming, past: split.past.filter((appointment) => appointment.status !== "cancelled") };
+  }, [appointmentsList]);
   const cancelled = useMemo(
     () => cancelledHistory(appointmentsList ?? []),
     [appointmentsList],
@@ -99,7 +100,7 @@ export default function WorkspaceAppointments({
               {formatDateForDisplay(appointment.start)}
             </span>
             <span className="flex items-center gap-1">
-              <Clock4 size={13} /> {formatTimeForDisplay(appointment.start)}
+              <Clock4 size={13} /> {appointment.start && appointment.start.includes("T") && !Number.isNaN(Date.parse(appointment.start)) ? formatInstantForViewer(new Date(appointment.start)) : ""}
             </span>
           </>
         )}

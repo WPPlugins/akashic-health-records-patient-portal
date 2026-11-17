@@ -44,6 +44,9 @@ import {
 import { Loader2, MessageSquareText, SearchIcon, TriangleAlert, X } from 'lucide-react';
 import { EmptyState } from '../../../../components/ui/empty-state';
 import FrontDeskClaimStrip from '../../../../components/messages/FrontDeskClaimStrip';
+import { DeskPassStrip, PassedToYouStrip } from '../../../../components/messages/DeskPassStrip';
+import { threadPassFacts, useThreadPassFacts } from '../../../../utils/messaging/threadPasses';
+import { intendedForOf } from '../../../../utils/messaging/intendedFor';
 import { DemoVisitRoleContext } from '../../../Demo/DemoRoleSwitch';
 import './PatientsPanel.css';
 import ReferralArrivalItem from '../../../../components/messages/ReferralArrivalItem';
@@ -59,6 +62,7 @@ import {
   isPoolThreadRequest,
   counterpartyReference,
   getThreadPoolKey,
+  FRONT_DESK_POOL_KEY,
   FRONT_DESK_POOL_CHANNEL,
   FRONT_DESK_ASIDE_POOL_KEY,
   readFrontDeskPoolNotice,
@@ -136,6 +140,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     openFrontDeskReferralItem,
     claimFrontDeskThread,
     releaseFrontDeskThread,
+    passFrontDeskThread,
     createCommunicationForThread,
     threadListingState,
   } = useCommunicationServiceContext();
@@ -763,14 +768,22 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
 
       let claim: ThreadClaimState | undefined;
       let claimUnavailable = false;
-      if (isPoolThreadRequest(communicationRequest) && organizationId) {
+      // A desk conversation passed to this viewer is read here; the desk's claim is not theirs to read.
+      const passedHere = !isReceptionist && Boolean(threadPassFacts(communicationRequest.id).passedToYou);
+      if (isPoolThreadRequest(communicationRequest) && organizationId && !passedHere) {
         try {
           claim = (await openFrontDeskThread(patient.id as string, organizationId, getThreadPoolKey(communicationRequest))).claim;
         } catch (claimError: unknown) {
           if (isSaveRetired(claimError)) return;
           // The conversation still opens; nobody is offered the claim on a state nobody could read.
           console.error("Error reading reply ownership:", claimError);
-          claimUnavailable = true;
+          // A pass that arrived live is not in the listing this screen read, so the listing is read again before
+          // a colleague the desk passed this to is told ownership is unavailable.
+          if (!isReceptionist && communicationRequest.id) {
+            await loadCommunicationData(true).catch(() => undefined);
+            if (ticket !== openTicket.current) return;
+          }
+          claimUnavailable = !(!isReceptionist && threadPassFacts(communicationRequest.id).passedToYou);
         }
         if (ticket !== openTicket.current) return;
       }
@@ -1480,6 +1493,44 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     </div>
   ) : null;
 
+  // Passing a patient's message on: the desk sees who it was written for and who it went to; the recipient reads it.
+  const passFacts = useThreadPassFacts(selectedChat?.id ?? undefined);
+  const onDeskPool = Boolean(selectedChat) && getThreadPoolKey(selectedChat ?? undefined) === FRONT_DESK_POOL_KEY;
+  const passedToViewer = onDeskPool && !isReceptionist ? passFacts.passedToYou : undefined;
+  const writtenFor = React.useMemo(() => {
+    const latest = [...currentChatMessages].reverse().find((message) =>
+      ['Patient/', 'RelatedPerson/'].some((prefix) => (message.sender?.reference ?? '').startsWith(prefix)));
+    const reference = latest ? intendedForOf(latest)?.reference : undefined;
+    const id = reference?.startsWith('Practitioner/') ? reference.slice('Practitioner/'.length) : undefined;
+    return id ? { id, name: nameForStaffAccount(id) ?? 'a colleague' } : undefined;
+  }, [currentChatMessages, nameForStaffAccount]);
+  // Colleagues only: passing a message to yourself would say it moved when it did not.
+  const passableStaff = React.useMemo(() => practitionersList
+    .filter((entry) => entry.practitioner.id && entry.practitioner.id !== currentUser?.fhir?.id)
+    .map((entry) => ({ id: entry.practitioner.id as string, name: formatFhirHumanName(entry.practitioner.name) || 'A colleague' })),
+    [practitionersList, currentUser?.fhir?.id]);
+  const patientDisplayName = selectedPatient ? formatFhirHumanName(selectedPatient.name) || undefined : undefined;
+  const passStrip = selectedChat?.id && onDeskPool && poolClaim && !inDemoVisit ? (
+    <DeskPassStrip
+      threadId={selectedChat.id}
+      patientName={patientDisplayName}
+      intendedFor={writtenFor}
+      passes={passFacts.staffPasses}
+      staff={passableStaff}
+      nameFor={nameForStaffAccount}
+      onPass={async (practitionerId) => {
+        await passFrontDeskThread(selectedChat.id as string, practitionerId);
+        toast.success('Passed to ' + (nameForStaffAccount(practitionerId) ?? 'your colleague') + '.');
+      }}
+    />
+  ) : passedToViewer ? (
+    <PassedToYouStrip
+      patientName={patientDisplayName}
+      passedBy={nameForStaffAccount(passedToViewer.passedByAccountId)}
+      onMessagePatient={() => { if (selectedPatient?.id) void openPatientConversation(selectedPatient.id, selectedPatient); }}
+    />
+  ) : null;
+
   const claimStrip = selectedChat && poolClaim && inDemoVisit ? (
     <p className="ahr-receptionist-text-muted">Taking a conversation is unavailable in this demo.</p>
   ) : selectedChat && poolClaim ? (
@@ -1572,6 +1623,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
             </div>
           )}
           {!desk && claimStrip}
+          {!desk && passStrip}
 
           {/* NOTHING SELECTED IS A STATE, NOT A BLANK. Measured in the running app: this pane was a
               604x800 region containing no elements and no text, under two stacked rows of tabs — so the
@@ -1660,7 +1712,9 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
                   : undefined
               }
               layout={desk ? "desk" : undefined}
-              threadNotice={desk ? <>{ownershipUnavailable}{claimStrip}</> : undefined}
+              threadNotice={desk ? <>{ownershipUnavailable}{claimStrip}{passStrip}</> : undefined}
+              readOnly={Boolean(passedToViewer)}
+              readOnlyReason={passedToViewer ? 'Only the front desk replies here. Use the button above to message ' + (patientDisplayName || 'the patient') + ' yourself.' : undefined}
             />
           )}
           </>

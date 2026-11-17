@@ -1,11 +1,13 @@
 import { visitEncounterId } from "../../../ClinicianOverviewPage/openVisitState";
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 
 import { useFhirClinicalImpressions } from "../../../../../hooks/useFhirClinicalImpressions";
 import { useFhirConditions } from "../../../../../hooks/useFhirConditions";
 import { useFhirDiagnosticReports } from "../../../../../hooks/useFhirDiagnosticReports";
 import { useFhirDocumentReferences } from "../../../../../hooks/useFhirDocumentReferences";
 import { useFhirEncounters } from "../../../../../hooks/useFhirEncounters";
+import { useFhirAppointments } from "../../../../../hooks/useFhirAppointments";
+import { appointmentStartOf } from "../../../../../utils/visitWhen";
 import { useFhirObservations } from "../../../../../hooks/useFhirObservations";
 import { ownedRead } from "../../../../../hooks/usePatientRecordStream";
 import { EmptyState } from "../../../../../components/ui/empty-state";
@@ -200,6 +202,8 @@ const VisitBody = ({ event, patientId, onSelect }: { event: RecordEvent; patient
     const conditions = useFhirConditions();
     const documents = useFhirDocumentReferences();
     const encountersList = ownedRead(encounters, encounters.encountersList).list;
+    const appointmentReads = useFhirAppointments();
+    const appointmentsList = ownedRead(appointmentReads, appointmentReads.appointmentsList).list;
     const { list: observationsList, error: observationsError, incomplete: readingsIncomplete } = ownedRead(observations, observations.observationsList);
     const { list: diagnosticReportsList, error: reportsError, incomplete: resultsIncomplete } = ownedRead(reports, reports.diagnosticReportsList);
     const { list: clinicalImpressionsList, loading: notesPending, incomplete: notesIncomplete } = ownedRead(impressions, impressions.clinicalImpressionsList);
@@ -228,9 +232,10 @@ const VisitBody = ({ event, patientId, onSelect }: { event: RecordEvent; patient
                 conditionsList,
                 documentReferencesList,
                 diagnosticReportsList,
+                appointmentStartOf(appointmentsList),
             )
             : undefined,
-        [encounter, clinicalImpressionsList, observationsList, conditionsList, documentReferencesList, diagnosticReportsList],
+        [encounter, clinicalImpressionsList, observationsList, conditionsList, documentReferencesList, diagnosticReportsList, appointmentsList],
     );
     // A refused part is not shared with this reader; only a failed one is worth another try.
     const parts: [unknown, boolean | undefined, string][] = [
@@ -250,7 +255,7 @@ const VisitBody = ({ event, patientId, onSelect }: { event: RecordEvent; patient
     if (notesLoading || conditionsLoading || documentsLoading) {
         return <Skeleton className="h-[90px] w-full rounded-[9px]" />;
     }
-    const nothing = detail.notes.length + detail.vitals.length + detail.diagnoses.length
+    const nothing = detail.notes.length + detail.vitals.length + detail.readings.length + detail.diagnoses.length
         + detail.results.length + detail.documents.length === 0;
 
     return (
@@ -264,10 +269,13 @@ const VisitBody = ({ event, patientId, onSelect }: { event: RecordEvent; patient
                     </div>
                 </div>
             ))}
-            {detail.vitals.length > 0 && (
-                <>
-                    <Heading>Vitals linked to this visit</Heading>
-                    {detail.vitals.map((vital) => (
+            {[
+                { title: 'Vitals linked to this visit', readings: detail.vitals },
+                { title: 'Other readings linked to this visit', readings: detail.readings },
+            ].map((group) => group.readings.length > 0 && (
+                <Fragment key={group.title}>
+                    <Heading>{group.title}</Heading>
+                    {group.readings.map((vital) => (
                         <div key={vital.id} className="chart-record-line">
                             <span>{vital.label}</span>
                             <b>{vital.value}</b>
@@ -276,8 +284,8 @@ const VisitBody = ({ event, patientId, onSelect }: { event: RecordEvent; patient
                             )}
                         </div>
                     ))}
-                </>
-            )}
+                </Fragment>
+            ))}
             {detail.diagnoses.length > 0 && (
                 <>
                     <Heading>Diagnosed at this visit</Heading>
@@ -292,7 +300,15 @@ const VisitBody = ({ event, patientId, onSelect }: { event: RecordEvent; patient
             {detail.results.length > 0 && (
                 <>
                     <Heading>Results from this visit</Heading>
-                    {detail.results.map((result) => (
+                    {detail.results.map((result) => result.resourceType === 'Observation' ? (
+                        <div key={`Observation/${result.id}`} className="chart-record-line">
+                            <span>{result.label}</span>
+                            <b>{result.value}</b>
+                            {result.interpretation && (
+                                <span className={result.reassuring ? 'chart-record-flag is-ok' : 'chart-record-flag'}>{result.interpretation}</span>
+                            )}
+                        </div>
+                    ) : (
                         <button
                             key={result.id}
                             type="button"

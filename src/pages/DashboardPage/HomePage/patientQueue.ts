@@ -1,3 +1,4 @@
+import { isAwaitingPractice } from "../../../utils/appointmentAwaitingPractice";
 import type { Appointment, CommunicationRequest } from "fhir/r4";
 import { selectCounts, type Countable } from "../../../utils/counting/countingSelector";
 
@@ -223,6 +224,17 @@ export const buildPatientQueue = (items: QueueItem[], now: Date = new Date()): Q
     const kinds = [...new Set(inTier.map((entry) => entry.item.kind))];
     const visible = kinds.map((kind) => {
       const ofKind = inTier.filter((entry) => entry.item.kind === kind);
+      if (kind === "appointment") {
+        const requestTime = (item: QueueItem) => {
+          if (item.opens?.kind !== "appointment" || !isAwaitingPractice(item.opens.appointment)) return undefined;
+          return Date.parse(item.opens.appointment.created ?? item.opens.appointment.meta?.lastUpdated ?? "") || 0;
+        };
+        ofKind.sort((a, b) => {
+          const first = requestTime(a.item), second = requestTime(b.item);
+          return (tier === "now" ? -1 : 1) * (Number(second !== undefined) - Number(first !== undefined))
+            || (first !== undefined && second !== undefined ? second - first : 0);
+        });
+      }
       const [lead, ...peers] = ofKind;
       const peerItems = peers.map((entry) => entry.item);
       return {

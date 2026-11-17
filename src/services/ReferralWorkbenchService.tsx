@@ -1,8 +1,10 @@
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
+import type { SaveTransport } from '../utils/saveOperation';
 import type { IValueSet } from './ValueSetService.tsx';
 import { useCallback } from 'react';
 import type { Bundle, ServiceRequest } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
-import { useHttpService } from './HttpService.tsx';
+import { UnreadableWriteAnswerError, useHttpService } from './HttpService.tsx';
 import type { ReferralRequestScope } from '../utils/referralRequestScope';
 import { readReferralContacts } from '../utils/referralContactHistory';
 
@@ -222,6 +224,7 @@ export interface ReferralFaxResult {
     printedCode: string;
     /** Whether the send was also written to the coordinator's own contact log. */
     contactRecorded: boolean;
+    contacts?: ReferralContactAttempt[];
 }
 
 /**
@@ -565,21 +568,8 @@ export const useReferralWorkbenchService = () => {
  * problem; a client that could name the requester could attribute a referral to another practice.
  */
     const placeReferral = useCallback(
-        async (request: PlaceReferralRequest): Promise<{ id?: string }> =>
-            /*
- * The patient goes in the QUERY STRING as well as the body, and that is not redundancy.
- * This route is gated on patient access, and the gate runs in an API Gateway request
- * authorizer, which never receives a body - it resolves the patient from a path id or a
- * query parameter and refuses when it finds neither. Without this the call is denied
- * before any handler sees it, and the log line is "No patient ID found for access
- * validation" while the browser is told only that it is not authorized.
- *
- * Named `subject` to match the field it duplicates. Every other collection POST in this
- * client does the same with `patient`; the validator accepts patient, subject or for.
- */
-            post<{ id?: string }>(
-                `${SERVICE_REQUEST_API_URL}/ServiceRequest?subject=${encodeURIComponent(`Patient/${request.patientId}`)}`,
-                {
+        async (request: PlaceReferralRequest, transport?: SaveTransport, source?: EntrySource): Promise<{ id?: string }> => {
+            const resource = {
                     resourceType: 'ServiceRequest',
                     status: 'active',
                     intent: 'order',
@@ -633,8 +623,15 @@ export const useReferralWorkbenchService = () => {
                         }
                         : {}),
                     ...(request.note ? { note: [{ text: request.note }] } : {}),
-                },
-            ),
+                };
+            const answer = await post<{ id?: string }>(
+                `${SERVICE_REQUEST_API_URL}/ServiceRequest?subject=${encodeURIComponent(`Patient/${request.patientId}`)}`,
+                source === undefined ? resource : ownEntryBody('nativeEntry', resource, source),
+                transport,
+            );
+            if (typeof answer?.id !== 'string' || !answer.id.trim()) throw new UnreadableWriteAnswerError();
+            return answer;
+        },
         [post],
     );
 

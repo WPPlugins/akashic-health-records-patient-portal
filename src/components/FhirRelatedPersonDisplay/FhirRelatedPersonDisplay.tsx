@@ -1,5 +1,5 @@
 import { scannedPhotoSrc } from "../../utils/fhirPhoto";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { RelatedPerson } from "fhir/r4";
 import { SquarePen, UserRound } from "lucide-react";
 import Contacts from "./Contacts.tsx";
@@ -35,12 +35,13 @@ export const FhirRelatedPersonDisplay: React.FC<
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [currentRelatedPerson, setCurrentRelatedPerson] =
       useState<RelatedPerson | undefined>(relatedPerson);
+  useEffect(() => setCurrentRelatedPerson(relatedPerson), [relatedPerson]);
 
   // RelatedPerson is now a thin link (Slice A, Phase 1) - no name/gender/birthDate/address on the
   // resource itself. Name + contact are resolved from the scoped server-side identity projection;
   // relationship stays sourced from the RP resource (still on the thin link).
   const { name: projectedName, contact: projectedContact } = useRelatedPersonIdentity(
-    currentRelatedPerson?.id,
+    currentRelatedPerson?.id, currentRelatedPerson?.name,
   );
 
   const handleUpdateRelatedPerson = async (

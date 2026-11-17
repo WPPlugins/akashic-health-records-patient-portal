@@ -59,6 +59,19 @@ export const isToday = (iso: string | undefined, now: number): boolean => {
  * patient self-books, whatever day they booked FOR - the drawing's own "Thu - self-booked 2:30pm" row is
  * two days out, and scoping Needs you to today would silently drop most requests.
  */
+/**
+ * Only a load that answered for a visit may drop it; one whose reads failed keeps what it could not re-read.
+ * `answeredIds` covers every visit a read returned, including ones the board then hid (a cancellation), so a
+ * failed read elsewhere never brings back an old copy this load saw cancelled.
+ */
+export const keepUnanswered = (
+  current: readonly Appointment[],
+  answered: readonly Appointment[],
+  answeredIds: ReadonlySet<string | undefined> = new Set(answered.map((appointment) => appointment.id)),
+): Appointment[] => {
+  return [...answered, ...current.filter((appointment) => appointment.id && !answeredIds.has(appointment.id))];
+};
+
 export const frontDeskBoardAppointments = (
   appointments: readonly Appointment[],
   now: number,

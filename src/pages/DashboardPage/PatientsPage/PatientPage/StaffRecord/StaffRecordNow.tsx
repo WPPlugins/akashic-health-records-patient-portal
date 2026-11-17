@@ -11,6 +11,7 @@ import { EmptyState } from "../../../../../components/ui/empty-state";
 import { ResourceListStatus } from "../../../../../components/ui/resource-list-status";
 import { Skeleton } from "../../../../../components/ui/skeleton";
 import { healthSummary, medicinesNotCurrent } from "../../../../../utils/patientHealthSummary";
+import { ConditionRecordLinks } from "../../../../../components/ConditionRecordLinks/ConditionRecordLinks";
 
 // Each state section's full list in the chart, relative to the Record section.
 const LIST_PATHS: Record<string, { path: string; label: string }> = {
@@ -140,6 +141,12 @@ export const StaffRecordNow = ({ onAbout, onOpen }: StaffRecordNowProps) => {
                                     </>
                                 );
                                 const shell = row.critical ? "chart-record-staterow is-critical" : "chart-record-staterow";
+                                if (row.records) return (
+                                    <div key={row.id} className={shell}>
+                                        <b>{row.title}</b>
+                                        <ConditionRecordLinks records={row.records} onAbout={onAbout} />
+                                    </div>
+                                );
                                 return section.key === "conditions" && row.id ? (
                                     <button
                                         key={row.id}

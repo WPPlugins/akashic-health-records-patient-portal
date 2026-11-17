@@ -1,5 +1,10 @@
-import type { MedicationRequest, MedicationStatement } from "fhir/r4";
+import type { MedicationRequest, MedicationStatement, Reference } from "fhir/r4";
 import { isFromAnotherHealthSystem } from "./personalRecordSource";
+
+export const medicationSourcePerson = (value: Reference | undefined): Reference | undefined => {
+    const actor = (value as { actor?: Reference } | undefined)?.actor;
+    return actor && typeof actor === "object" && !Array.isArray(actor) ? actor : value;
+};
 
 // What a medication record says, from its own status, intent and negation only, for every list and summary. A prescription
 // is a recorded order, not proof it is taken; a statement is reported use; anything else stays visible in its own words.
@@ -68,6 +73,47 @@ export const requestMeaning = (request: Pick<MedicationRequest, "status" | "inte
         status === "active" ? undefined : said(REQUEST_STATUS, status, "Status not recorded"),
     ].filter(Boolean).join(" · ");
     return { group: "other", label };
+};
+
+/** Today's calendar day on this device, as YYYY-MM-DD. */
+export const todayKey = (): string => {
+    const at = new Date();
+    return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+};
+
+/**
+ * A prescription whose fill period has ended. Its validity end says the prescription can no longer be
+ * filled; it does not say the patient stopped taking the medicine, so it is called expired, never ended.
+ */
+export const prescriptionExpired = (request: Pick<MedicationRequest, "dispenseRequest">, today: string): boolean => {
+    const end = request.dispenseRequest?.validityPeriod?.end?.slice(0, 10);
+    return Boolean(end && /^\d{4}-\d{2}-\d{2}$/.test(end) && end < today);
+};
+
+/**
+ * A prescription whose prescribed dosing period has ended: every dose instruction carries an end date, and
+ * the last of them is before today. It says what the prescriber wrote, not that the patient stopped taking it.
+ */
+export const prescribedPeriodEnded = (request: Pick<MedicationRequest, "dosageInstruction">, today: string): boolean => {
+    const ends = (request.dosageInstruction ?? []).map((dose) => dose.timing?.repeat?.boundsPeriod?.end?.slice(0, 10));
+    return ends.length > 0 && ends.every((end) => Boolean(end && /^\d{4}-\d{2}-\d{2}$/.test(end) && end < today));
+};
+
+/**
+ * The request's meaning on a given day: a current or outside prescription past its fill period, or past
+ * the dosing period it was prescribed for, is history.
+ */
+export const requestMeaningOn = (
+    request: Pick<MedicationRequest, "status" | "intent" | "doNotPerform" | "extension" | "dispenseRequest" | "dosageInstruction">,
+    today: string,
+): MedicationMeaning => {
+    const meaning = requestMeaning(request);
+    if (meaning.group !== "current" && meaning.group !== "elsewhere") return meaning;
+    const word = prescriptionExpired(request, today) ? "Prescription expired"
+        : prescribedPeriodEnded(request, today) ? "Prescribed period ended"
+            : undefined;
+    if (!word) return meaning;
+    return { group: "past", label: isFromAnotherHealthSystem(request) ? `${importedRequestWord(request.intent)} · ${word}` : word };
 };
 
 export const statementMeaning = (statement: Pick<MedicationStatement, "status">): MedicationMeaning => {

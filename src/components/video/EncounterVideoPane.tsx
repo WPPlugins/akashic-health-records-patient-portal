@@ -45,8 +45,17 @@ export const EncounterVideoPane: React.FC<Props> = ({ encounterId, encounterStat
     const changesAt = previsit ? nextPrevisitChange(previsitSlot, now) : undefined;
     useEffect(() => {
         if (changesAt === undefined) return undefined;
-        const timer = setTimeout(() => setNow(Date.now()), Math.min(Math.max(changesAt - Date.now(), 0) + 1, 2 ** 31 - 1));
-        return () => clearTimeout(timer);
+        const tick = () => setNow(Date.now());
+        const timer = setTimeout(tick, Math.min(Math.max(changesAt - Date.now(), 0) + 1, 2 ** 31 - 1));
+        // A long timer runs late after the computer sleeps or while the browser slows a tab, so the clock is
+        // also checked every 15 seconds and whenever the page is shown again.
+        const check = setInterval(() => { if (Date.now() >= changesAt) tick(); }, 15_000);
+        document.addEventListener('visibilitychange', tick);
+        return () => {
+            clearTimeout(timer);
+            clearInterval(check);
+            document.removeEventListener('visibilitychange', tick);
+        };
     }, [changesAt]);
 
     // Scope, not decoration - and now a DISCLOSURE scope. A practitioner can have this pane open on

@@ -69,6 +69,8 @@ export interface FormTokenFieldProps {
   maxLength?: number
   maxSuggestions?: number
   tokenizeOnSpace?: boolean
+  /** Add what is typed as a token when the field loses focus, as WP's prop of the same name. */
+  tokenizeOnBlur?: boolean
   messages?: FormTokenFieldMessages
   className?: string
   id?: string
@@ -107,6 +109,7 @@ function FormTokenField({
   maxLength,
   maxSuggestions = 100,
   tokenizeOnSpace = false,
+  tokenizeOnBlur = false,
   messages,
   className,
   id,
@@ -315,6 +318,7 @@ function FormTokenField({
             onBlur={() => {
               setFocused(false)
               setActiveIndex(-1)
+              if (tokenizeOnBlur && input.trim()) addToken(input)
             }}
             // bg-card, not bg-transparent: index.css forces `background-color: #fff` on every input
             // in the portal root, and that beats a plain utility class. Matching the wrapper is the

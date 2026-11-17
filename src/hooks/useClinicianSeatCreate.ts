@@ -9,6 +9,7 @@ import { SaveRetiredError, useSaveScope, type SaveOperation } from '../utils/sav
 import { clinicianSeatRefusedAsRead, isProtectedNonclinicalRole, clinicianSeatReferences, clinicianSeatScopeDigest, clinicianSeatIntentDigest, ClinicianSeatReferenceUnavailable,
     type ClinicianSeatCreateReference, type ClinicianSeatClientScope, type ClinicianSeatCreateResult,
     type KeyedClinicianSeatCreateResult } from '../utils/clinicianSeatCreate';
+import { legacySession, stackSessionStorage } from '../utils/stackScopedStorage';
 
 export interface ClinicianSeatSave extends SaveOperation { clientScope: ClinicianSeatClientScope; isCurrentScope(): boolean }
 interface Options {
@@ -47,7 +48,7 @@ export const useClinicianSeatCreate = (options: Options) => {
         if (options.references) return options.references;
         try {
             const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
-            return clinicianSeatReferences(window.sessionStorage, navigation?.type !== 'reload');
+            return clinicianSeatReferences(stackSessionStorage, navigation?.type !== 'reload', legacySession);
         } catch { return clinicianSeatReferences(undefined); }
     }, [options.references]);
     const payload = useRef<{ key: string; operationId: string; body: ExtendedPractitionerRole }>();

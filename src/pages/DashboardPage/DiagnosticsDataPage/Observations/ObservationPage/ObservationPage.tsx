@@ -24,6 +24,9 @@ import { toLocalDateTimeInput } from '../../../../../utils/dateUtils';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
 import { observationPractice } from '../../../../../utils/observationPractice';
 import { GENERIC_ENTRY_HELD_NOTE, editDropsSourceNote, releasableOriginOf } from '../../../../../utils/releaseOrigin';
+import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../../utils/conditionContentClass';
 
 const EditObservationPage: React.FC = () => {
     const { observationId } = useParams<{ observationId: string }>();
@@ -269,6 +272,7 @@ const EditObservationPage: React.FC = () => {
     // The version the form was opened on: a newer one arriving while the form holds changes is shown beside them,
     // and Save is made only over the version opened or reviewed (see useEditBaseline).
     const baseline = useEditBaseline<Observation, Record<string, unknown>>({ formOf, read, write, onFill });
+    const ownEntry = useOwnEntryAnswer(`${patientState?.id ?? ''}:${observationId ?? 'new'}`, baseline.opening, isNew, OWN_ENTRY_PRODUCERS.Observation);
     // The first read opens the record; any later copy of it (a second read, the list's) is an arrival, so it never
     // fills over a draft.
     const init = baseline.arrive;
@@ -349,6 +353,7 @@ const EditObservationPage: React.FC = () => {
         setSuccess(undefined);
         try {
             await reloadBaseline({ baseline, operation, readNow: (transport) => fetchObservation(id, true, transport) });
+            if (operation.belongs()) ownEntry.clear();
         } catch (reloadError) {
             if (isSaveRetired(reloadError)) return;
             setError('We could not load this record. Select Reload record to try again.');
@@ -426,7 +431,7 @@ const EditObservationPage: React.FC = () => {
                 try {
                     // A confirmed answer settles its own operation, even one that arrives after the page moved on.
                     await operation.step(async () => {
-                        const created = await createObservationOnce(transformToFhirObservation(data, patientState, encounterState), operationId, operation.transport);
+                        const created = await createObservationOnce(transformToFhirObservation(data, patientState, encounterState), operationId, operation.transport, ownEntry.source);
                         createOperation.settled(operationId);
                         return created;
                     }, true);
@@ -463,7 +468,7 @@ const EditObservationPage: React.FC = () => {
                     write: (basedOn, transport) => updateObservation({
                         id: observation?.id,
                         ...transformToFhirObservation(data)
-                    }, basedOn, transport),
+                    }, basedOn, transport, ownEntry.source),
                 });
                 if ('retired' in outcome) return;
                 if ('refused' in outcome) {
@@ -473,6 +478,7 @@ const EditObservationPage: React.FC = () => {
                 }
             }
 
+            ownEntry.clear();
             setSuccess(`Observation ${isNew ? 'created' : 'updated'} successfully.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
@@ -535,7 +541,9 @@ const EditObservationPage: React.FC = () => {
                             )}
                         </AppHeader>
 
-                        {!readOnly && (() => {
+                        {!readOnly && ownEntry.asks && <OwnEntryQuestion name="observation-own-entry" value={ownEntry.source}
+                            onChange={ownEntry.setSource} editing={ownEntry.editing} disabled={submitting || Boolean(baseline.stale) || (isNew && Boolean(createOperation.earlier))}/>}
+                        {!readOnly && !ownEntry.asks && (() => {
                             const origin = isNew ? undefined : releasableOriginOf(observation);
                             const note = isNew ? GENERIC_ENTRY_HELD_NOTE : origin ? editDropsSourceNote(origin) : undefined;
                             return note && <p role="note" className="text-sm text-ink-muted">{note}</p>;

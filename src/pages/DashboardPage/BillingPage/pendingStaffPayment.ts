@@ -1,3 +1,4 @@
+import { legacyHoldMatches, legacyLocal, stackLocalStorage } from '../../../utils/stackScopedStorage';
 // A staff payment whose outcome is unknown, kept per practice and invoice until the same key is confirmed or
 // refused, so closing the dialog, the tab or the browser never turns one payment into two.
 export interface PendingStaffPayment {
@@ -13,7 +14,7 @@ const slot = (orgId: string, invoiceId: string) => `${PREFIX}${orgId}.${invoiceI
 export const readPendingStaffPayment = (orgId: string, invoiceId: string): PendingStaffPayment | null => {
     const name = slot(orgId, invoiceId);
     try {
-        const raw = window.localStorage.getItem(name);
+        const raw = stackLocalStorage.getItem(name);
         if (!raw) return null;
         const value = JSON.parse(raw) as Partial<PendingStaffPayment>;
         return typeof value.key === 'string' && typeof value.cents === 'number'
@@ -24,11 +25,15 @@ export const readPendingStaffPayment = (orgId: string, invoiceId: string): Pendi
     }
 };
 
+/** Whether a payment for this invoice was left unconfirmed before the last update; it is never sent again from here. */
+export const legacyStaffPaymentHeld = (orgId: string, invoiceId: string): boolean =>
+    legacyHoldMatches(legacyLocal, slot(orgId, invoiceId), (value) => typeof value.key === 'string' && typeof value.cents === 'number');
+
 export const writePendingStaffPayment = (orgId: string, invoiceId: string, pending: PendingStaffPayment | null): void => {
     const name = slot(orgId, invoiceId);
     try {
-        if (pending) window.localStorage.setItem(name, JSON.stringify(pending));
-        else window.localStorage.removeItem(name);
+        if (pending) stackLocalStorage.setItem(name, JSON.stringify(pending));
+        else stackLocalStorage.removeItem(name);
     } catch {
         if (pending) fallback.set(name, pending);
         else fallback.delete(name);

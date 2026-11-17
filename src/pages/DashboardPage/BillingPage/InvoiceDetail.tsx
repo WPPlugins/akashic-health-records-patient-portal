@@ -1,3 +1,4 @@
+import { retainPaymentReturn, paymentReturnSubject } from '../../../utils/paymentReturnSession';
 // src/pages/DashboardPage/BillingPage/InvoiceDetail.tsx
 // Phase 2 invoicing, Task 6: a read view of one invoice - invoice number, patient reference, status
 // badge, line items, and the total - plus the status-only actions gated by `canManage` AND the invoice's
@@ -6,10 +7,9 @@
 // issued -> Mark as paid, Void
 // balanced / cancelled / entered-in-error -> read-only, no actions
 // Callers pass either `invoiceId` (this component fetches it via InvoiceService.fetchInvoice) or an
-// already-loaded `invoice` (e.g. a row a list already has in hand) - the prop resource always wins so a
-// realtime row replacement (Task 7's broadcast hook) is reflected immediately. Not yet wired into a page:
-// Task 8 (BillingPage's list) and Task 9 (receptionist tab + patient portal) mount this.
+// already-loaded `invoice`. A current by-id read checks a cached row; newer broadcasts still win.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { OverlayActions } from '../../../components/ui/overlay-actions';
 import type { Invoice, PaymentReconciliation } from 'fhir/r4';
 import { Checkbox } from '../../../components/ui/checkbox';
@@ -19,8 +19,10 @@ import { useInvoiceServiceContext, usePaymentServiceContext } from '../../../ser
 import { useAuthServiceContext } from '../../../services/AuthService.tsx';
 import { useOptionalBillingContext } from '../../../services/BillingContext';
 import { buildCheckoutUrls, parsePartialPayAmount } from '../../../utils/paymentFlow';
+import { formatPhoneNumber } from '../../../utils/phoneNumber';
 import {
     buildCheckoutRequestBody,
+    legacyCheckoutHeld,
     readCheckoutAttempt,
     writeCheckoutAttempt,
     type CheckoutAttempt,
@@ -45,7 +47,8 @@ import { formatMoney } from '../../../utils/money';
 import { formatDate } from '../../../utils/dateUtils';
 import InvoiceEditor from './InvoiceEditor';
 import RecordPaymentModal from './RecordPaymentModal';
-import { readPendingStaffPayment, writePendingStaffPayment } from './pendingStaffPayment';
+import { legacyStaffPaymentHeld, readPendingStaffPayment, writePendingStaffPayment } from './pendingStaffPayment';
+import { LEGACY_HOLD_MESSAGE } from '../../../utils/stackScopedStorage';
 import { paymentRefusal } from './staffPaymentRefusal';
 import { HttpError } from '../../../services/HttpService.tsx';
 import { useInvoicePayLinkService } from '../../../services/InvoicePayLinkService.tsx';
@@ -62,13 +65,16 @@ import { invoiceNumberOf, pastDueWithRemaining, invoiceState } from './invoiceDi
 import { InvoiceStatusMark } from './InvoiceStatusMark';
 import { PAY_FROM_PRACTICE_MESSAGE, PRACTICE_READ_DEADLINE_MS } from './usePatientBills';
 import { ownedRead, type ReadRequest } from '../../../utils/ownedRead';
-import { viewerEpoch, writeThroughViewer } from '../../../utils/writeThroughHold';
+import { compareVersions, holdWrite, startWrite, viewerEpoch, writeThroughViewer } from '../../../utils/writeThroughHold';
 import { useSaveScope, type SaveOperation } from '../../../utils/saveOperation';
+import { useRereadOnReturn } from '../../../hooks/useRereadOnReturn';
 
 export type InvoiceDetailProps = {
     // Provide exactly one: an id to fetch, or an already-loaded resource. Both absent renders "not found".
     invoiceId?: string;
     invoice?: Invoice;
+    /** Re-read this bill directly after its background payment confirmation changes. */
+    refreshVersion?: number;
     onChanged: (invoice: Invoice) => void;
     canManage: boolean;
     // Whether to render the "Invoice {number}" heading in this body. Default false: the two dialog mounts
@@ -94,7 +100,12 @@ export type InvoiceDetailProps = {
 
 type StatusModalState = { action: InvoiceStatusAction } | null;
 
-const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, showInvoiceNumber = false, patientPay = false, patientView = false, statusInHeader = false, practiceId, patientsHost = false }: InvoiceDetailProps) => {
+// Practices whose checkout answered that they take no online payment. Kept for the page load, so a bill opened
+// again does not offer Pay a second time; the public settings can say a gateway is connected when checkout knows better.
+const practicesWithoutOnlinePay = new Set<string>();
+
+const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChanged, canManage, showInvoiceNumber = false, patientPay = false, patientView = false, statusInHeader = false, practiceId, patientsHost = false }: InvoiceDetailProps) => {
+    const readId = invoiceId ?? invoiceProp?.id;
     const { fetchInvoice, setInvoiceStatus, setInvoicePartialPay, fetchInvoicePayments, recordPayment, fetchInvoiceAtPractice, fetchInvoicePaymentsAtPractice } = useInvoiceServiceContext();
     // On the patients host every read goes through the bill's owning practice, bounded and cancelled with the effect
     // that started it; with no owner known there is nothing to read. A ledger that stopped short is not a balance.
@@ -112,13 +123,21 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
         return ledger.payments;
     };
     const { createCheckout, getPaymentSessionStatus } = usePaymentServiceContext();
-    const { currentOrganization } = useAuthServiceContext();
+    const { currentOrganization, credentialEpoch, actingAs, wpOrganization } = useAuthServiceContext();
     const orgId = currentOrganization?.id ?? '';
+    // Payment runs through the bill's own practice: the signed-in one, or on the patients host the one that issued it.
+    const payPractice = patientsHost ? practiceId ?? '' : orgId;
+    const hostPractice = patientsHost ? payPractice : undefined;
     const billing = useOptionalBillingContext();
 
     const [invoice, setInvoice] = useState<Invoice | undefined>(invoiceProp);
     const [loading, setLoading] = useState(false);
     const [loadError, setLoadError] = useState<string | undefined>();
+    const invoiceRef = useRef(invoice);
+    invoiceRef.current = invoice;
+    const changedRef = useRef(onChanged);
+    changedRef.current = onChanged;
+    const [readAttempt, setReadAttempt] = useState(0);
 
     // Task 8: the invoice's payment ledger, fetched separately from the invoice resource itself (Task 7's
     // GET /R4/PaymentReconciliation?invoice=<id>). Powers the paid/remaining/partially-paid summary and
@@ -148,7 +167,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     const [paySubmitting, setPaySubmitting] = useState(false);
     // Paying online was refused: said once, and not offered again for the same viewer, practice and invoice.
     const [refusedFor, setRefusedFor] = useState<string | undefined>();
-    const [payAtDesk, setPayAtDesk] = useState(false);
+    const [payAtDesk, setPayAtDesk] = useState(() => practicesWithoutOnlinePay.has(payPractice));
     const [payError, setPayError] = useState<string | undefined>();
     // The original attempt's outcome is still unknown (202/503, a lost response, a network failure):
     // offer "Check again" on the SAME operation id, never a fresh Pay.
@@ -157,7 +176,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     // retry (if the patient chooses to continue) starts a brand-new operation id.
     const [payChanged, setPayChanged] = useState<{ remainingCents: number; currency: string; allowPartial: boolean } | undefined>();
     // An earlier attempt is still open at the provider while another amount was pressed: offered as itself.
-    const [payOpen, setPayOpen] = useState<{ url: string; amountCents: number } | undefined>();
+    const [payOpen, setPayOpen] = useState<{ url: string; amountCents: number; successUrl: string; cancelUrl: string } | undefined>();
     // Who is paying what, where. Every change of opening - viewer, practice or invoice - and unmounting retires
     // the checkouts started before it for good, so returning to an earlier opening does not revive them; the
     // viewer's epoch is also read live, for a sign-in change that has not re-rendered this page yet.
@@ -169,7 +188,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     const payScope = useSaveScope(scope);
     useEffect(() => {
         setPaySubmitting(false);
-        setPayAtDesk(false);
+        setPayAtDesk(practicesWithoutOnlinePay.has(payPractice));
         setPayError(undefined);
         setPayPending(false);
         setPayChanged(undefined);
@@ -189,24 +208,35 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     const [partialPaySubmitting, setPartialPaySubmitting] = useState(false);
     const [partialPayError, setPartialPayError] = useState<string | undefined>();
 
-    // A prop resource always wins over fetching - it's the freshest copy the caller has (e.g. right after
-    // this same component's own onChanged, or a live broadcast replacing the row). Only fetch when the
-    // caller instead hands us just an id. fetchInvoice/setInvoiceStatus are deliberately left out of the
-    // dependency array (InvoiceService's identity churns whenever its shared invoiceList cache changes) -
-    // this effect keys purely on invoice identity, matching InvoiceEditor's own reset-effect precedent.
+    useRereadOnReturn(() => setReadAttempt(attempt => attempt + 1), !editorOpen && !recordOpen && !statusModal && !actionSubmitting);
+
+    // A list or broadcast can supply a newer copy while the by-id read is still in flight.
     useEffect(() => {
         if (invoiceProp) {
-            setInvoice(invoiceProp);
+            setInvoice(current => current?.id === invoiceProp.id && compareVersions(invoiceProp, current) === -1 ? current : invoiceProp);
             setLoadError(undefined);
-            return;
         }
-        if (!invoiceId) return;
+    }, [invoiceProp]);
+
+    useEffect(() => {
+        const id = readId;
+        if (!id) return;
         let active = true;
+        const epoch = viewerEpoch();
+        const started = startWrite();
         const track = new Set<AbortController>();
         setLoading(true);
         setLoadError(undefined);
-        readInvoice(invoiceId, false, track)
-            .then((fetched) => { if (active) setInvoice(fetched); })
+        readInvoice(id, true, track)
+            .then((fetched) => {
+                if (!active || viewerEpoch() !== epoch || fetched.id !== id) return;
+                const current = invoiceRef.current;
+                if (current?.id === id && compareVersions(fetched, current) === -1) return;
+                // Keep an observed newer version while the search index catches up.
+                if (current?.id === id && compareVersions(fetched, current) === 1) holdWrite(fetched, Date.now(), started);
+                setInvoice(fetched);
+                changedRef.current(fetched);
+            })
             .catch((fetchError) => {
                 console.error('Failed to load invoice:', fetchError);
                 if (active) setLoadError('Could not load the invoice. Try again.');
@@ -217,7 +247,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             track.forEach((controller) => controller.abort());
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [invoiceProp, invoiceId, practiceId, patientsHost]);
+    }, [readId, practiceId, patientsHost, scope, readAttempt, refreshVersion]);
 
     // Fetch the payment ledger whenever we have an invoice to show one for - on mount, when the caller
     // swaps in a fresh `invoice` prop (e.g. a live broadcast replacing the row one level up), and after any
@@ -275,7 +305,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
         }
     };
 
-    // Void is a status write. Paid is not: Mark as Paid records the remaining balance as a payment.
+    // Void is a status write. Paid is not: Record full payment records the remaining balance as a payment.
     const handleConfirmStatus = async (status: InvoiceConfirmedStatus) => {
         if (!invoice) return;
         if (status === 'balanced') {
@@ -324,9 +354,13 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
         }
     };
 
-    // Record payment and Mark as Paid share one path: one key per amount, kept until the server confirms it.
+    // Record payment and Record full payment share one path: one key per amount, kept until the server confirms it.
     // Only a confirmed record or an explicit refusal clears the key; every other answer keeps it for a replay.
     const recordStaffPayment = async (id: string, amountCents: number): Promise<'recorded' | 'refused' | 'uncertain'> => {
+        if (!readPendingStaffPayment(orgId, id) && legacyStaffPaymentHeld(orgId, id)) {
+            setActionError(LEGACY_HOLD_MESSAGE);
+            return 'refused';
+        }
         const attempt = readPendingStaffPayment(orgId, id) ?? { key: crypto.randomUUID(), cents: amountCents };
         writePendingStaffPayment(orgId, id, attempt);
         let result: RecordedPayment | undefined;
@@ -408,7 +442,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     // server independently re-validates it regardless (client validation is UX only).
     // The viewer+practice+invoice key the pending-attempt store is scoped by (opening.current.scope
     // already carries exactly this, generation aside).
-    const checkoutScope = () => ({ viewer: writeThroughViewer() ?? '', practiceId: orgId, invoiceId: invoice?.id ?? '' });
+    const checkoutScope = () => ({ viewer: writeThroughViewer() ?? '', practiceId: payPractice, invoiceId: invoice?.id ?? '' });
 
     // A stored attempt with no stored request: read by its session when it has one, never created or replayed. Paid and
     // settled, or ended unpaid, disposes of it; anything else leaves it unresolved, said so, with Check again.
@@ -426,7 +460,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
                 unresolved();
                 return;
             }
-            const status = await getPaymentSessionStatus(attempt.sessionId, attempt.operationId, operation.transport);
+            const status = await getPaymentSessionStatus(attempt.sessionId, attempt.operationId, operation.transport, hostPractice);
             if (!current()) return;
             if (status.settled) {
                 writeCheckoutAttempt(viewer, practiceId, id, null);
@@ -486,6 +520,12 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             operation.retire();
             return;
         }
+        if (!existing && legacyCheckoutHeld(viewer, practiceId, id)) {
+            setActionError(LEGACY_HOLD_MESSAGE);
+            setPaySubmitting(false);
+            operation.retire();
+            return;
+        }
         const reconciling = Boolean(existing);
         // An attempt kept before its request was stored cannot be sent again as first sent: rebuilt from today's policy
         // and addresses it would be another request under its id. It is only ever checked, and stays unresolved until a
@@ -508,7 +548,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
                     currency: (invoice.totalGross?.currency ?? 'USD').toLowerCase(),
                     allowPartial: readInvoiceAllowPartialPay(invoice),
                 },
-                ...buildCheckoutUrls(window.location.origin, window.location.pathname, window.location.hash),
+                ...buildCheckoutUrls(window.location.origin, window.location.pathname, window.location.hash, id, window.location.search, hostPractice),
             });
         }
         // What was pressed is what is stored: a press of another amount only checks the stored one.
@@ -527,7 +567,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
         const clear = () => writeCheckoutAttempt(viewer, practiceId, id, null);
 
         try {
-            const answered = await createCheckout(request, operation.transport);
+            const answered = await createCheckout(request, operation.transport, hostPractice);
             // An answer for another viewer, practice or invoice than the one now shown neither redirects nor speaks.
             if (!current()) return;
             setPayPending(false);
@@ -539,9 +579,11 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             if (outcome.kind === 'ready') {
                 writeCheckoutAttempt(viewer, practiceId, id, { ...attempt, request, currency: outcome.currency, sessionId: outcome.sessionId });
                 if (!asPressed) {
-                    setPayOpen({ url: outcome.url, amountCents: outcome.amountCents });
+                    setPayOpen({ url: outcome.url, amountCents: outcome.amountCents, successUrl: request.successUrl, cancelUrl: request.cancelUrl });
                     return;
                 }
+                retainPaymentReturn(request.successUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
+                retainPaymentReturn(request.cancelUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
                 window.location.assign(outcome.url); // leaving the SPA for Stripe's hosted page
                 return; // keep the spinner up through navigation
             }
@@ -587,6 +629,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             }
             clear();
             if (outcome.code === 'no_payment_gateway') {
+                if (payPractice) practicesWithoutOnlinePay.add(payPractice);
                 setPayAtDesk(true);
             } else if (outcome.code === 'invoice_not_payable') {
                 setPayError('This invoice can no longer be paid online. Please contact the practice.');
@@ -684,7 +727,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     const canIssue = canManage && invoice.status === 'draft';
     // Only against a ledger that was read, so the amount offered is what is really still owed.
     const canRecordPayment = canManage && invoice.status === 'issued' && paymentsRead === 'ready' && remaining > 0;
-    // Mark as Paid records exactly that remaining amount, so it needs the same read ledger.
+    // Record full payment records exactly that remaining amount, so it needs the same read ledger.
     const canMarkPaid = canRecordPayment;
     const canVoid = canManage && (invoice.status === 'draft' || invoice.status === 'issued');
     // Shown whatever the invoice's state or ledger read: a payment sent but never confirmed needs its answer.
@@ -696,15 +739,20 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
     // Checkout also refuses when the Direct Patient Payments add-on is off; only a read answer says so.
     const addOnOff = !billing?.entitlementsUnavailable
         && billing?.entitlements?.directPatientPaymentsEnabled === false;
-    const onlinePaymentOff = addOnOff || (!!currentOrganization?.meta?.versionId
+    // A patient's copy of the practice has no gateway, so the patient entitlements read says whether one is connected.
+    const noPaymentAccount = !billing?.entitlementsUnavailable && billing?.entitlements?.onlinePaymentReady === false;
+    const onlinePaymentOff = addOnOff || noPaymentAccount || (!!currentOrganization?.meta?.versionId
         && !getPaymentGatewayConfig(currentOrganization).configured);
     const payOffline = patientPay && invoice.status === 'issued' && onlinePaymentOff;
+    const contactPracticeId = practiceId || (!patientsHost ? orgId || wpOrganization.current?.id : undefined);
+    const contactPhone = orgId && (patientsHost ? practiceId === orgId : !practiceId || practiceId === orgId)
+        ? currentOrganization?.telecom?.find(item => item.system === 'phone')?.value : undefined;
     // Staff see the same payments-off answer the patient gets.
     const staffPayOffline = canManage && !patientPay && invoice.status === 'issued' && onlinePaymentOff;
-    // From the patients host the checkout cannot come back to this page yet, so it is not offered there at all.
-    const payFromPractice = patientPay && patientsHost && invoice.status === 'issued';
-    const canPay = patientPay && !patientsHost && invoice.status === 'issued' && paymentsRead === 'ready' && remaining > 0
-        && !onlinePaymentOff;
+    // On the patients host a bill is paid through the practice that issued it; one whose practice is unknown is not offered.
+    const payFromPractice = patientPay && patientsHost && !practiceId && invoice.status === 'issued';
+    const canPay = patientPay && (!patientsHost || Boolean(practiceId)) && invoice.status === 'issued' && paymentsRead === 'ready' && remaining > 0
+        && !onlinePaymentOff && !payAtDesk;
     // Task 9: the "Pay a different amount" control is opt-in per invoice - only when the invoice's own
     // allowPartialPay policy flag is set. `canPay` already implies remaining > 0.
     const canPayPartial = canPay && readInvoiceAllowPartialPay(invoice);
@@ -900,7 +948,14 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             )}
             {(payAtDesk || payOffline) && !payFromPractice && (
                 <div className="invoice-detail-note rounded bg-muted px-3 py-2 text-sm text-muted-foreground">
-                    This practice has not enabled online payment. Pay at the desk or contact the practice.
+                    This practice does not take online payments. Pay at the desk or{' '}
+                    {contactPhone ? (
+                        <a className="underline" href={`tel:${contactPhone.replace(/[^+\d]/g, '')}`}>call {formatPhoneNumber(contactPhone)}</a>
+                    ) : contactPracticeId && actingAs?.scope !== 'billing' ? (
+                        <Link className="underline" to={`/dashboard/providers?open=${encodeURIComponent(contactPracticeId)}`}>
+                            contact the practice
+                        </Link>
+                    ) : 'contact the practice'}.
                 </div>
             )}
             {staffPayOffline && (
@@ -921,7 +976,14 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
             {payOpen && (
                 <div role="status" className="invoice-detail-note rounded bg-muted px-3 py-2 text-sm text-muted-foreground">
                     An earlier payment of {formatMoney(payOpen.amountCents)} for this invoice is still open.{' '}
-                    <button type="button" className="btn btn-blue-ghost-sm" onClick={() => window.location.assign(payOpen.url)}>
+                    <button type="button" className="btn btn-blue-ghost-sm" onClick={() => {
+                        try {
+                            retainPaymentReturn(payOpen.successUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
+                            retainPaymentReturn(payOpen.cancelUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
+                            window.location.assign(payOpen.url);
+                        }
+                        catch { setPayError('We could not keep this payment return safe. Stay here and try again.'); }
+                    }}>
                         Continue that payment
                     </button>
                 </div>
@@ -966,6 +1028,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
                 {patientView ? (
                     <button type="button" className="btn btn-blue-ghost-sm" aria-label="Print" title="Print" onClick={() => window.print()}>
                         <Printer className="size-[17px]" aria-hidden="true" />
+                        Print
                     </button>
                 ) : (
                     <button type="button" className="btn btn-blue-ghost" onClick={() => window.print()}>
@@ -1021,7 +1084,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
                 )}
                 {payLinkStaff && (
                     <button type="button" className="btn btn-red-ghost" disabled={payLinkBusy} onClick={() => void runPayLink('end')}>
-                        End pay links
+                        Stop payment links
                     </button>
                 )}
                 {canMarkPaid && (
@@ -1030,7 +1093,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, onChanged, canManage, 
                         className="btn btn-green"
                         onClick={() => setStatusModal({ action: 'paid' })}
                     >
-                        Mark as Paid
+                        Record full payment
                     </button>
                 )}
                 {canVoid && (

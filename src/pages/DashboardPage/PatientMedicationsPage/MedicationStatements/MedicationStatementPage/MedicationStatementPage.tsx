@@ -1,3 +1,6 @@
+import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../../utils/conditionContentClass';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
@@ -73,6 +76,7 @@ const EditMedicationStatementPage: React.FC = () => {
     // changes (another practitioner's dose correction, say) is never filled over them: the opening is marked changed,
     // and Reload record is the way on - so a stale note edit cannot bring the old dose back. See useEditBaseline.
     const baseline = useEditBaseline<MedicationStatement, Record<string, unknown>>({ formOf, read, write, onFill: setMedicationStatement });
+    const ownEntry = useOwnEntryAnswer(`${patientState?.id}:${medicationStatementId}:${baseline.opening?.meta?.versionId ?? ''}`, baseline.opening, isNew, OWN_ENTRY_PRODUCERS.MedicationStatement);
     // WHICH RECORD THIS PAGE IS FOR: on a change of record (or of the person signed in, or their practice) everything
     // belonging to the last one - record, form, baseline, loads, saves and busy flags - is retired, and nothing can be
     // saved until the new record is loaded and opened.
@@ -194,7 +198,7 @@ const EditMedicationStatementPage: React.FC = () => {
             if (isNew) {
                 await operation.step(() => createMedicationStatement(
                     transformToFhirMedicationStatement(data, patientState, encounterState),
-                    operation.transport,
+                    operation.transport, ownEntry.source,
                 ), true);
 
                 navigate('..', { relative: 'path' });
@@ -206,7 +210,7 @@ const EditMedicationStatementPage: React.FC = () => {
                 write: (basedOn, transport) => updateMedicationStatement({
                     id: medicationStatement?.id,
                     ...transformToFhirMedicationStatement(data, patientState)
-                }, basedOn, transport),
+                }, basedOn, transport, ownEntry.source),
             });
             if ('retired' in outcome) return;
             if ('refused' in outcome) {
@@ -215,6 +219,7 @@ const EditMedicationStatementPage: React.FC = () => {
                 return;
             }
 
+            ownEntry.clear();
             setSuccess('Medicine taken saved.');
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
@@ -303,6 +308,8 @@ const EditMedicationStatementPage: React.FC = () => {
 
                         <ScrollableTab>
                             <ProfileLayoutContainer>
+                                {ownEntry.asks && <OwnEntryQuestion name="medication-statement-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                                    editing={ownEntry.editing} disabled={submitting || Boolean(baseline.stale) || !owned} />}
                                 <FhirMedicationStatement elevated={true}
                                                          disabled={submitting}/>
                             </ProfileLayoutContainer>

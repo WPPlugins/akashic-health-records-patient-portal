@@ -158,13 +158,14 @@ export const useQuestionnaireResponseService = () => {
         return bundle;
     }, [fetchQuestionnaireResponses, unpackBundle, lastUpserted, shouldReload]);
 
-    const fetchQuestionnaireResponse = useCallback(async (id: string): Promise<QuestionnaireResponse> => {
-        const cachedResponse = cacheOwner.isCurrent(cacheOwner.claimed) ? questionnaireResponsesList.find(response => response.id === id) : undefined;
+    const fetchQuestionnaireResponse = useCallback(async (id: string, options?: ReadOptions & { fresh?: boolean }): Promise<QuestionnaireResponse> => {
+        const { fresh, ...read } = options ?? {};
+        const cachedResponse = !fresh && cacheOwner.isCurrent(cacheOwner.claimed) ? questionnaireResponsesList.find(response => response.id === id) : undefined;
         if (cachedResponse) {
             return cachedResponse;
         }
 
-        return get<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse/${id}`);
+        return get<QuestionnaireResponse>(`${API_URL}/QuestionnaireResponse/${id}`, options ? read : undefined);
     }, [get, questionnaireResponsesList]);
 
     const fetchQuestionnaireResponseHistory = useCallback(async (id: string, count: number = 20, options?: ReadOptions): Promise<Bundle<QuestionnaireResponse>> => {

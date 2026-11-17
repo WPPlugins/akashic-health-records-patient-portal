@@ -109,7 +109,7 @@ export const endInvitationSession = (session: InvitationSession): Promise<boolea
 
 type Answer = { ok: boolean; status: number; body: Record<string, unknown>; awsErrorType?: string };
 
-const postAs = async (session: InvitationSession, path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Answer> => {
+const postAs = async (session: Pick<InvitationSession, 'accessToken'>, path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Answer> => {
     const url = `${API_URL}${path}`;
     const response = await akashicFetch(url, {
         method: 'POST',
@@ -135,6 +135,38 @@ const text = (value: unknown): string | undefined => (typeof value === 'string' 
 const refusal = (answer: Answer, fallback: string) =>
     new HttpError(answer.status, text(answer.body.message) ?? fallback, answer.body, answer.awsErrorType);
 
+/** What an accept answered, read alike for the emailed link and for the member's own invitation. */
+const acceptAnswer = (answer: Answer, organizationId: string): AcceptOutcome => {
+    if (answer.ok) {
+        if (answer.body.status === 'pending') {
+            const invitationId = text(answer.body.invitationId);
+            const reason = text(answer.body.reason);
+            if (!invitationId || !reason) throw new Error('The invitation pending answer is unreadable.');
+            const detail = text(answer.body.detail);
+            return { kind: 'pending', invitationId, reason, ...(detail ? { detail } : {}) };
+        }
+        const secret = text((answer.body.signIn as { secret?: unknown } | null | undefined)?.secret);
+        return {
+            kind: 'accepted',
+            organizationId: text(answer.body.organizationId) ?? organizationId,
+            practitionerId: text(answer.body.practitionerId),
+            signIn: secret ? { secret } : null,
+        };
+    }
+    // A gateway refusal carries no reason of ours, so it is never read as one.
+    const reason = answer.awsErrorType ? undefined : text(answer.body.reason);
+    if (reason === 'email-verification-required') {
+        return { kind: 'code-required', invitedEmail: text(answer.body.invitedEmail) ?? '' };
+    }
+    if (reason) {
+        const detail = text(answer.body.detail);
+        const action = heldJoinAction(answer.body.action);
+        return { kind: 'refused', reason, message: text(answer.body.message) ?? 'This invitation could not be accepted.',
+            ...(detail ? { detail } : {}), ...(action ? { action } : {}) };
+    }
+    throw refusal(answer, 'That could not be completed. Please try again.');
+};
+
 /** The invitation routes, called with the invitee's own session and naming the practice this page belongs to. */
 export const invitationCallsFor = (session: InvitationSession, organizationId: string) => ({
     previewInvitation: async (token: string): Promise<InvitationPreview> => {
@@ -146,33 +178,38 @@ export const invitationCallsFor = (session: InvitationSession, organizationId: s
         const answer = await postAs(
             session, '/clinician-invitations/accept', code ? { token, code, organizationId } : { token, organizationId }, signal,
         );
-        if (answer.ok) {
-            if (answer.body.status === 'pending') {
-                const invitationId = text(answer.body.invitationId);
-                const reason = text(answer.body.reason);
-                if (!invitationId || !reason) throw new Error('The invitation pending answer is unreadable.');
-                const detail = text(answer.body.detail);
-                return { kind: 'pending', invitationId, reason, ...(detail ? { detail } : {}) };
-            }
-            const secret = text((answer.body.signIn as { secret?: unknown } | null | undefined)?.secret);
-            return {
-                kind: 'accepted',
-                organizationId: text(answer.body.organizationId) ?? organizationId,
-                practitionerId: text(answer.body.practitionerId),
-                signIn: secret ? { secret } : null,
-            };
-        }
-        // A gateway refusal carries no reason of ours, so it is never read as one.
-        const reason = answer.awsErrorType ? undefined : text(answer.body.reason);
-        if (reason === 'email-verification-required') {
-            return { kind: 'code-required', invitedEmail: text(answer.body.invitedEmail) ?? '' };
-        }
-        if (reason) {
-            const detail = text(answer.body.detail);
-            const action = heldJoinAction(answer.body.action);
-            return { kind: 'refused', reason, message: text(answer.body.message) ?? 'This invitation could not be accepted.',
-                ...(detail ? { detail } : {}), ...(action ? { action } : {}) };
-        }
-        throw refusal(answer, 'That could not be completed. Please try again.');
+        return acceptAnswer(answer, organizationId);
     },
+});
+
+/** The practice's pending invitation to the signed-in member's own verified login email. */
+export interface MyInvitation {
+    id: string;
+    organizationName: string;
+    kind: 'clinician' | 'staff';
+    firstname: string;
+    lastname: string;
+    /** Masked, as the invitation page shows it. */
+    invitedEmail: string;
+}
+
+/**
+ * For a member this practice no longer lists: no role here admits them, so these are sent without the practice
+ * header, naming it in the body. The server finds the invitation through the account's verified email, never a link.
+ */
+export const myInvitationCallsFor = (session: Pick<InvitationSession, 'accessToken'>, organizationId: string) => ({
+    findMyInvitation: async (signal?: AbortSignal): Promise<MyInvitation | null> => {
+        const answer = await postAs(session, '/clinician-invitations/mine', { organizationId }, signal);
+        if (!answer.ok) throw refusal(answer, 'We could not check for an invitation.');
+        const found = answer.body.invitation as Record<string, unknown> | null | undefined;
+        const id = text(found?.id);
+        const organizationName = text(found?.organizationName);
+        if (!found || !id || !organizationName) return null;
+        return {
+            id, organizationName, kind: found.kind === 'staff' ? 'staff' : 'clinician',
+            firstname: text(found.firstname) ?? '', lastname: text(found.lastname) ?? '', invitedEmail: text(found.invitedEmail) ?? '',
+        };
+    },
+    acceptMyInvitation: async (invitationId: string, signal?: AbortSignal): Promise<AcceptOutcome> =>
+        acceptAnswer(await postAs(session, '/clinician-invitations/accept-mine', { invitationId, organizationId }, signal), organizationId),
 });

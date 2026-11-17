@@ -48,6 +48,8 @@ import { widenerCopy } from '../../../utils/booking/bookabilityCopy';
 import { ToggleControl } from '../../../components/ui/toggle-control';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
 
+const TYPE_REQUIRED = 'Search and select a service type.';
+
 // The slim "Add a service" editor (design §4). Persists a FHIR HealthcareService whose `type` is a SNOMED
 // concept picked via live, category-scoped search (design §3) - the standard code is invisible plumbing. Every
 // other HealthcareService field stays unset (still valid FHIR); the full editor remains the advanced/edit path.
@@ -70,6 +72,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         deleteHealthcareService,
         checkHealthcareService,
         isDeleteUnconfirmed,
+        healthcareServicesList,
         setHealthcareServicesList,
     } = useHealthcareServiceServiceContext();
     const { wpOrganization } = useAuthServiceContext();
@@ -175,6 +178,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
     const pickConcept = (concept: IValueSet) => {
         if (nameIsOursToReplace()) setName(concept.display);
         setSelectedConcept(concept);
+        setError((now) => (now === TYPE_REQUIRED ? undefined : now));
     };
 
     const locationOptions = useMemo(
@@ -185,6 +189,12 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         [locationsList],
     );
 
+    // Services the practice already has whose name contains what was typed, so a second copy is not made by mistake.
+    const typed = query.trim().toLowerCase();
+    const existingMatches = typed.length < 3 ? [] : healthcareServicesList
+        .filter((each) => each.id !== service?.id && each.name?.trim().toLowerCase().includes(typed))
+        .slice(0, 3);
+
     const handleSave = async () => {
         const organization = wpOrganization.current;
         if (!organization?.id) {
@@ -192,11 +202,17 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             return;
         }
         if (!selectedConcept) {
-            setError('Search and select a service type.');
+            setError(TYPE_REQUIRED);
             return;
         }
         if (!name.trim()) {
             setError('Enter a service name.');
+            return;
+        }
+        const sameName = healthcareServicesList.find((each) => each.id !== service?.id
+            && each.name?.trim().toLowerCase() === name.trim().toLowerCase());
+        if (sameName) {
+            setError(`The practice already has a service called "${sameName.name?.trim()}". Edit that one, or use a different name.`);
             return;
         }
         const trimmedPrice = priceInput.trim();
@@ -221,10 +237,14 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         setSaving(true);
         setError(undefined);
         try {
+            // A site the service already names is kept as saved, so a list still loading or failed never drops it.
             const selectedLocations = locationIds
-                .map((id) => locationsList.find((location) => location.id === id))
-                .filter((location): location is Location => Boolean(location))
-                .map((location) => ({ reference: `Location/${location.id}`, display: location.name }));
+                .map((id) => service?.location?.find((ref) => ref.reference?.split('/').pop() === id)
+                    ?? (() => {
+                        const location = locationsList.find((candidate: Location) => candidate.id === id);
+                        return location ? { reference: `Location/${location.id}`, display: location.name } : undefined;
+                    })())
+                .filter((ref): ref is NonNullable<typeof ref> => Boolean(ref));
 
             // The interoperable key: a SNOMED concept. `text` carries the practice's friendly label.
             const typeConcept = {
@@ -232,6 +252,14 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                     { system: SNOMED_SYSTEM, code: selectedConcept.code, display: selectedConcept.display },
                 ],
                 text: name.trim(),
+            };
+
+            // The first type is the one this form edits; any further types stay as saved, and an unchanged first type
+            // keeps its other codings too.
+            const editedTypes = (saved: HealthcareService) => {
+                const [first, ...rest] = saved.type ?? [];
+                const unchanged = first?.coding?.[0]?.code === selectedConcept.code;
+                return [unchanged && first ? { ...first, text: name.trim() } : typeConcept, ...rest];
             };
 
             // Edit preserves every other field on the existing service (photo, category, insurances,...) and only
@@ -242,7 +270,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                     ? edited
                     : replaceStandardCategory(edited, categories, selectedCategory?.standardCategory);
             const healthcareService: HealthcareService = isEdit && service
-                ? withCategoryChange({ ...service, active, name: name.trim(), type: [typeConcept] })
+                ? withCategoryChange({ ...service, active, name: name.trim(), type: editedTypes(service) })
                 : {
                     resourceType: 'HealthcareService',
                     active,
@@ -427,13 +455,18 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                         label="Service type"
                         help={
                             selectedCategory
-                                ? 'Type how you say it, such as "new patient visit", "exam" or "consultation".'
+                                ? 'Pick the closest standard kind of visit, such as "consultation" for an office visit. You name the service yourself next, and patients see your name.'
                                 : 'Choose a category first.'
                         }
                         value={query}
                         disabled={!selectedCategory}
                         onChange={setQuery}
                     />
+                    {!isEdit && existingMatches.length > 0 && (
+                        <p className="ak-field-help">
+                            Your practice already has {existingMatches.map((each) => each.name?.trim()).join(', ')}. To change it, close this and edit that service.
+                        </p>
+                    )}
                     {selectedCategory &&
                         query.trim().length > 0 &&
                         query.trim().length < MIN_SNOMED_SEARCH_CHARS && (
@@ -500,8 +533,8 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             <Spacer margin={4} />
 
             <SelectControl
-                label="Default appointment duration"
-                help="How long a booking of this service runs. The practice default applies unless you choose a length here. Reception can still change it on each booking."
+                label="Visit length"
+                help="How long this visit usually takes. The front desk can change it on any booking."
                 value={durationValue}
                 options={[
                     { label: 'Practice default', value: '' },
@@ -517,7 +550,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                 <>
                     <Spacer margin={2} />
                     <TextControl
-                        label="Custom duration (minutes)"
+                        label="Visit length in minutes"
                         type="number"
                         value={customDurationMinutes}
                         onChange={setCustomDurationMinutes}
@@ -534,8 +567,8 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             <Spacer margin={4} />
 
             <ToggleControl
-                label="Patient self-bookable"
-                help="When on, patients can book this service themselves online (a practitioner can override this for their own schedule). When off, only staff can book it."
+                label="Patients can book online"
+                help="When on, patients can book this service themselves. When off, only staff can book it. This applies to every clinician who offers it."
                 checked={selfBookable}
                 onChange={setSelfBookable}
             />

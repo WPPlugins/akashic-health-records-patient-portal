@@ -33,10 +33,7 @@ import {
   organizationIdsWithFrontDesk,
   organizationRoleLabelsForPatient,
 } from "../../../utils/patientMessagingDirectory.ts";
-import {
-  declinesNewMessagesNotice,
-  patientPickerRowState,
-} from "../../../utils/messaging/patientInitiatedMessages.ts";
+import { readDeskRoute, withIntendedFor, type DeskRoute } from "../../../utils/messaging/intendedFor.ts";
 import {
   FRONT_DESK_POOL_KEY,
   getThreadPoolKey,
@@ -103,6 +100,7 @@ import { threadLastActivity, threadPreview } from "../../../utils/threadSummary"
 import { formatRelativeTime } from "../../../utils/formatRelativeTime";
 import { useMyOrganizations } from "../../../hooks/useMyOrganizations";
 import { usePracticeStaff } from "../../../hooks/usePracticeStaff";
+import { isStaffViewer } from "../../../hooks/usePracticeClinicians";
 import { NO_PRACTICE_WORDS, ProvidersListStatus } from "./ProvidersListStatus";
 import { InboxAvatar, InboxRow } from "./InboxRow";
 import { buildPatientProviderGroups, organizationLogoOf } from "../../../utils/patientProviderGroups";
@@ -161,7 +159,12 @@ const MessagesPage: React.FC = () => {
   );
   // With no practice there is no front desk, and the staff read is refused for this patient.
   const noPractice = !myOrganizationsLoading && !myOrganizationsError && myOrganizationIds.length === 0;
-  const practiceStaff = usePracticeStaff(myOrganizationIds, currentOrganization?.id, practitionersList);
+  // Only staff hold the current practice in the shared list, so a patient reads it with the others.
+  const practiceStaff = usePracticeStaff(
+    myOrganizationIds,
+    isStaffViewer(currentUser?.fhir) ? currentOrganization?.id : undefined,
+    practitionersList,
+  );
   // The patient's OWN related people, which they may always read. It is one cached fetch for the
   // whole list rather than a lookup per team member, and it is what turns a bare name in a team
   // roster into "your daughter" - the thing that actually tells a patient who is in the room.
@@ -177,7 +180,6 @@ const MessagesPage: React.FC = () => {
     getUnreadCountForRequest,
     setActiveThread,
     clearError: clearCommunicationError,
-    openDirectThread,
     openFrontDeskThread,
     // The inbox refresh Try again triggers, on a listing that is not known-complete.
     loadCommunicationData,
@@ -196,6 +198,8 @@ const MessagesPage: React.FC = () => {
     useState<CommunicationRequest | null>(null);
   const [chatLoading, setChatLoading] = useState<boolean>(false);
   const [practitioner, setPractitioner] = useState<Practitioner | null>(null);
+  // The front desk conversation the patient opened to reach a named member of staff; their messages there are marked for them.
+  const [deskFor, setDeskFor] = useState<{ threadId: string; intendedFor: Reference; name: string } | null>(null);
   const [conversationOrganizationName, setConversationOrganizationName] =
     useState<string | undefined>();
   const [conversationRoleLabel, setConversationRoleLabel] = useState<
@@ -357,11 +361,11 @@ const MessagesPage: React.FC = () => {
         return undefined;
       }
 
-      return practitionersList.find(
+      return practiceStaff.find(
         (item) => item.practitioner.id === practitionerId,
       );
     },
-    [practitionersList],
+    [practiceStaff],
   );
 
   const getPractitionerNameFromRoster = React.useCallback(
@@ -464,7 +468,7 @@ const MessagesPage: React.FC = () => {
   const organizationNameById = React.useMemo(() => {
     const names = new Map<string, string>();
 
-    practitionersList.forEach((practitionerWithRoles) => {
+    practiceStaff.forEach((practitionerWithRoles) => {
       (practitionerWithRoles.roles || []).forEach((role: PractitionerRole) => {
         const organizationId = extractReferenceId(role.organization) as string | undefined;
         const organizationName = role.organization?.display?.trim();
@@ -489,7 +493,7 @@ const MessagesPage: React.FC = () => {
     }
 
     return names;
-  }, [currentOrganization, extractReferenceId, practitionersList, myOrganizations]);
+  }, [currentOrganization, extractReferenceId, practiceStaff, myOrganizations]);
 
   const getThreadOrganizationName = React.useCallback(
     (request: CommunicationRequest): string | undefined => {
@@ -928,9 +932,13 @@ const MessagesPage: React.FC = () => {
     [dedupedPatientCommunicationRequests, getCounterpartyId],
   );
 
+  // Each opening takes a number; work that finishes after a newer opening leaves the screen alone.
+  const openingRef = useRef(0);
+
   const handlePractitionerClick = async (
     practitionerWithRoles: PractitionerWithRoles,
   ) => {
+    openingRef.current += 1;
     setChatLoading(true);
     setError(undefined);
 
@@ -968,23 +976,15 @@ const MessagesPage: React.FC = () => {
           throw new Error("We could not tell whose messages to open. Reload the page.");
         }
 
-        const thread = await openDirectThread(
-          subjectPatientId,
-          practitionerWithRoles.practitioner.id as string,
-          "practitioner",
+        // A patient starts a conversation with the front desk, which passes it on; staff start direct ones.
+        await handleFrontDeskClick(
           organizationId,
+          myOrganizations?.find((organization) => organization.id === organizationId)?.name,
+          {
+            intendedFor: { reference: "Practitioner/" + practitionerWithRoles.practitioner.id },
+            name: formatFhirHumanName(practitionerWithRoles.practitioner.name) || "this person",
+          },
         );
-
-        setPractitioner(practitionerWithRoles.practitioner);
-        setConversationContextFromPractitioner(practitionerWithRoles);
-
-        if (thread.threadId) {
-          setActiveThread(thread.threadId);
-        }
-
-        setSelectedCommunicationRequest(thread.request);
-        setShowConversationMobile(true);
-        setActiveTab("inbox");
       }
     } catch (openError: unknown) {
       // Retired with the practice or person it was opened for: nothing is selected, said or offered again.
@@ -1023,14 +1023,20 @@ const MessagesPage: React.FC = () => {
     const deskPractices = (myOrganizations ?? []).filter(
       (organization) => !!organization.id && orgIdsWithFrontDesk.has(organization.id),
     );
-    if (deskPractices.length === 1) {
+    // Away rosters arrive separately. Several practices still require a choice even if only one desk has arrived.
+    if ((myOrganizations ?? []).filter(organization => organization.id).length === 1 && deskPractices.length === 1) {
       void handleFrontDeskClick(deskPractices[0].id as string, deskPractices[0].name);
       return;
     }
     setActiveTab("providers");
   };
 
-  const handleFrontDeskClick = async (organizationId: string, organizationName?: string) => {
+  const handleFrontDeskClick = async (
+    organizationId: string,
+    organizationName?: string,
+    passOnTo?: { intendedFor: Reference; name: string },
+  ) => {
+    openingRef.current += 1;
     setChatLoading(true);
 
     try {
@@ -1047,6 +1053,7 @@ const MessagesPage: React.FC = () => {
       setConversationContextFromPractitioner(null);
       setConversationOrganizationName(organizationName);
       setConversationRoleLabel(poolThreadLabel(FRONT_DESK_POOL_KEY));
+      setDeskFor(passOnTo && thread.threadId ? { threadId: thread.threadId, ...passOnTo } : null);
 
       if (thread.threadId) {
         setActiveThread(thread.threadId);
@@ -1073,6 +1080,7 @@ const MessagesPage: React.FC = () => {
   ) => {
     // Defensive: this can be triggered by the counterpartyId search-param effect below independent of
     // the active tab, so make sure a lingering group-chat selection never hides the direct thread it opens.
+    const opening = ++openingRef.current;
     setSelectedTeam(null);
     setSelectedCommunicationRequest(communicationRequest);
     setShowConversationMobile(true);
@@ -1116,13 +1124,21 @@ const MessagesPage: React.FC = () => {
       }
 
       const practitionerWithRoles: PractitionerWithRoles =
-        await fetchPractitioner(id);
+        await fetchPractitioner(id, getThreadOrganizationId(communicationRequest));
+      // The patient may have chosen another conversation while this read was waiting.
+      if (opening !== openingRef.current) return;
       setPractitioner(practitionerWithRoles.practitioner);
       setConversationContextFromPractitioner(practitionerWithRoles);
     } catch (chatError: unknown) {
       console.error("Error opening chat:", chatError);
+      if (opening !== openingRef.current) return;
+      // Back to the list with the reason, rather than an empty pane with no way out of it.
+      toast.error(describeBlockedAction(chatError, "We could not open this conversation"), { position: "top-right" });
+      setShowConversationMobile(false);
+      setActiveThread(null);
+      setSelectedCommunicationRequest(null);
     } finally {
-      setChatLoading(false);
+      if (opening === openingRef.current) setChatLoading(false);
     }
   }, [
     extractReferenceId,
@@ -1208,15 +1224,17 @@ const MessagesPage: React.FC = () => {
           ]
         : [];
 
-      const transformedCommunication: Communication =
-        createCommunicationForThread(
-          message,
-          selectedCommunicationRequest.id as string,
-          self,
-          recipientReferences,
-          attachment,
-          references,
-        );
+      const built = createCommunicationForThread(
+        message,
+        selectedCommunicationRequest.id as string,
+        self,
+        recipientReferences,
+        attachment,
+        references,
+      );
+      const transformedCommunication: Communication = deskFor && deskFor.threadId === selectedCommunicationRequest.id
+        ? withIntendedFor(built, deskFor.intendedFor)
+        : built;
       // Who really wrote it is not said here: the server stamps the helper from their own act-as identity
       // and drops any copy a client sends, so the sender stays the patient, display and all.
 
@@ -1236,7 +1254,10 @@ const MessagesPage: React.FC = () => {
       // `addCommunicationToState` already existed and already does this: it derives the thread from the
       // message, is idempotent by id so the live channel and the next open cannot double it, and lifts the
       // conversation to the top of the list. Only the broadcast hook was calling it.
-      addCommunicationToState(await createCommunication(namedSend(transformedCommunication, send), send));
+      const sent = await createCommunication(namedSend(transformedCommunication, send), send, getThreadOrganizationId(selectedCommunicationRequest));
+      addCommunicationToState(sent);
+      const route = readDeskRoute(sent);
+      if (route) followToFrontDesk(route);
     } catch (sendError: unknown) {
       console.error("Error sending message:", sendError);
       // RETHROW, and this half is not optional - shipping the send without it is worse than shipping
@@ -1247,9 +1268,35 @@ const MessagesPage: React.FC = () => {
     }
   };
 
-  const handleUpdateMessages = async (updatedMessages: Communication[], transport?: SaveTransport): Promise<Communication[]> => {
+  // The server sent this message to the practice's front desk instead of the person it was written to. The patient is
+  // told where it went, and the conversation moves there once the chat has finished with this send.
+  const followToFrontDesk = (route: DeskRoute) => {
+    const subjectPatientId = messagingIdentity?.id;
+    const name = practitioner ? formatFhirHumanName(practitioner.name) : "";
+    const organizationName = conversationOrganizationName;
+    toast.info(route.intendedFor && name
+      ? "Sent to the front desk. They read it first and pass it on to " + name + "."
+      : "This person is no longer at the practice, so your message went to the front desk.", { position: "top-right" });
+    window.setTimeout(() => {
+      void (async () => {
+        if (!subjectPatientId) return;
+        const desk = await openFrontDeskThread(subjectPatientId, route.organizationId).catch(() => undefined);
+        if (!desk?.threadId) return;
+        setPractitioner(null);
+        setConversationContextFromPractitioner(null);
+        setConversationOrganizationName(organizationName);
+        setConversationRoleLabel(poolThreadLabel(FRONT_DESK_POOL_KEY));
+        setDeskFor(route.intendedFor && name ? { threadId: desk.threadId, intendedFor: route.intendedFor, name } : null);
+        setActiveThread(desk.threadId);
+        setSelectedCommunicationRequest(desk.request);
+      })();
+    }, 0);
+  };
+
+  // Each thread passes its own practice; a team or private thread has none to inherit from the last direct one.
+  const updateMessagesFor = (organizationId?: string) => async (updatedMessages: Communication[], transport?: SaveTransport): Promise<Communication[]> => {
     try {
-      return await saveCommunicationBundle(updatedMessages, transport);
+      return await saveCommunicationBundle(updatedMessages, transport, organizationId);
     } catch (updateError: unknown) {
       console.error("Failed to update message receipt status:", updateError);
       return [];
@@ -1257,6 +1304,8 @@ const MessagesPage: React.FC = () => {
   };
 
   const handleCloseChat = () => {
+    openingRef.current += 1;
+    setChatLoading(false);
     setActiveThread(null);
     setPractitioner(null);
     setSelectedCommunicationRequest(null);
@@ -1319,6 +1368,8 @@ const MessagesPage: React.FC = () => {
   }, [teamRosterNames, relatedPersonsList, getPractitionerWithRolesById]);
 
   const handleTeamClick = (team: CollaborationTeam & { members: TeamMembership[] }) => {
+    openingRef.current += 1;
+    setChatLoading(false);
     setSelectedTeam(team);
     setPrivatePeer(null);
     setShowConversationMobile(true);
@@ -1555,11 +1606,11 @@ const MessagesPage: React.FC = () => {
     const organizationId = getThreadOrganizationId(selectedCommunicationRequest ?? undefined);
     if (!organizationId) return undefined;
     return frontDeskAnswererCount(
-      practitionersList,
+      practiceStaff,
       organizationId,
       (role) => extractReferenceId(role.organization) as string | undefined,
     );
-  }, [selectedThreadPoolKey, selectedCommunicationRequest, practitionersList, extractReferenceId]);
+  }, [selectedThreadPoolKey, selectedCommunicationRequest, practiceStaff, extractReferenceId]);
 
   // Hooks must run unconditionally - pass null when no team is selected/active rather than skipping
   // the call. The hook itself no-ops (empty messages) when its id argument is null.
@@ -1670,10 +1721,7 @@ const MessagesPage: React.FC = () => {
  * An empty inbox is a patient's normal first state, not a failure, so it says what the door
  * is for and offers the one action rather than describing where to go and stopping.
  *
- * The action lands on Providers rather than opening a thread, because that is where a
- * practice is chosen. A patient can have several, and guessing which front desk they meant
- * would start a conversation with the wrong practice - which they would not notice, because
- * the composer looks the same either way.
+ * A single front desk opens directly; with several practices the patient chooses where to write.
  *
  * A SEARCH that found nothing is a different fact and keeps its own words: there, the list is
  * empty because of what was typed, and an invitation to message the front desk would be a
@@ -1691,8 +1739,8 @@ const MessagesPage: React.FC = () => {
                 ? "Questions about billing, appointments or your care go to your practice here."
                 : "Questions about billing, appointments or your care all go to the front desk here."}
             action={searchTerm || noPractice ? undefined : (
-              <Button variant="outline" onClick={() => setActiveTab("providers")}>
-                {noFrontDesk ? "Message your practice" : "Message the front desk"}
+              <Button variant="outline" onClick={openFrontDeskDoor} disabled={myOrganizationsLoading || practitionersLoading || chatLoading}>
+                {myOrganizationIds.length !== 1 || noFrontDesk ? "Choose a practice to message" : "Message the front desk"}
               </Button>
             )}
             data-testid="patient-inbox-empty"
@@ -1716,8 +1764,8 @@ const MessagesPage: React.FC = () => {
         )}
         {!searchTerm && (
           <div className="ahr-inbox-door flex justify-end pb-2">
-            <Button variant="outline" onClick={openFrontDeskDoor}>
-              {noFrontDeskAnywhere ? "Message your practice" : "Message the front desk"}
+            <Button variant="outline" onClick={openFrontDeskDoor} disabled={myOrganizationsLoading || practitionersLoading || chatLoading}>
+              {myOrganizationIds.length !== 1 || noFrontDeskAnywhere ? "Choose a practice to message" : "Message the front desk"}
             </Button>
           </div>
         )}
@@ -1860,7 +1908,7 @@ const MessagesPage: React.FC = () => {
                 : "No collaboration teams yet"}
               description={searchTerm
                 ? "Try a different search term"
-                : "Create a collaboration team from Care Teams to start a group chat."}
+                : "To start a group chat, make a team on the Collaboration teams page."}
               data-testid="patient-teams-empty"
             />
           </div>
@@ -2108,37 +2156,13 @@ const MessagesPage: React.FC = () => {
                           practitionerWithRoles.practitioner.id as string,
                         );
 
-                        // THREE STATES, NOT TWO, AND THE MIDDLE ONE IS THE EASY ONE TO LOSE.
-                        //
-                        // ordinary                  clickable, writes a new thread
-                        // declines but we HAVE one  clickable - this is how the patient reaches a
-                        // conversation their clinician started
-                        // declines and we have none listed, explained, inert
-                        //
-                        // Spencer ruled the third state is LISTED rather than hidden, which runs against
-                        // the usual rule that a door which opens and then refuses reads as broken. It is
-                        // right here because this door does not open and says so: a hidden practitioner
-                        // reads as "they do not work here" and sends the patient looking for somebody
-                        // standing in front of them, where a disabled one with a sentence reads as "not
-                        // right now", which is the truth. The explanation IS the feature.
-                        const rowState = patientPickerRowState(
-                          practitionerWithRoles.practitioner,
-                          !!existingThreadWith(
-                            practitionerWithRoles.practitioner.id as string | undefined,
-                          ),
-                        );
-                        const inert = rowState === 'declined';
-
                         return (
                           <div
                             key={practitionerWithRoles.practitioner.id}
                             role="button"
-                            tabIndex={inert ? -1 : 0}
-                            aria-disabled={inert || undefined}
-                            data-testid={inert ? "practitioner-declines-new-messages" : undefined}
-                            onClick={inert ? undefined : () => handlePractitionerClick(practitionerWithRoles)}
+                            tabIndex={0}
+                            onClick={() => handlePractitionerClick(practitionerWithRoles)}
                             onKeyDown={(event: React.KeyboardEvent) => {
-                              if (inert) return;
                               if (event.key !== 'Enter' && event.key !== ' ') return;
                               event.preventDefault();
                               handlePractitionerClick(practitionerWithRoles);
@@ -2146,7 +2170,7 @@ const MessagesPage: React.FC = () => {
                             className={clsx(
                               "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2",
                               "ahr-person-row flex justify-between items-center",
-                              inert ? "cursor-default opacity-60" : "cursor-pointer",
+                              "cursor-pointer",
                             )}
                           >
                             <div className="flex flex-1 gap-2 relative">
@@ -2168,13 +2192,6 @@ const MessagesPage: React.FC = () => {
                                 <p className="flex items-center gap-1 text-secondary text-sm">
                                   <span className="truncate">{roleSummary}</span>
                                 </p>
-                                {inert && (
-                                  // Not truncated, deliberately: this sentence is the only thing telling
-                                  // the patient why the row does nothing, and half of it explains nothing.
-                                  <p className="ak-field-help">
-                                    {declinesNewMessagesNotice(practitionerName)}
-                                  </p>
-                                )}
                               </div>
                             </div>
                           </div>
@@ -2530,7 +2547,7 @@ const MessagesPage: React.FC = () => {
                 participantCount={2}
                 participants={[{ name: 'You' }, { name: privatePeer.name }]}
                 privateWithName={privatePeer.name ?? ""}
-                onUpdateMessages={handleUpdateMessages}
+                onUpdateMessages={updateMessagesFor()}
                 onReadMessages={readCommunications}
                 requestId={privateThreadId}
                 readOnly={selectedTeamClosed || !!selectedTeamRefusal}
@@ -2591,7 +2608,7 @@ const MessagesPage: React.FC = () => {
             // The badge disappearing while the thread is OPEN is a separate thing and already done;
             // that is derived from the open thread rather than from a receipt. This is what makes it
             // stay gone afterwards.
-            onUpdateMessages={handleUpdateMessages}
+            onUpdateMessages={updateMessagesFor()}
             onReadMessages={readCommunications}
             // Each conversation keeps its own draft; without a key every team shared one.
             requestId={buildCollabTeamThreadId(selectedTeam.teamId)}
@@ -2612,7 +2629,7 @@ const MessagesPage: React.FC = () => {
             practitioner={practitioner as Practitioner}
             onSendMessage={(message, attachment, send) => handleSendMessage(message, attachment, undefined, send)}
             sendRecovery={sendRecovery}
-            onUpdateMessages={handleUpdateMessages}
+            onUpdateMessages={updateMessagesFor(getThreadOrganizationId(selectedCommunicationRequest ?? undefined))}
             onReadMessages={readCommunications}
             // The open thread, so a draft typed to one person or practice never shows in another.
             requestId={selectedCommunicationRequest?.id}
@@ -2625,6 +2642,9 @@ const MessagesPage: React.FC = () => {
             isRoomThread={selectedThreadIsRoom}
             readerNameByReference={readerNameByReference}
             participantCount={2}
+            composerNote={deskFor && deskFor.threadId === selectedCommunicationRequest?.id
+              ? "The front desk reads this message first and passes it on to " + deskFor.name + "."
+              : undefined}
           />
         )}
       </div>

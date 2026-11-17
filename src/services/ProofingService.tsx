@@ -2,6 +2,8 @@ import { useCallback, createContext, useContext, ReactNode } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { buildProofingReturnUrl } from '../utils/proofingFlow';
+import { paymentReturnSubject, retainPaymentReturn } from '../utils/paymentReturnSession';
+import { useAuthServiceContext } from './AuthService.tsx';
 
 // Phase 2 (full-proxy identity-proofing hard-gate), client Task 6 - the CLIENT half of Stripe
 // Identity verification. A related person (or a patient acting for themselves) starts document
@@ -19,6 +21,7 @@ export type ProofingStatusResponse = {
 
 export const useProofingService = () => {
     const { get, post } = useHttpService();
+    const { credentialEpoch, actingAs } = useAuthServiceContext();
 
     // POST {fhirIdentityApi}/proofing/session {returnUrl} -> {url, sessionId}. The server derives
     // personKey from the caller's auth context (never a body param), but DOES need a same-origin
@@ -36,14 +39,15 @@ export const useProofingService = () => {
     const startVerification = useCallback(async (): Promise<void> => {
         const returnUrl = buildProofingReturnUrl(
             window.location.origin,
-            window.location.pathname,
+            window.location.pathname + window.location.search,
             window.location.hash,
         );
         const response = await post<{ url: string; sessionId: string }>(`${API_URL}/proofing/session`, {
             returnUrl,
         });
+        retainPaymentReturn(returnUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
         window.location.href = response.url;
-    }, [post]);
+    }, [post, credentialEpoch, actingAs?.relatedPersonId]);
 
     // GET {fhirIdentityApi}/proofing/status -> {status}. Self-scoped poll of the CALLER's own
     // identity-proofing status; always 200 (server resolves an unrecognized/legacy caller or a

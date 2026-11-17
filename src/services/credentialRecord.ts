@@ -204,6 +204,8 @@ export class CredentialCoordinator {
     private seen = fingerprint(undefined);
     // Which committed session issued each recent access token, so a send re-admits the session it was given under.
     private readonly issued = new Map<string, string>();
+    private readSerial = 0;
+    private completedRead = 0;
 
     constructor(
         private readonly storage: CredentialStorage,
@@ -260,11 +262,29 @@ export class CredentialCoordinator {
         return () => { this.listeners.delete(listener); };
     }
 
+    /** A wakeup/read begun before a confirmed write or newer read cannot publish its old snapshot.
+     * Re-read storage instead of trusting a cached owner: a real later sign-out must still win. */
+    private async readRecord(): Promise<CredentialRecord | undefined> {
+        for (;;) {
+            const serial = ++this.readSerial;
+            try {
+                const record = valid(await this.storage.read(this.key), this.key);
+                if (serial < this.completedRead) continue;
+                this.completedRead = serial;
+                return record;
+            } catch (error) {
+                if (serial < this.completedRead) continue;
+                this.completedRead = serial;
+                throw error;
+            }
+        }
+    }
+
     /** Reads the record again and publishes it; a storage failure shows as unavailable, never as signed in. */
     async reread(): Promise<CredentialView> {
         let record: CredentialRecord | undefined;
         try {
-            record = valid(await this.storage.read(this.key), this.key);
+            record = await this.readRecord();
         } catch {
             this.publish({ state: 'unavailable' });
             return this.view;
@@ -280,7 +300,7 @@ export class CredentialCoordinator {
     async readSession(): Promise<CommittedSession | undefined | 'unreadable'> {
         let record: CredentialRecord | undefined;
         try {
-            record = valid(await this.storage.read(this.key), this.key);
+            record = await this.readRecord();
         } catch {
             return 'unreadable';
         }
@@ -293,7 +313,7 @@ export class CredentialCoordinator {
     async readOwner(): Promise<CommittedSession | undefined | 'unreadable'> {
         let record: CredentialRecord | undefined;
         try {
-            record = valid(await this.storage.read(this.key), this.key);
+            record = await this.readRecord();
         } catch {
             return 'unreadable';
         }
@@ -355,13 +375,14 @@ export class CredentialCoordinator {
     private async write<T>(change: (current: CredentialRecord, placed: TransactPlacement) => { next?: CredentialRecord; result: T }): Promise<T> {
         const result = await this.storage.transact(this.key, (stored, placed) =>
             change(valid(stored, this.key) ?? emptyRecord(this.key, this.identity), placed));
+        this.completedRead = ++this.readSerial;
         this.storage.notify(this.key);
         return result;
     }
 
     private async readBack(): Promise<CredentialRecord | undefined> {
         try {
-            return valid(await this.storage.read(this.key), this.key) ?? emptyRecord(this.key, this.identity);
+            return await this.readRecord() ?? emptyRecord(this.key, this.identity);
         } catch {
             return undefined;
         }
@@ -391,7 +412,7 @@ export class CredentialCoordinator {
     /** Whether this admission is still the latest; asked after each provider await. */
     async loginCurrent(ticket: LoginTicket): Promise<boolean> {
         try {
-            return valid(await this.storage.read(this.key), this.key)?.login?.ticket === ticket.ticket;
+            return (await this.readRecord())?.login?.ticket === ticket.ticket;
         } catch {
             return false;
         }
@@ -457,7 +478,7 @@ export class CredentialCoordinator {
     /** Whether a reservation still owns its tuple; asked before the token is sent and after each wait. */
     async refreshCurrent(reservation: RefreshReservation): Promise<boolean> {
         try {
-            const record = valid(await this.storage.read(this.key), this.key);
+            const record = await this.readRecord();
             return record?.committed?.epoch === reservation.epoch && record.committed.generation === reservation.generation
                 && record.refresh?.operationId === reservation.operationId;
         } catch {

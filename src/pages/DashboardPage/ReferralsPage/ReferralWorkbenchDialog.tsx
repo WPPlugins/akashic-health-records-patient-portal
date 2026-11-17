@@ -30,7 +30,8 @@ import "./referralDialog.css";
 import { ReferralContactHistory } from "./ReferralContactHistory";
 import { useReferralContactRecovery } from "../../../hooks/useReferralContactRecovery";
 import { ReferralContactRecovery } from "./ReferralContactRecovery";
-import { outcomeUnknown } from "../../../utils/saveOperation";
+import { isSaveRetired, outcomeUnknown, SaveRetiredError } from "../../../utils/saveOperation";
+import { readReferralContacts } from "../../../utils/referralContactHistory";
 
 // - THE SEND WORKBENCH. Three ways to send a referral, and a phone call is one of them.
 //
@@ -116,8 +117,22 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
   const [saved, setSaved] = useState(false);
   const recovery = useReferralContactRecovery(row, scope, may.contact);
   const contactUnconfirmed = recovery.held;
-  const [recordedContacts, setRecordedContacts] = useState<{ taskId: string; contacts?: ReferralContactAttempt[] }>();
-  const contacts = recovery.contacts ?? (recordedContacts && recordedContacts.taskId === row?.taskId ? recordedContacts.contacts : row?.contacts);
+  const historyOwner = scope ?? row;
+  const historyTurn = useRef(0);
+  const [recordedContacts, setRecordedContacts] = useState<{ owner: typeof historyOwner; taskId: string; contacts?: ReferralContactAttempt[] }>();
+  const contacts = recordedContacts?.owner === historyOwner && recordedContacts?.taskId === row?.taskId
+    ? recordedContacts?.contacts : recovery.contacts ?? row?.contacts;
+  const showContacts = (taskId: string, contacts: ReferralContactAttempt[] | undefined) => {
+    historyTurn.current += 1;
+    setRecordedContacts({ owner: historyOwner, taskId, contacts });
+  };
+  const readCurrentContactHistory = async (taskId: string, request: ReferralRequestScope) => {
+    const turn = historyTurn.current;
+    const history = await readContactHistory(taskId, request);
+    if (turn !== historyTurn.current || !stillOpen(request)) throw new SaveRetiredError();
+    showContacts(taskId, history);
+    return history;
+  };
   const [claim, setClaim] = useState<ReferralClaimCode | null>(null);
   const [faxNumber, setFaxNumber] = useState("");
   const [faxResult, setFaxResult] = useState<ReferralFaxResult | null>(null);
@@ -224,7 +239,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
         occurredAt: new Date().toISOString(),
       }, call, recordContact);
       if (!stillOpen(call)) return;
-      setRecordedContacts({ taskId: row.taskId, contacts });
+      showContacts(row.taskId, contacts);
       setSaved(true);
       onRecorded();
 
@@ -265,10 +280,11 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
    * itself, so the practice that placed it says so instead - Spencer, 2026-09-16. Terminal states are
    * excluded because terminal means terminal.
    */
-  const acknowledged = recorded && recorded.orderId === row?.orderId ? recorded.state : undefined;
+  const withdrawn = !!row?.withdrawal || row?.state === "withdrawn";
+  const acknowledged = !withdrawn && recorded && recorded.orderId === row?.orderId ? recorded.state : undefined;
   const referralState = acknowledged ?? row?.state;
   const canCloseAsSender =
-    !!row?.orderId && !row?.performerReference && referralState !== "scheduled" && referralState !== "expired";
+    !!row?.orderId && !row?.performerReference && !withdrawn && referralState !== "scheduled" && referralState !== "expired";
 
   /*
    * A FINISHED REFERRAL OPENS AS IT STANDS. Scheduled and closed are terminal, and on staging both
@@ -276,12 +292,16 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
    * was closed. What stays on a scheduled one is recording a call, which the server still accepts;
    * a closed one offers no call form under "Nothing more is sent from here".
    */
-  const finished = referralState === "scheduled" || referralState === "expired";
-  const closed = referralState === "expired";
+  const finished = withdrawn || referralState === "claimed" || referralState === "scheduled" || referralState === "expired";
+  const closed = withdrawn || referralState === "expired";
   const closedWith = referralClosureReasonLabel(row?.closureReason);
   const whereItStands = !finished || acknowledged
     ? undefined
-    : referralState === "scheduled"
+    : withdrawn
+      ? "Withdrawn. Nothing more is sent from here."
+      : referralState === "claimed"
+      ? "Accepted. You can record a follow-up call."
+      : referralState === "scheduled"
       ? "Scheduled: they booked the patient. Nothing more is sent from here."
       : `Closed${closedWith ? `: ${closedWith}` : ""}. Nothing more is sent from here.`;
   useEffect(() => { if (finished) setMethod("phone"); }, [finished]);
@@ -403,6 +423,23 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
       if (!stillOpen(send)) return;
       setFaxResult(sent);
       onRecorded();
+      if (row.taskId) {
+        const history = sent.contactRecorded ? readReferralContacts(sent.contacts) : undefined;
+        if (!sent.contactRecorded) showContacts(row.taskId, undefined);
+        else if (history !== undefined && history.length > 0) showContacts(row.taskId, history);
+        else {
+          try {
+            const refreshed = await readCurrentContactHistory(row.taskId, send);
+            const outcome = sent.accepted ? `Packet faxed (vendor job ${sent.vendorJobId})`
+              : `Fax not accepted by the vendor (${sent.vendorStatus ?? 'no status'})`;
+            if (!refreshed?.some(contact => contact.method === 'fax' && contact.recipient === correctedFax && contact.outcome === outcome)) {
+              showContacts(row.taskId, undefined);
+            }
+          } catch (error) {
+            if (stillOpen(send) && !isSaveRetired(error)) showContacts(row.taskId, undefined);
+          }
+        }
+      }
 
       /*
  * SAVE WHAT WAS LEARNED, AFTER THE SEND AND NEVER BEFORE IT.
@@ -502,7 +539,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
           {/* 🚨 THE SENTENCE THAT STOPS A COORDINATOR BELIEVING THE REFERRAL LANDED. Everything on this
               screen is an account of what WE did. */}
           {/* A closed sheet sends nothing, so its description is where it stands, below. */}
-          {!closed && (
+          {!finished && (
             <DialogDescription className="ak-overlay__description">
               Recording a send is a note of what you did — it does not confirm the specialist received it.
             </DialogDescription>
@@ -513,9 +550,8 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
           {row?.reasonText && (
             <p className="ak-overlay__description">{row.reasonText}</p>
           )}
-          {whereItStands && (closed
-            ? <DialogDescription className="ak-overlay__description" data-testid="referral-where-it-stands">{whereItStands}</DialogDescription>
-            : <p className="ak-overlay__description" data-testid="referral-where-it-stands">{whereItStands}</p>
+          {whereItStands && (
+            <DialogDescription className="ak-overlay__description" data-testid="referral-where-it-stands">{whereItStands}</DialogDescription>
           )}
           {patientBookedLine(row?.patientBookedAt) && (
             <p className="ak-overlay__description" data-testid="referral-patient-booked">
@@ -526,9 +562,9 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
 
         <div ref={bodyRef} className="ak-overlay__body grid gap-4">
         <ReferralContactHistory contacts={contacts} />
-          <ReferralContactRecovery recovery={recovery} read={readContactHistory} onReconciled={(contacts) => {
+          <ReferralContactRecovery recovery={{ ...recovery, canCheck: recovery.canCheck && !busy }} read={readCurrentContactHistory} onReconciled={(contacts) => {
             if (!row?.taskId) return;
-            setRecordedContacts({ taskId: row.taskId, contacts });
+            showContacts(row.taskId, contacts);
             setRecipient(""); setSpokeWith(""); setOutcome(""); setError(null); setSaved(false);
             onRecorded();
           }} />
@@ -704,7 +740,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
 
 
         {/* ── AKASHIC / CLAIM CODE ────────────────────────────────────────────────────────────────── */}
-        {method === "portal" && (
+        {!finished && method === "portal" && (
           <div className="space-y-3">
             <p className="ak-field-help">
               Give the receiving practice this code. They enter it when they sign in to Akashic, and the
@@ -768,7 +804,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
             ⇒ What remains is not our limitation but a setting THIS PRACTICE has not filled in, and
             saying otherwise would send a coordinator to ask us for something only they can do.
             🚨 Control 2 is unchanged and still governs: NO send button, and the reason on screen. */}
-        {method === "fax" && !faxConfigured && (
+        {!finished && method === "fax" && !faxConfigured && (
           <Alert>
             <AlertDescription>
               <strong>This practice has not set up faxing yet.</strong> Faxing uses your own fax account —
@@ -785,7 +821,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
             because an office that cannot see the reason cannot act.
             ⛔ Nothing here composes the page: a client that decided what a clinical document says would
             be a second, silently different copy of that decision. */}
-        {method === "fax" && faxConfigured && !faxResult && (
+        {!finished && method === "fax" && faxConfigured && !faxResult && (
           <div className="space-y-3 pt-4">
             <div className="space-y-1">
               <label className="ak-label" htmlFor="referral-fax-number">
@@ -858,7 +894,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
                 <button
                   type="button"
                   className="btn btn-blue"
-                  disabled={busy || faxNumber.trim() === ""}
+                  disabled={busy || recovery.checking || faxNumber.trim() === ""}
                   onClick={() => void sendFax()}
                 >
                   Send the packet
@@ -870,7 +906,7 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
 
         {/* 🚨 WHAT IT SAYS AFTERWARDS IS THE CONTROL. The vendor ACCEPTED the job — that is the only
             thing anybody knows, and the sentence says so rather than letting "sent" do the work. */}
-        {method === "fax" && faxResult && (
+        {!finished && method === "fax" && faxResult && (
           <Alert className="mt-4">
             <AlertDescription>
               <strong>

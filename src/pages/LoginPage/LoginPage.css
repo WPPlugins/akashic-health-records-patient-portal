@@ -60,3 +60,21 @@
   color: var(--ink-muted);
   cursor: not-allowed;
 }
+
+#akashic-health-records-patient-portal-root .ahr-login__actions,
+#akashic-health-records-patient-portal-root .ahr-login__recovery {
+  display: grid;
+  gap: 12px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-login__actions > button.btn {
+  min-height: 44px;
+  white-space: normal;
+}
+
+#akashic-health-records-patient-portal-root .ahr-login__code-help > summary {
+  min-height: 44px;
+  padding: 12px 0;
+  cursor: pointer;
+  color: var(--primary);
+}

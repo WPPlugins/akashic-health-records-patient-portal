@@ -65,7 +65,7 @@ const FhirOperationalHoursNotAvailable = ({
                         <CardHeader>
                             <Flex align="center" justify="space-between" style={{ width: '100%' }}>
                                 <FlexItem>
-                                    <Heading level={5}>Description</Heading>
+                                    <Heading level={5}>Reason</Heading>
                                 </FlexItem>
                                 <FlexItem>
                                     {confirmIndex === periodIndex ? (
@@ -102,8 +102,8 @@ const FhirOperationalHoursNotAvailable = ({
                                         <button
                                             type="button"
                                             className="btn btn-red-ghost"
-                                            title="Remove not available period"
-                                            aria-label="Remove not available period"
+                                            title="Remove this time off"
+                                            aria-label="Remove this time off"
                                             onClick={() => requestRemove(periodIndex)}
                                             disabled={submitting}
                                         >
@@ -121,10 +121,10 @@ const FhirOperationalHoursNotAvailable = ({
                                     <TextareaControl
                                                      style={{ width: '100%' }}
                                                      label=""
-                                                     // Named from the visible Description heading above,
+                                                     // Named from the visible Reason heading above,
                                                      // which is a heading rather than a label.
-                                                     aria-label="Description"
-                                                     help="Reason presented to the user explaining why time not available"
+                                                     aria-label="Reason"
+                                                     help="For example, Holiday or Training."
                                                      value={field.value}
                                                      onChange={field.onChange}
                                                      rows={5}
@@ -135,7 +135,7 @@ const FhirOperationalHoursNotAvailable = ({
                             <Spacer margin={spacerMargin}/>
 
                             <FhirPeriod
-                                label="Service not available from this date"
+                                label="Dates"
                                 context={`${context}.${periodIndex}.during`}
                                 disabled={submitting}
                                 alwaysExpanded

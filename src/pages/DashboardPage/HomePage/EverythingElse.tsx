@@ -9,6 +9,7 @@ import { resolvePatientHomeDoors, type ResolvedDoor } from "./patientHomeDoors.t
 import { doorQuantity } from "./patientHomeDoorCounts.ts";
 import { usePatientHomeDoorCounts } from "./usePatientHomeDoorCounts.ts";
 import { usePracticeSwitcher } from "../../../components/PracticeSwitcher/PracticeSwitcherProvider";
+import { RecordImportLink } from '../RecordsPage/RecordImportLink';
 
 /**
  * "Everything else" - the named doors at the bottom of the patient home., design spec §7.
@@ -101,6 +102,7 @@ export const EverythingElse = () => {
           />
         ))}
       </div>
+      <RecordImportLink />
       {checkPractices && (practicesFreshness === "stale" || practicesFreshness === "unsettled" || practicesFreshness === "checking") && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-sm" role="status">
           <span>{practicesFreshness === "unsettled"

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Organization } from "fhir/r4";
-import { ExternalLink } from "lucide-react";
+import { ReviewPracticeAgreements } from '../../../components/OrgAgreements/ReviewPracticeAgreements';
 import { useFhirTasks } from "../../../hooks/useFhirTasks.tsx";
 import { useFhirAppointments } from "../../../hooks/useFhirAppointments.tsx";
 import { useOrganizationServiceContext } from "../../../services/OrganizationService.tsx";
@@ -70,7 +70,7 @@ export const PracticesWaitingOnYouList = ({
     <section aria-labelledby="practices-waiting-on-you" className="mt-6">
       <h2 id="practices-waiting-on-you" className="ak-caption">Waiting on you</h2>
       <div className="ak-card-list">
-        {items.map(({ organization, portalUrl, tasks, visits }) => {
+        {items.map(({ organization, tasks, visits }) => {
           const name = organization.name?.trim() || "A practice";
           const degraded = isUnreadableOrganization(organization) || agreementsUnknown(organization);
           return (
@@ -126,11 +126,10 @@ export const PracticesWaitingOnYouList = ({
                       : <>Its agreements are answered at its own portal by whoever is entitled to answer for {actingFor}.</>}
                   {" "}Your switch into {actingFor}&rsquo;s record here does not carry over.
                 </span>
-              ) : portalUrl ? (
-                <a className="btn btn-green inline-flex items-center gap-2" href={portalUrl}>
-                  Review agreements
-                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                </a>
+              ) : organization.id ? (
+                <div>
+                    <ReviewPracticeAgreements practice={{ id: organization.id, name }} onClose={checkAgain?.retry ?? recheck?.retry} />
+                </div>
               ) : (
                 <span className="ak-card__description block">Contact {name} to review its agreements.</span>
               )}

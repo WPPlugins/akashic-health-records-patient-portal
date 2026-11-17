@@ -96,8 +96,8 @@ const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
  * the base scopes for its hour. Once the read succeeds the index has caught up, and `reMint` replaces the token.
  *
  * The gateways look the role up on their own and can trail this read by several seconds, refusing the workspace's
- * first reads. So the session opens once `admitted` has answered yes twice in a row, a moment apart, since a
- * lagging search can answer either way while it catches up. Everything after the first read - its back-off, the
+ * first reads. The session opens once every required gateway admits it; each later request still establishes its
+ * own access. Everything after the first read - its back-off, the
  * re-mint, each probe and every pause - comes out of one budget; at its end the session opens as it would have.
  */
 export async function readWhileJoining<T>(
@@ -142,7 +142,6 @@ export async function readWhileJoining<T>(
 
 const JOIN_BUDGET_MS = RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0);
 const PROBE_MS = 5000;
-const CONFIRM_MS = 1000;
 
 /** `work`'s answer, or `fallback` once `ms` has passed or it fails; on timeout its signal is aborted. */
 async function within<T, F>(work: (signal: AbortSignal) => Promise<T>, ms: number, fallback: F): Promise<T | F> {
@@ -189,12 +188,11 @@ async function waitForAdmission(
   left: () => number,
   wait: (ms: number) => Promise<void>,
 ): Promise<boolean> {
-  let confirmed = false;
   for (let backoff = 0; left() > 0;) {
     const yes = await within(admitted, Math.min(PROBE_MS, left()), false);
-    if (yes && confirmed) return true;
-    confirmed = yes;
-    const pause = yes ? CONFIRM_MS : RETRY_DELAYS_MS[Math.min(backoff++, RETRY_DELAYS_MS.length - 1)];
+    // The complete set already crossed its authorizers; repeating it cannot authorize the next request.
+    if (yes) return true;
+    const pause = RETRY_DELAYS_MS[Math.min(backoff++, RETRY_DELAYS_MS.length - 1)];
     if (left() <= 0) break;
     await wait(Math.min(pause, left()));
   }

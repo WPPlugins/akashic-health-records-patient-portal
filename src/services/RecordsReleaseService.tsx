@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import type { StructuredOmission } from '../utils/records/structuredOmissionSummary';
 import { environment } from '../environments/environment.ts';
 import { HttpError, useHttpService } from './HttpService.tsx';
 import { useRecordsService, type RecordsRequest } from './RecordsService.tsx';
@@ -22,7 +23,7 @@ export const STRUCTURED_FORMAT = 'application/fhir+json';
  * none could be made. Absent from a packet built without one.
  */
 export type RecordsStructuredSummary =
-    | { format: typeof STRUCTURED_FORMAT; sha256: string; omissions: Array<{ where: string; reason: string }> }
+    | { format: typeof STRUCTURED_FORMAT; sha256: string; omissions: StructuredOmission[] }
     | { format: typeof STRUCTURED_FORMAT; refused: string };
 
 export interface RecordsManifestSummary {

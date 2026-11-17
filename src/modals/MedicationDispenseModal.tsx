@@ -52,7 +52,7 @@ export const MedicationDispenseModal: React.FC<MedicationDispenseModalProps> = (
     // It now decides which of the two renders below the reader gets, so a narrow
     // predicate would put a proxy into the edit form rather than the record.
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
-    const modalTitle = title || `${isNew ? 'Record a medicine dispensed' : 'Edit medicine dispensed'}`;
+    const modalTitle = title || `${isNew ? 'Record a medicine supplied' : 'Edit medicine supplied'}`;
 
     const methods = useForm({
         defaultValues: {
@@ -136,7 +136,7 @@ export const MedicationDispenseModal: React.FC<MedicationDispenseModalProps> = (
                 });
             }
 
-            const successMsg = `Medicine dispensed ${isNew ? 'added' : 'saved'}.`;
+            const successMsg = `Medicine supplied ${isNew ? 'added' : 'saved'}.`;
             setSuccess(successMsg);
             onSuccess?.(result);
 

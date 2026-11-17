@@ -383,6 +383,9 @@ export function recordVolume(
     return speaking !== was;
 }
 
+// The SDK's MeetingSessionStatusCode.MeetingEnded, named here so the SDK stays lazily loaded.
+const MEETING_ENDED_STATUS = 5;
+
 export class ChimeCallSession {
     // No `session` field: `DefaultMeetingSession` exists only to hand us its `audioVideo` facade,
     // and holding a second write-only reference to it is dead state (tsc's noUnusedLocals says so
@@ -456,6 +459,13 @@ export class ChimeCallSession {
     subscribe(cb: (s: CallSessionState) => void): () => void {
         this.subscribers.add(cb);
         return () => { this.subscribers.delete(cb); };
+    }
+
+    private meetingEndedHandlers = new Set<() => void>();
+    /** Told when the meeting itself ends under this session, so a missed server push cannot leave a person in a dead call. */
+    onMeetingEnded(cb: () => void): () => void {
+        this.meetingEndedHandlers.add(cb);
+        return () => { this.meetingEndedHandlers.delete(cb); };
     }
 
     /** Every subscriber runs inside its own try/catch, and that is not defensive habit - it is
@@ -641,6 +651,13 @@ export class ChimeCallSession {
                     Object.entries(this.state.tilesByAttendee).filter(([, id]) => id !== tileId),
                 );
                 this.emit();
+            },
+            // Our own leave() removes this observer before stopping, so only a meeting ended elsewhere arrives here.
+            audioVideoDidStop: (status: { statusCode?: () => number } | undefined) => {
+                if (this.av !== av || status?.statusCode?.() !== MEETING_ENDED_STATUS) return;
+                for (const handler of this.meetingEndedHandlers) {
+                    try { handler(); } catch { /* one listener must not stop the others */ }
+                }
             },
         };
         av.addObserver(this.observer);

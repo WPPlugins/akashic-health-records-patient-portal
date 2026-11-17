@@ -19,30 +19,25 @@
 // calls after every save) - an accepted v1 limitation, not something introduced here.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { drillPeriodDateSearch, drillPeriodFrom } from '../../../utils/reportDrillPeriod';
-import { OverlayFooter, OverlayFooterHost } from '../../../components/ui/overlay-actions';
 import { useSearchParams } from 'react-router-dom';
 import type { Invoice } from 'fhir/r4';
-import {
-    Dialog,
-    DialogContent,
-    DialogHeader,
-    DialogTitle,
-    DialogDescription,
-} from '../../../components/ui/dialog';
 import { Paginator } from '../../../components';
 import {
-    useFhirServiceContext,
     useInvoiceServiceContext,
     useStaffPermissionServiceContext,
     usePaginatorServiceContext,
     useWebSocketServiceContext,
 } from '../../../services';
-import { TellTheFrontDesk } from '../../../components/TellTheFrontDesk/TellTheFrontDesk';
 import { formatDate } from '../../../utils/dateUtils';
-import InvoiceDetail, { invoiceNumberOf, pastDue, invoicePatientLabel } from './InvoiceDetail';
+import { invoiceNumberOf, pastDue, invoicePatientLabel } from './invoiceDisplay';
+import { InvoiceDetailDialog } from './InvoiceDetailDialog';
 import { invoiceSubjectId, useInvoicePatientNames } from './useInvoicePatientNames';
 import { invoiceAmountText, invoiceState } from './invoiceDisplay';
 import { InvoiceStatusMark } from './InvoiceStatusMark';
+import { useAuthServiceContext } from '../../../services/AuthService';
+import { owningPracticeOf } from '../../../utils/billOwner';
+import { compareVersions, holdWrite } from '../../../utils/writeThroughHold';
+import { useRereadOnReturn } from '../../../hooks/useRereadOnReturn';
 import './billingPricingChips.css';
 import './billingInvoiceRow.css';
 
@@ -128,10 +123,11 @@ const InvoiceRows = ({ rows, onSelect }: { rows: Invoice[]; onSelect: (invoice: 
 
 const InvoiceList = () => {
     const { fetchInvoices } = useInvoiceServiceContext();
-    const { extractReferenceId } = useFhirServiceContext();
     const { canManage } = useStaffPermissionServiceContext();
     const { actions } = usePaginatorServiceContext();
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
+    const { currentOrganization } = useAuthServiceContext();
+    const organizationId = currentOrganization?.id;
 
     const [searchParams] = useSearchParams();
     const filterParam = searchParams.get('filter');
@@ -173,14 +169,17 @@ const InvoiceList = () => {
     // (subscribe once, unsubscribe on unmount) while always calling the current actions.
     const actionsRef = useRef(actions);
     actionsRef.current = actions;
+    useRereadOnReturn(() => { void actionsRef.current.refresh(); });
 
     useEffect(() => {
         const handleInvoiceUpdated = (cloudEvent: any) => {
             const invoice: Invoice | undefined = cloudEvent?.data;
             // Ignore a malformed/partial broadcast payload (missing id or status) - a statusless invoice in
             // the rendered list would crash the status badge. The next real fetch carries the full resource.
-            if (invoice?.id && invoice?.status) {
+            if (organizationId && invoice?.id && invoice?.status && owningPracticeOf(invoice) === organizationId) {
+                holdWrite(invoice);
                 actionsRef.current.updateItem(invoice);
+                setSelectedInvoice(current => current?.id === invoice.id && compareVersions(invoice, current) !== -1 ? invoice : current);
             }
         };
         const handleInvoiceDeleted = (cloudEvent: any) => {
@@ -197,7 +196,7 @@ const InvoiceList = () => {
             unsubscribe('com.akashichealthrecords.fhir.invoice.updated', handleInvoiceUpdated);
             unsubscribe('com.akashichealthrecords.fhir.invoice.deleted', handleInvoiceDeleted);
         };
-    }, [subscribe, unsubscribe]);
+    }, [subscribe, unsubscribe, organizationId]);
 
     const renderRows = (invoices: Invoice[]) => {
         // The server returned nothing for this filter return null so ONLY the Paginator's own
@@ -206,15 +205,14 @@ const InvoiceList = () => {
             return null;
         }
 
-        // "Past due" fetches the issued set server-side (status=issued), then refines it here to the rows
-        // whose due date is actually before today - the accepted v2 client refinement (design §2c).
-        const rows = filter === 'past-due' ? invoices.filter((invoice) => pastDue(invoice)) : invoices;
+        // A broadcast may move an invoice out of the filter after its page was fetched.
+        const rows = invoices.filter(invoice => (!serverStatus || invoice.status === serverStatus)
+            && (filter !== 'past-due' || pastDue(invoice)));
 
         if (rows.length === 0) {
-            // Only reachable for the past-due filter: this page has issued invoices but none are overdue.
             return (
                 <p className="ak-empty ak-empty--boxed">
-                    No past-due invoices on this page.
+                    {filter === 'past-due' ? 'No past-due invoices on this page.' : 'No invoices match this filter.'}
                 </p>
             );
         }
@@ -269,48 +267,16 @@ const InvoiceList = () => {
                 {(invoices: Invoice[]) => renderRows(invoices)}
             </Paginator>
 
-            <Dialog
-                open={selectedInvoice !== null}
-                onOpenChange={(open) => { if (!open) setSelectedInvoice(null); }}
-            >
-                <DialogContent className="ak-dialog max-w-none gap-0 p-0">
-                    <OverlayFooterHost>
-                    <DialogHeader className="ak-overlay__header invoice-detail-head flex-col items-stretch gap-2 shrink-0 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                        <DialogTitle className="ak-overlay__title text-wrap sm:truncate">
-                            Invoice {selectedInvoice ? (invoiceNumberOf(selectedInvoice) ?? selectedInvoice.id) : ''}
-                        </DialogTitle>
-                        <DialogDescription>
-                            {selectedInvoice ? selectedPatient : ''}
-                        </DialogDescription>
-                    </DialogHeader>
-                    <div className="ak-overlay__body min-h-0 flex-1 overflow-y-auto space-y-4">
-                    {/* 🔔 CARD 389 — the front-desk door, HERE because this is where Spencer's use case
-                        starts: *"if billing recognized an issue with a patient's invoices/payments and
-                        wants the front desk to know right away about it before a patient checks in."*
-                        ⭐ The patient is already in hand (`subject.reference`), which matters more than it
-                        looks: billing holds NO patient scope, so this is one of the few places they can
-                        name the person the message is about — and under Spencer's (A) ruling the message
-                        names them. The button withholds itself where it could not complete. */}
-                    {selectedInvoice && (
-                        <TellTheFrontDesk
-                            patientId={extractReferenceId(selectedInvoice.subject) as string | undefined}
-                        />
-                    )}
-                    {selectedInvoice && (
-                        <InvoiceDetail
-                            invoice={selectedInvoice}
-                            canManage={canManageBilling}
-                            onChanged={(updated) => {
-                                setSelectedInvoice(updated);
-                                actions.updateItem(updated);
-                            }}
-                        />
-                    )}
-                    </div>
-                    <OverlayFooter />
-                    </OverlayFooterHost>
-                </DialogContent>
-            </Dialog>
+            <InvoiceDetailDialog
+                invoice={selectedInvoice}
+                patientLabel={selectedPatient}
+                canManage={canManageBilling}
+                onClose={() => setSelectedInvoice(null)}
+                onChanged={(updated) => {
+                    setSelectedInvoice(updated);
+                    actions.updateItem(updated);
+                }}
+            />
         </>
     );
 };

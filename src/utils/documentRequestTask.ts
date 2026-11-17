@@ -1,5 +1,6 @@
 import type { Attachment, DocumentReference, Extension, Reference, Task } from 'fhir/r4';
 import { ORGANIZATION_TAG_SYSTEM } from './carePlanAuthorship';
+import { stackSessionStorage } from './stackScopedStorage';
 
 
 // A custom task that asks the patient for a FILE, and what answering one produces.
@@ -275,8 +276,8 @@ export const pendingAnswerMark = (scope: AnswerScope | undefined): string | unde
     if (!scope) return undefined;
     try {
         // The key the request alone once named is never adopted: whose send it was is unknown.
-        sessionStorage.removeItem(PENDING_PREFIX + scope.taskId);
-        return sessionStorage.getItem(scope.key) ?? undefined;
+        stackSessionStorage.removeItem(PENDING_PREFIX + scope.taskId);
+        return stackSessionStorage.getItem(scope.key) ?? undefined;
     } catch {
         return undefined;
     }
@@ -292,7 +293,7 @@ export const newSendMark = (): string => Date.now().toString(36) + Math.random()
 
 export const keepPendingAnswer = (scope: AnswerScope | undefined, state: PendingAnswer, send: string): void => {
     if (!scope) return;
-    try { sessionStorage.setItem(scope.key, state + ':' + send); } catch { /* the server still refuses a second answer */ }
+    try { stackSessionStorage.setItem(scope.key, state + ':' + send); } catch { /* the server still refuses a second answer */ }
 };
 
 /**
@@ -302,7 +303,7 @@ export const keepPendingAnswer = (scope: AnswerScope | undefined, state: Pending
 export const promotePendingAnswer = (scope: AnswerScope | undefined, send: string): void => {
     if (!scope) return;
     try {
-        if (sessionStorage.getItem(scope.key) === 'unknown:' + send) sessionStorage.setItem(scope.key, 'saved:' + send);
+        if (stackSessionStorage.getItem(scope.key) === 'unknown:' + send) stackSessionStorage.setItem(scope.key, 'saved:' + send);
     } catch { /* the server still refuses a second answer */ }
 };
 
@@ -310,6 +311,6 @@ export const promotePendingAnswer = (scope: AnswerScope | undefined, send: strin
 export const forgetPendingAnswer = (scope: AnswerScope | undefined, mark: string | undefined): void => {
     if (!scope || mark === undefined) return;
     try {
-        if (sessionStorage.getItem(scope.key) === mark) sessionStorage.removeItem(scope.key);
+        if (stackSessionStorage.getItem(scope.key) === mark) stackSessionStorage.removeItem(scope.key);
     } catch { /* nothing was kept */ }
 };

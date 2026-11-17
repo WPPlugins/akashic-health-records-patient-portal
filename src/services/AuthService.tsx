@@ -1,6 +1,7 @@
 ﻿import { olderThan } from "../utils/versionOrder";
 import {
   useState,
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -63,6 +64,7 @@ import { chooseSignInWorkspace } from "../utils/signInWorkspace.ts";
 import { isStaffExperience, isPatientExperience } from "../utils/mountContext.ts";
 import { crossPortalHolding } from "../utils/crossPortalConflict.ts";
 import { agencyGrantFor, tokenNamesPractice, tokenRolesAtPractice } from "../utils/agencyGrant.ts";
+import { myInvitationCallsFor, type MyInvitation } from "./clinicianInvitationEntry";
 import { accessTokenHasScope } from "../utils/accessTokenScope";
 import { isClinicianEnabled } from "../utils/clinicianEnabled";
 import { resolvePortalIdentity, type PortalIdentityKind } from "../utils/portalIdentity.ts";
@@ -91,11 +93,11 @@ import { portalSendRecovery } from '../utils/messaging/portalSendRecovery';
 import { revokeRefreshToken } from '../utils/revokeRefreshToken';
 import { clearCognitoLibrarySession } from '../utils/cognitoLibrarySession';
 import { akashicFetch } from '../config/clientManifest';
-import { setWriteThroughViewer } from '../utils/writeThroughHold';
+import { setWriteThroughViewer, viewerScope } from '../utils/writeThroughHold';
 import { clearReceiptAttempts } from '../utils/unconfirmedReceipts';
-
-const viewerScope = (userId: string | undefined, relatedPersonId: string | undefined, organizationId: string | undefined): string | null =>
-  (userId ? `${userId}|${relatedPersonId ?? ''}|${organizationId ?? ''}` : null);
+import { capturePortalArrival, finishPortalArrival, abandonPortalArrival, withPortalArrival, type ArrivalAudience, type ArrivalOutcome } from '../utils/portalArrival';
+import { PortalArrivalGate } from '../components/PortalDeparture/PortalArrivalGate';
+import { claimPaymentReturn, finishPaymentReturn, paymentReturnSubject } from '../utils/paymentReturnSession';
 
 /**
  * How long sign-out waits for the beacon to LEAVE the browser before reloading anyway.
@@ -297,6 +299,30 @@ const USER_ROLES = {
 
 export const useAuthService = () => {
   const accessToken = useSyncExternalStore(subscribeToToken, committedAccessToken, () => null);
+  const arrivalEpoch = useSyncExternalStore(subscribeToToken, committedEpoch, () => null);
+  const [arrival, setArrival] = useState(capturePortalArrival);
+  const arrivalRef = useRef(arrival);
+  arrivalRef.current = arrival;
+  const [arrivalDecision, setArrivalDecision] = useState<{ epoch: string; outcome: ArrivalOutcome }>();
+  const freshArrivalLogin = useRef<string>();
+  const arrivalSubjectVersion = useRef(0);
+  const [capabilityEntry] = useState(() => /^#\/(owner-accept|credential-unlock|credential-revert|recover-by-phone|pay-invoice)(?:[/?]|$)/.test(window.location.hash));
+  const profileEpoch = useRef<string | null>(null);
+  const profileKind = useRef<string>();
+  const verifiedAccountEpoch = useRef<string | null>(null);
+  useEffect(() => {
+    const incoming = () => {
+      const next = capturePortalArrival();
+      if (next && (next.opening !== arrivalRef.current?.opening || next.unavailable !== arrivalRef.current?.unavailable)) {
+        arrivalRef.current = next; setArrival(next); setArrivalDecision(undefined);
+        window.location.reload();
+      }
+    };
+    window.addEventListener('hashchange', incoming);
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload(); };
+    window.addEventListener('pageshow', restored);
+    return () => { window.removeEventListener('hashchange', incoming); window.removeEventListener('pageshow', restored); };
+  }, []);
   const [currentUser, setCurrentUser] = useState<IUser | null>(null);
   const [userRole, setUserRole] = useState<string | undefined>();
   const [practitionerRoles, setPractitionerRoles] = useState<
@@ -309,7 +335,7 @@ export const useAuthService = () => {
     useState<Patient>();
   const [relatedPatientLoading, setRelatedPatientLoading] = useState(false);
   // Only a committed read signs this page in; until the first one settles, protected routes show loading.
-  const [isLoggedIn, setIsLoggedIn] = useState(() => credentials().current().state === "signed-in");
+  const [isLoggedIn, setIsLoggedIn] = useState(() => !capabilityEntry && credentials().current().state === "signed-in");
   const [loggedInAs, setLoggedInAsState] = useState<"Patient" | "RelatedPerson">();
 
   /**
@@ -351,6 +377,8 @@ export const useAuthService = () => {
   const [crossPortalConflict, setCrossPortalConflict] = useState<"staff" | "patient" | undefined>();
   // Set when an agency's staff member is refused their own profile; the session stays live.
   const [agencyTermsOwed, setAgencyTermsOwed] = useState<{ contractorId: string } | undefined>();
+  // Set when a member refused here holds an open invitation back to this practice; the session stays live to answer it.
+  const [invitedBack, setInvitedBack] = useState<{ invitation: MyInvitation; organizationId: string } | undefined>();
   // A member who has just joined: "setting-up" during the bounded join wait, "unconfirmed" when the session
   // opened before every gateway admitted them (utils/justJoinedHandoff). It belongs to the join it was opened
   // for: `joinScope` names that user, practice and practitioner, and its `op` moves on whenever they change or
@@ -418,7 +446,7 @@ export const useAuthService = () => {
   // reads it from a separate useActAs() call-site - only shared state via this context is visible to
   // both.
   const [isActingAsEntering, setIsActingAsEntering] = useState(false);
-  const pendingUserInitialization = useRef(false);
+  const pendingUserInitialization = useRef(new Set<string>());
   // Holds the single in-flight token refresh so concurrent callers share one network round trip.
   // See refreshAccessToken below for why this is load-bearing rather than an optimisation.
   // Keyed by the committed epoch it was asked for, so a later session never picks it up as its own.
@@ -721,6 +749,12 @@ export const useAuthService = () => {
     const previous = actingAsRef.current;
     actingAsRef.current = target;
     actingAsSessionRef.current += 1;
+    arrivalSubjectVersion.current += 1;
+    if (arrivalRef.current) {
+      freshArrivalLogin.current = undefined;
+      const epoch = committedEpoch();
+      if (epoch) setArrivalDecision({ epoch, outcome: 'unavailable' });
+    }
     setActingAsState(target);
     ownedActingAsRaw.current = writePersistedActingAs(target, ownedActingAsRaw.current);
 
@@ -736,6 +770,31 @@ export const useAuthService = () => {
       setActingAsEnded({ subjectName: previous.subjectName || 'that account' });
     }
   }, []);
+
+  const observedCredentialEpoch = useRef(arrivalEpoch);
+  useEffect(() => {
+    if (committedEpoch() !== arrivalEpoch) return;
+    const previous = observedCredentialEpoch.current;
+    observedCredentialEpoch.current = arrivalEpoch;
+    if (previous === arrivalEpoch) return;
+    // An open tab also sees signed-out -> signed-in when another tab finishes signing in.
+    // Recover its kind from that committed token before initialization can judge it incomplete.
+    const patientClientId = demoTabAtLoad ? demoClientFor(false) : environment.cognitoPatientClient;
+    const kind = patientClientId ? recoverSignedInAs({ stored: null, idToken: committedTuple()?.idToken ?? null,
+      patientClientId, relatedPersonClientId: environment.cognitoRelatedPersonClient }) : undefined;
+    loggedInAsRef.current = kind; setLoggedInAsState(kind);
+    if (!previous || profileEpoch.current === arrivalEpoch) return;
+    // A replacement keeps its own credential. Only this provider's old view is retired.
+    setCurrentUser(null); setUserRole(undefined); setPractitionerRoles([]);
+    setSelectedPractitionerRole(undefined); setSelectedWorkspace(undefined); setSelectedRelatedPatient(undefined);
+    setCrossPortalConflict(undefined); setAgencyTermsOwed(undefined); setInvitedBack(undefined);
+    actingAsRef.current = null; actingAsSessionRef.current++;
+    setActingAsState(null); setActingAsEnded(null); setEntryNotice(null); setIsActingAsEntering(false);
+    ownedActingAsRaw.current = writePersistedActingAs(null, ownedActingAsRaw.current);
+    joinScope.current = { op: joinScope.current.op + 1 }; setJoinSetup('idle');
+    setWriteThroughViewer(viewerScope(undefined, undefined, wpOrganization.current?.id));
+    if (freshArrivalLogin.current !== arrivalEpoch) freshArrivalLogin.current = undefined;
+  }, [arrivalEpoch]);
 
   // Everything a sign-out does in this tab for the session it ends, once that session's retirement is under way.
   const signOutHere = useCallback((ending: CommittedSession | undefined, retire: () => Promise<unknown>, replaced?: () => boolean) => {
@@ -856,7 +915,9 @@ export const useAuthService = () => {
     // is of no interest to someone who has already left.
     const reload = () => {
       if (replaced?.()) return;
-      window.location.href = `${window.location.pathname}${window.location.search}`;
+      const continuation = arrivalRef.current;
+      window.location.href = continuation ? withPortalArrival(continuation.destination, continuation.hint)
+        : `${window.location.pathname}${window.location.search}`;
     };
     // A retirement still writing when this reloads is owed in this tab and finished by the next load.
     void Promise.race([Promise.all([beaconIssued, retired]), new Promise((resolve) => setTimeout(resolve, BEACON_ISSUE_TIMEOUT_MS))])
@@ -864,6 +925,7 @@ export const useAuthService = () => {
   }, []);
 
   const logout = useCallback(() => {
+    setInvitedBack(undefined);
     // The exact session this sign-out ends, captured before anything is cleared; a later one is never touched.
     const signedIn = credentials().current();
     const ending = signedIn.state === "signed-in" ? signedIn.session : undefined;
@@ -1289,11 +1351,46 @@ export const useAuthService = () => {
     [],
   );
 
+  const checkIncomingArrival = useCallback(async (epoch: string | null): Promise<boolean> => {
+    const arriving = arrivalRef.current;
+    if (!arriving) return true;
+    const subjectVersion = arrivalSubjectVersion.current;
+    const replaced = () => committedEpoch() !== epoch || arrivalRef.current !== arriving
+      || arrivalSubjectVersion.current !== subjectVersion || capturePortalArrival()?.opening !== arriving.opening;
+      let outcome: ArrivalOutcome = 'unavailable';
+      try {
+        if (arriving.unavailable || capturePortalArrival()?.unavailable) outcome = 'unavailable';
+        else if (arriving.hint === 'resolve') outcome =
+          (freshArrivalLogin.current === epoch && !actingAsRef.current)
+            || claimPaymentReturn(arriving, epoch, paymentReturnSubject(actingAsRef.current?.relatedPersonId)) ? 'match' : 'switch-account';
+        else {
+          const token = await getValidToken();
+          const url = `${environment.fhirBaseApi}/portal-arrival-check`;
+          const proof = await dpopHeaderFor('POST', url);
+          if (replaced() || !epoch || !(await credentials().stillCommitted(epoch))) return false;
+          const response = await akashicFetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}`,
+            ...(actingAsRef.current ? { 'X-Acting-As': `RelatedPerson/${actingAsRef.current.relatedPersonId}` } : {}),
+            'Content-Type': 'application/json', ...proof }, body: JSON.stringify({ hint: arriving.hint,
+              destination: arriving.destination, audience: isPatientExperience() ? 'patient' : 'staff' }), signal: AbortSignal.timeout(10000) });
+          const answer = response.ok ? await response.json() : undefined;
+          if (response.status === 403) outcome = 'switch-account';
+          if (answer?.outcome === 'match' || answer?.outcome === 'switch-account') outcome = answer.outcome;
+        }
+      } catch { /* A failed check never adopts the retained person's profile. */ }
+      if (replaced() || !epoch || !(await credentials().stillCommitted(epoch))) return false;
+      if (capturePortalArrival()?.unavailable) outcome = 'unavailable';
+      setArrivalDecision({ epoch, outcome });
+      return outcome === 'match';
+  }, [getValidToken]);
+
   const fetchUserData = useCallback(async (options?: { keepSession?: boolean; epoch?: string | null }): Promise<boolean> => {
     // The committed session this read is for. Once another replaces it, nothing read here is published and nothing
     // here ends the replacement.
     const epoch = options?.epoch !== undefined ? options.epoch : committedEpoch();
-    const replaced = () => committedEpoch() !== epoch;
+    const arriving = arrivalRef.current;
+    const subjectVersion = arrivalSubjectVersion.current;
+    const replaced = () => committedEpoch() !== epoch || arrivalRef.current !== arriving
+      || Boolean(arriving && arrivalSubjectVersion.current !== subjectVersion);
     // A refresh of a session already in use passes keepSession: a failed read then reports false and the
     // person stays signed in, rather than being signed out over a dropped request.
     let loaded = true;
@@ -1302,8 +1399,11 @@ export const useAuthService = () => {
       if (options?.keepSession) return;
       void endOwnSession(epoch, reason);
     };
+    if (!(await checkIncomingArrival(epoch)) || replaced()) return false;
     const cognitoUser = await fetchUserInfo();
     if (replaced()) return false;
+    if (epoch && !(await credentials().stillCommitted(epoch))) return false;
+    verifiedAccountEpoch.current = epoch;
     const practitionerIds = deserializeIds(
       cognitoUser["custom:practitionerIds"],
     );
@@ -1447,8 +1547,17 @@ export const useAuthService = () => {
       }
       // Refused, and the token does not name this practice: removed from its staff, or never on it.
       // Signing in again cannot change that, so the note says so instead of blaming us.
-      if ((error as { status?: number })?.status === 403
-        && tokenNamesPractice(await getValidToken().catch(() => null), wpOrganization.current?.id) === false) {
+      const refusedToken = (error as { status?: number })?.status === 403 ? await getValidToken().catch(() => null) : null;
+      const refusedAt = wpOrganization.current?.id;
+      if (refusedToken && refusedAt && tokenNamesPractice(refusedToken, refusedAt) === false) {
+        // Invited back after being removed: the invitation is answered with this session, so it is kept.
+        const invitation = await myInvitationCallsFor({ accessToken: refusedToken }, refusedAt)
+          .findMyInvitation(AbortSignal.timeout(10000)).catch(() => null);
+        if (superseded()) return false;
+        if (invitation) {
+          setInvitedBack({ invitation, organizationId: refusedAt });
+          return false;
+        }
         endSession("access-ended");
         return false;
       }
@@ -1467,6 +1576,12 @@ export const useAuthService = () => {
     if (epoch && !(await credentials().stillCommitted(epoch))) return false;
     if (superseded()) return false;
 
+    profileEpoch.current = epoch;
+    profileKind.current = fhirResourceType;
+    setWriteThroughViewer(viewerScope(
+      fhirResourceType === USER_ROLES.PRACTITIONER ? fhirResource.practitioner?.id : fhirResource.id,
+      actingAsRef.current?.relatedPersonId, wpOrganization.current?.id,
+    ));
     if (fhirResourceType === USER_ROLES.PRACTITIONER) {
       setCurrentUser({ cognito: cognitoUser, fhir: fhirResource.practitioner });
     } else if (fhirResourceType === USER_ROLES.PATIENT) {
@@ -1562,9 +1677,20 @@ export const useAuthService = () => {
         setRelatedPatientLoading(false);
       }
     }
+    if (loaded && arriving && !replaced()) {
+      if (!finishPortalArrival(arriving)) {
+        if (epoch) setArrivalDecision({ epoch, outcome: 'unavailable' });
+        setCurrentUser(null); return false;
+      }
+      finishPaymentReturn(arriving, epoch, paymentReturnSubject(actingAsRef.current?.relatedPersonId));
+      // Successful admission retires the in-memory requirement too. Later profile reads are ordinary
+      // reads in this committed session, not another attempt to finish a requirement already removed.
+      arrivalRef.current = undefined; setArrival(undefined); setArrivalDecision(undefined); setIsLoading(false);
+    }
     return loaded;
   }, [
     fetchUserInfo,
+    checkIncomingArrival,
     deserializeIds,
     fetchFhirResource,
     getValidToken,
@@ -1605,8 +1731,11 @@ export const useAuthService = () => {
    */
   const admitSignIn = useCallback(
     // `clientId` names the app client a sign-in that does not go through `getClientId` will mint at.
-    (signInAs?: "Patient" | "RelatedPerson", clientId?: string): Promise<LoginTicket> =>
-      credentials().admitLogin(clientId ?? getClientId(signInAs)),
+    async (signInAs?: "Patient" | "RelatedPerson", clientId?: string): Promise<LoginTicket> => {
+      const ticket = await credentials().admitLogin(clientId ?? getClientId(signInAs));
+      freshArrivalLogin.current = ticket.epoch;
+      return ticket;
+    },
     [getClientId],
   );
 
@@ -1622,16 +1751,19 @@ export const useAuthService = () => {
         if (error instanceof CredentialStorageUnavailable) recordSessionEnd("credential-storage");
         throw error;
       }
+      setInvitedBack(undefined);
       // A server-readable hint that a session exists, set only once one is committed; see authHintCookie.ts.
       setAuthHint();
       setIsLoggedIn(true);
 
+      let opened = false;
       try {
-        await fetchUserData({ epoch: session.epoch });
+        opened = await fetchUserData({ epoch: session.epoch });
       } catch (error) {
         console.error("Failed to fetch user info after login:", error);
         await endOwnSession(session.epoch);
       }
+      if (!opened && arrivalRef.current) throw new CredentialSuperseded();
       // Replaced while its profile was read: this sign-in is not the one now shown, so it does not finish as one.
       if (committedEpoch() !== session.epoch) throw new CredentialSuperseded();
     },
@@ -1668,53 +1800,55 @@ export const useAuthService = () => {
   }, [fetchUserData]);
 
   const initializeUser = useCallback(async () => {
-    if (pendingUserInitialization.current) {
-      return;
+    if (capabilityEntry && !freshArrivalLogin.current) { setIsLoading(false); return; }
+    await credentials().ready();
+    const epoch = committedEpoch();
+    const opening = arrivalRef.current?.opening;
+    const key = JSON.stringify([epoch, opening]);
+    if (pendingUserInitialization.current.has(key)) return;
+    pendingUserInitialization.current.add(key);
+    const current = () => committedEpoch() === epoch && arrivalRef.current?.opening === opening;
+    try {
+      const view = credentials().current();
+      const signedIn = view.state === 'signed-in';
+      if (view.state === 'unavailable') recordSessionEnd('credential-storage');
+      syncAuthFrame(signedIn);
+      if (signedIn) {
+        setIsLoggedIn(true);
+        try { await fetchUserData({ epoch }); }
+        catch (error) {
+          if (current()) {
+            console.error('Failed to initialize auth:', error);
+            setCurrentUser(null);
+          }
+        }
+      } else console.debug('No access token found. Skipping user initialization.');
+    } finally {
+      pendingUserInitialization.current.delete(key);
+      // An old profile read cannot settle the new opening's spinner or block its initializer.
+      if (current()) setIsLoading(false);
     }
-
-    pendingUserInitialization.current = true;
-
-    // Settled before any protected route or authenticated request: there is no legacy-key fallback to read meanwhile.
-    const view = await credentials().ready();
-    const accessToken = view.state === "signed-in";
-    // Storage that cannot be read is said plainly, never shown as a signed-in or a merely signed-out page.
-    if (view.state === "unavailable") recordSessionEnd("credential-storage");
-
-    // Card 316 — bring the portal frame into line with the session that ACTUALLY exists.
-    //
-    // THIS IS WHAT CLOSES THE SURVIVES-A-RELOAD CASE. `setAuthHint` runs when a session BEGINS; a
-    // reload with a session already in localStorage never called it, so a cookie that was missing,
-    // expired or dropped stayed missing - and the practice's WordPress header sat above the app through
-    // every reload, which is what claude-4 observed on the signed-in staff portal.
-    // Runs BEFORE the network: the frame must not wait on `fetchUserData` to be right.
-    syncAuthFrame(accessToken);
-
-    if (accessToken) {
-      setIsLoggedIn(true);
-      try {
-        await fetchUserData();
-      } catch (error) {
-        console.error("Failed to initialize auth:", error);
-        setCurrentUser(null);
-      }
-    } else {
-      // Card 242 (B1) — NOT an error. Having no access token before you have signed in is the normal
-      // state of the login screen, and this fires on every logged-out load of the most-visited surface
-      // in the product. Logging it at error level is what teaches everyone - us included - that console
-      // errors here are background noise, which is the habit that lets a real one go unread. Card 235's
-      // whole method is reading this console.
-      console.debug("No access token found. Skipping user initialization.");
-    }
-
-    setIsLoading(false);
-    pendingUserInitialization.current = false;
-  }, [fetchUserData]);
+  }, [fetchUserData, arrivalEpoch]);
 
   useEffect(() => {
     if (organizationCheckComplete) {
       initializeUser();
     }
   }, [organizationCheckComplete, initializeUser]);
+
+  // Arrival verification does not depend on the practice/profile providers it deliberately withholds.
+  useEffect(() => {
+    if (!arrival || organizationCheckComplete) return;
+    if (capabilityEntry && !freshArrivalLogin.current) { setIsLoading(false); return; }
+    let live = true;
+    void credentials().ready().then(async () => {
+      if (!live) return;
+      const view = credentials().current();
+      if (view.state === 'signed-in') await checkIncomingArrival(view.session.epoch);
+      if (live) setIsLoading(false);
+    });
+    return () => { live = false; };
+  }, [arrival, arrivalEpoch, organizationCheckComplete, checkIncomingArrival]);
 
   const initiateAuth = useCallback(
     async (
@@ -1983,51 +2117,106 @@ export const useAuthService = () => {
     [getClientId, loggedInAs],
   );
 
+  const preparePortalArrival = useCallback(async (destination: string, audience: ArrivalAudience, owner: string): Promise<string> => {
+    const epoch = committedEpoch();
+    const preparing = window.location.hash.startsWith('#/portal-departure?');
+    if (!epoch || owner !== epoch || (!preparing && profileEpoch.current !== epoch) || actingAsRef.current || profileKind.current === 'RelatedPerson') throw new CredentialSuperseded();
+    const token = await getValidToken();
+    const url = `${environment.fhirBaseApi}/portal-arrival`;
+    const proof = await dpopHeaderFor('POST', url);
+    if (!(await credentials().stillCommitted(epoch))) throw new CredentialSuperseded();
+    const response = await akashicFetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json', ...proof }, body: JSON.stringify({ destination, audience }), signal: AbortSignal.timeout(10000) });
+    const answer = response.ok ? await response.json() : undefined;
+    if (!(await credentials().stillCommitted(epoch)) || actingAsRef.current || !/^aka1\.[a-f0-9]{64}$/.test(answer?.hint ?? '')) throw new CredentialSuperseded();
+    return withPortalArrival(destination, answer.hint);
+  }, [getValidToken]);
+  const portalArrivalGate = arrival && !(capabilityEntry && !freshArrivalLogin.current)
+    ? (arrival.unavailable ? 'unavailable' as const : !arrivalEpoch ? (isLoading ? 'checking' as const : undefined)
+      : arrivalDecision?.epoch === arrivalEpoch ? (arrivalDecision.outcome === 'match' ? undefined : arrivalDecision.outcome) : 'checking' as const)
+    : undefined;
+  const profileIsCurrent = Boolean(arrivalEpoch && profileEpoch.current === arrivalEpoch);
+  const replacingProfile = Boolean(arrivalEpoch && profileEpoch.current && !profileIsCurrent
+    && !crossPortalConflict && !agencyTermsOwed && !invitedBack);
+  const sessionSetters = useMemo(() => {
+    const owned = <Args extends unknown[]>(action: (...args: Args) => void) => (...args: Args) => {
+      if (committedEpoch() === arrivalEpoch) action(...args);
+    };
+    return {
+      setCurrentUser: owned(setCurrentUser), setSelectedPractitionerRole: owned(setSelectedPractitionerRole),
+      setSelectedWorkspace: owned(setSelectedWorkspace), setWpOrganization: owned(setWpOrganization),
+      setActingAs: owned(setActingAs), setIsActingAsEntering: owned(setIsActingAsEntering),
+      activateWorkspace: owned(activateWorkspace), upsertCurrentUserPractitionerRole: owned(upsertCurrentUserPractitionerRole),
+      removeCurrentUserPractitionerRole: owned(removeCurrentUserPractitionerRole), noteActingAsEntryFailed: owned(noteActingAsEntryFailed),
+    };
+  }, [arrivalEpoch, setWpOrganization, setActingAs, activateWorkspace, upsertCurrentUserPractitionerRole, removeCurrentUserPractitionerRole, noteActingAsEntryFailed]);
   return {
+    credentialEpoch: arrivalEpoch,
+    replacingProfile,
+    portalDepartureOwner: !actingAsRef.current && profileKind.current !== 'RelatedPerson'
+      ? (profileEpoch.current === arrivalEpoch && currentUser ? profileEpoch.current
+        : !currentUser && agencyTermsOwed && verifiedAccountEpoch.current === arrivalEpoch ? verifiedAccountEpoch.current : undefined)
+      : undefined,
+    portalArrivalGate,
+    portalArrivalRequiresSignIn: arrival?.hint === 'resolve',
+    retryPortalArrival: () => {
+      const next = capturePortalArrival();
+      arrivalRef.current = next; setArrival(next); setArrivalDecision(undefined);
+      if (committedEpoch()) void fetchUserData();
+    },
+    abandonPortalArrival: () => {
+      const held = arrivalRef.current;
+      const publicPage = held && abandonPortalArrival(held);
+      // Only the hash changes, which would leave this screen up; the closed page renders on a fresh load.
+      if (publicPage) { window.location.replace(publicPage); window.location.reload(); }
+    },
+    portalArrivalReturnPath: arrival ? new URL(arrival.destination).hash.slice(1) : undefined,
+    preparePortalArrival,
     canWriteClinicalImpression: accessTokenHasScope(accessToken, 'user/ClinicalImpression.write'),
-    currentUser,
-    setCurrentUser,
+    currentUser: profileIsCurrent ? currentUser : null,
+    setCurrentUser: sessionSetters.setCurrentUser,
     takeUpAdminGrant,
     recheckOwnProfileOnce,
-    userRole,
+    userRole: profileIsCurrent ? userRole : undefined,
     USER_ROLES,
-    practitionerRoles,
-    availableWorkspaces,
-    selectedPractitionerRole,
-    setSelectedPractitionerRole,
-    selectedWorkspace,
-    setSelectedWorkspace,
-    activateWorkspace,
-    upsertCurrentUserPractitionerRole,
-    removeCurrentUserPractitionerRole,
-    selectedRelatedPatient,
+    practitionerRoles: profileIsCurrent ? practitionerRoles : [],
+    availableWorkspaces: profileIsCurrent ? availableWorkspaces : [],
+    selectedPractitionerRole: profileIsCurrent ? selectedPractitionerRole : undefined,
+    setSelectedPractitionerRole: sessionSetters.setSelectedPractitionerRole,
+    selectedWorkspace: profileIsCurrent ? selectedWorkspace : undefined,
+    setSelectedWorkspace: sessionSetters.setSelectedWorkspace,
+    activateWorkspace: sessionSetters.activateWorkspace,
+    upsertCurrentUserPractitionerRole: sessionSetters.upsertCurrentUserPractitionerRole,
+    removeCurrentUserPractitionerRole: sessionSetters.removeCurrentUserPractitionerRole,
+    selectedRelatedPatient: profileIsCurrent ? selectedRelatedPatient : undefined,
     relatedPatientLoading,
     getCognitoGroup,
-    isLoggedIn,
+    isLoggedIn: Boolean(accessToken) && isLoggedIn,
     setLoggedInAs,
     //  Card 541 — which kind of session is being held on the wrong portal, or undefined.
     crossPortalConflict,
     agencyTermsOwed,
+    invitedBack,
     joinSetup,
     recheckJoinAccess,
     joinRecovery,
-    isLoading,
+    isLoading: isLoading || replacingProfile,
     wpOrganization,
     currentOrganization,
     organizationCheckComplete,
-    setWpOrganization,
-    actingAs,
+    setWpOrganization: sessionSetters.setWpOrganization,
+    actingAs: profileIsCurrent ? actingAs : null,
     actingAsRef,
     actingAsSessionRef,
-    setActingAs,
+    setActingAs: sessionSetters.setActingAs,
     actingAsEnded,
     acknowledgeActingAsEnded: () => setActingAsEnded(null),
     actingAsEntryNotice: entryNotice && entryNotice.viewer === sessionScope
       ? { subjectName: entryNotice.subjectName, outcome: entryNotice.outcome } : null,
-    noteActingAsEntryFailed,
+    noteActingAsEntryFailed: sessionSetters.noteActingAsEntryFailed,
     acknowledgeActingAsEntryNotice: () => setEntryNotice(null),
     isActingAsEntering,
-    setIsActingAsEntering,
+    setIsActingAsEntering: sessionSetters.setIsActingAsEntering,
     initiateAuth,
     signInWithPassword,
     admitSignIn,
@@ -2054,10 +2243,15 @@ export const AuthServiceProvider = ({children,}: {
   children: Parameters<typeof AuthServiceContext.Provider>[0]["children"];
 }) => {
   const authService = useAuthService();
+  const gate = authService.portalArrivalGate ?? (authService.replacingProfile ? 'checking' : undefined);
 
   return (
     <AuthServiceContext.Provider value={authService}>
-      {children}
+        {gate
+          ? <PortalArrivalGate outcome={gate} requiresSignIn={authService.portalArrivalRequiresSignIn}
+              returnPath={authService.portalArrivalReturnPath} switchAccount={() => authService.logout()}
+              retry={authService.retryPortalArrival} abandon={authService.abandonPortalArrival} />
+          : <Fragment key={authService.credentialEpoch ?? 'signed-out'}>{children}</Fragment>}
     </AuthServiceContext.Provider>
   );
 };

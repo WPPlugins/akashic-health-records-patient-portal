@@ -3,10 +3,13 @@ import type {
   Appointment,
   Communication,
   CommunicationRequest,
+  Location,
   Organization,
   Task,
 } from "fhir/r4";
-import { useFhirAppointments, useFhirPractitioners, useFhirTasks } from "../../../hooks";
+import { useFhirAppointments, useFhirLocations, useFhirTasks } from "../../../hooks";
+import { usePortalClinicians } from "../../../hooks/usePracticeClinicians";
+import { appointmentIsAtVirtualLocation } from "../../../utils/appointmentIsAtVirtualLocation";
 import type { PractitionerWithRoles } from "../../../services/PractitionerService.tsx";
 import { resolveAppointmentPractitionerLabel } from "../../../utils/appointmentParticipants.ts";
 import { useCommunicationManager } from "../../../hooks/useCommunicationManager";
@@ -32,16 +35,18 @@ import {
   toSelfReference,
 } from "../../../utils/messaging/counterparty";
 import { getThreadPoolKey, poolThreadLabel } from "../../../utils/messaging/poolThread";
+import { isAwaitingPractice, AWAITING_PRACTICE_LABEL } from "../../../utils/appointmentAwaitingPractice";
 import { categorizePatientAppointments } from "../../../utils/patientAppointmentCategorization.ts";
 import { useMyOrganizations } from "../../../hooks/useMyOrganizations.tsx";
 import { appointmentOrgRef, organizationNameOf } from "../../../utils/patientOrganizations.ts";
 import { usePatientUnpaidInvoices } from "./usePatientUnpaidInvoices.tsx";
+import { useBillsPayableHere } from "./useBillsPayableHere";
 import { usePatientBillsCheck } from "./patientBillsCheck";
 import { buildPatientQueue, LIST_ROUTE_FOR_KIND, type QueueItem, type QueueTierView } from "./patientQueue.ts";
 import { formatMoney } from "./patientAccountSummary.ts";
 import { openReferrals, usePatientHomeReferrals } from "./patientHomeReferrals.ts";
 import { referralDay, type PatientReferral } from "../../../utils/patientReferrals.ts";
-import { taskName } from "../../../utils/taskName.ts";
+import { patientTaskTitle } from "../../../utils/taskName.ts";
 import { isStandingPlanInstruction } from "../../../utils/planActivity.ts";
 import { packetOfTask } from "../../../utils/packetMembers.ts";
 import type { PacketSummary } from "../../../services/QuestionnairePacketService.ts";
@@ -120,6 +125,7 @@ export const appointmentItems = (
   practitioners: readonly PractitionerWithRoles[] = [],
   /** Optional for the same reason the practitioners are: existing callers and tests keep working. */
   organizations: Organization[] = [],
+  locations: readonly Location[] = [],
 ): QueueItem[] =>
   // THE SELECTOR IS THE APPOINTMENT CARD'S OWN, and that is the point of this line rather than an
   // implementation detail. It used to be a local `start >= now` filter, which agreed with the card
@@ -137,8 +143,10 @@ export const appointmentItems = (
       id: appointment.id as string,
       kind: "appointment" as const,
       // Titled by the thing itself, never by its type.
-      title: appointment.description?.trim() || appointment.serviceType?.[0]?.text?.trim() || "Appointment",
+      title: [appointment.description?.trim() || appointment.serviceType?.[0]?.text?.trim() || "Appointment",
+        ...(appointmentIsAtVirtualLocation(appointment, locations) ? ["Video visit"] : [])].join(" · "),
       due: appointment.start,
+      progressLine: isAwaitingPractice(appointment) ? AWAITING_PRACTICE_LABEL : undefined,
       // No "Due by:" - an appointment is not a deadline, it is the thing itself. It reads as a plain
       // when, in the same date shape every other surface in the product prints.
       dueLine: appointment.start ? formatCustomTaskDueDate(appointment.start) : undefined,
@@ -198,7 +206,7 @@ export const taskItems = (
     kind: "form" as const,
     kindLabel: TASK_LABELS[getAkashicTaskKind(task)].kind,
     actionLabel: TASK_LABELS[getAkashicTaskKind(task)].action,
-    title: taskName(task) || task.description?.trim() || task.code?.text?.trim() || "Something to complete",
+    title: patientTaskTitle(task, tasks),
     // `since` is when it started WAITING, not when it was written - that is what promotion reads.
     since: task.authoredOn,
     due: task.restriction?.period?.end ?? task.executionPeriod?.end,
@@ -490,12 +498,14 @@ export const usePatientQueue = (now: Date = new Date(), packets?: PacketSummary[
   // component to read the clinicians' roles lost its practice marks the day that component was not
   // mounted. The provider shares one read between them and keeps it, so this adds no request.
   // Pending or failed leaves the list empty, and an empty list marks nothing rather than guessing.
-  const { practitionersList } = useFhirPractitioners();
+  const practitionersList = usePortalClinicians();
+  const { locationsList } = useFhirLocations();
   const { tasksList } = useFhirTasks({ autoLoad: false });
   const { patientCommunicationRequests, getUnreadCountForRequest, getMessagesForRequest } =
     useCommunicationManager();
   const { messagingIdentity } = useCommunicationServiceContext();
   const unpaid = usePatientUnpaidInvoices();
+  const billsPayableHere = useBillsPayableHere();
   // The practices this patient actually belongs to - the only safe source for a row's practice name.
   const { organizations } = useMyOrganizations();
   const { referrals } = usePatientHomeReferrals();
@@ -524,6 +534,7 @@ export const usePatientQueue = (now: Date = new Date(), packets?: PacketSummary[
         invoice.issuerName?.trim() || orgNameOf(invoice.issuerRef, organizations),
       // Opens this bill's own detail on the bills page, not just the list it is in.
       to: `/dashboard/my-invoices?invoice=${encodeURIComponent(invoice.id)}`,
+      ...(billsPayableHere ? {} : { actionLabel: "View bill" }),
     }));
 
     // A summarised packet is listed once, as itself, where its first form would have been; its forms are not
@@ -544,7 +555,7 @@ export const usePatientQueue = (now: Date = new Date(), packets?: PacketSummary[
     forms.push(...packetById.values());
     return buildPatientQueue(
       [
-        ...appointmentItems(appointmentsList ?? [], now, practitionersList ?? [], organizations),
+        ...appointmentItems(appointmentsList ?? [], now, practitionersList ?? [], organizations, locationsList ?? []),
         ...forms,
         ...referralItems(referrals ?? []),
         ...messageItems(
@@ -559,7 +570,7 @@ export const usePatientQueue = (now: Date = new Date(), packets?: PacketSummary[
       ],
       now,
     );
-  }, [appointmentsList, noneBookedIsKnown, practitionersList, tasksList, patientCommunicationRequests, getUnreadCountForRequest, messagingIdentity, unpaid, referrals, now, packets]);
+  }, [appointmentsList, noneBookedIsKnown, practitionersList, locationsList, tasksList, patientCommunicationRequests, getUnreadCountForRequest, messagingIdentity, unpaid, billsPayableHere, referrals, now, packets]);
 };
 
 /** How many things the queue is actually asking of the patient - the "N things need you." lead line. */

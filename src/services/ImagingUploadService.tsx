@@ -47,7 +47,28 @@ export interface OwnedRequest {
  * What Check again found; images already filed on another order carry the sentence that names it. A conflict is a study
  * of these images that is not provably this patient's: a person reviews it, and this page says so in its own words.
  */
-export type ReconcileAnswer = "filed" | "failed" | "processing" | { alreadyFiled: string } | { kind: 'identity-conflict'; message: string };
+export type ReconcileAnswer = "filed" | "failed" | "processing" | { alreadyFiled: string } | { kind: 'identity-conflict'; message: string }
+    | { kind: 'filing-held'; document: FilingHold; message: string };
+
+/** Why a finished import was not filed: still being checked for malware, refused by it, or not provably checked. */
+export type FilingHold = 'held' | 'blocked' | 'unscannable' | 'unknown';
+const FILING_HOLDS: ReadonlySet<string> = new Set<FilingHold>(['held', 'blocked', 'unscannable', 'unknown']);
+const filingHoldOf = (value: unknown): FilingHold | undefined => typeof value === 'string' && FILING_HOLDS.has(value) ? value as FilingHold : undefined;
+
+/**
+ * A refused import is never filed, so its next step is a new upload; one still being checked is checked again. An
+ * unconfirmed one may only be a failed read, so it is checked again before it is replaced.
+ */
+export const filingHoldNextStep = (document: FilingHold, discardFirst: boolean): string => {
+    if (document === 'held') return 'Check again in a few minutes.';
+    if (document === 'unknown') {
+        return discardFirst
+            ? 'Check again. If it still says this, discard this upload, then upload the study again.'
+            : 'Check again later. If it still says this, upload the study again.';
+    }
+    return discardFirst ? 'Discard this upload, then upload the study again.' : 'Upload the study again.';
+};
+const FILING_HELD_FALLBACK = 'The import finished, but it was not filed.';
 
 export const IMPORT_IDENTITY_CONFLICT_MESSAGE = 'This import could not be matched safely. Ask your practice to review it.';
 
@@ -190,6 +211,7 @@ export type PatientReconcileAnswer =
     | { state: 'filed'; studyId: string }
     | { state: 'processing' }
     | { state: 'held'; message: string }
+    | { state: 'not-filed'; message: string }
     | { state: 'identity-conflict'; message: string }
     | { state: 'unresolved'; message: string };
 
@@ -199,6 +221,21 @@ const NOT_YET_CONFIRMED = 'The import could not be confirmed yet. Check again la
 export interface UploadOptions {
     owned?: OwnedRequest;
     recover?: { owner: string; organizationId: string };
+    /** Told when the files are uploaded and the start waits for their malware check. */
+    onScanWait?: () => void;
+}
+
+// A start answered "still being checked" reserved nothing, so the same start is sent again once the check can finish.
+const SCAN_WAIT_MS = 15_000;
+const SCAN_WAIT_ATTEMPTS = 12;
+const scanStillRunning = (error: unknown): boolean => error instanceof HttpError && error.status === 409
+    && (error.body as { document?: unknown } | undefined)?.document === 'held';
+
+/** The files are uploaded, but their malware check had not finished; `startAgain` starts the same upload. */
+export class ScanStillRunningError extends Error {
+    constructor(message: string, readonly startAgain?: () => Promise<{ importJobId: string; uploadId?: string }>) {
+        super(message);
+    }
 }
 
 const importUrl = (target: ImportTarget, suffix = ''): string =>
@@ -213,6 +250,21 @@ const assertTarget = (target: ImportTarget) => {
 };
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
+async function untilScanned<T>(send: () => Promise<T>, options?: UploadOptions): Promise<T> {
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            return await send();
+        } catch (error) {
+            if (!scanStillRunning(error)) throw error;
+            const message = String((error as HttpError & { body?: { message?: unknown } }).body?.message ?? error);
+            if (attempt >= SCAN_WAIT_ATTEMPTS) throw new ScanStillRunningError(message);
+            options?.onScanWait?.();
+            await sleep(SCAN_WAIT_MS);
+            options?.owned?.admit?.();
+        }
+    }
+}
 
 // Reads only the first 132 bytes of a candidate so isDicomFile can check the DICM magic without
 // pulling the whole file into memory.
@@ -446,13 +498,14 @@ export const useImagingUploadService = () => {
         jobId: string,
         target: ImportTarget,
         prefix: string,
-        expectedObjectCount: number
+        expectedObjectCount: number,
+        options?: UploadOptions
     ): Promise<StartImportResponse> => {
         try {
-            return await post<StartImportResponse>(
+            return await untilScanned(() => post<StartImportResponse>(
                 importUrl(target, `/${jobId}/start`),
                 { prefix, expectedObjectCount }
-            );
+            ), options);
         } catch (error) {
             if (error instanceof HttpError && error.status === 409) {
                 const body = error.body as { message?: string } | undefined;
@@ -472,26 +525,39 @@ export const useImagingUploadService = () => {
         expectedObjectCount: number,
         options?: UploadOptions
     ): Promise<{ importJobId: string; uploadId?: string }> => {
-        if (!options?.recover || typeof target !== 'string') {
-            const { importJobId } = await startImport(policy.jobId, target, policy.prefix, expectedObjectCount);
-            return { importJobId };
-        }
-        const owed: OwedUpload = {
-            uploadId: policy.jobId, prefix: policy.prefix, expectedObjectCount, patientId: target,
-            owner: options.recover.owner, organizationId: options.recover.organizationId, api: API_URL, phase: 'starting',
-        };
-        if (!keepOwedUpload(owed)) throw new ImportRecoveryUnavailable();
-        try {
-            const answer = await post<StartImportResponse>(importUrl(target, `/${policy.jobId}/start`),
-                { prefix: policy.prefix, expectedObjectCount }, options.owned ?? {});
-            return { importJobId: settleStart(owed, answer), uploadId: policy.jobId };
-        } catch (error) {
-            if (provesNoStart(error)) {
-                forgetOwedUpload(owed.uploadId);
-                throw new Error(String(bodyOf(error).message ?? error.message));
+        const started = async (): Promise<{ importJobId: string; uploadId?: string }> => {
+            try {
+                return await begin();
+            } catch (error) {
+                if (error instanceof ScanStillRunningError) throw new ScanStillRunningError(error.message, started);
+                throw error;
             }
-            throw startUnknown(error, owed);
-        }
+        };
+        const begin = async (): Promise<{ importJobId: string; uploadId?: string }> => {
+            if (!options?.recover || typeof target !== 'string') {
+                const { importJobId } = await startImport(policy.jobId, target, policy.prefix, expectedObjectCount, options);
+                return { importJobId };
+            }
+            const owed: OwedUpload = {
+                uploadId: policy.jobId, prefix: policy.prefix, expectedObjectCount, patientId: target,
+                owner: options.recover.owner, organizationId: options.recover.organizationId, api: API_URL, phase: 'starting',
+            };
+            if (!keepOwedUpload(owed)) throw new ImportRecoveryUnavailable();
+            try {
+                const answer = await untilScanned(() => post<StartImportResponse>(importUrl(target, `/${policy.jobId}/start`),
+                    { prefix: policy.prefix, expectedObjectCount }, options.owned ?? {}), options);
+                return { importJobId: settleStart(owed, answer), uploadId: policy.jobId };
+            } catch (error) {
+                // Still being checked is answered before anything is reserved, so nothing started.
+                if (error instanceof ScanStillRunningError || provesNoStart(error)) {
+                    forgetOwedUpload(owed.uploadId);
+                    if (error instanceof ScanStillRunningError) throw error;
+                    throw new Error(String(bodyOf(error).message ?? error.message));
+                }
+                throw startUnknown(error, owed);
+            }
+        };
+        return started();
     }, [post, startImport]);
 
     /**
@@ -524,6 +590,11 @@ export const useImagingUploadService = () => {
             if (!(error instanceof HttpError)) throw error;
             const body = bodyOf(error);
             if (error.status === 409 && body.code === 'study-identity-conflict') return { state: 'identity-conflict', message: IMPORT_IDENTITY_CONFLICT_MESSAGE };
+            const hold = error.status === 409 ? filingHoldOf(body.document) : undefined;
+            if (hold) {
+                const said = text(body.message) ? body.message : FILING_HELD_FALLBACK;
+                return { state: hold === 'held' ? 'held' : 'not-filed', message: said + ' ' + filingHoldNextStep(hold, false) };
+            }
             if (error.status === 409 && text(body.document)) return { state: 'held', message: text(body.message) ? body.message : NOT_YET_CONFIRMED };
             return { state: 'unresolved', message: NOT_YET_CONFIRMED };
         }
@@ -557,6 +628,12 @@ export const useImagingUploadService = () => {
             // Only this exact refusal is a conflict; whatever else the server wrote with it is not passed on.
             if (error instanceof HttpError && error.status === 409 && (error.body as { code?: unknown } | undefined)?.code === 'study-identity-conflict') {
                 return { kind: 'identity-conflict', message: IMPORT_IDENTITY_CONFLICT_MESSAGE };
+            }
+            // Finished but not filed: the server's own sentence, never read as a failed check.
+            const hold = error instanceof HttpError && error.status === 409 ? filingHoldOf(bodyOf(error).document) : undefined;
+            if (hold) {
+                const said = bodyOf(error as HttpError).message;
+                return { kind: 'filing-held', document: hold, message: text(said) ? said : FILING_HELD_FALLBACK };
             }
             if (error instanceof HttpError) {
                 const body = error.body as { message?: string } | undefined;

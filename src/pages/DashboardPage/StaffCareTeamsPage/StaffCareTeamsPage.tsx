@@ -30,13 +30,11 @@ import { AttestPendingApprovals } from "./AttestPendingApprovals";
 import { PendingExternalInvites } from "../CareTeamsPage/PendingExternalInvites";
 import { activeClinicianCount, clinicianCountLabel, joinedLabel } from "./teamCardFacts";
 import { InboxAvatar } from "../MessagesPage/InboxRow";
-import { SANDBOX_TEAMS_UNAVAILABLE, useCollaborationAvailability } from "../../../utils/collaborationAvailability";
+import { COLLABORATION_TEAMS_ROLE_DENIAL as ROLE_DENIAL, SANDBOX_TEAMS_UNAVAILABLE, useCollaborationAvailability } from "../../../utils/collaborationAvailability";
 import "./StaffCareTeamsPage.css";
 import { TeamAppointmentsDisclosure } from "../../../components/CollaborationTeam/TeamAppointmentsSection";
 
 type TeamWithMembers = CollaborationTeam & { members: TeamMembership[] };
-
-const ROLE_DENIAL = "Your role does not include collaboration teams.";
 
 // Practitioner-facing surface for the C1a collaboration-team epic (Task 10). Once Task 1 (server)
 // ships, listTeams() returns the FULL roster for teams the caller is an active member of, so

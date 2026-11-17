@@ -28,6 +28,7 @@ import { relayServerFailure } from '../../utils/fetchFailureMessage';
 
 const ADDRESS_DEBOUNCE_MS = 300;
 import AdoptInstallationCode from './AdoptInstallationCode';
+import ConnectExistingPractice from './ConnectExistingPractice';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../../components/ui/accordion';
 import { rememberFounderLanding } from '../../utils/founderLanding';
 import { storeSetupToken } from '../../utils/wpAdminApi';
@@ -56,6 +57,8 @@ const OrganizationSetupPage: React.FC<OrganizationSetupPageProps> = ({ installat
     const [submitting, setSubmitting] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
     const [pollingStatus, setPollingStatus] = useState<string | null>(null);
+    const [setupPath, setSetupPath] = useState<'existing' | 'new'>();
+    const [connecting, setConnecting] = useState(false);
 
     // value sets
     const [timezones, setTimezones] = useState<IValueSet[]>([]);
@@ -274,6 +277,24 @@ const OrganizationSetupPage: React.FC<OrganizationSetupPageProps> = ({ installat
             <FlexBlock style={{ maxWidth: '600px', width: '100%' }}>
                 <div>
                     <ProfileLayoutContainer>
+                        {step === 'details' && <Card>
+                            <CardBody>
+                                <Heading level={3}>Set up Akashic on this website</Heading>
+                                <p className="mb-4">Choose your existing practice or create a new one.</p>
+                                <div className="flex flex-col gap-3" role="group" aria-label="Practice setup">
+                                    <button type="button" className={setupPath === 'existing' ? 'btn btn-blue' : 'btn btn-blue-ghost'}
+                                            aria-pressed={setupPath === 'existing'} disabled={connecting} onClick={() => setSetupPath('existing')}>
+                                        Connect an existing practice
+                                    </button>
+                                    <button type="button" className={setupPath === 'new' ? 'btn btn-blue' : 'btn btn-blue-ghost'}
+                                            aria-pressed={setupPath === 'new'} disabled={connecting} onClick={() => setSetupPath('new')}>
+                                        Create a new practice
+                                    </button>
+                                </div>
+                                {setupPath === 'existing' && <div className="mt-4"><ConnectExistingPractice onBusyChange={setConnecting} /></div>}
+                            </CardBody>
+                        </Card>}
+                        {setupPath === 'new' && <>
                         <FormProvider {...methods}>
                             <form onSubmit={handleSubmit(onSubmit)}>
                                 <Card>
@@ -477,12 +498,9 @@ const OrganizationSetupPage: React.FC<OrganizationSetupPageProps> = ({ installat
                                 </Card>
                             </form>
                         </FormProvider>
+                        </>}
 
-                        {/* BELOW the form, and OUTSIDE it. Below, because creating an organization is the
-                            path most installs take and a code box in front of it asks every new practice
-                            a question that does not apply to them. Outside, because a nested <form> is
-                            invalid HTML and the inner submit would be swallowed by the outer one - the
-                            code would appear to do nothing at all. */}
+                        {/* Connection forms stay outside the new-practice form so their submits cannot create a practice. */}
                         {step === 'details' && (
                             <>
                                 <Spacer margin={spacerMargin}/>

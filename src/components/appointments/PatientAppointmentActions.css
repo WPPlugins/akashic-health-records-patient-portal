@@ -27,3 +27,10 @@
   font-size: 13px;
   color: var(--ink-muted);
 }
+
+#akashic-health-records-patient-portal-root .ahr-cancel-note > .ak-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 8px;
+}

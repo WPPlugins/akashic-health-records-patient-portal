@@ -621,6 +621,11 @@ const TASK_APPOINTMENT_STATUSES = new Set<Appointment['status']>([
     'waitlist'
 ]);
 
+// A visit the patient is at has already started, and it is the one a next-visit task is due by.
+// One left checked in from an earlier day is not still under way.
+const UNDERWAY_APPOINTMENT_STATUSES = new Set<Appointment['status']>(['arrived', 'checked-in']);
+const UNDERWAY_LIMIT_MS = 12 * 60 * 60 * 1000;
+
 const ACTIVE_TASK_STATUSES = new Set<Task['status']>([
     'draft',
     'requested',
@@ -742,7 +747,8 @@ export const resolveTaskAppointment = (
         .filter(
             (candidate): candidate is { appointment: Appointment; startTimestamp: number } =>
                 candidate.startTimestamp !== undefined &&
-                candidate.startTimestamp >= nowTimestamp
+                (candidate.startTimestamp >= nowTimestamp || (UNDERWAY_APPOINTMENT_STATUSES.has(candidate.appointment.status)
+                    && nowTimestamp - candidate.startTimestamp < UNDERWAY_LIMIT_MS))
         )
         .sort((left, right) => left.startTimestamp - right.startTimestamp)[0]
         ?.appointment;
@@ -980,6 +986,8 @@ export const useTaskService = () => {
         return get<Bundle<Task>>(`${API_URL}/Task/${id}/_history`, options);
     }, [get]);
 
+    // One operation id per assignment until it is saved, so pressing again after a lost answer finds the first Task.
+    const pendingCreates = useRef(new Map<string, string>());
     const createTask = useCallback(async (task: Task, transport?: SaveTransport): Promise<Task> => {
         const extractedPatientId = extractReferenceId(task.for);
         const patientId = Array.isArray(extractedPatientId)
@@ -993,7 +1001,16 @@ export const useTaskService = () => {
         const params = new URLSearchParams();
         params.append('for', patientId);
 
-        const createdTask = await post<Task>(`${API_URL}/Task?${params.toString()}`, task, { ...transport });
+        // A retry reuses the operation only while it asks for the same thing; each press stamps its own times.
+        // Labels in meta (a protected category) are part of what is asked; its stored version and time are not.
+        const { id: _id, authoredOn: _authoredOn, lastModified: _lastModified, ...intent } = task;
+        const { versionId: _versionId, lastUpdated: _lastUpdated, ...askedMeta } = task.meta ?? {};
+        const assignment = JSON.stringify({ ...intent, meta: askedMeta });
+        let operationId = pendingCreates.current.get(assignment);
+        if (!operationId) { operationId = crypto.randomUUID(); pendingCreates.current.set(assignment, operationId); }
+        const createdTask = await post<Task>(`${API_URL}/Task?${params.toString()}`, task,
+            { headers: { 'X-Operation-Id': operationId }, ...transport });
+        pendingCreates.current.delete(assignment);
         // Not shown for an action retired while it was answered.
         transport?.admit('answer');
 
@@ -1048,7 +1065,7 @@ export const useTaskService = () => {
         setShouldReload(false);
     }, []);
 
-    const updateTask = useCallback(async (task: Task, transport?: Partial<SaveTransport> & { headers?: Record<string, string> }): Promise<Task> => {
+    const updateTask = useCallback(async (task: Task, transport?: Partial<SaveTransport> & { headers?: Record<string, string>; organizationId?: string }): Promise<Task> => {
         const taskId = task.id;
 
         if (!taskId) {

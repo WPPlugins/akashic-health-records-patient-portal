@@ -45,7 +45,8 @@ export const invitationStateOf = (invitation: ClinicianInvitation, { seated }: {
             return {
                 words: 'Accepted',
                 tone: 'done',
-                detail: 'They signed in and hold a clinician seat here. Services and availability are next.',
+                // Whether their services and hours are set is not read here, so nothing is claimed about it.
+                detail: 'They signed in and hold a clinician seat here. Their services and hours are on their staff record.',
                 action: 'set-up',
                 revocable: false,
             };

@@ -1,6 +1,7 @@
 import type { InvitationOutcome, InvitationReceipt } from "../../services/ClinicianInvitationService";
 import { outcomeUnknown } from "../saveOperation";
 import { settingsWriteHolder } from "../unresolvedSettingsWrite";
+import { stackSessionStorage, legacySessionHolder } from '../stackScopedStorage';
 
 // What an invitation press is told, from the receipt the server gave for it. Saved and sent are said apart; queued
 // means the email was handed to the queue, never that it arrived; an answer that was lost is checked by its
@@ -85,7 +86,7 @@ const STORAGE_KEY = "akashic.staffInvitationOperations";
 // Undefined when the tab's record cannot be read: that is not "nothing held", so nothing is written over it.
 const readAll = (): Record<string, HeldInvitationOperation> | undefined => {
   try {
-    const parsed = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "{}") as unknown;
+    const parsed = JSON.parse(stackSessionStorage.getItem(STORAGE_KEY) ?? "{}") as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, HeldInvitationOperation> : undefined;
   } catch {
     return undefined;
@@ -103,7 +104,9 @@ export const holdInvitationOperation = (holder: string, held: HeldInvitationOper
     const all = readAll();
     // A record, or an entry where this press would go, that cannot be read is not written over.
     if (!all || (holder in all && !isHeld(all[holder]))) return false;
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...all, [holder]: held }));
+    // One left unresolved before the last update may still have been sent; it is never resent from here.
+    if (!(holder in all) && legacySessionHolder(STORAGE_KEY, holder)) return false;
+    stackSessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...all, [holder]: held }));
     return readAll()?.[holder]?.operationId === held.operationId;
   } catch {
     return false;
@@ -187,7 +190,7 @@ export const releaseInvitationOperation = (holder: string, operationId: string):
     const all = readAll();
     if (!all || all[holder]?.operationId !== operationId) return;
     delete all[holder];
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+    stackSessionStorage.setItem(STORAGE_KEY, JSON.stringify(all));
   } catch {
     // Kept a little longer than needed: a later check only finds it already answered.
   }

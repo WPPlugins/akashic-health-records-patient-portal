@@ -117,7 +117,8 @@ class AKASHERE_Installation {
          * another organization's record, which is the disclosure this whole mechanism is arranged to
          * avoid. -> Detaching first is a deliberate act and belongs behind its own door.
          */
-        if (self::has_adopted_a_code()) {
+        if (self::has_adopted_a_code() || is_array(get_option('akashere_wordpress_connection_pending'))
+            || (is_string($current) && 0 === strpos($current, 'practice-connected:'))) {
             return 'already-adopted';
         }
 

@@ -214,7 +214,7 @@ export  const FhirMedicationDispense: React.FC<FhirMedicationDispenseProps> = ({
                     <Spacer margin={spacerMargin}/>
 
                     {/* statusReason */}
-                    <TypeSelector label="Reason it was not dispensed"
+                    <TypeSelector label="Reason it was not supplied"
                                   context="statusReason"
                                   options={[
                                       { name: 'Code', key: 'codeableConcept' },
@@ -254,7 +254,7 @@ export  const FhirMedicationDispense: React.FC<FhirMedicationDispenseProps> = ({
                     )}
 
                     {/* category */}
-                    <FhirCodeableConcept label="Dispense category"
+                    <FhirCodeableConcept label="Supply category"
                                          context="category"
                                          options={medicationdispenseCategory}
                                          loading={loading}
@@ -284,7 +284,7 @@ export  const FhirMedicationDispense: React.FC<FhirMedicationDispenseProps> = ({
                     <Spacer margin={spacerMargin}/>
 
                     {/* location */}
-                    <FhirReference label="Where the dispense occurred"
+                    <FhirReference label="Where it was supplied"
                                    context="location"
                                    referenceType="Location"
                                    referenceList={locationsList}
@@ -402,7 +402,7 @@ export  const FhirMedicationDispense: React.FC<FhirMedicationDispenseProps> = ({
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* quantity */}
-                                        <FhirQuantity label="Amount dispensed"
+                                        <FhirQuantity label="Amount supplied"
                                                       context="quantity"
                                                       isSimpleQuantity={true}
                                                       disabled={disabled}/>
@@ -568,7 +568,7 @@ export  const FhirMedicationDispense: React.FC<FhirMedicationDispenseProps> = ({
                                                         <Spacer margin={spacerMargin}/>
 
                                                         {/* performer.function */}
-                                                        <FhirCodeableConcept label="Who performed the dispense and what they did"
+                                                        <FhirCodeableConcept label="Who supplied it and what they did"
                                                                              context={`performer.${index}.function`}
                                                                              options={medicationdispensePerformerFunction}
                                                                              loading={loading}
@@ -617,7 +617,7 @@ export  const FhirMedicationDispense: React.FC<FhirMedicationDispenseProps> = ({
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* note */}
-                                        <FhirAnnotation label="Information about the dispense"
+                                        <FhirAnnotation label="Supply notes"
                                                         context={`note`}
                                                         disabled={disabled}
                                                         readonly={isPatient}/>

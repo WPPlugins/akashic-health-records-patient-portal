@@ -1,7 +1,8 @@
 import { useCallback } from "react";
+import type { EntrySource } from '../utils/ownEntryBody';
 import type { SaveTransport } from "../utils/saveOperation";
 import type { ServiceRequest } from "fhir/r4";
-import { useHttpService } from "../services/HttpService.tsx";
+import { UnreadableWriteAnswerError, useHttpService } from "../services/HttpService.tsx";
 import { environment } from "../environments/environment.ts";
 import type { IValueSet } from "../services";
 import type { DiagnosticOrderKind } from "../utils/diagnosticOrderQueue";
@@ -54,7 +55,26 @@ export interface PlacedDiagnosticPanel {
   orders?: ServiceRequest[];
   /** Tests the server could not write. The rest were placed and are real work. */
   refused?: { test: string; message: string }[];
+  unconfirmed?: { test: string; message: string }[];
 }
+
+export class UnconfirmedDiagnosticPanelError extends Error {
+  readonly status = 503;
+  constructor(readonly result: PlacedDiagnosticPanel) {
+    super('Some panel orders could not be confirmed.');
+    this.name = 'UnconfirmedDiagnosticPanelError';
+  }
+}
+
+const validPanel = (answer: PlacedDiagnosticPanel | undefined, count: number): boolean => {
+  if (!answer || !Array.isArray(answer.orders)) return false;
+  const notices = (items: PlacedDiagnosticPanel['refused']) => items === undefined
+    || Array.isArray(items) && items.every(test => typeof test?.test === 'string' && typeof test.message === 'string');
+  return answer.orders.every(order => order?.resourceType === 'ServiceRequest'
+    && typeof order.id === 'string' && !!order.id.trim())
+    && notices(answer.refused) && notices(answer.unconfirmed)
+    && answer.orders.length + (answer.refused?.length ?? 0) + (answer.unconfirmed?.length ?? 0) === count;
+};
 
 const ORDER_API = environment.fhirBaseApi;
 
@@ -62,11 +82,12 @@ export const usePlaceDiagnosticPanel = () => {
   const { post } = useHttpService();
 
   return useCallback(
-    (request: PlaceDiagnosticPanelRequest, transport?: SaveTransport): Promise<PlacedDiagnosticPanel> =>
-      post<PlacedDiagnosticPanel>(
+    async (request: PlaceDiagnosticPanelRequest, transport?: SaveTransport, source?: EntrySource): Promise<PlacedDiagnosticPanel> => {
+      const answer = await post<PlacedDiagnosticPanel>(
         `${ORDER_API}/diagnostic-panel?subject=${encodeURIComponent(`Patient/${request.patientId}`)}`,
         {
           patientId: request.patientId,
+          ...(source === undefined ? {} : { source }),
           kind: request.kind,
           priority: request.priority,
           tests: request.tests.map((test) => ({
@@ -79,7 +100,18 @@ export const usePlaceDiagnosticPanel = () => {
           ...(request.diagnosis ? { diagnosis: request.diagnosis } : {}),
         },
         transport,
-      ),
+      ).catch((error: unknown) => {
+        const failure = error as { status?: number; body?: PlacedDiagnosticPanel & { code?: string } } | null;
+        const body = failure?.body;
+        if (body?.code === 'ORDER_OUTCOME_UNKNOWN' && body.unconfirmed?.length && validPanel(body, request.tests.length)) throw new UnconfirmedDiagnosticPanelError(body);
+        if (failure?.status === 502 && body?.code === 'ORDER_NOT_PLACED' && !body.orders?.length && !body.unconfirmed?.length
+          && validPanel(body, request.tests.length)) return body;
+        throw error;
+      });
+      if (!validPanel(answer, request.tests.length)) throw new UnreadableWriteAnswerError();
+      if (answer.unconfirmed?.length) throw new UnconfirmedDiagnosticPanelError(answer);
+      return answer;
+    },
     [post],
   );
 };

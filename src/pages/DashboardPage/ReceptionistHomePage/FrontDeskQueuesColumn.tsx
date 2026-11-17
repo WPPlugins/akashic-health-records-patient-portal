@@ -140,6 +140,9 @@ export const FrontDeskQueuesColumn = ({
     stillToCome: queues.stillToCome.length,
   };
   const sections = rooming ? 4 : 3;
+  // A marked row elsewhere is still the desk's to check, so this section must not say nothing needs it.
+  const markedElsewhere = [...queues.waitingRoom, ...(rooming ? queues.inRooms : []), ...queues.stillToCome]
+    .some((row) => row.flagged);
   // Every drawn section is budgeted even while loading, so the column does not reflow when counts land.
   const emptySections =
     Object.values(demand).filter((count) => count === 0).length - (rooming ? 0 : 1);
@@ -169,7 +172,9 @@ export const FrontDeskQueuesColumn = ({
         now={now}
         onOpen={onOpen}
         photoFor={photoFor}
-        emptyLine="Nothing needs your attention right now"
+        emptyLine={markedElsewhere
+          ? 'Nothing urgent. Check the marked visits below.'
+          : 'Nothing needs your attention right now'}
         countsRead={countsRead}
       />
 

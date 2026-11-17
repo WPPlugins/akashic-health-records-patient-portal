@@ -1,3 +1,4 @@
+import { OwnEntryQuestion } from '../../../components/ui/own-entry-question';
 import React, { useState } from 'react';
 import type { Patient } from 'fhir/r4';
 import { CarePlanEditor } from './CarePlanEditor';
@@ -68,12 +69,16 @@ export const EncounterCarePlanPanel: React.FC<{ patient?: Patient; listsOtherPra
     // One at a time. Each Add is one decision the clinician made, and letting a second start before the
     // first has come back would reorder the plan under them.
     // A change that was not saved keeps its form and choice open, so trying again is a decision.
-    const submit = async (operation: () => Promise<boolean>) => {
+    const submit = async (operation: () => Promise<boolean>, usesPlanSource = false) => {
         if (locked) return;
         const mine = panelScope.start();
         setBusy(true);
         try {
-            if (await operation() && mine.belongs()) reset();
+            if (await operation() && mine.belongs()) {
+                // Tasks and goals save separate records; only a plan write uses this answer.
+                if (usesPlanSource) carePlan.ownEntry.clear();
+                reset();
+            }
         } finally {
             if (mine.belongs()) setBusy(false);
             mine.retire();
@@ -120,6 +125,8 @@ export const EncounterCarePlanPanel: React.FC<{ patient?: Patient; listsOtherPra
                     )}
                 </div>
             )}
+            {carePlan.ownEntry.asks && <OwnEntryQuestion name="encounter-care-plan-source" value={carePlan.ownEntry.source}
+                onChange={carePlan.ownEntry.setSource} editing={carePlan.ownEntry.editing} disabled={locked} />}
             <CarePlanEditor
                 plan={carePlan.plan}
                 activities={carePlan.activities}
@@ -147,7 +154,7 @@ export const EncounterCarePlanPanel: React.FC<{ patient?: Patient; listsOtherPra
                         setTeamId(carePlan.sharing?.teamId ?? '');
                         setOpen('team');
                     },
-                    onGiveToPatient: () => void submit(() => carePlan.giveToPatient()),
+                    onGiveToPatient: () => void submit(() => carePlan.giveToPatient(), true),
                 })}
             />
 
@@ -186,7 +193,7 @@ export const EncounterCarePlanPanel: React.FC<{ patient?: Patient; listsOtherPra
             {open === 'team' && (
                 <form className="rounded-md border border-border p-2" onSubmit={(e) => {
                     e.preventDefault();
-                    void submit(() => carePlan.shareWithTeam(teamId || undefined));
+                    void submit(() => carePlan.shareWithTeam(teamId || undefined), true);
                 }}>
                     <label className="text-sm font-medium" htmlFor="care-plan-team">
                         Which collaboration team is running this plan?
@@ -228,7 +235,7 @@ export const EncounterCarePlanPanel: React.FC<{ patient?: Patient; listsOtherPra
             {open === 'plan' && (
                 <form className="rounded-md border border-border p-2" onSubmit={(e) => {
                     e.preventDefault();
-                    void submit(() => carePlan.startPlan(text.trim()));
+                    void submit(() => carePlan.startPlan(text.trim()), true);
                 }}>
                     <label className="text-sm font-medium" htmlFor="care-plan-title">What is this plan for?</label>
                     <input id="care-plan-title" className={field} value={text}

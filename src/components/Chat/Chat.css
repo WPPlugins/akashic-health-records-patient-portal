@@ -1,0 +1,32 @@
+@media (max-width: 480px) {
+  #akashic-health-records-patient-portal-root .ahr-chat--portal .ahr-composer-row {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-chat--portal .ahr-composer-entry {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    width: 100%;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-chat--portal .ahr-composer-field {
+    min-height: 64px;
+    max-height: 160px;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-chat--portal .ahr-attach {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-chat--portal button.btn.ahr-composer-send {
+    grid-column: 3;
+    grid-row: 2;
+    min-height: 44px;
+    height: auto;
+  }
+}

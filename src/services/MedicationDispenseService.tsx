@@ -356,7 +356,7 @@ export const useMedicationDispenseService = () => {
 
     const getMedicationDispenseDisplay = (medicationDispense: MedicationDispense): string => {
         if (!medicationDispense) {
-            return 'Medicine dispensed';
+            return 'Medicine supplied';
         }
 
         let medicationName = 'Unknown Medication';

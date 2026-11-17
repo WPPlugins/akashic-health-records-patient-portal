@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Organization } from "fhir/r4";
 import { Button } from "../../../components/ui/button";
-import { Input } from "../../../components/ui/input";
-import { Label } from "../../../components/ui/label";
 import { RadioControl } from "../../../components/ui/radio-control";
 import { useOrganizationServiceContext } from "../../../services/OrganizationService";
 import { environment } from "../../../environments/environment";
@@ -19,7 +17,6 @@ import {
   type Part2Status,
 } from "../../../utils/part2Declaration";
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const STATUS_OPTIONS = [
   { value: "part2", label: "A Part 2 program: this practice runs a federally assisted substance use disorder program" },
@@ -49,20 +46,16 @@ type Outcome =
 interface Answer {
   status?: Part2Status;
   covers?: "yes" | "no";
-  effectiveFrom: string;
 }
 
-const NO_ANSWER: Answer = { effectiveFrom: "" };
+const NO_ANSWER: Answer = {};
 
 type WriteReceipt = { owner: string; version: string; answer: Answer };
 const reconcileRead = (onFile: Part2OnFile, receipt: WriteReceipt): "current" | "superseded" | "unconfirmed" => {
   if (onFile.kind !== "declared") return "unconfirmed";
   const current = onFile.declaration;
   if (current.version === receipt.version) {
-    const effective = Date.parse(current.effectiveFrom ?? "");
-    return current.status === receipt.answer.status
-      && current.coversAllPrograms === (receipt.answer.covers === "yes")
-      && Number.isFinite(effective) && effective === Date.parse(receipt.answer.effectiveFrom)
+    return current.status === receipt.answer.status && current.coversAllPrograms === (receipt.answer.covers === "yes")
       ? "current" : "unconfirmed";
   }
   const currentNumber = Number(current.version);
@@ -78,7 +71,6 @@ const describe = (onFile: Part2OnFile): string => {
   return [
     `${PART2_STATUS_LABELS[declaration.status]}.`,
     declaration.coversAllPrograms ? "Covers every program." : "Does not cover every program.",
-    declaration.effectiveFrom ? `Effective ${formatDayMonthYear(declaration.effectiveFrom)}.` : undefined,
     `Version ${declaration.version}${declaration.attestedAt ? `, declared ${formatDayMonthYear(declaration.attestedAt)}` : ""}.`,
   ].filter(Boolean).join(" ");
 };
@@ -152,7 +144,7 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
   };
 
   const ended = outcome?.kind === "unconfirmed";
-  const complete = !!answer.status && !!answer.covers && DATE.test(answer.effectiveFrom);
+  const complete = !!answer.status && !!answer.covers;
   const canSave = read.state === "read" && complete && !saving && !ended;
 
   const save = async () => {
@@ -173,7 +165,6 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
       const result = await operation.step(() => declarePart2Program({
         status: answer.status as Part2Status,
         coversAllPrograms: answer.covers === "yes",
-        effectiveFrom: answer.effectiveFrom,
         expectedVersion: expectedVersionOf(current),
       }, operation.transport), true);
       setAnswer(NO_ANSWER);
@@ -217,11 +208,12 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="ak-card__description">
-        This declares whether this practice runs a program covered by 42 CFR Part 2. It is a statement about the
-        practice&apos;s programs, not permission to release any record: a record from a Part 2 or mixed program, of
-        unknown origin, or with its own restriction stays withheld. It does not change records already on file.
-      </p>
+      <div className="ak-card__description flex flex-col gap-1">
+        <p>Tell us whether your practice runs a substance use treatment program covered by 42 CFR Part 2.</p>
+        <p>This answer applies to all records created by your practice.</p>
+        <p>Records from other providers keep their own privacy protections.</p>
+        <p>Akashic checks sharing permission separately.</p>
+      </div>
 
       <section aria-label="On file" className="ak-card ak-card--panel ak-card--muted ak-card--flat flex flex-col gap-1">
         <p className="ak-card__title">On file</p>
@@ -251,25 +243,6 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
         disabled={saving || ended}
         onChange={(value) => setAnswer((a) => ({ ...a, covers: value as "yes" | "no" }))}
       />
-      <div className="flex flex-col gap-1">
-        <Label htmlFor="part2-effective-from">Effective from</Label>
-        <Input
-          id="part2-effective-from"
-          type="date"
-          value={answer.effectiveFrom}
-          disabled={saving || ended}
-          onChange={(e) => setAnswer((a) => ({ ...a, effectiveFrom: e.target.value }))}
-          aria-describedby="part2-effective-from-help"
-        />
-        <p id="part2-effective-from-help" className="ak-card__description">
-          {read.state === "read" && read.onFile.kind === "declared" && read.onFile.declaration.effectiveFrom
-            ? `The declaration on file starts ${formatDayMonthYear(read.onFile.declaration.effectiveFrom)}. `
-            : ""}
-          A start date later than the one on file holds back the records this practice entered before it, until the
-          declaration is restated from the earlier date.
-        </p>
-      </div>
-
       {outcome?.kind === "saved" && (
         <div className="ak-notice ak-notice--success" role="status">
           <span className="ak-notice__description">Saved. Version {outcome.version} is on file, as shown above.</span>

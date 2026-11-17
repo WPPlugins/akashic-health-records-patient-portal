@@ -27,14 +27,13 @@ export type Part2OnFile =
     | { kind: 'unusable' };
 
 /**
- * What the save sends. The three answers are the administrator's own; nothing is filled in for them. `expectedVersion`
+ * What the save sends. The two answers are the administrator's own; nothing is filled in for them. `expectedVersion`
  * is the declaration they answered against - its version, or null when none was readable on file - and the server
  * refuses (409 `declaration-changed`) when another has been stored since, so one Admin never overwrites another unseen.
  */
 export interface Part2DeclarationAnswer {
     status: Part2Status;
     coversAllPrograms: boolean;
-    effectiveFrom: string;
     expectedVersion: string | null;
 }
 

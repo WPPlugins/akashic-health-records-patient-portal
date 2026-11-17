@@ -40,6 +40,7 @@ import {
 } from "../ui/sheet";
 import { Card } from "../ui/card";
 import { Textarea } from "../ui/textarea";
+import "./Chat.css";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { toast } from "sonner";
@@ -203,6 +204,8 @@ interface ChatProps {
   readOnly?: boolean;
   /** Why the thread is read-only, when it is for a reason other than a closed team. */
   readOnlyReason?: string;
+  /** A plain note above the composer, such as who reads the message first. */
+  composerNote?: string;
   needsReply?: boolean;
   onDismissReply?: () => void;
   /**
@@ -437,6 +440,7 @@ const Chat: React.FC<ChatProps> = ({
   isRoomThread = false,
   readOnly = false,
   readOnlyReason,
+  composerNote,
   needsReply,
   onDismissReply,
   layout = "panel",
@@ -1419,7 +1423,7 @@ const Chat: React.FC<ChatProps> = ({
   const poolLabel = poolThreadLabel(poolThreadKey);
   // A colleague's note to the desk is about the patient but never reaches them, so it is not drawn as theirs.
   const isDeskAside = isPoolThread && poolThreadKey === FRONT_DESK_ASIDE_POOL_KEY;
-  const poolPill = isDeskAside ? "Staff only" : "Shared inbox";
+  const poolPill = isDeskAside ? "Staff only" : viewerIsStaff ? "Shared inbox" : "Front desk";
 
   const conversationTitle = isGroupThread
     ? groupName || "Collaboration team"
@@ -1449,7 +1453,7 @@ const Chat: React.FC<ChatProps> = ({
     : isRoom
     ? ROOM_THREAD_DESCRIPTION
     : `${headerRoleLabel} · ${headerOrganizationName}`;
-  const showPoolAnswerers = isPoolThread && !!poolAnswererCount && poolAnswererCount > 0;
+  const showPoolAnswerers = viewerIsStaff && isPoolThread && !!poolAnswererCount && poolAnswererCount > 0;
   const roleKey = headerRoleLabel.toLowerCase();
 
   const HeaderRoleIcon = isRoom
@@ -2314,13 +2318,19 @@ const Chat: React.FC<ChatProps> = ({
                 </div>
               </div>
             )}
+            {!readOnly && composerNote && (
+              <p role="note" className="flex items-center gap-2 text-sm text-ink-muted">
+                <Info size={14} className="shrink-0" aria-hidden="true" />
+                {composerNote}
+              </p>
+            )}
             {readOnly ? (
               <div className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
                 <Info size={14} className="shrink-0" />
                 {readOnlyReason ?? "This collaboration team is closed — history is read-only."}
               </div>
             ) : (
-              <div className={`flex items-end gap-2${colleagueLayout ? " flex-wrap" : ""}`}>
+              <div className={`ahr-composer-row flex items-end gap-2${colleagueLayout ? " flex-wrap" : ""}`}>
                 {colleagueLayout && (
                   <label htmlFor={CONVERSATION_COMPOSER_ID} className="ahr-composer-label">Message to {chatPartnerName}</label>
                 )}
@@ -2391,7 +2401,7 @@ const Chat: React.FC<ChatProps> = ({
                     facebook has it."* So the field and its control are one object: a relative box, the
                     input filling it, and the button parked on the inside edge. The input carries right
                     padding to match, or a long message runs underneath the glyph. */}
-                <div className="relative min-w-0 flex-1">
+                <div className="ahr-composer-entry relative min-w-0 flex-1">
                   <Textarea
                     // - a stable id so "Reply anyway" can put the cursor here. An id, not a
                     // class or a role: this page also renders WordPress chrome, and a generic selector

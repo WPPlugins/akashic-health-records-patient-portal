@@ -24,11 +24,8 @@ import { FloatingEncounterNotes } from './FloatingEncounterNotes';
  * (FhirService App.tsx:813 - EncounterService:862 in Base - ClinicalImpressionService:912 in Summary),
  * so mounting any higher throws "must be used within a...Provider" at app start.
  *
- * Checked before hoisting, NOT assumed: neither store performs an authed fetch on mount -
- * `useEncounterNotesStore` only reads its two service contexts and fetches lazily inside `ensureLoaded`.
- * So the app-wide-provider landmine (an authed `useHttpService` fetch in an app-wrapping provider that
- * does not gate on `currentUser` refresh logout /login loop) does NOT apply here. If either store
- * ever gains a mount-time fetch, that gate becomes mandatory.
+ * Notes fetch lazily inside `ensureLoaded`. The active slot reads only after a signed-in clinician
+ * explicitly opens a visit; it never starts an authenticated request at app startup.
  *
  * Drafts stay IN MEMORY. No localStorage, no PHI at rest - that is the design, not an oversight. A hard
  * refresh discarding uncommitted drafts is intentional; the Save button is the mitigation.
@@ -40,9 +37,9 @@ import { FloatingEncounterNotes } from './FloatingEncounterNotes';
  */
 export const EncounterSessionProviders: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // The signed-in practitioner is the author of the notes written in this session.
-  const { currentUser } = useAuthServiceContext();
+  const { currentUser, currentOrganization } = useAuthServiceContext();
   const noteAuthor = useMemo(() => noteAuthorOf(currentUser?.fhir), [currentUser?.fhir]);
-  const notes = useEncounterNotesStore(noteAuthor);
+  const notes = useEncounterNotesStore(noteAuthor, currentOrganization?.id);
   const activeEncounter = useActiveEncounterStore();
   return (
     <EncounterNotesProvider value={notes}>

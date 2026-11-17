@@ -1,3 +1,4 @@
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -81,7 +82,7 @@ export const useClinicalImpressionService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchClinicalImpressions = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<ClinicalImpression>> => {
+    const fetchClinicalImpressions = useCallback(async (patient: Patient, options?: ReadOptions & Partial<SaveTransport>): Promise<Bundle<ClinicalImpression>> => {
         return overlayHeldBundle('ClinicalImpression', await fetchAllPagesAsBundle<ClinicalImpression>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -155,12 +156,12 @@ export const useClinicalImpressionService = () => {
 
     // `transport`: the save this belongs to; the request is admitted and cancelled with it, and its answer used only while
     // it still belongs.
-    const createClinicalImpression = useCallback(async (clinicalImpression: ClinicalImpression, transport?: SaveTransport): Promise<ClinicalImpression> => {
+    const createClinicalImpression = useCallback(async (clinicalImpression: ClinicalImpression, transport?: SaveTransport, source?: EntrySource): Promise<ClinicalImpression> => {
         let params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(clinicalImpression.subject) as string);
 
-        const created = await post<ClinicalImpression>(`${API_URL}/ClinicalImpression?${params.toString()}`, clinicalImpression, { ...transport });
+        const created = await post<ClinicalImpression>(`${API_URL}/ClinicalImpression?${params.toString()}`, source ? ownEntryBody('nativeEntry', clinicalImpression, source) : clinicalImpression, { ...transport });
         transport?.admit('answer');
         return created;
     }, [post, extractReferenceId]);
@@ -168,9 +169,9 @@ export const useClinicalImpressionService = () => {
     // CONDITIONAL: written only over `basedOn`, the version the editor opened on. A refusal is a RecordChangedError
     // (412 another write landed first, 428 no version named); a lost answer stays a lost answer. `transport`: the save
     // this belongs to, admitted and cancelled with it, and its answer is used only while it still belongs.
-    const updateClinicalImpression = useCallback(async (clinicalImpression: ClinicalImpression, basedOn: string | undefined, transport?: SaveTransport): Promise<ClinicalImpression> => {
+    const updateClinicalImpression = useCallback(async (clinicalImpression: ClinicalImpression, basedOn: string | undefined, transport?: SaveTransport, source?: EntrySource): Promise<ClinicalImpression> => {
         if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
-        const saved = await put<ClinicalImpression>(`${API_URL}/ClinicalImpression/${clinicalImpression.id}`, clinicalImpression, { headers: ifMatch(basedOn), ...transport })
+        const saved = await put<ClinicalImpression>(`${API_URL}/ClinicalImpression/${clinicalImpression.id}`, source ? ownEntryBody('nativeEdit', clinicalImpression, source) : clinicalImpression, { headers: ifMatch(basedOn), ...transport })
             .catch((error: unknown) => { throw asRecordChanged(error); });
         transport?.admit('answer');
         return saved;

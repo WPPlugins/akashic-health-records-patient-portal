@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Encounter, Patient } from 'fhir/r4';
-import { Activity, Pause, CheckCircle2, Clock, Plus, Video } from 'lucide-react';
+import { Activity, Pause, CheckCircle2, Clock, Loader2, Plus, Video } from 'lucide-react';
 import './EncounterWorkspace.css';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
 import { Card } from '../../../components/ui/card';
@@ -29,6 +29,7 @@ import { useWebSocketServiceContext } from '../../../services/WebSocketService';
 import { useActiveEncounterContext } from './ActiveEncounterContext';
 import type { QueueItem } from './encounterLifecycle';
 import { useReopenReason } from './askReopenReason';
+import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 
 const ageSex = (patient?: Patient): string => {
   const sex = patient?.gender ? patient.gender[0].toUpperCase() : '';
@@ -179,35 +180,19 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
     return () => { openingRef.current += 1; };
   }, [item.patientId, encounter.id, viewerEpoch]);
 
-  /*
- - FINISHING WITH A CALL LIVE ASKS FIRST, AND ONLY THEN.
- Spencer, 2026-08-14: *"What we can't do is have a practitioner's browser crash or accidentally end
- the meeting for some reason and then everyone gets kicked and the meeting is over prematurely
- mid-visit."*
-
- The 10-minute grace window covers the CRASH half - a dropped room stays rejoinable. It cannot cover
- this half: `/end` is an explicit destroy, so an accidental click is instant and final for everybody in
- the visit. "Finish encounter" is the ONLY route to `/end` in the product (`CallControls`'s red
- button is Leave, which is `/leave`), so this is the one place the confirmation belongs.
-
- IT ASKS ONLY WHEN A CALL IS ACTUALLY RUNNING. An in-person encounter finishes on one click, exactly
- as before - adding a confirmation to the overwhelmingly common case is how a practice learns to click
- through confirmations, which would cost more than the misclick it prevents.
- */
-  const [confirmFinishOpen, setConfirmFinishOpen] = useState(false);
+  // A confirmation belongs to the visit and viewer who opened it; changing either retires it.
+  const finishKey = `${viewerEpoch}|${item.patientId}|${encounter.id}`;
+  const [confirmFinishKey, setConfirmFinishKey] = useState<string>();
+  useLayoutEffect(() => setConfirmFinishKey(undefined), [finishKey]);
   const requestFinish = () => {
     // Refused before the live-call question too: there is nothing to confirm while the recording is undecided.
     const unsettled = unsettledRecording(recordingTarget(item.patientId, encounter.id));
     if (unsettled) { setFinishRefused(finishBlockedMessage(unsettled)); return; }
-    if (callIsThisEncounter) {
-      setConfirmFinishOpen(true);
-      return;
-    }
-    void handleFinish();
+    setConfirmFinishKey(finishKey);
   };
 
   const handleFinish = async (): Promise<FinishRefusal | undefined> => {
-    setConfirmFinishOpen(false);
+    setConfirmFinishKey(undefined);
     // Checked and held before anything ends: the call, the note and the visit stay as they are on a refusal.
     const opening = openingRef.current;
     const admission = admitFinish(recordingTarget(item.patientId, encounter.id), () => openingRef.current === opening);
@@ -226,30 +211,30 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
   const endThenFinish = async (admission: FinishAdmission): Promise<undefined> => {
     setFinishing(true);
     try {
-      // A no-op when no call is running, which is the overwhelmingly common case - an in-person
-      // encounter must never be blocked by a video system it never used.
-      // The CONTEXT matters: a practitioner who left the visit before finishing is idle, and
-      // without it the meeting they left stays live with the patient in it.
-      await endCallIfActive(encounterContext(encounter.id ?? ''));
-    } catch {
-      // FAIL CLOSED. A rejected teardown means the meeting may STILL BE LIVE, so the encounter must
-      // not flip to `finished` - that flip is the anchor. The practitioner is not left guessing: the
-      // failure lands on `call.error`, which outlives every video surface, and `CallOverlay` reports
-      // it. Finish re-enables below, so this is a retry, not a dead end.
+      try {
+        // The context also ends a meeting the practitioner has already left; idle alone is not proof it ended.
+        await endCallIfActive(encounterContext(encounter.id ?? ''));
+      } catch {
+        // A failed teardown must not finish a possibly live visit. CallOverlay reports the provider error.
+        return undefined;
+      }
+      // A newer opening while the call ended must not start another write for this one.
+      if (!admission.holds()) return undefined;
+      await onFinish(admission);
       return undefined;
     } finally {
-      // A press whose opening ended leaves the button to the opening now on screen.
+      // Progress spans the note and visit writes too; an old completion cannot clear a newer opening's progress.
       if (admission.holds()) setFinishing(false);
     }
-    // Ended for another visit, viewer or practice while the call was ending: nothing more is started for this one.
-    if (!admission.holds()) return undefined;
-    await onFinish(admission);
-    return undefined;
   };
   // Derive from the authoritative encounter (item.status is a stale queue snapshot - e.g. after a
   // queue-reopen or a scheduled->in-progress start it lags the real Encounter.status).
   const onLeave = encounter.status === 'onleave';
   const finished = encounter.status === 'finished';
+  const stopped = encounter.status === 'cancelled' || encounter.status === 'entered-in-error';
+  useLayoutEffect(() => {
+    if (finished || stopped) setConfirmFinishKey(undefined);
+  }, [finished, stopped]);
 
   // Board 15: on a phone the call covers this page, so its host finishes from inside the call - through
   // this same finish, so the call still ends before the encounter flips.
@@ -257,9 +242,9 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
   finishRef.current = handleFinish;
   // A waiting room has nothing to finish, so the call offers no End visit until the visit starts.
   useEffect(() => {
-    if (!callIsThisEncounter || finished || previsit) return undefined;
+    if (!callIsThisEncounter || finished || stopped || previsit) return undefined;
     return registerEncounterFinisher(encounterContext(encounter.id ?? ''), () => finishRef.current());
-  }, [callIsThisEncounter, finished, previsit, encounter.id]);
+  }, [callIsThisEncounter, finished, stopped, previsit, encounter.id]);
 
   // A visit opened from the record or the open-visits list arrives with no reason on its item; the Encounter has it.
   const reason = item.reason ?? encounter.reasonCode?.[0]?.text;
@@ -275,6 +260,8 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
               ? <span className="ak-pill ak-pill--info gap-1.5"><Clock className="w-3.5 h-3.5" />Waiting room</span>
               : finished
               ? <span className="ak-pill gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" />Finished</span>
+              : stopped
+              ? <span className="ak-pill gap-1.5">{encounter.status === 'cancelled' ? 'Visit cancelled' : 'Visit recorded in error'}</span>
               : <span className={`ak-pill gap-1.5 ${onLeave ? 'ak-pill--info' : 'ak-pill--warn'}`}>
                   {onLeave ? <><Pause className="w-3.5 h-3.5" />On leave</> : <><Activity className="w-3.5 h-3.5" />In progress</>}
                 </span>}
@@ -291,23 +278,24 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
           {reason && <p className="mt-1"><span className="enc-reason-label">Reason</span>{reason}</p>}
         </div>
         <div className="flex w-full flex-wrap gap-2 sm:ml-auto sm:w-auto sm:gap-2.5">
-          {previsit ? null : finished
+          {previsit || stopped ? null : finished
             ? <button type="button" className="btn btn-green flex-1 sm:flex-none" disabled={busy} onClick={promptThenReopen}>
                 <Activity className="w-4 h-4" />Reopen encounter
               </button>
             : <>
-                <button type="button" className="btn bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-200 flex-1 sm:flex-none" disabled={busy} onClick={onSetOnLeave}>
+                <button type="button" className="btn bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-200 flex-1 sm:flex-none" disabled={busy || finishing} onClick={onSetOnLeave}>
                   <Pause className="w-4 h-4" />Set on-leave
                 </button>
                 {/* Awaiting the teardown opens a window the old synchronous handler did not have —
                     a second click would fire a second `/end` at the same meeting and finish twice. */}
                 <button type="button" className="btn btn-blue flex-1 sm:flex-none" disabled={busy || finishing} onClick={requestFinish}>
-                  <CheckCircle2 className="w-4 h-4" />{finishing ? 'Finishing…' : 'Finish encounter'}
+                  {finishing ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="w-4 h-4" aria-hidden="true" />}{finishing ? 'Finishing…' : 'Finish encounter'}
                 </button>
               </>}
         </div>
       </div>
 
+      {finishing && <p role="status" className="ak-notice mx-4 mt-3">Finishing the visit…</p>}
       {finishRefused && (
         <div role="alert" className="ak-notice ak-notice--error mx-4 mt-3">
           {finishRefused}
@@ -356,7 +344,7 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
           )}
           {/* Tonal, not solid: E6 demotes everything that is not "Finish encounter". Same role, lower
               priority — ⛔ NOT ghost, which reads as optional. */}
-          {!previsit && (
+          {!previsit && !stopped && (
             <button type="button" className="btn btn-blue-tonal" onClick={() => setDiagnosisOpen(true)}>
               <Plus className="w-4 h-4" />Add diagnosis
             </button>
@@ -428,10 +416,12 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
       {reopenReasonDialog}
 
       <LiveFinishConfirmDialog
-        open={confirmFinishOpen}
-        onOpenChange={setConfirmFinishOpen}
+        open={confirmFinishKey === finishKey}
+        onOpenChange={(open) => { if (!open) setConfirmFinishKey(undefined); }}
+        patientName={item.patientName || (patient?.id === item.patientId ? formatFhirHumanName(patient.name) : undefined) || encounter.subject?.display}
+        liveCall={callIsThisEncounter}
         finishing={finishing}
-        onConfirm={() => void handleFinish()}
+        onConfirm={() => { if (confirmFinishKey === finishKey) void handleFinish(); }}
       />
     </Card>
   );

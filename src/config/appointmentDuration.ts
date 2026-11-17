@@ -36,7 +36,9 @@ export const resolveAppointmentDurationMinutes = (
 export const formatDurationLabel = (minutes: number): string => {
     const hours = Math.floor(minutes / 60);
     const mins = minutes % 60;
-    if (hours === 0) return `${mins}m`;
-    if (mins === 0) return `${hours}h`;
-    return `${hours}h ${mins}m`;
+    const h = hours === 1 ? '1 hour' : hours + ' hours';
+    const m = mins === 1 ? '1 minute' : mins + ' minutes';
+    if (hours === 0) return m;
+    if (mins === 0) return h;
+    return h + ' ' + m;
 };

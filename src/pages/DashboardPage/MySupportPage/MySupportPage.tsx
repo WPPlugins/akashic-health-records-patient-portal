@@ -9,6 +9,9 @@ import {
     TICKET_STATUS_VARIANT,
 } from "../../../hooks/usePatientSupportTickets";
 import { formatDateTime } from "../../../utils/dateUtils";
+import { useState } from "react";
+import { PatientSupportTicketForm } from "../../../components/SetupHelpWidget/PatientSupportTicketForm";
+import { useAuthServiceContext } from "../../../services/AuthService";
 
 /**
  * Where a patient follows a problem they reported from the help widget.
@@ -26,6 +29,17 @@ import { formatDateTime } from "../../../utils/dateUtils";
 
 export const MySupportPage = () => {
     const { tickets, loading, error } = usePatientSupportTickets();
+    const { currentUser } = useAuthServiceContext();
+    const viewer = currentUser?.fhir?.id;
+    const [reportFor, setReportFor] = useState<string>();
+
+    if (viewer && reportFor === viewer) return <PatientSupportTicketForm
+        key={viewer}
+        workspace="Patient portal"
+        route="/dashboard/my-support"
+        backLabel="Back to your reports"
+        onBack={() => setReportFor(undefined)}
+    />;
 
     return (
         <div className="space-y-4">
@@ -58,7 +72,8 @@ export const MySupportPage = () => {
                             <EmptyState
                                 icon={LifeBuoy}
                                 title="Nothing reported yet"
-                                description="Report portal problems using Support. Your reports appear here."
+                                description="Report a problem with this portal. Your reports appear here."
+                                action={<button type="button" className="btn btn-blue" disabled={!viewer} onClick={() => setReportFor(viewer)}>Report a problem</button>}
                             />
                         ) : (
                             tickets.map((ticket) => (

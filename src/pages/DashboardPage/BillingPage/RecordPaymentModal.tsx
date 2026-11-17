@@ -61,9 +61,11 @@ const RecordPaymentModal = ({
                 <AlertDialogHeader>
                     <AlertDialogTitle>Record a payment?</AlertDialogTitle>
                     <AlertDialogDescription>
-                        {allowPartialPay
-                            ? 'For a payment taken outside Akashic. ' + owed + ' is still owed.'
-                            : 'For a payment taken outside Akashic. This invoice takes no part payments, so this records the ' + owed + ' still owed.'}
+                        {lockedCents !== undefined
+                            ? 'Confirm the earlier payment of ' + formatMoney(lockedCents) + '.'
+                            : allowPartialPay
+                                ? 'Record a payment already received. ' + owed + ' is still owed.'
+                                : 'Record the remaining ' + owed + ' as paid.'}
                     </AlertDialogDescription>
                 </AlertDialogHeader>
 

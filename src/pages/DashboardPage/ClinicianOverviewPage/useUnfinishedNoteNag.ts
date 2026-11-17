@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { usePatientNamesByIds } from '../../../hooks/useAppointmentPatientNames';
 import { toast } from 'sonner';
 import { useOptionalEncounterNoteDraftService } from '../../../services/EncounterNoteDraftService';
 import {
@@ -22,8 +23,6 @@ import {
 /** How often the list is re-read. Day-scale thresholds do not need a faster clock than this. */
 const REFETCH_MS = 10 * 60 * 1000;
 
-const TOAST_ID = 'unfinished-notes';
-
 export interface UnfinishedNoteNag {
     decision: NagDecision;
     /** True while the reminder is on screen, so a caller can render its own surface instead. */
@@ -41,6 +40,12 @@ export const useUnfinishedNoteNag = (
     const service = useOptionalEncounterNoteDraftService();
     const [decision, setDecision] = useState<NagDecision>({ level: 'none', count: 0, ageMs: 0 });
     const [showing, setShowing] = useState(false);
+    const toastIdRef = useRef<string | number>();
+
+    useEffect(() => () => {
+        if (toastIdRef.current !== undefined) toast.dismiss(toastIdRef.current);
+        toastIdRef.current = undefined;
+    }, []);
 
     const onOpenRef = useRef(onOpen);
     onOpenRef.current = onOpen;
@@ -63,13 +68,20 @@ export const useUnfinishedNoteNag = (
         return () => { live = false; clearInterval(timer); };
     }, [service]);
 
+    // Looked up here, not borrowed from another list: the overview's own lists can be empty or still loading.
+    const oldestId = decision.oldest?.patientId;
+    const oldestIds = useMemo(() => (oldestId ? [oldestId] : []), [oldestId]);
+    const oldestNames = usePatientNamesByIds(oldestIds);
+    const oldestName = oldestId ? oldestNames.names[oldestId] : undefined;
+
     useEffect(() => {
         const silent = !mayNagNow(inEncounter) || decision.level === 'none';
 
         if (silent) {
             // Dismissed rather than left standing. Walking into a consultation must clear it, or the
             // suppression only applies to reminders that had not fired yet.
-            toast.dismiss(TOAST_ID);
+            if (toastIdRef.current !== undefined) toast.dismiss(toastIdRef.current);
+            toastIdRef.current = undefined;
             setShowing(false);
             return;
         }
@@ -77,31 +89,37 @@ export const useUnfinishedNoteNag = (
         const undismissable = decision.level === 'undismissable';
         const oldest = decision.oldest;
 
-        /*
-         * A TOAST, AND THAT IS THE CONTROL RATHER THAN A COMPROMISE. The un-dismissable step has to sit
-         * ALONGSIDE clinical work and never in front of it - a modal a practitioner cannot get past
-         * stops being a reminder and becomes an outage. A toast is the loudest thing that still leaves
-         * the screen behind it usable.
-         */
-        toast[undismissable ? 'error' : 'warning'](nagMessage(decision), {
-            id: TOAST_ID,
+        const clearShowing = (id: string | number) => {
+            if (toastIdRef.current !== id) return;
+            toastIdRef.current = undefined;
+            setShowing(false);
+        };
+        // A new reminder must not reuse the identity of one still animating out.
+        const toastId = toast[undismissable ? 'error' : 'warning'](nagMessage(decision, oldestName), {
+            id: toastIdRef.current,
             // Marked so the message composer can make room for it rather than sit under it.
             className: UNFINISHED_NOTE_TOAST_CLASS,
             duration: decision.level === 'gentle' ? 8_000 : Infinity,
-            dismissible: !undismissable,
-            // It goes away when the note is SUBMITTED, and only then - so the action is the way out
-            // rather than the dismiss button, at every level.
+            dismissible: true,
+            closeButton: true,
+            onDismiss: ({ id }) => clearShowing(id),
+            onAutoClose: ({ id }) => clearShowing(id),
             ...(oldest && onOpenRef.current
                 ? {
                     action: {
                         label: 'Finish it',
-                        onClick: () => onOpenRef.current?.(oldest.encounterId, oldest.patientId),
+                        onClick: () => {
+                            if (toastIdRef.current !== toastId) return;
+                            clearShowing(toastId);
+                            onOpenRef.current?.(oldest.encounterId, oldest.patientId);
+                        },
                     },
                 }
                 : {}),
         });
+        toastIdRef.current = toastId;
         setShowing(true);
-    }, [decision, inEncounter]);
+    }, [decision, inEncounter, oldestName]);
 
     return { decision, showing };
 };

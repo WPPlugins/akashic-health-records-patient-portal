@@ -15,6 +15,7 @@
 // explicit `.js` extension that CJS `require()` can omit.
 import { readFileSync } from 'node:fs';
 import webpack from 'webpack';
+import MiniCSSExtractPlugin from 'mini-css-extract-plugin';
 import defaultConfig from '@wordpress/scripts/config/webpack.config.js';
 
 // WHICH STACK THIS BUNDLE TALKS TO.
@@ -40,8 +41,14 @@ const clientVersion = JSON.parse(readFileSync(new URL('./package.json', import.m
 
 export default {
     ...defaultConfig,
+    output: {
+        ...defaultConfig.output,
+        chunkFilename: "[name].[contenthash].js",
+    },
     plugins: [
-        ...(defaultConfig.plugins ?? []),
+        ...(defaultConfig.plugins ?? []).map((plugin) => plugin instanceof MiniCSSExtractPlugin
+            ? new MiniCSSExtractPlugin({ ...plugin.options, chunkFilename: '[id].[contenthash].css' })
+            : plugin),
         new webpack.DefinePlugin({ AKASHIC_STACK: JSON.stringify(stack), AKASHIC_CLIENT_VERSION: JSON.stringify(clientVersion) }),
         // The stack this bundle talks to, for PHP: publishing authority is asked of that stack only.
         {

@@ -1,3 +1,4 @@
+import { PortalLink } from '../../../components/PortalDeparture/PortalLink';
 import type { PracticeOperability } from "../../../services/OrganizationOwnerService";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useDirtyGuard } from "../../../hooks/useDirtyReport";
@@ -51,7 +52,9 @@ import { useRunWhenLeaving } from "../../../hooks/useRunWhenLeaving";
 import { useOwnedSettingSave } from "../../../hooks/useOwnedSettingSave";
 import { formatSingleAddress } from "../../../utils/fhirAddress";
 import { formatPhoneNumber } from "../../../utils/phoneNumber";
-import { locationTimeZoneOf, validLocationTimeZoneOf } from "../../../utils/practiceTimezone";
+import { getPaymentGatewayConfig } from "../../../utils/paymentGateway";
+import { locationTimeZoneOf, timeZoneDisplayName, validLocationTimeZoneOf } from "../../../utils/practiceTimezone";
+import { resolveOrgReminderPolicy } from "../../../config/appointmentReminderPolicy";
 import { olderThan } from "../../../utils/versionOrder";
 
 import { formatDayMonthYear } from "../../../utils/dateUtils";
@@ -129,10 +132,13 @@ type PracticeDashboardPageProps = {
   peopleCount: ListCount;
   /** Unanswered clinician invitations, e.g. "1 pending invitation"; absent when there are none. */
   pendingInvitations?: string;
+  /** Re-reads staff invitations after the first-clinician step sends one. */
+  onInvitationsChange?: () => void;
   /** The latest invitee still to answer, named on the clinician step while it waits on them. */
   pendingInvitee?: { name: string; email: string };
   /** The latest clinician who joined; the step names them until somebody can be booked. */
-  joinedInvitee?: { name: string };
+  /** `seated` is this clinician's own role, never the practice's seat count. */
+  joinedInvitee?: { name: string; practitionerRoleId?: string; seated: boolean };
   clinicianSeatCount: ListCount;
   baaRecord: BaaRecord | undefined;
   /** False when this reader is never sent the BAA read (administrators only): a scope, not a failure. */
@@ -163,6 +169,8 @@ type PracticeDashboardPageProps = {
   /** The practice chose to operate here; the page shows the full setup from the stored scope. */
   /** The practice as stored after it switched to operating. */
   onOperatingScopeChanged?: (organization: Organization) => void;
+  /** A location saved from a setup step; the page re-reads its locations so the step updates at once. */
+  onLocationSaved?: () => void;
 };
 
 type Overlay =
@@ -269,7 +277,7 @@ const OVERLAY_COPY: Record<Overlay, OverlayCopy> = {
     unsaved: "The category you chose hasn't been added. Discarding it leaves this step unfinished. Your other saved setup stays unchanged.",
   },
   "setup-clinician": {
-    title: "Invite your first clinician",
+    title: "Set up your first clinician",
     step: "clinician",
     subtitle: "invitation details",
     unsaved: "This invitation hasn't been saved or sent. Discarding it leaves this step unfinished. Your other saved setup stays unchanged.",
@@ -304,6 +312,7 @@ const PracticeDashboardPage = ({
   servicesCount,
   peopleCount,
   pendingInvitations,
+  onInvitationsChange,
   pendingInvitee,
   joinedInvitee,
   clinicianSeatCount,
@@ -327,9 +336,11 @@ const PracticeDashboardPage = ({
   canManageStaff = false,
   onSandboxRestored,
   onOperatingScopeChanged,
+  onLocationSaved,
 }: PracticeDashboardPageProps) => {
   const navigate = useNavigate();
   const billing = useBillingContext();
+  const paymentsConnected = getPaymentGatewayConfig(organization ?? undefined).configured;
   const { getAgreements } = useOrgAuthorizationServiceContext();
 
   const [consentConfigured, setConsentConfigured] = useState<boolean | undefined>(undefined);
@@ -347,6 +358,7 @@ const PracticeDashboardPage = ({
   const [addressView, setAddressView] = useState<AddressView>("choose");
   const smsAddOn = billing.entitlements ? billing.entitlements.smsRemindersEnabled === true : undefined;
   const textReminders = smsAddOn === true && billing.smsTransactionalConfigured !== false;
+  const remindersOn = resolveOrgReminderPolicy(organization).enabled;
   const inClinicianSelf = activeOverlay === "setup-clinician" && !clinicianSetup && clinicianMode === "self";
   const [clinicianSeat, setClinicianSeat] = useState(false);
   const inClinicianSeat = activeOverlay === "setup-clinician" && !clinicianSetup && clinicianSeat;
@@ -471,7 +483,7 @@ const PracticeDashboardPage = ({
     operatingScope,
     coordinatorAssigned,
     routingChosen,
-  }), [agencyEnrolled, ownerAssigned, checklistBaaActive, msaAccepted, hasMsa, primaryLocationReady, contactReady,
+  }, !environment.inSandboxMode), [agencyEnrolled, ownerAssigned, checklistBaaActive, msaAccepted, hasMsa, primaryLocationReady, contactReady,
     servicesReviewed, baaUnconfirmed, clinicianReady, operatingScope, coordinatorAssigned, routingChosen]);
   const setupEvidence = useMemo<PracticeSetupEvidence>(() => ({
     Organization: setupSource.Organization,
@@ -521,7 +533,11 @@ const PracticeDashboardPage = ({
 
   // Numbered as opened: a step finished inside its sheet can leave the list, as the owner step does.
   const [stepPosition, setStepPosition] = useState({ number: 0, total: 0 });
+  // Staff are added under an office, so until one exists the clinician step points back to the location step.
+  const locationStepNumber = setupSteps.findIndex((step) => step.id === "location" && step.state === "todo") + 1;
+  const clinicianNeedsLocation = !joinedInvitee && !pendingInvitee && locationStepNumber > 0;
   const openSetupStep = (id: SetupStepId) => {
+    if (id === "clinician" && clinicianNeedsLocation) { openSetupStep("location"); return; }
     // The two referral steps are settled on their own pages rather than in a setup sheet.
     if (id === "coordinator") { navigate("/dashboard/staff"); return; }
     if (id === "routing") { navigate("referrals", { relative: "route" }); return; }
@@ -530,8 +546,13 @@ const PracticeDashboardPage = ({
   };
   // The agreement was read with this page. Details saved in the steps since then reach it only by reading it again.
   const msaFacts = baaRecord?.msa?.preview?.facts;
+  // The form waits for that read, so nothing typed into the older copy is wiped when the newer one replaces it.
+  const [msaStaleRecord, setMsaStaleRecord] = useState<BaaRecord | undefined>(undefined);
+  const msaRechecking = (msaStaleRecord !== undefined && baaRecord === msaStaleRecord) || msaAccepted === "checking";
   useEffect(() => {
-    if (activeOverlay === "setup-msa" && msaFacts && !(msaFacts.orgName.trim() && msaFacts.orgAddress.trim() && msaFacts.orgPhone.trim())) onMsaAccepted?.();
+    if (activeOverlay !== "setup-msa" || !onMsaAccepted || !msaFacts || (msaFacts.orgName.trim() && msaFacts.orgAddress.trim() && msaFacts.orgPhone.trim())) return;
+    setMsaStaleRecord(baaRecord);
+    onMsaAccepted();
     // Once for each opening: an answer that still lacks them is the sheet's to say, not a reason to read again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeOverlay]);
@@ -568,7 +589,8 @@ const PracticeDashboardPage = ({
   const telehealthEnabled = resolveOrgAppointmentPolicy(organization ?? undefined).telehealthEnabled;
   const videoCard = videoVisitsCard({ telehealthEnabled, clinicians });
   const baaActive = observedBaaActive(baaRecord);
-  const portalReady = baaActive && consentConfigured === true;
+  const portalReady = (environment.inSandboxMode || baaActive) && consentConfigured === true;
+  const baaStatusUnavailable = !environment.inSandboxMode && baaActive === undefined;
   const counts = typeof locationsCount === "number" && typeof peopleCount === "number" && typeof clinicianSeatCount === "number"
     ? { locations: locationsCount, people: peopleCount, seats: clinicianSeatCount }
     : undefined;
@@ -593,23 +615,27 @@ const PracticeDashboardPage = ({
       id: "payments",
       icon: <CreditCard />,
       title: "Take payments from patients",
-      detail: "Connect your practice's Stripe account to accept payments.",
-      // Stripe Connect has no client surface yet — this is the honest state, not a guess.
-      status: "needs-setup",
-      statusLabel: "Needs setup",
+      detail: paymentsConnected
+        ? "Stripe is connected. Review payment settings in Billing › Payments setup."
+        : "To let patients pay online, connect Stripe in Billing › Payments setup. You can also collect payment at the desk.",
+      status: paymentsConnected ? "working" : "needs-setup",
+      statusLabel: paymentsConnected ? "Connected" : "Check payment setup",
+      onOpen: canManageOrganization ? () => navigate("/dashboard/billing/payments") : undefined,
     },
     {
       id: "reminders",
       icon: <BellRing />,
       title: "Remind patients about appointments",
       // Reminder texts wait on the SMS add-on and the platform number, not on carrier registration.
-      detail: textReminders
+      detail: !remindersOn
+        ? "Reminders are off. Choose when to send them, such as a day before the visit."
+        : textReminders
         ? "Email and text reminders are ready."
         : smsAddOn === true
           ? "Email ready. Text reminders are not available yet."
           : smsAddOn === false ? "Email ready. Add the SMS add-on to send text reminders." : "Email reminders are ready.",
-      status: "working",
-      statusLabel: textReminders ? "Working" : "Email working",
+      status: remindersOn ? "working" : "needs-setup",
+      statusLabel: !remindersOn ? "Off" : textReminders ? "Working" : "Email working",
       onOpen: canManageOrganization ? () => openOverlay("booking-reminders") : undefined,
     },
     {
@@ -625,22 +651,25 @@ const PracticeDashboardPage = ({
       id: "portal",
       icon: <ShieldCheck />,
       title: "Let patients use the portal",
-      detail: !baaReadable
+      detail: environment.inSandboxMode ? "Patient agreement settings for testing." : !baaReadable
         ? "The BAA is not available to your role."
         : baaActive === undefined
         ? "BAA status unavailable."
         : baaActive
           ? "BAA signed · patient agreements configured."
           : "Sign the BAA to open the portal.",
-      status: portalReady ? "working" : !baaReadable ? "role-limited" : baaActive === undefined ? "needs-attention" : "needs-setup",
-      statusLabel: portalReady ? "Working" : !baaReadable ? "Administrators only" : baaActive === undefined ? "Status unavailable" : "Needs setup",
+      status: portalReady ? "working" : !baaReadable ? "role-limited" : baaStatusUnavailable ? "needs-attention" : "needs-setup",
+      statusLabel: portalReady ? "Working" : !baaReadable ? "Administrators only" : baaStatusUnavailable ? "Status unavailable" : "Needs setup",
       onOpen: canManageOrganization ? () => openOverlay("agreements") : undefined,
     },
     {
       id: "referrals",
       icon: <Share2 />,
       title: "Receive referrals from other practices",
-      detail: npi ? "NPI verified · referrals arrive at the front desk." : "Add your NPI so other practices can find you.",
+      detail: !npi ? "Add your NPI so other practices can find you."
+        : !referralsReady ? "Choose where incoming referrals should go."
+        : referralPolicy.destination === "front-desk" ? "Referrals arrive at the front desk."
+        : "Referrals arrive in the referral workspace.",
       status: referralsReady ? "working" : "needs-setup",
       statusLabel: referralsReady ? "Working" : "Needs setup",
       onOpen: canManageOrganization ? () => navigate("referrals", { relative: "route" }) : undefined,
@@ -670,7 +699,7 @@ const PracticeDashboardPage = ({
         : `In force since ${formatDayMonthYear(baaRecord.signedAt)}${baaRecord.signedBy?.name ? `, signed by ${baaRecord.signedBy.name}` : ""}.`
       : undefined,
     location: primaryLocation
-      ? [primaryLocation.address && formatSingleAddress(primaryLocation.address), primaryZone]
+      ? [primaryLocation.address && formatSingleAddress(primaryLocation.address), primaryZone && timeZoneDisplayName(primaryZone)]
           .filter(Boolean)
           .join(" · ")
       : undefined,
@@ -756,7 +785,7 @@ const PracticeDashboardPage = ({
       id: "agreements",
       icon: <ShieldCheck />,
       title: "Agreements",
-      detail: "The BAA, and what patients agree to",
+      detail: environment.inSandboxMode ? "Patient agreement settings" : "The BAA, and what patients agree to",
       onOpen: canManageOrganization ? () => openOverlay("agreements") : undefined,
     },
     // Where the practice adds its labs and the practices that read its studies; the page keeps its own guard.
@@ -876,9 +905,9 @@ const PracticeDashboardPage = ({
           </div>
           <p className="practice-dashboard__unavailable-body">{shut.message}</p>
           {shut.refusal === "agency-baa-not-signed" && (
-            <a className="btn btn-blue-ghost" href={environment.contractorsConsoleUrl} target="_blank" rel="noopener noreferrer">
+            <PortalLink className="btn btn-blue-ghost" href={environment.contractorsConsoleUrl} audience="contractor" target="_blank" rel="noopener noreferrer">
               Open the contractors console
-            </a>
+            </PortalLink>
           )}
         </section>
       )}
@@ -948,11 +977,14 @@ const PracticeDashboardPage = ({
           doneDetail={setupDoneDetail}
           doneTitle={setupDoneTitle}
           unavailableTitle={baaRecord?.currentUnconfirmed ? { baa: "Check current BAA standing" } : undefined}
-          todoTitle={joinedInvitee ? { clinician: `Finish setting up ${joinedInvitee.name}` } : pendingInvitee ? { clinician: `${pendingInvitee.name} — invitation pending` } : undefined}
+          todoTitle={joinedInvitee ? { clinician: `Finish setting up ${joinedInvitee.name}` } : pendingInvitee ? { clinician: `${pendingInvitee.name} — invitation pending` } : clinicianNeedsLocation ? { clinician: "Add your office location first" } : undefined}
           todoDetail={joinedInvitee
-            ? { clinician: "They have joined. Assign their seat, then add the services they provide and their working hours." }
+            ? { clinician: joinedInvitee.seated
+              ? "Their seat is assigned. Add the services they provide and their working hours."
+              : "They have joined. Assign their seat, then add the services they provide and their working hours." }
             : pendingInvitee ? { clinician: `Sent to ${pendingInvitee.email}. Waiting for them to accept and sign in.` }
-            : operatingScope === "receiving" ? { location: "Your office address. Staff, including whoever works your referrals, are added under it." } : undefined}
+            : operatingScope === "receiving" ? { location: "Your office address. Staff, including whoever works your referrals, are added under it." }
+            : clinicianNeedsLocation ? { clinician: `Clinicians are added under an office. Add it in step ${locationStepNumber}, then invite them here.` } : undefined}
           unavailableDetail={shut?.message}
           laterNote={operatingScope === "receiving" ? "More locations, services and clinicians wait until this practice chooses to see its own patients here." : pendingInvitee && !joinedInvitee ? "No seat is assigned yet. Once they accept and sign in, assign their seat here." : undefined}
           onOpenStep={openSetupStep}
@@ -962,7 +994,25 @@ const PracticeDashboardPage = ({
               onOpen={() => openOverlay("portal-pages")}
             />
           ) : undefined}
-          optionalStep={operatingScope === "receiving" ? undefined : sandboxStep ?? sandboxWayBack}
+          optionalStep={operatingScope === "receiving" ? undefined : <>
+            <div className="practice-setup__next">
+              <p>Online payments · {paymentsConnected ? "Connected" : "optional"}</p>
+              <p className="ak-field-help">{paymentsConnected
+                ? "Stripe is connected. You can review your payment settings at any time."
+                : "To let patients pay online, connect Stripe before sending your first invoice. You can also collect payment at the desk."}</p>
+              <Link className="btn btn-blue-ghost" to="/dashboard/billing/payments">Open payments setup</Link>
+            </div>
+            {!routingChosen && canManageOrganization && (
+              <div className="practice-setup__next">
+                <p>Where should incoming referrals go?</p>
+                <p className="ak-field-help">Choose your front desk or a referral coordinator. You can do this later.</p>
+                <button type="button" className="btn btn-blue-ghost" onClick={() => openSetupStep("routing")}>
+                  Choose referral destination
+                </button>
+              </div>
+            )}
+            {sandboxStep ?? sandboxWayBack}
+          </>}
           collapseKey={onboardingCollapseKey(selectedPractitionerRole?.id, organization?.id)}
         />
       )}
@@ -1078,7 +1128,7 @@ const PracticeDashboardPage = ({
           <OverlayFooterHost>
           <SheetHeader className="ak-overlay__header">
             <SheetTitle>
-              {activeOverlay === "address" && addressView !== "choose" ? ADDRESS_VIEW_TITLE[addressView] : inClinicianSetup ? "Set up clinician appointments" : inClinicianSeat ? "Assign the first clinician seat" : agencySetup && overlayCopy?.step ? setupStepCopy(overlayCopy.step, true).todo : overlayCopy?.title}
+              {activeOverlay === "address" && addressView !== "choose" ? ADDRESS_VIEW_TITLE[addressView] : inClinicianSetup ? "Set up clinician appointments" : inClinicianSeat ? "Assign a clinician seat" : agencySetup && overlayCopy?.step ? setupStepCopy(overlayCopy.step, true).todo : overlayCopy?.title}
             </SheetTitle>
             {overlayCopy?.step && stepPosition.number > 0 ? (
               <SheetDescription className="ak-overlay__description">
@@ -1097,7 +1147,7 @@ const PracticeDashboardPage = ({
           <div className={`ak-overlay__body flex-1${activeOverlay && PAPER_OVERLAYS.has(activeOverlay) ? " bg-paper" : ""}`}>
           {activeOverlay === "booking-reminders" && <BookingAndRemindersPage onDirtyChange={overlayDirty.report} />}
           {activeOverlay === "identity" && (canManageOrganization
-            ? <IdentityPanel onDirtyChange={overlayDirty.report} onUnsavedChange={setIdentityUnsaved} />
+            ? <IdentityPanel primaryLocation={primaryLocation} onDirtyChange={overlayDirty.report} onUnsavedChange={setIdentityUnsaved} />
             : <IdentityFacts organization={organization} primaryLocation={primaryLocation} />)}
           {activeOverlay === "agreements" && <AgreementsPage inForce={baaActive === true} />}
           {activeOverlay === "portal-pages" && (
@@ -1109,19 +1159,19 @@ const PracticeDashboardPage = ({
             </>
           )}
           {activeOverlay === "clinician-readiness" && <ClinicianReadinessPage onOpenBookingRules={canManageOrganization ? () => openOverlay("booking-reminders") : undefined} />}
-          {activeOverlay === "setup-clinician" && <FirstClinicianPanel onDirtyChange={overlayDirty.report} onSetupChange={setClinicianSetup} onModeChange={setClinicianMode} onSeatChange={setClinicianSeat} offerDraft={false} resumeOwnRole signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} />}
+          {activeOverlay === "setup-clinician" && <FirstClinicianPanel onDirtyChange={overlayDirty.report} onSetupChange={setClinicianSetup} onModeChange={setClinicianMode} onSeatChange={setClinicianSeat} onInvitationsChange={onInvitationsChange} offerDraft={false} resumeOwnRole={!joinedInvitee && !pendingInvitee} resumeRoleId={joinedInvitee?.practitionerRoleId} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} />}
           {activeOverlay === "setup-location" && (
             locationStep.mode !== "add" && stepLocation && stepZone ? (
               <div className="space-y-4" data-testid="primary-location-saved">
                 <p className="text-sm text-muted-foreground">
-                  {[stepLocation.name || "Your primary location", stepLocation.address && formatSingleAddress(stepLocation.address), stepZone].filter(Boolean).join(" · ")}
+                  {[stepLocation.name || "Your primary location", stepLocation.address && formatSingleAddress(stepLocation.address), timeZoneDisplayName(stepZone)].filter(Boolean).join(" · ")}
                 </p>
                 <OverlayActions>
                   <button type="button" className="btn btn-blue" onClick={closeOverlay}>Back to setup</button>
                 </OverlayActions>
               </div>
             ) : locationStep.mode !== "add" && stepLocation ? (
-              <LocationTimeZoneRepair location={stepLocation} help={PRIMARY_ZONE_HELP} onSaved={closeOverlay} />
+              <LocationTimeZoneRepair location={stepLocation} help={PRIMARY_ZONE_HELP} onSaved={() => { onLocationSaved?.(); closeOverlay(); }} />
             ) : operatingScope === "receiving" ? (
               <ConfirmPracticeOffice
                 canManage={canManageOrganization}
@@ -1143,7 +1193,7 @@ const PracticeDashboardPage = ({
                   if (dirty) locationFormUsed.current = true;
                   overlayDirty.report(dirty);
                 }}
-                onSaved={closeOverlay}
+                onSaved={() => { onLocationSaved?.(); closeOverlay(); }}
                 failedTitle="Location wasn't saved"
                 savingText="Saving location…"
                 onSaveFailedChange={setStepNotSaved}
@@ -1179,7 +1229,9 @@ const PracticeDashboardPage = ({
             />
           )}
           {activeOverlay === "setup-msa" && (
-            baaRecord?.msa?.preview ? (
+            msaRechecking ? (
+              <div className="text-sm text-muted-foreground" role="status">Checking your practice details…</div>
+            ) : baaRecord?.msa?.preview ? (
               <MsaAcceptForm
                 key={baaRecord.msa.preview.version + baaRecord.msa.preview.factsDigest}
                 preview={baaRecord.msa.preview}

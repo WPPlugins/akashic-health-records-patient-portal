@@ -48,6 +48,10 @@ import { correctedMeasurement, interpretationLabel, INTERPRETATIONS, valueChange
 import { useObservationServiceContext } from '../../../../../services/ObservationService';
 import { withheldText } from '../../../../../utils/returnedPublication';
 import { bloodPressureReading, isBloodPressurePanel } from '../../../../../utils/observationPanelValue';
+import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../../utils/conditionContentClass';
+import { toast } from 'sonner';
 
 const EditDiagnosticReportPage: React.FC = () => {
     const { diagnosticsReportId } = useParams<{ diagnosticsReportId: string }>();
@@ -176,6 +180,7 @@ const EditDiagnosticReportPage: React.FC = () => {
     const read = useCallback(() => getValues() as any, [getValues]);
     const write = useCallback((values: any) => reset(values), [reset]);
     const baseline = useEditBaseline<DiagnosticReport, any>({ formOf, read, write, onFill: setDiagnosticReport });
+    const ownEntry = useOwnEntryAnswer(`${patientState?.id ?? ''}:${diagnosticsReportId ?? 'new'}`, baseline.opening, isNew, OWN_ENTRY_PRODUCERS.DiagnosticReport);
     // One read per opening, whatever re-runs the loader while it is out.
     const loadedFor = useRef<string>();
     // A save, read or delete belongs to this report and the person signed in, and a new report to the patient it is
@@ -279,7 +284,7 @@ const EditDiagnosticReportPage: React.FC = () => {
             let result: DiagnosticReport;
 
             if (isNew) {
-                result = await operation.step(() => createDiagnosticReport(transformToFhirDiagnosticReport(data, patientState, encounterState), operation.transport), true);
+                result = await operation.step(() => createDiagnosticReport(transformToFhirDiagnosticReport(data, patientState, encounterState), operation.transport, ownEntry.source), true);
 
                 setDiagnosticReportsList(prev => [...prev, result]);
             } else {
@@ -313,7 +318,7 @@ const EditDiagnosticReportPage: React.FC = () => {
                         id: opened.id,
                         ...withoutMisfiledFiles(transformToFhirDiagnosticReport(data, patientState, encounterState), Boolean(reason && data.misattribution)),
                         ...(reason && { extension: [correctionEntry(data.misattribution ? 'misattribution' : 'correction', reason)] })
-                    }, basedOn, transport),
+                    }, basedOn, transport, correcting ? undefined : ownEntry.source),
                 }).catch((saveError: unknown) => {
                     baseline.endSave(token);
                     throw saveError;
@@ -345,11 +350,13 @@ const EditDiagnosticReportPage: React.FC = () => {
             // depending on how updates after an await happen to batch.
             setLastUpserted(result.id);
 
+            ownEntry.clear();
             if (isNew) {
-                navigate(-1);
+                toast.success('Report saved.');
+                navigate('..', { relative: 'path', replace: true });
+            } else {
+                setSuccess('Report saved.');
             }
-
-            setSuccess(`Diagnostic report ${isNew ? 'created' : 'updated'} successfully.`);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} diagnostic report:`, err);
             // A REFUSAL IS NOT A BLIP, and this line told a clinician to repeat something that can
@@ -543,6 +550,7 @@ const EditDiagnosticReportPage: React.FC = () => {
         setSuccess(undefined);
         try {
             await reloadBaseline({ baseline, operation, readNow: (transport) => fetchDiagnosticReport(id, true, transport) });
+            if (operation.belongs()) ownEntry.clear();
             setPartlySaved(undefined);
             setValue('correctionReason', '');
             setValue('misattribution', false);
@@ -621,6 +629,8 @@ const EditDiagnosticReportPage: React.FC = () => {
 
 
                 <StaleRecordNotice reason={baseline.stale} message={partlySaved} onReload={() => void reload()} reloading={reloading}/>
+                {!correcting && ownEntry.asks && <OwnEntryQuestion name="diagnostic-report-own-entry" value={ownEntry.source}
+                    onChange={ownEntry.setSource} editing={ownEntry.editing} disabled={submitting || Boolean(baseline.stale)}/>}
                 <ProfileLayoutContainer>
                     <Card>
                         <CardBody>

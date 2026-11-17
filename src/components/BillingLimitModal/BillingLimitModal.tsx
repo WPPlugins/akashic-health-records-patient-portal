@@ -10,8 +10,10 @@ import {
 import { Button } from '../ui/button';
 import { emitBillingPaymentComplete, useBillingContext } from '../../services/BillingContext.tsx';
 import { useAuthServiceContext, useHttpService } from '../../services';
-import { foundingSentence, startAddOnCheckout } from '../../lib/billingCheckout.ts';
+import { foundingSentence, practiceBillingAddress, startAddOnCheckout } from '../../lib/billingCheckout.ts';
+import { PracticeBillingAddress } from '../PracticeBillingAddress';
 import { StripeCheckoutModal } from '../../pages/SubscriptionPage/StripeCheckoutModal';
+import { proratedChangeMessage } from '../../pages/SubscriptionPage/UpcomingBill';
 import { chargeDateLabel } from '../../pages/SubscriptionPage/chargeDate';
 import { relayServerFailure } from '../../utils/fetchFailureMessage';
 import { formatMoney } from '../../utils/money';
@@ -32,7 +34,7 @@ import { practiceTimeZoneOf } from '../../utils/practiceTimezone';
 // internal identifier, not a price, on the one screen whose whole job is asking someone to spend money.
 // $10/clinician/mo, org-wide, from the settled pricing model.
 const UPGRADE_TARGET_LABEL: Record<string, string> = {
-    extraStorageBlocks: 'Storage Block (+10 GB) — $10/mo',
+    extraStorageBlocks: 'Storage Block (+5 GB) — $10/mo',
     // The seat, which reaches this modal from the Staff screen rather than from a usage cap: the
     // server refuses a chargeable seat on a practice with no subscription, and this is the door to
     // paying for it. Without an entry the label falls back to the raw key, so an administrator would
@@ -44,7 +46,7 @@ const UPGRADE_TARGET_LABEL: Record<string, string> = {
 const PURCHASED_ITEM: Record<string, string> = {
     clinicianSeats: 'Clinician seat',
     telehealthUnlimited: 'Unlimited video visits',
-    extraStorageBlocks: 'Storage block (+10 GB)',
+    extraStorageBlocks: 'Storage block (+5 GB)',
 };
 
 /**
@@ -93,13 +95,18 @@ export const purchaseIsReflected = (
 
 const BillingLimitModal: React.FC = () => {
     const { billingLimitError, setBillingLimitError, refreshBilling, addOnPricing, subscription, clinicianCount } = useBillingContext();
-    const { userRole, USER_ROLES, currentOrganization } = useAuthServiceContext();
+    const { userRole, USER_ROLES, currentOrganization, currentUser } = useAuthServiceContext();
     const { post } = useHttpService();
+    const address = practiceBillingAddress(currentOrganization);
+    const [usePracticeAddress, setUsePracticeAddress] = useState(false);
     const [isUpgrading, setIsUpgrading] = useState(false);
     const [checkoutSecret, setCheckoutSecret] = useState<string | null>(null);
     const [paymentComplete, setPaymentComplete] = useState(false);
+    const [upcomingChange, setUpcomingChange] = useState<string | null>(null);
     // The bill before this checkout, and whether a read since has shown the purchase on it.
     const previousTotalRef = useRef(0);
+    // The seats the checkout billed. The live count rises once the new seat lands, so the receipt keeps this one.
+    const [checkoutSeats, setCheckoutSeats] = useState<number | undefined>(undefined);
     const [settlement, setSettlement] = useState<PurchaseSettlement>('pending');
     const refreshRef = useRef(refreshBilling);
     refreshRef.current = refreshBilling;
@@ -119,15 +126,17 @@ const BillingLimitModal: React.FC = () => {
         setCheckoutError(null);
         setFoundingNote(null);
         setPaymentComplete(false);
+        setUpcomingChange(null);
         setSettlement('pending');
         setUnavailable(false);
         setIsUpgrading(false);
         setOpeningCheckout(false);
+        setUsePracticeAddress(false);
         return () => { requestGeneration.current += 1; };
     }, [billingLimitError, currentOrganization?.id]);
 
     const seatGoesStraightToCheckout = billingLimitError?.upgradeTarget === 'clinicianSeats'
-        && userRole === USER_ROLES.ADMIN;
+        && userRole === USER_ROLES.ADMIN && !address;
     useEffect(() => {
         if (!seatGoesStraightToCheckout) return;
         setOpeningCheckout(true);
@@ -137,9 +146,10 @@ const BillingLimitModal: React.FC = () => {
     const priceForTarget = billingLimitError
         ? (addOnPricing?.unitPriceCents as Record<string, number | undefined> | undefined)?.[billingLimitError.upgradeTarget]
         : undefined;
+    const seatsBilled = paymentComplete ? checkoutSeats : clinicianCount;
     const seatTotalCents = billingLimitError?.upgradeTarget === 'clinicianSeats'
-        && clinicianCount !== undefined && priceForTarget !== undefined
-        ? clinicianCount * priceForTarget : undefined;
+        && seatsBilled !== undefined && priceForTarget !== undefined
+        ? seatsBilled * priceForTarget : undefined;
     const reflectedPriceCents = billingLimitError?.upgradeTarget === 'clinicianSeats' ? seatTotalCents : priceForTarget;
     useEffect(() => {
         if (!paymentComplete || settlement === 'confirmed') return;
@@ -174,8 +184,8 @@ const BillingLimitModal: React.FC = () => {
     }
 
     const isAdmin = userRole === USER_ROLES.ADMIN;
-    const purchasedItem = billingLimitError.upgradeTarget === 'clinicianSeats' && (clinicianCount ?? 0) > 1
-        ? `${clinicianCount} clinician seats`
+    const purchasedItem = billingLimitError.upgradeTarget === 'clinicianSeats' && (seatsBilled ?? 0) > 1
+        ? `${seatsBilled} clinician seats`
         : PURCHASED_ITEM[billingLimitError.upgradeTarget] ?? billingLimitError.upgradeTarget;
     const purchasedPriceCents = billingLimitError.upgradeTarget === 'clinicianSeats' ? seatTotalCents : priceForTarget;
     const upgradeLabel = UPGRADE_TARGET_LABEL[billingLimitError.upgradeTarget] ?? billingLimitError.upgradeTarget;
@@ -208,6 +218,9 @@ const BillingLimitModal: React.FC = () => {
                 billingLimitError.upgradeTarget,
                 addOnPricing?.unitPriceCents,
                 billingLimitError.upgradeTarget === 'clinicianSeats' ? clinicianCount : undefined,
+                currentUser?.cognito?.email,
+                billingLimitError.seatRoleId,
+                usePracticeAddress ? address : undefined,
             );
             if (generation !== requestGeneration.current) return;
             if (result.clientSecret) {
@@ -229,8 +242,8 @@ const BillingLimitModal: React.FC = () => {
                 return;
             }
             if (!result.redirected && result.updated) {
-                setBillingLimitError(null);
-                await refreshBilling();
+                setUpcomingChange(proratedChangeMessage(subscription?.nextChargeAt, subscription?.nextChargeInstant, practiceTimeZoneOf(currentOrganization) ?? undefined));
+                await refreshBilling().catch(() => setCheckoutError('Your change was saved. We could not refresh billing. Check your subscription.'));
             }
         } catch (error) {
             if (generation === requestGeneration.current) {
@@ -253,11 +266,12 @@ const BillingLimitModal: React.FC = () => {
         const generation = requestGeneration.current;
         setCheckoutSecret(null);
         previousTotalRef.current = subscription?.monthlyTotalCents ?? 0;
+        setCheckoutSeats(clinicianCount);
         setSettlement('pending');
         setPaymentComplete(true);
         // Told at once, before any refresh: the waiting save checks our own billing itself, and a dismiss
         // while the refresh is out must not lose a payment that has already happened.
-        emitBillingPaymentComplete(billingLimitError?.upgradeTarget ?? '');
+        emitBillingPaymentComplete(billingLimitError?.upgradeTarget ?? '', billingLimitError?.seatRoleId);
         try {
             await refreshBilling();
         } catch {
@@ -286,15 +300,15 @@ const BillingLimitModal: React.FC = () => {
 
     return (
         <Dialog open onOpenChange={handleOpenChange}>
-            <DialogContent {...(paymentComplete ? { 'aria-describedby': undefined } : {})}>
+            <DialogContent {...(paymentComplete || upcomingChange ? { 'aria-describedby': undefined } : {})}>
                 <DialogHeader>
-                    <DialogTitle>{paymentComplete ? 'Purchase status' : title}</DialogTitle>
-                    {!paymentComplete && <DialogDescription>{billingLimitError.diagnostics}</DialogDescription>}
+                    <DialogTitle>{upcomingChange ? 'Upcoming bill' : paymentComplete ? 'Purchase status' : title}</DialogTitle>
+                    {!paymentComplete && !upcomingChange && <DialogDescription>{billingLimitError.diagnostics}</DialogDescription>}
                 </DialogHeader>
 
                 {checkoutError && <p role="alert" className="text-sm text-destructive">{checkoutError}</p>}
                 {foundingNote && <p role="status" className="text-sm text-muted-foreground">{foundingNote}</p>}
-                {paymentComplete ? (
+                {upcomingChange ? <p role="status" className="text-sm">{upcomingChange}</p> : paymentComplete ? (
                     <PurchaseConfirmation
                         item={purchasedItem}
                         priceCents={purchasedPriceCents}
@@ -326,19 +340,21 @@ const BillingLimitModal: React.FC = () => {
                     </p>
                 )}
 
+                {isAdmin && !unavailable && !paymentComplete && !upcomingChange && !openingCheckout && <PracticeBillingAddress
+                    address={address} checked={usePracticeAddress} onChange={setUsePracticeAddress} disabled={isUpgrading} />}
                 <DialogFooter>
                     <Button variant="outline" onClick={handleDismiss}>
-                        {paymentComplete ? 'Done' : 'Dismiss'}
+                        {paymentComplete || upcomingChange ? 'Done' : 'Dismiss'}
                     </Button>
                     {/* ⛔ The Upgrade button GOES once we know it cannot complete — leaving it is a dead
                         control that invites a second click on a purchase that already refused. */}
-                    {isAdmin && !unavailable && !paymentComplete && !(openingCheckout && !checkoutError) && (
+                    {isAdmin && !unavailable && !paymentComplete && !upcomingChange && !(openingCheckout && !checkoutError) && (
                         <Button
                             className="btn btn-blue"
                             onClick={handleUpgrade}
                             disabled={isUpgrading}
                         >
-                            {isUpgrading ? 'Working…' : 'Upgrade →'}
+                            {isUpgrading ? 'Working…' : billingLimitError.upgradeTarget === 'clinicianSeats' ? 'Continue to payment' : 'Upgrade →'}
                         </Button>
                     )}
                 </DialogFooter>

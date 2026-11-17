@@ -903,6 +903,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                     ) : (
                                         <Checkbox
                                             id={`comm-${c.key}`}
+                                            aria-label={c.label}
                                             checked={enabled}
                                             // Disable ALL toggles while ANY save is in flight - each write is a
                                             // read-modify-write of the whole Patient, so two overlapping toggles would

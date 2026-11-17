@@ -1,3 +1,4 @@
+import { legacyHoldMatches } from './stackScopedStorage';
 import { getPractitionerRoleWorkspaces, STAFF_WORKSPACES } from './staffRoleCatalog';
 import type { PractitionerRole } from 'fhir/r4';
 import { isClinicianEnabled } from './clinicianEnabled';
@@ -179,7 +180,8 @@ const reference = (value: unknown): value is ClinicianSeatCreateReference => obj
 const sameReference = (left: ClinicianSeatCreateReference, right: ClinicianSeatCreateReference) => left.scope === right.scope
     && left.intent === right.intent && left.operationId === right.operationId && left.roleId === right.roleId && left.created === right.created;
 
-export function clinicianSeatReferences(storage: ReferenceStorage | undefined, allowInitialization = true) {
+/** `legacy`, where given, is read for references kept before the last update: a matching one refuses a new create. */
+export function clinicianSeatReferences(storage: ReferenceStorage | undefined, allowInitialization = true, legacy?: () => Storage | null | undefined) {
     const read = (): ClinicianSeatCreateReference[] => {
         if (!storage) throw new ClinicianSeatReferenceUnavailable();
         try {
@@ -222,6 +224,8 @@ export function clinicianSeatReferences(storage: ReferenceStorage | undefined, a
             if (!sha256(scope) || !sha256(intent)) throw new ClinicianSeatReferenceUnavailable();
             const held = read();
             const existing = held.find(each => each.scope === scope);
+            if (!existing && legacy && legacyHoldMatches(legacy, REFERENCE_KEY, (journal) => Array.isArray(journal.held)
+                && journal.held.some((each: { scope?: unknown }) => each?.scope === scope))) throw new ClinicianSeatReferenceUnavailable();
             if (existing) {
                 if (existing.intent !== intent) throw new ClinicianSeatReferenceUnavailable();
                 return existing;

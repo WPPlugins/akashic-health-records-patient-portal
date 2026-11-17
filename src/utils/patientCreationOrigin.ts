@@ -77,14 +77,6 @@ const dateText = (iso: string | undefined): string | undefined => {
     return parsed.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
 };
 
-/**
- * WHAT THE LINE SAYS WHEN THERE IS NO CREATION PROVENANCE TO READ.
- *
- * It states the one thing that is true in every case that reaches it, and makes no claim about the
- * record's age in either direction. See the note on `describePatientOrigin` for why age is not
- * inferred here any more.
- */
-export const ORIGIN_NOT_AVAILABLE = 'How this record was added is not available';
 
 /**
  * How this record came to exist, in plain words.
@@ -109,7 +101,7 @@ export const ORIGIN_NOT_AVAILABLE = 'How this record was added is not available'
  * gives it, and a second read that can fail is a worse trade than a shorter sentence. What is left is
  * true whichever end of time the record sits at, and a sentence that says less is never false.
  */
-export function describePatientOrigin(origin: PatientCreationOrigin): string {
+export function describePatientOrigin(origin: PatientCreationOrigin): string | null {
     const by = origin.actorName ? ` by ${origin.actorName}` : '';
     const on = dateText(origin.recordedAt);
     const when = on ? ` · ${on}` : '';
@@ -126,8 +118,8 @@ export function describePatientOrigin(origin: PatientCreationOrigin): string {
         case 'guardian-dependent':
             return `Added as a dependent${by}${when}`;
         default:
-            // No method, and no guess at why. A record that predates the recording and a record whose
-            // provenance has not been indexed yet are the same absence from here.
-            return ORIGIN_NOT_AVAILABLE;
+            // No method, and no guess at why: a line saying only that it is not known gives the reader
+            // nothing to act on, so none is shown.
+            return null;
     }
 }

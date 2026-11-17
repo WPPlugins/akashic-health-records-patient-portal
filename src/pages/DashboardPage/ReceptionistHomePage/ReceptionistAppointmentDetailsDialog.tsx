@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { UIEvent } from "react";
 import { Appointment, Task } from "fhir/r4";
 import { formatPreferredAvailability } from "../../../utils/appointmentAvailabilityPreference";
+import { bookingReasonOf } from '../../../utils/pastAppointmentBand';
+import { staffMayCancel } from '../../../utils/appointmentCancellation';
 import {
   CircleAlert,
   CircleCheck,
@@ -47,7 +49,6 @@ import {
   isCustomTask,
   PATIENT_UNABLE_TO_COMPLETE_CODE,
 } from "../../../services/TaskService.tsx";
-import type { PatientReadinessSummary } from "../../../services/PatientReadinessService.tsx";
 import { getAppointmentLocationName } from "../../../utils/appointmentLocation.ts";
 import { resolveBookingTimeZone, viewerZoneLabelFor } from "../../../utils/practiceTimezone.ts";
 import { useAuthServiceContext } from "../../../services";
@@ -64,16 +65,19 @@ import {
   getAppointmentArrivalTimeliness,
   getReceptionistAppointmentStatus,
   getReceptionistAppointmentStatusLabel,
+  isCancelledStatusChange,
   noShowUnavailableReason,
   RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS,
 } from "./receptionistAppointmentStatus.ts";
-import type { ReceptionistAppointmentStatus } from "./receptionistAppointmentStatus.ts";
+import type { CancelledBy, ReceptionistAppointmentStatus } from "./receptionistAppointmentStatus.ts";
+import { CancelledAppointmentNotice } from "../../../components/appointments/CancelledAppointmentNotice";
 import { appointmentSubjectLine } from "../../../utils/appointmentSubject";
 import { useTreatmentAgreements } from "./useTreatmentAgreements.ts";
 import { customTaskTitle } from "../../../utils/appointmentTasks.ts";
 
 interface ReceptionistAppointmentDetailsDialogProps {
   open: boolean;
+  initialCancel?: boolean;
   appointment?: Appointment;
   /**
  * HANDED DOWN FROM THE BOARD, not resolved again here. done-when 4: a row that names its
@@ -84,10 +88,7 @@ interface ReceptionistAppointmentDetailsDialogProps {
   tasks: Task[];
   tasksLoading: boolean;
   taskError?: string;
-  readiness?: PatientReadinessSummary;
-  readinessLoading: boolean;
-  readinessError?: string;
-  onRetryReadiness?: () => void;
+  onRetryTasks?: () => void;
   patientAppointments: Appointment[];
   patientAppointmentsLoading: boolean;
   patientAppointmentsError?: string;
@@ -109,7 +110,7 @@ interface ReceptionistAppointmentDetailsDialogProps {
   highlightStatus?: boolean;
   onOpenChange: (open: boolean) => void;
   onEdit: () => void;
-  onStatusChange: (status: ReceptionistAppointmentStatus) => void;
+  onStatusChange: (status: ReceptionistAppointmentStatus, cancelledBy?: CancelledBy) => void;
   onViewProfile?: () => void;
   /** Leaves a definitely failed change and returns to the visit's details. */
   onDismissStatusError?: () => void;
@@ -178,9 +179,9 @@ const getAppointmentStatusDisplay = (status?: Appointment["status"]) => {
     case "booked":
       return "Booked";
     case "proposed":
-      return "Proposed";
+      return "Requested";
     case "pending":
-      return "Pending";
+      return "Requested";
     case "arrived":
       return "Arrived";
     case "fulfilled":
@@ -224,14 +225,7 @@ const formatAppointmentTime = (value?: string) => {
   });
 };
 
-/**
- * `zoneLabel` is supplied ONLY when this browser's clock differs from the practice's.
- *
- * An appointment's `start` is an absolute instant, so this renders it in the VIEWER's timezone -
- * correct, and indistinguishable from the practice's own clock unless it says so. A remote receptionist
- * reading "7:00 AM" for a 9:00 AM Central appointment has no way to notice. Appended once, at the end of
- * the range, rather than on both ends: "7:00 AM - 8:00 AM PDT" reads as one span, which is what it is.
- */
+// A range names the viewer's clock once, after its final time.
 const formatAppointmentTimeRange = (appointment: Appointment, zoneLabel?: string | null) => {
   const start = formatAppointmentTime(appointment.start);
   const end = formatAppointmentTime(appointment.end);
@@ -316,11 +310,11 @@ const getAppointmentTimelineIndicator = (
   }
 
   if (appointment.status === "pending") {
-    return { status: "pending", label: "Pending" };
+    return { status: "pending", label: "Requested" };
   }
 
   if (appointment.status === "proposed") {
-    return { status: "pending", label: "Proposed" };
+    return { status: "pending", label: "Requested" };
   }
 
   if (appointment.status === "waitlist") {
@@ -432,15 +426,13 @@ const TaskStatusIcon = ({ status }: { status: TaskDisplayStatus }) => {
 
 export default function ReceptionistAppointmentDetailsDialog({
   open,
+  initialCancel = false,
   appointment,
   patientNames,
   tasks,
   tasksLoading,
   taskError,
-  readiness,
-  readinessLoading,
-  readinessError,
-  onRetryReadiness,
+  onRetryTasks,
   patientAppointments,
   patientAppointmentsLoading,
   patientAppointmentsError,
@@ -471,17 +463,9 @@ export default function ReceptionistAppointmentDetailsDialog({
   // loads. The PATIENT half is a PROP, not a hook here; see the note on it.
   const { practitionersList } = useFhirPractitioners();
 
-  /**
- * Whose clock is this appointment's time on, if not the viewer's own?
- *
- * RESOLVED PER APPOINTMENT, not once for the dialog. The patient-history list below shows OTHER
- * appointments, which in a multi-site org can be at a DIFFERENT site on a different clock - one label
- * computed from the appointment in focus would then be wrong for exactly the rows a receptionist is
- * scanning to spot a conflict.
- * Returns null when the clocks match, which is the ordinary case and renders no suffix at all.
- */
+  // Each visit names the viewer's clock at its own instant, including historical visits.
   const zoneLabelFor = (appt: Appointment | undefined): string | null => {
-    if (!appt?.start) return null;
+    if (!appt?.start || Number.isNaN(Date.parse(appt.start))) return null;
     const siteId = appt.participant
       ?.map((p) => p.actor?.reference)
       .find((ref) => ref?.startsWith("Location/"))
@@ -492,10 +476,19 @@ export default function ReceptionistAppointmentDetailsDialog({
         site: siteId ? locationsList.find((loc) => loc.id === siteId) : undefined,
         organization: wpOrganization.current ?? undefined,
       }),
-    );
+    ) ?? new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
+      .formatToParts(new Date(appt.start)).find(part => part.type === 'timeZoneName')?.value ?? null;
   };
   const [activeAppointmentTab, setActiveAppointmentTab] =
     useState<AppointmentHistoryTab>("upcoming");
+  // Cancelling emails the patient and cannot be undone here, so it is asked once before it is saved.
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  useEffect(() => {
+    setConfirmingCancel(initialCancel && staffMayCancel(appointment) && !statusUnknown && !statusStale && !statusUpdating);
+  }, [appointment?.id, open, initialCancel]);
+  useEffect(() => {
+    if (!staffMayCancel(appointment) || statusUnknown || statusStale || statusUpdating) setConfirmingCancel(false);
+  }, [appointment?.status, statusUnknown, statusStale, statusUpdating]);
   const [visibleUpcomingCount, setVisibleUpcomingCount] = useState(
     APPOINTMENT_HISTORY_PAGE_SIZE,
   );
@@ -654,7 +647,7 @@ export default function ReceptionistAppointmentDetailsDialog({
     site: visitSiteId ? locationsList.find((loc) => loc.id === visitSiteId) : undefined,
     organization: wpOrganization.current ?? undefined,
   });
-  const reasonText = appointment.reasonCode?.[0]?.text?.trim();
+  const reasonText = bookingReasonOf(appointment);
   // A time-window request has no slot - it can't be confirmed in place; route it to the edit form so
   // the receptionist can place a practitioner + time before it becomes booked.
   const hasSlot = Boolean(
@@ -677,10 +670,16 @@ export default function ReceptionistAppointmentDetailsDialog({
         ? "failed"
         : "details";
 
-  const statusSelect = (value: string, disabled: boolean, label: string) => (
+  const statusSelect = (value: string, disabled: boolean, label: string) => appointment.status === "cancelled" ? (
+    <p className="ahr-rx__note">Cancelled</p>
+  ) : (
     <Select
       value={value}
-      onValueChange={(next) => onStatusChange(next as ReceptionistAppointmentStatus)}
+      onValueChange={(next) => {
+        if (isCancelledStatusChange(appointment, next as ReceptionistAppointmentStatus)) return;
+        setConfirmingCancel(next === "cancelled");
+        if (next !== "cancelled") onStatusChange(next as ReceptionistAppointmentStatus);
+      }}
       disabled={disabled}
     >
       <SelectTrigger className="ahr-rx__select" aria-label={label}>
@@ -751,9 +750,9 @@ export default function ReceptionistAppointmentDetailsDialog({
       type="button"
       className="btn btn-blue-ghost-sm"
       onClick={cancelledResave.onResave}
-      disabled={cancelledResave.saving || Boolean(cancelledResave.standing)}
+      disabled={cancelledResave.saving || Boolean(cancelledResave.standing) || statusUpdating || statusUnknown || statusStale}
     >
-      {cancelledResave.saving ? "Saving…" : "Close open visit records"}
+      {cancelledResave.saving ? "Saving…" : "Close leftover visit records"}
     </button>
   ) : null;
 
@@ -840,6 +839,27 @@ export default function ReceptionistAppointmentDetailsDialog({
     );
   };
 
+  // Both views that offer a status choice show this, so Cancelled is never a dead choice.
+  const cancelConfirm = confirmingCancel && (
+    <div className="ak-notice ahr-rx__alert" role="alertdialog" aria-label="Cancel this visit?">
+      <div>
+        <p className="ahr-rx__alert-title">Cancel this visit?</p>
+        <p className="ahr-rx__alert-text">{firstName} is told by email, and a cancelled visit cannot be changed back. Who asked to cancel?</p>
+        <div className="flex flex-wrap gap-2 mt-2">
+          <button type="button" className="btn btn-red-sm" onClick={() => { setConfirmingCancel(false); onStatusChange("cancelled", "patient"); }}>
+            The patient
+          </button>
+          <button type="button" className="btn btn-red-sm" onClick={() => { setConfirmingCancel(false); onStatusChange("cancelled", "practice"); }}>
+            The practice
+          </button>
+          <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setConfirmingCancel(false)}>
+            Keep it
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   const statusDetails = (
     <div
       ref={statusFieldRef}
@@ -849,6 +869,7 @@ export default function ReceptionistAppointmentDetailsDialog({
     >
       <span className="ak-label ahr-rx__label">Appointment status</span>
       {statusSelect(statusUnknown ? "" : receptionistStatus, statusUpdating || statusUnknown || statusStale, "Appointment status")}
+      {cancelConfirm}
       {statusUnknown ? (
         alert(
           "Could not check the change",
@@ -869,9 +890,9 @@ export default function ReceptionistAppointmentDetailsDialog({
         <div role="status" className="ahr-rx__note" data-testid="appointment-status-note">
           {statusNote.map((line) => <p key={line}>{line}</p>)}
         </div>
-      ) : (
+      ) : appointment.status === "cancelled" ? <CancelledAppointmentNotice /> : (
         <p className="ahr-rx__note ahr-receptionist-appointment-status-field__hint">
-          Your choice saves right away. The board updates once it is saved.
+          Your choice saves right away, except Cancelled, which asks first. The board updates once it is saved.
         </p>
       )}
     </div>
@@ -879,7 +900,6 @@ export default function ReceptionistAppointmentDetailsDialog({
 
   const detailRows = [
     { label: "Appointment type", value: appointmentType },
-    { label: "Reason", value: reasonText },
     { label: "Prefers", value: awaitingPlacement ? undefined : preferredAvailability },
     { label: "Description", value: appointment.description },
     { label: "Patient instructions", value: appointment.patientInstruction },
@@ -898,6 +918,10 @@ export default function ReceptionistAppointmentDetailsDialog({
 
         <div className="ahr-rx__body" onScroll={handleDialogBodyScroll}>
           <dl className="ahr-rx__facts">
+            {reasonText && <div>
+              <dt>Reason for booking</dt>
+              <dd>{reasonText}</dd>
+            </div>}
             <div>
               <dt>Patient</dt>
               <dd>{patient}</dd>
@@ -934,11 +958,7 @@ export default function ReceptionistAppointmentDetailsDialog({
             <div className="ahr-rx__field">
               <span className="ak-label ahr-rx__label">Appointment status</span>
               {statusSelect(requestedStatus ?? receptionistStatus, true, "Appointment status")}
-              <p className="ahr-rx__updating">Updating…</p>
-              <p className="ahr-rx__note">
-                Last saved status: {lastSavedLabel}.
-                {requestedIsCheckIn ? ` ${firstName} has not moved to Checked in yet.` : ""}
-              </p>
+              <p className="ahr-rx__updating" role="status">Saving…</p>
             </div>
           )}
 
@@ -946,12 +966,16 @@ export default function ReceptionistAppointmentDetailsDialog({
             <>
               {alert(
                 requestedIsCheckIn ? `Could not check in ${firstName}` : `Could not change ${firstName}'s appointment to ${requestedLabel}`,
-                `The appointment is still ${lastSavedLabel}. The selection and patient context are retained.`,
-                onRetryStatus ? { label: requestedIsCheckIn ? "Retry check-in" : "Retry", onClick: onRetryStatus } : undefined,
+                `Nothing was saved. The appointment is still ${lastSavedLabel}.`,
+                onRetryStatus && appointment.status !== "cancelled" ? {
+                  label: requestedIsCheckIn ? "Retry check-in" : "Retry",
+                  onClick: () => { setConfirmingCancel(false); onRetryStatus(); },
+                } : undefined,
               )}
               <div className="ahr-rx__field">
                 <span className="ak-label ahr-rx__label">Requested status</span>
                 {statusSelect(requestedStatus as string, false, "Requested status")}
+                {cancelConfirm}
                 <p className="ahr-rx__note">Last saved status: {lastSavedLabel}</p>
               </div>
             </>
@@ -998,8 +1022,7 @@ export default function ReceptionistAppointmentDetailsDialog({
                   </div>
                 </section>
               )}
-              {appointment.status === "cancelled" && cancelledResave
-                && (cancelledResave.error || cancelledResave.note?.length || cancelledResave.visitRecordLine) && (
+              {appointment.status === "cancelled" && cancelledResave && (
                 <section className="ahr-rx__section" aria-labelledby="appointment-resave-heading">
                   <h4 id="appointment-resave-heading" className="ahr-rx__heading">Visit records</h4>
                   {cancelledResave.error
@@ -1010,10 +1033,12 @@ export default function ReceptionistAppointmentDetailsDialog({
                         ? { label: "Load it as it is now", onClick: cancelledResave.onReload }
                         : undefined,
                     )
-                    : cancelledResave.note && cancelledResave.note.length > 0 && (
+                    : cancelledResave.note && cancelledResave.note.length > 0 ? (
                       <div role="status" className="ahr-rx__note" data-testid="cancelled-resave-note">
                         {cancelledResave.note.map((line) => <p key={line}>{line}</p>)}
                       </div>
+                    ) : !cancelledResave.visitRecordLine && (
+                      <p className="ahr-rx__note">Only needed if this cancelled visit still shows as open somewhere, such as on the board. Close leftover visit records, below, closes it.</p>
                     )}
                   {cancelledResave.visitRecordLine && (
                     <p role="alert" className="ahr-rx__note" data-testid="cancelled-resave-visit-record">{cancelledResave.visitRecordLine}</p>
@@ -1048,35 +1073,6 @@ export default function ReceptionistAppointmentDetailsDialog({
                 </section>
               )}
 
-              <section className="ahr-rx__section" aria-labelledby="patient-readiness-heading">
-                <h4 id="patient-readiness-heading" className="ahr-rx__heading">Patient Profile &amp; History</h4>
-                {readinessLoading && !readiness ? (
-                  <p className="ahr-rx__plain ahr-receptionist-appointment-loading">
-                    <LoaderCircle className="ahr-receptionist-spin" size={15} />
-                    Checking patient setup…
-                  </p>
-                ) : readinessError ? (
-                  alert(
-                    "Could not check patient setup",
-                    readinessError,
-                    onRetryReadiness ? { label: "Retry", onClick: onRetryReadiness } : undefined,
-                  )
-                ) : readiness ? (
-                  <>
-                    <p className="ahr-rx__plain" data-readiness={readiness.completed ? "complete" : "incomplete"}>
-                      {readiness.completed
-                        ? "Setup complete"
-                        : `${readiness.completedCount} of ${readiness.totalCount} setup areas complete`}
-                    </p>
-                    {!readiness.completed && (
-                      <p className="ahr-rx__note">Still needed: {readiness.incompleteLabels.join(", ")}.</p>
-                    )}
-                  </>
-                ) : (
-                  <p className="ahr-rx__note">We could not check the patient profile and history.</p>
-                )}
-              </section>
-
               <section className="ahr-rx__section" aria-labelledby="appointment-tasks-heading">
                 <h4 id="appointment-tasks-heading" className="ahr-rx__heading">
                   Assigned tasks
@@ -1091,7 +1087,8 @@ export default function ReceptionistAppointmentDetailsDialog({
                     Loading appointment tasks…
                   </p>
                 ) : taskError ? (
-                  <p className="ahr-rx__note">{taskError}</p>
+                  alert("Could not load tasks", taskError,
+                    onRetryTasks ? { label: "Retry", onClick: onRetryTasks } : undefined)
                 ) : tasks.length === 0 ? (
                   <p className="ahr-rx__plain">No outstanding tasks for this visit.</p>
                 ) : (
@@ -1128,7 +1125,9 @@ export default function ReceptionistAppointmentDetailsDialog({
                               {/* A voided task is no longer due; the server says why (cancelling the visit writes "Appointment cancelled"). */}
                               {displayStatus === "cancelled"
                                 ? task.statusReason?.text?.trim() || "No longer needed"
-                                : getTaskDueDisplay(task)}
+                                : appointment.status === "cancelled" && displayStatus !== "complete"
+                                  ? "Not due here: this visit was cancelled"
+                                  : getTaskDueDisplay(task)}
                             </div>
 
                             {displayStatus === "unable" && (
@@ -1210,9 +1209,7 @@ export default function ReceptionistAppointmentDetailsDialog({
         </div>
 
         <div className="ahr-rx__footer">
-          {view === "saving" ? (
-            <p className="ahr-rx__note">Saving appointment status…</p>
-          ) : view === "failed" && onDismissStatusError ? (
+          {view === "saving" ? null : view === "failed" && onDismissStatusError ? (
             <button type="button" className="btn btn-blue-ghost-sm" onClick={onDismissStatusError}>
               ← Back
             </button>
@@ -1227,10 +1224,10 @@ export default function ReceptionistAppointmentDetailsDialog({
               <span className="ahr-rx__spacer" />
               {confirmAction}
               {resaveAction}
-              <button type="button" className="btn btn-blue-ghost-sm" onClick={onEdit}>
+              {appointment.status !== "cancelled" && <button type="button" className="btn btn-blue-ghost-sm" onClick={onEdit}>
                 <Pencil size={14} aria-hidden="true" />
                 Edit appointment
-              </button>
+              </button>}
             </>
           )}
         </div>

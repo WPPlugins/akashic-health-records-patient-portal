@@ -1,3 +1,5 @@
+import { recordingTarget, useFinishReserved } from '../../../services/scribe/recordingDisposition';
+import { OwnEntryQuestion } from '../../../components/ui/own-entry-question';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 import type { Encounter, Patient } from 'fhir/r4';
@@ -22,6 +24,8 @@ import { describeWhereAddedItemsGo } from '../../../utils/describeFilingTarget';
 import { AddAnythingElse, RecordProposals } from './RecordProposals';
 import { FileProposedItem } from './FileProposedItem';
 import { AddSomethingElse } from './AddSomethingElse';
+import { DocumentReferenceModal } from '../../../modals/DocumentReferenceModal';
+import { usePatientServiceContext } from '../../../services/PatientService';
 import { CheckTheNote } from './CheckTheNote';
 import { useFrequentRecordItems } from './useFrequentRecordItems';
 
@@ -62,6 +66,12 @@ const DRAFT_LABEL: Record<NoteDraftStatus, React.ReactNode> = {
 
 interface Props { patient?: Patient; encounter?: Encounter; }
 
+// The document form files to the patient the page has open, so it opens only when that is this note's patient.
+const AddDocumentFor: React.FC<{ patientId: string; onClose: () => void }> = ({ patientId, onClose }) => {
+  const { patientState } = usePatientServiceContext();
+  return patientState?.id === patientId ? <DocumentReferenceModal isOpen title="Add a document" onClose={onClose} /> : null;
+};
+
 /** A user-paced retry, bounded: past this the draft is left to its retention rather than asked about again. */
 const DRAFT_CLEANUP_ATTEMPTS = 3;
 type OwedCleanup = { jobId: string; working: boolean; attempts: number; why: 'unconfirmed' | 'already-saved' };
@@ -71,6 +81,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
   // item is held with the place it was opened in and is open only while that place holds: a form opened for one is
   // never shown, or filed, as another's.
   const auth = useOptionalAuthServiceContext();
+  const finishing = useFinishReserved(recordingTarget(patient?.id, encounter?.id));
   const practiceId = auth?.currentOrganization?.id;
   const openedIn = `${practiceId ?? ''}|${patient?.id ?? ''}|${encounter?.id ?? ''}`;
   // A draft cleanup belongs to the viewer too. Each opening, and leaving, moves the number, so a late answer from
@@ -84,7 +95,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
 
   const {
     text, onChange, status, saveToRecord, mergeDraft, appendDraft, committedHolds, loaded, loadFailed, retryLoad,
-    draftStatus, conflictingServerText, reviewSaved, reviewing, savedText,
+    draftStatus, conflictingServerText, reviewSaved, reviewing, savedText, source, setSource, editing, onExternalInput,
   } = useEncounterClinicalNote(patient, encounter, cleanupScope);
   // The OPTIONAL accessor, deliberately. This is the primary surface a clinician writes a note on;
   // the scribe is a paid add-on layered onto it, and an add-on must never be able to take down note
@@ -92,7 +103,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
   const scribe = useOptionalScribeService();
   // The AI Notes add-on. Only it reads a just-saved note with a model; unknown is not entitled.
   const aiNotesEnabled = useOptionalBillingContext()?.entitlements?.aiNotesEnabled === true;
-  const canSave = !loadFailed && (status === 'unsaved' || status === 'error');
+  const canSave = !finishing && !loadFailed && (status === 'unsaved' || status === 'error');
 
   // WHAT THE NOTE JUST SAVED OFFERS TO PUT ON THE RECORD. It fires on save rather than behind a button
   // - Spencer: "on-demand-only means the practitioners who most need it are the ones who never press
@@ -118,6 +129,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
   // An item picked from the search rather than offered by the note. It is a proposal like any other -
   // the same overlay, the same required rule, the same write - it simply has nothing prefilled.
   const [chosen, setChosen] = useState<{ proposal: RecordProposal; openedIn: string } | undefined>();
+  const [documentOpenedIn, setDocumentOpenedIn] = useState<string | undefined>();
   // A DEPARTURE RETIRES WHAT WAS OPEN. Hiding an opening while elsewhere is not enough: coming back to the same
   // practice, patient and visit would match it again and revive the old form. So leaving retires both selections, in
   // the render that sees the change, and returning asks for a new choice.
@@ -344,7 +356,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
           <span className="flex-1">
             This recording's draft may already be in your saved note, so we did not add it again.
           </span>
-          <button type="button" className="btn btn-blue-ghost" onClick={addHeldDraft}>Add it to the note</button>
+          <button type="button" className="btn btn-blue-ghost" onClick={addHeldDraft} disabled={finishing}>Add it to the note</button>
         </div>
       )}
       {scribe && owedCleanup && !owedCleanup.working && (
@@ -377,7 +389,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-red-soft px-3 py-2 text-sm text-destructive">
           <TriangleAlert className="w-4 h-4" />
           <span className="flex-1">See the note as it is saved now. Your text stays here. If you save after that, your text replaces the saved note.</span>
-          <button type="button" className="btn btn-blue-ghost" onClick={() => void reviewSaved()} disabled={reviewing}>
+          <button type="button" className="btn btn-blue-ghost" onClick={() => void reviewSaved()} disabled={reviewing || finishing}>
             {reviewing ? 'Reading…' : 'Review the saved note'}
           </button>
         </div>
@@ -426,6 +438,9 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
           </button>
         )}
       </div>
+      {auth?.currentUser?.fhir?.resourceType === 'Practitioner' && (
+        <OwnEntryQuestion name="clinical-note-source" value={source} onChange={setSource} editing={editing} unansweredNote={status === 'saved' ? '' : undefined} disabled={status === 'saving' || finishing} />
+      )}
       <label htmlFor="clinical-note-editor" className="text-xs font-medium text-ink-muted">
         Clinical note
       </label>
@@ -434,8 +449,10 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
         ref={textareaRef}
         value={text}
         onChange={(e) => onChange(e.target.value)}
+        onPaste={onExternalInput}
+        onDrop={onExternalInput}
         // An empty box over a note that failed to load reads as "no note yet"; typing there would be lost.
-        disabled={loadFailed}
+        disabled={loadFailed || finishing}
         placeholder="Document this visit — assessment, plan and findings."
         // Once filed, the note compacts so the suggestions below have the room, as the deck draws it.
         data-filed={filed || undefined}
@@ -515,6 +532,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
         <AddAnythingElse key={openedIn}>
           <AddSomethingElse
             mostAdded={frequent.mostAdded}
+            onAddDocument={patient ? () => setDocumentOpenedIn(openedIn) : undefined}
             onChoose={(kind, prefilled) => {
               const picked = Object.values(prefilled)[0] as { display?: string } | undefined;
 
@@ -533,6 +551,11 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
             }}
           />
         </AddAnythingElse>
+      )}
+
+      {/* Mounted only while open, and only for the visit it was opened in. */}
+      {patient?.id && documentOpenedIn === openedIn && (
+        <AddDocumentFor patientId={patient.id} onClose={() => setDocumentOpenedIn(undefined)} />
       )}
 
       {adding && (

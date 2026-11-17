@@ -1,3 +1,6 @@
+import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../../utils/conditionContentClass';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
@@ -131,9 +134,10 @@ const EditClinicalImpressionPage: React.FC = () => {
     // page saves against. A newer one arriving while the form holds changes is never filled over them. See
     // useEditBaseline.
     const baseline = useEditBaseline<ClinicalImpression, Record<string, unknown>>({ formOf, read, write, onFill: setClinicalImpression });
+    const ownEntry = useOwnEntryAnswer(`${patientState?.id ?? ''}|${clinicalImpression?.id ?? 'new'}|${baseline.opening?.meta?.versionId ?? ''}`, baseline.opening, isNew, OWN_ENTRY_PRODUCERS.ClinicalImpression);
     // WHICH NOTE THIS PAGE IS FOR. On a change of note, or of the person signed in or their practice, everything of the
     // last one is retired and nothing is saved until the new note is loaded: a late answer lands nowhere (A -> B -> A).
-    const saveScope = useSaveScope(clinicalImpressionId, () => {
+    const saveScope = useSaveScope(`${patientState?.id ?? ''}|${clinicalImpressionId ?? ''}`, () => {
         sending.current = undefined;
         baseline.close();
         setClinicalImpression(undefined);
@@ -211,6 +215,7 @@ const EditClinicalImpressionPage: React.FC = () => {
 
     // Reload record: what is saved now, read fresh, becomes the opening; the draft is discarded (the notice says so).
     const reload = async () => {
+        ownEntry.clear();
         const id = baseline.opening?.id;
         if (!id) return;
         const operation = saveScope.start();
@@ -248,6 +253,7 @@ const EditClinicalImpressionPage: React.FC = () => {
                 await operation.step(() => createClinicalImpression(
                     transformToFhirClinicalImpression(data, patientState, encounterState, currentUser?.fhir as Practitioner),
                     operation.transport,
+                    ownEntry.source,
                 ), true);
 
                 navigate('..', { relative: 'path' });
@@ -260,7 +266,7 @@ const EditClinicalImpressionPage: React.FC = () => {
                 write: (basedOn, transport) => updateClinicalImpression({
                     id: clinicalImpression?.id,
                     ...transformToFhirClinicalImpression(data, patientState, encounterState, currentUser?.fhir as Practitioner)
-                }, basedOn, transport),
+                }, basedOn, transport, ownEntry.source),
             });
             if ('retired' in outcome) return;
             if ('refused' in outcome) {
@@ -269,6 +275,7 @@ const EditClinicalImpressionPage: React.FC = () => {
                 return;
             }
 
+            ownEntry.clear();
             setSuccess('Assessment saved.');
             setTimeout(() => { if (operation.belongs()) setSuccess(undefined); }, 3_000);
         } catch (err: any) {
@@ -374,6 +381,7 @@ const EditClinicalImpressionPage: React.FC = () => {
                         )}
 
                         {mayWrite && <StaleRecordNotice reason={baseline.stale} onReload={() => void reload()} reloading={reloading} />}
+                        {ownEntry.asks && <OwnEntryQuestion name="clinicalImpression-source" value={ownEntry.source} onChange={ownEntry.setSource} editing={ownEntry.editing} disabled={submitting} />}
 
                         <ScrollableTab>
                             <ProfileLayoutContainer>

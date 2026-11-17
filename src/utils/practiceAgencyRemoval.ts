@@ -1,3 +1,4 @@
+import { legacyHoldMatches, LegacyHoldError } from './stackScopedStorage';
 export interface PracticeRemovalIntent {
     schema: 1;
     operationId: string;
@@ -58,9 +59,15 @@ export function readPracticeRemovals(store: Storage, owner: string): PracticeRem
     return parsed as PracticeRemovalIntent[];
 }
 
-export function retainPracticeRemoval(store: Storage, intent: PracticeRemovalIntent): PracticeRemovalIntent[] {
+/**
+ * `legacyArea` is where requests were kept before they were kept per stack: one there for the same contractor may still
+ * have been sent, so another is not started. It is only read.
+ */
+export function retainPracticeRemoval(store: Storage, intent: PracticeRemovalIntent, legacyArea?: () => Storage | null | undefined): PracticeRemovalIntent[] {
     const rows = readPracticeRemovals(store, intent.owner);
     const previous = rows.find(row => row.operationId === intent.operationId);
+    if (!previous && legacyArea && legacyHoldMatches(legacyArea, key(intent.owner), (row) => row.organizationId === intent.organizationId
+        && row.contractorId === intent.contractorId && row.operationId !== intent.operationId)) throw new LegacyHoldError();
     if (previous && JSON.stringify(previous) !== JSON.stringify(intent)) throw new Error('The original request changed.');
     if (!previous) {
         if (rows.length >= 50) throw new Error('Saved requests need checking before another can be retained.');

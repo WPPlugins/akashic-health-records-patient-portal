@@ -1,3 +1,4 @@
+import { useStaffSandboxAccess } from './useStaffSandboxAccess';
 import { useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, Info } from 'lucide-react';
 import { DropdownMenu as DropdownMenuPrimitive } from 'radix-ui';
@@ -17,6 +18,8 @@ type Mode = 'live' | 'sandbox';
 export const SandboxModeControl = ({ practiceName, children, showModes = true, otherPractices = [] }: {
     practiceName: string; children: ReactNode; showModes?: boolean; otherPractices?: StaffPractice[];
 }) => {
+    const allowed = useStaffSandboxAccess();
+    showModes = showModes && allowed;
     const [explaining, setExplaining] = useState(false);
     const explainOnClose = useRef(false);
     const current: Mode = environment.inSandboxMode ? 'sandbox' : 'live';
@@ -26,6 +29,8 @@ export const SandboxModeControl = ({ practiceName, children, showModes = true, o
         if (next === 'sandbox') explainOnClose.current = true;
         else leaveSandboxMode(localStorage, reloadPage);
     };
+
+    if (!showModes && !otherPractices.length) return <>{children}</>;
 
     return (
         <>

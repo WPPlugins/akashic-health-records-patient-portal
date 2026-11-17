@@ -1,3 +1,4 @@
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
 import type { SaveTransport } from '../utils/saveOperation';
@@ -257,12 +258,12 @@ export const useMedicationStatementService = () => {
     }, [get]);
 
     // `transport`: the save this belongs to. Its answer is published to the list only while that save still belongs.
-    const createMedicationStatement = useCallback(async (medicationStatement: MedicationStatement, transport?: SaveTransport): Promise<MedicationStatement> => {
+    const createMedicationStatement = useCallback(async (medicationStatement: MedicationStatement, transport?: SaveTransport, source?: EntrySource): Promise<MedicationStatement> => {
         const params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(medicationStatement.subject) as string);
 
-        const createdMedicationStatement = await post<MedicationStatement>(`${API_URL}/MedicationStatement?${params.toString()}`, medicationStatement, { ...transport });
+        const createdMedicationStatement = await post<MedicationStatement>(`${API_URL}/MedicationStatement?${params.toString()}`, source ? ownEntryBody('nativeEntry', medicationStatement, source) : medicationStatement, { ...transport });
         transport?.admit();
 
         if (createdMedicationStatement?.resourceType === 'MedicationStatement' && createdMedicationStatement.id
@@ -287,7 +288,7 @@ export const useMedicationStatementService = () => {
     // CONDITIONAL: written only over `basedOn`, the version the editor opened on (or reviewed). A refusal is a
     // RecordChangedError: 412 another write landed first, 428 this page named no version. `transport`: the save this
     // belongs to - its answer is put in this service's lists only while that save still belongs on screen.
-    const updateMedicationStatement = useCallback(async (medicationStatement: MedicationStatement, basedOn: string | undefined, transport?: SaveTransport): Promise<MedicationStatement> => {
+    const updateMedicationStatement = useCallback(async (medicationStatement: MedicationStatement, basedOn: string | undefined, transport?: SaveTransport, source?: EntrySource): Promise<MedicationStatement> => {
         const medicationStatementId = medicationStatement.id;
 
         if (!medicationStatementId) {
@@ -296,7 +297,7 @@ export const useMedicationStatementService = () => {
         if (!basedOn) throw new RecordChangedError(PAGE_OUT_OF_DATE_MESSAGE, true);
 
         const startedIn = startWrite();
-        const responseMedicationStatement = await put<MedicationStatement>(`${API_URL}/MedicationStatement/${medicationStatementId}`, medicationStatement, { headers: ifMatch(basedOn), ...transport })
+        const responseMedicationStatement = await put<MedicationStatement>(`${API_URL}/MedicationStatement/${medicationStatementId}`, source ? ownEntryBody('nativeEdit', medicationStatement, source) : medicationStatement, { headers: ifMatch(basedOn), ...transport })
             .catch((error: unknown) => { throw asRecordChanged(error); });
         transport?.admit();
 

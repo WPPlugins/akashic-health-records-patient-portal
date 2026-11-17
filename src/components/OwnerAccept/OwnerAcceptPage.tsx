@@ -1,3 +1,4 @@
+import { PortalLink } from '../PortalDeparture/PortalLink';
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import type { Organization } from "fhir/r4";
@@ -55,7 +56,7 @@ const AskSupport = () => (
 const ContractorsPortalNote = ({ agency }: { agency?: string }) => (
   <p className="text-sm text-ink-muted">
     {agency ? `${agency} set this practice up` : "This practice was set up by a contractor"} in the{" "}
-    <a href={environment.contractorsConsoleUrl} target="_blank" rel="noopener noreferrer">Akashic contractors portal</a>, where
+    <PortalLink href={environment.contractorsConsoleUrl} audience="contractor" target="_blank" rel="noopener noreferrer">Akashic contractors portal</PortalLink>, where
     web designers and other contractors manage the practices they build. It is their side, not yours: you run the practice here,
     and as its owner nobody else, the contractor included, can remove you.
   </p>

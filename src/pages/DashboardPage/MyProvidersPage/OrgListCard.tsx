@@ -11,6 +11,7 @@ import { formatPhoneNumber } from "../../../utils/phoneNumber.tsx";
 import { PortalDepartureCard } from "../../../components/PortalDeparture/PortalDepartureCard";
 import { useBookAppointmentDialog } from "../../../components/BookAppointmentDialog/BookAppointmentDialogProvider";
 import { usePhotoUrl } from "../../../hooks/usePhotoUrl.ts";
+import { isScannedPhoto } from "../../../utils/fhirPhoto";
 import { initialsOf } from "../../../components/ui/org-badge.tsx";
 import { Alert, AlertDescription, AlertTitle } from "../../../components/ui/alert.tsx";
 import "./MyProvidersPage.css";
@@ -31,7 +32,8 @@ const SMALLEST_USABLE_IMAGE = 8;
  */
 export const PracticeMark = ({ organization, size }: { organization: Organization; size?: "sm" | "lg" }) => {
   const mark = "ahr-practice-mark ak-org-mark" + (size ? " ak-org-mark--" + size : "");
-  const logo = getLogo(organization);
+  const attachment = getLogo(organization);
+  const logo = isScannedPhoto(attachment) ? attachment : undefined;
   const hasLogo = Boolean(logo?.data || logo?.url);
   const { url } = usePhotoUrl(logo, "organization");
   const [unusable, setUnusable] = useState<string | null>(null);
@@ -229,25 +231,6 @@ export const OrgListCard = ({
               {phone && <span className="ahr-practice-phone">{phone}</span>}
             </p>
           )}
-          {/* Card 248 / B18 — say that there is something behind this row.
-              Spencer asked for "expand to view your practitioners". Two words are deliberately
-              different, and both are accuracy rather than preference:
-              • "Open" not "expand" — this row is a <Link> to a detail page (below), not an inline
-                disclosure. Telling a patient to expand something that navigates is a promise the UI does
-                not keep, and mis-describing an affordance is what this whole card is about.
-              • "care team" not "practitioners" — `fetchPractitioners(orgId)` applies NO role filter, so
-                that section lists every staff member with a role at the org, receptionists included.
-                Spencer confirmed that is intended and is raising the receptionist-messaging model with
-                claude-4 separately; this wording is true under whatever that lands as. */}
-          {/* Card 248 / B18 — say that there is something behind this row.
-              Spencer asked for "expand to view your practitioners", and the wording was changed to
-              "Open" for a stated reason: at the time this row was a <Link> to a detail page, and
-              "telling a patient to expand something that navigates is a promise the UI does not keep".
-              The row expands now, so his word is the correct one again and the old note's own
-              reasoning is what says so.
-              "care team" not "practitioners" is unchanged and deliberate: fetchPractitioners(orgId)
-              applies no role filter, so that section lists every staff member with a role at the org,
-              receptionists included. */}
           <p className="ak-card__description ahr-practice-more">
             {isOpen ? "Showing your internal care team here" : "Expand to see your internal care team here"}
           </p>

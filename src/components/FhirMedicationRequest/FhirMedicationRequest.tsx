@@ -39,9 +39,12 @@ import {
     useFhirPractitioners,
     useFhirRelatedPersons
 } from '../../hooks';
-import { FhirResource, Reference } from 'fhir/r4';
+import { FhirResource, MedicationRequest, Reference } from 'fhir/r4';
 import { prescriberOptions } from '../../utils/prescribers';
+import { isFromAnotherHealthSystem } from '../../utils/personalRecordSource';
+import { isFormalOrder } from '../../utils/medicationMeaning';
 import { useSeatStanding } from '../../utils/seatStanding';
+import { PRESCRIPTION_INTENT_WORDS, withPlainDisplays } from '../../utils/plainCodeDisplays';
 // - WordPress's ToggleControl, swapped for the ui/* adapter. Same props, same JSX;
 // only `__nextHasNoMarginBottom` is dropped, which means nothing outside WordPress.
 import { ToggleControl } from '../ui/toggle-control';
@@ -50,9 +53,10 @@ interface FhirMedicationRequestProps {
     elevated?: boolean;
     disabled?: boolean;
     enableInlineActions?: boolean;
+    originalRequest?: MedicationRequest;
 }
 
-export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ elevated = true, disabled = false, enableInlineActions = true }) => {
+export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ elevated = true, disabled = false, enableInlineActions = true, originalRequest }) => {
     const { control, watch } = useFormContext();
     const { userRole, USER_ROLES } = useAuthServiceContext();
     const { fetchValueSet, valueSetUrls } = useValueSetServiceContext();
@@ -99,6 +103,9 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
         .map((entry) => entry?.reference);
     const seatStanding = useSeatStanding();
     const prescribers = prescriberOptions(practitionersList, namedRequesters, seatStanding);
+    const imported = isFromAnotherHealthSystem(originalRequest);
+    const originalRequester = (originalRequest?.requester as { actor?: Reference } | undefined)?.actor
+        ?? originalRequest?.requester;
 
     useEffect(() => {
         const loadValueSets = async () => {
@@ -208,7 +215,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     {/* intent */}
                     <FhirCode label="Intent"
                               context="intent"
-                              options={medicationrequestIntent}
+                              options={withPlainDisplays(medicationrequestIntent, PRESCRIPTION_INTENT_WORDS)}
                               required={true}
                               loading={loading}
                               disabled={disabled}/>
@@ -268,7 +275,12 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <Spacer margin={spacerMargin}/>
 
                     {/* requester */}
-                    <FhirReferenceCollection label="Who ordered it"
+                    {imported ? (
+                        <div>
+                            <h4>{isFormalOrder(originalRequest?.intent) ? 'Ordered by' : 'Named on record'}</h4>
+                            <p>{originalRequester?.display || 'Not recorded'}</p>
+                        </div>
+                    ) : <FhirReferenceCollection label="Who ordered it"
                                              references={requesterFieldArray}
                                              context="requester"
                                              referenceTypes={[
@@ -293,13 +305,13 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                              disabled={disabled}
                                              readonly={isPatient}
                                              multiple={false}
-                                             enableInlineActions={enableInlineActions}/>
+                                             enableInlineActions={enableInlineActions}/>}
 
                     {/* A NARROWED LIST CAN BE AN EMPTY ONE, and an empty required picker with no
                         explanation is a dead end - the reader sees a blank dropdown and no way to
                         learn that the practice simply has nobody who may prescribe. Said here rather
                         than inside the picker because the reason is specific to this question. */}
-                    {!isPatient && prescribers.length === 0 && (
+                    {!isPatient && !imported && prescribers.length === 0 && (
                         <DismissibleAlert status="warning">
                             Nobody at this practice currently holds a clinician seat, so there is no one to
                             record as having ordered this. Give a practitioner a clinician seat on their
@@ -330,7 +342,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                 disabled={disabled}
                                 render={({ field }) => (
                                     <ToggleControl 
-                                                   label="Reported, not recorded first-hand"
+                                                   label="Reported by the patient or another provider"
                                                    checked={field.value}
                                                    onChange={field.onChange}/>
                                 )}/>

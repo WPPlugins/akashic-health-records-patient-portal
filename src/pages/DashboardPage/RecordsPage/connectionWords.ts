@@ -41,16 +41,19 @@ export const systemName = (named: { vendorDisplay: string; environmentLabel: str
 export const foundAs = (issuer: { vendorDisplay: string; environmentLabel: string; anyPractice?: boolean; match?: CatalogueMatch }): { title: string; lines: string[] } => {
   const match = issuer.match;
   const slip = match?.suggested ? ["Closest match to what you typed."] : [];
+  // Epic asks how long to share before its Continue does anything, and patients stalled there.
+  const epicSteps = issuer.vendorDisplay === "Epic" ? ["After you sign in, choose how long to share, then press Continue."] : [];
   if (!match && issuer.anyPractice) return { title: systemName(issuer), lines: ["For practices that use " + issuer.vendorDisplay + ". You choose your practice after you sign in."] };
   // A practice under a shared sign-in: the person signs in once, then picks this practice there.
   if (match?.sharedSignIn) return { title: match.name, lines: [...(match.place ? [match.place] : []),
     "Sign in with your " + (match.portal ?? issuer.vendorDisplay) + " patient portal account, then choose this practice.", ...slip] };
-  if (!match || (!match.partOf && !match.place && match.name === issuer.environmentLabel)) return { title: systemName(issuer), lines: slip };
+  if (!match || (!match.partOf && !match.place && match.name === issuer.environmentLabel)) return { title: systemName(issuer), lines: [...epicSteps, ...slip] };
   return { title: match.name, lines: [
     ...(match.place ? [match.place] : []),
     ...(match.partOf ? ["Part of " + match.partOf + "."] : []),
     // A practice titled by its own name does not show the vendor in its title, so the line names it.
     "Records system: " + issuer.vendorDisplay,
+    ...epicSteps,
     ...slip,
   ] };
 };

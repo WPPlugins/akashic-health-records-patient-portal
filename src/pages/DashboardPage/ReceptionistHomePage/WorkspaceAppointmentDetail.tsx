@@ -1,13 +1,15 @@
+import { formatInstantForViewer } from "../../../utils/practiceTimezone";
 import { Clock4, HousePlus, Stethoscope } from "lucide-react";
 import { Appointment } from "fhir/r4";
 import { useAuthServiceContext } from "../../../services";
 import {
   formatDateForDisplay,
-  formatTimeForDisplay,
   getDaysDifference,
 } from "../../../lib/utils";
 import { appointmentSubjectLine } from '../../../utils/appointmentSubject';
 import { cancellationExplanation } from '../../../utils/appointmentCancellation';
+import { bookingReasonOf } from '../../../utils/pastAppointmentBand';
+import StaffRecordAppointmentActions from '../../../components/appointments/StaffRecordAppointmentActions';
 
 // Shared appointment display helpers (mirrors the ones inside PatientAppointments, kept local so the workspace
 // doesn't depend on that patient-portal component). Exported so the list reuses them.
@@ -33,18 +35,18 @@ export const getAppointmentSpecialty = (appointment: Appointment): string =>
 export const getAppointmentVisitType = (appointment: Appointment): string =>
   appointmentSubjectLine(appointment);
 
-// Read-only appointment detail for the receptionist workspace modal. Renders IN PLACE (no Sheet / nested Dialog),
-// so it never nests an overlay inside the workspace Dialog. Cancel / reschedule stay on the Overview's appointment
-// dialog (the receptionist's real appointment-management surface); this is the glance-and-go read view.
 export default function WorkspaceAppointmentDetail({
   appointment,
+  onNavigate,
 }: {
   appointment: Appointment;
+  onNavigate?: () => void;
 }) {
   const { wpOrganization } = useAuthServiceContext();
   const start = appointment.start as string;
   const isBooked = appointment.status === "booked";
   const isCancelled = appointment.status === "cancelled";
+  const reason = bookingReasonOf(appointment);
 
   return (
     <div className="space-y-4 py-2">
@@ -67,7 +69,7 @@ export default function WorkspaceAppointmentDetail({
         )}
       </div>
       <p className="flex items-center gap-2 text-sm text-secondary">
-        <Clock4 size={16} /> {formatTimeForDisplay(start)}
+        <Clock4 size={16} /> {start && start.includes("T") && !Number.isNaN(Date.parse(start)) ? formatInstantForViewer(new Date(start)) : ""}
       </p>
 
       <div className="grid gap-3 text-sm sm:grid-cols-2">
@@ -98,6 +100,11 @@ export default function WorkspaceAppointmentDetail({
         </div>
       </div>
 
+      {reason && <div className="rounded bg-amber-soft p-2">
+        <div className="text-sm text-[var(--amber-ink)]">Reason for booking</div>
+        <p>{reason}</p>
+      </div>}
+      <StaffRecordAppointmentActions appointment={appointment} onNavigate={onNavigate} />
       <div className="rounded bg-amber-soft p-2">
         <div className="text-sm text-[var(--amber-ink)]">Practitioner instruction</div>
         <p>

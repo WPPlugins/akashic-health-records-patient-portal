@@ -1,3 +1,4 @@
+import { stackLocalStorage, legacyHoldKeys, legacyHoldMatches, legacyLocal } from './stackScopedStorage';
 export const invitationProgress = ['home', 'practitioner', 'account-link', 'admin-role', 'platform-role', 'activate-admin', 'activate-platform', 'patients-group', 'admins-group', 'platform-group', 'membership', 'evidence', 'completed'] as const;
 export interface InvitationMembership {
     stage: 'admin-active' | 'complete';
@@ -91,18 +92,26 @@ const decodeMarker = (raw: string, account: string, installation: string, organi
     }
     return value as unknown as InvitationMarker;
 };
+// Only a whole record that is not settled holds; a settled one is proof the answer finished.
+const legacyInvitationHeld = (key: string): boolean => {
+    const keys = legacyHoldKeys(legacyLocal, key);
+    if (keys === 'unreadable') return true;
+    return keys.some((found) => (found === key || found.startsWith(key + '.attempt.')) && legacyHoldMatches(legacyLocal, found,
+        (value, entryKey) => entryKey === undefined && value.state !== 'settled'));
+};
+
 export function readInvitationMarker(account: string, installation: string, organization: string, invitationInstance: string): InvitationMarker | undefined | 'unavailable' {
     try {
         const key = invitationMarkerKey(account, installation, organization, invitationInstance);
-        const raw = localStorage.getItem(key);
+        const raw = stackLocalStorage.getItem(key);
         const pointer = raw === null ? undefined : decodeMarker(raw, account, installation, organization, invitationInstance);
         if (pointer === 'unavailable' || pointer && pointer.state !== 'settled') return pointer;
         let retained: InvitationMarker | undefined = pointer;
-        if (localStorage.length > 4096) return 'unavailable';
-        for (let index = 0; index < localStorage.length; index++) {
-            const name = localStorage.key(index);
+        if (stackLocalStorage.length > 4096) return 'unavailable';
+        for (let index = 0; index < stackLocalStorage.length; index++) {
+            const name = stackLocalStorage.key(index);
             if (!name?.startsWith(key + '.attempt.')) continue;
-            const content = localStorage.getItem(name);
+            const content = stackLocalStorage.getItem(name);
             if (content === null) return 'unavailable';
             const record = decodeMarker(content, account, installation, organization, invitationInstance);
             if (record === 'unavailable') return record;
@@ -116,18 +125,20 @@ export function readInvitationMarker(account: string, installation: string, orga
             if (record.state !== 'settled') return record;
             retained = record;
         }
+        // An answer kept before the last update names no stack: it cannot be checked here, so no new answer is sent.
+        if (retained === undefined && legacyInvitationHeld(key)) return 'unavailable';
         return retained;
     } catch { return 'unavailable'; }
 }
 export function retainedInvitationMarkers(account: string, installation: string): InvitationMarker[] {
     try {
-        if (localStorage.length > 4096) return [];
+        if (stackLocalStorage.length > 4096) return [];
         const retained = new Map<string, InvitationMarker>();
         const seen = new Set<string>();
-        for (let index = 0; index < localStorage.length; index++) {
-            const key = localStorage.key(index);
+        for (let index = 0; index < stackLocalStorage.length; index++) {
+            const key = stackLocalStorage.key(index);
             if (!key?.startsWith('akashic.invitation.operation.')) continue;
-            const raw = localStorage.getItem(key);
+            const raw = stackLocalStorage.getItem(key);
             if (!raw) continue;
             let value: unknown;
             try { value = JSON.parse(raw); } catch { continue; }
@@ -149,9 +160,9 @@ export function writeInvitationMarker(value: InvitationMarker, expectedAttempt?:
         const key = invitationMarkerKey(value.accountId, value.installation, value.organizationId, value.instance);
         const serialized = JSON.stringify(value);
         // The pointer is advisory; one opening cannot erase another attempt's retained work.
-        localStorage.setItem(key + '.attempt.' + value.attempt, serialized);
-        if (localStorage.getItem(key + '.attempt.' + value.attempt) !== serialized) return false;
-        localStorage.setItem(key, serialized);
-        return localStorage.getItem(key) === serialized;
+        stackLocalStorage.setItem(key + '.attempt.' + value.attempt, serialized);
+        if (stackLocalStorage.getItem(key + '.attempt.' + value.attempt) !== serialized) return false;
+        stackLocalStorage.setItem(key, serialized);
+        return stackLocalStorage.getItem(key) === serialized;
     } catch { return false; }
 }

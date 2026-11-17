@@ -38,6 +38,7 @@ import { usePatientReferrals } from "../../../../../hooks/usePatientReferrals.ts
 import { referralDay, type PatientReferral } from "../../../../../utils/patientReferrals.ts";
 import { isStandingPlanInstruction } from "../../../../../utils/planActivity.ts";
 import PatientPacketPackages, { memberDoor, packetOfTask } from "../../../../../components/tasks/PatientPacketPackages.tsx";
+import { isPacketAssignmentTask } from "../../../../../utils/packetMembers.ts";
 import { NO_PACKETS, PacketSummaryReader, type PatientPacketSummaries } from "../../../../../hooks/usePatientPacketSummaries.ts";
 import { Check, ChevronRight, Edit, FileCheck, FileText, Plus } from "lucide-react";
 import "./PatientTasks.css";
@@ -111,7 +112,7 @@ const PatientTasks = ({
   const { userRole, USER_ROLES, actingAs } = useAuthServiceContext();
   const { patientState } = usePatientServiceContext();
   const { getTaskStatusDisplay } = useTaskServiceContext();
-  const { loading, error, tasksList, mayBeIncomplete, recheck } = useFhirTasks();
+  const { loading, error, refusalReason, tasksList, mayBeIncomplete, recheck } = useFhirTasks();
   const appointmentRead = useFhirAppointments();
   const { appointmentsList } = appointmentRead;
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -207,7 +208,8 @@ const PatientTasks = ({
   const audienceTasks = useMemo(
     () => (isPatientOrProxy
       ? tasksList.filter((task: Task) => isPatientsOwnTask(task) && !isStandingPlanInstruction(task))
-      : tasksList).filter((task: Task) => !summarisedPackets.has(packetOfTask(task) ?? "")
+      : tasksList).filter((task: Task) => !(isPacketAssignmentTask(task) && summarisedPackets.has(task.id ?? "")))
+      .filter((task: Task) => !summarisedPackets.has(packetOfTask(task) ?? "")
         || (!isPatientOrProxy && !packagedTaskIds.has(task.id ?? ""))),
     [isPatientOrProxy, tasksList, summarisedPackets, packagedTaskIds],
   );
@@ -635,10 +637,10 @@ const PatientTasks = ({
           <EmptyState
             icon={FileCheck}
             title="Could not load Tasks"
-            description="Try again later."
+            description={refusalReason ?? "Try again later."}
             action={
-              <Button className="btn btn-blue" onClick={() => window.location.reload()}>
-                Retry
+              <Button className={"btn btn-blue" + (loading ? " btn-busy" : "")} disabled={loading} onClick={() => void recheck()}>
+                {loading ? "Checking…" : "Retry"}
               </Button>
             }
           />

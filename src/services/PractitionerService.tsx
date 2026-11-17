@@ -13,6 +13,9 @@ import {
 import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { useHttpService } from './HttpService.tsx';
+import { useAuthServiceContext } from './AuthService.tsx';
+import { onPractitionerRolesChanged } from '../utils/practitionerRolesChanged';
+import { staffAfterRoleWrite, staffWithHeldRoleWrites } from '../utils/staff/rolesAfterWrite';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { isRetryableFailure } from '../utils/fetchFailureMessage';
 import { fetchAllPagesAsBundle, isSearchTruncated } from '../utils/fetchAllPagesAsBundle';
@@ -83,15 +86,16 @@ export interface PractitionerWithRoles {
 
 // Each staff row wraps a practitioner with its roles. A held practitioner replaces the body of the row that lists it,
 // roles kept, and a deleted one leaves; a row is never added, since a write does not say whose staff it joins.
-const overlayHeldStaff = (bundle: Bundle<PractitionerWithRoles>, started: number): Bundle<PractitionerWithRoles> => {
+const overlayHeldStaff = (bundle: Bundle<PractitionerWithRoles>, started: number, organizationId?: string): Bundle<PractitionerWithRoles> => {
     const rows = (bundle.entry ?? []).flatMap((entry) => (entry.resource ? [entry.resource] : []));
     const practitioners = markSearchStarted({ ...bundle, entry: rows.map((row) => ({ resource: row.practitioner })) } as Bundle<Practitioner>, started);
     const overlaid = overlayHeldPage('Practitioner', practitioners);
-    if (overlaid === practitioners) return bundle;
     const shown = new Map((overlaid.entry ?? []).map((entry) => [entry.resource?.id, entry.resource as Practitioner]));
     const entry = (bundle.entry ?? [])
         .filter((row) => row.resource && shown.has(row.resource.practitioner.id))
-        .map((row) => ({ ...row, resource: { ...row.resource!, practitioner: shown.get(row.resource!.practitioner.id)! } }));
+        .map((row) => ({ ...row, resource: staffWithHeldRoleWrites(
+            { ...row.resource!, practitioner: shown.get(row.resource!.practitioner.id)! }, organizationId, started,
+        ) }));
     return { ...bundle, entry, ...(overlaid.total === undefined ? {} : { total: overlaid.total }) };
 };
 
@@ -117,6 +121,7 @@ export const usePractitionerService = () => {
         unpackBundle
     } = useFhirServiceContext();
     const { get, put, delete: del } = useHttpService();
+    const { wpOrganization } = useAuthServiceContext();
 
     const [practitionerState, setPractitionerState] = useState<PractitionerWithRoles | undefined>()
 
@@ -173,6 +178,7 @@ export const usePractitionerService = () => {
  */
     const fetchPractitioners = useCallback(async (organizationId?: string): Promise<Bundle<PractitionerWithRoles>> => {
         const started = startSearch();
+        const scope = organizationId ?? wpOrganization.current?.id;
         return overlayHeldStaff(await (
         // THIS WAS A HAND-ROLLED PAGING LOOP AND IT IS NOW THE SHARED PAGINATOR - one implementation,
         // and the change is not cosmetic in either direction:
@@ -202,15 +208,16 @@ export const usePractitionerService = () => {
                 { organizationId },
             );
         })
-        ), started);
-    }, [get]);
+        ), started, scope);
+    }, [get, wpOrganization]);
 
     const fetchPractitionersWithPolling = useCallback(async (forceReload = false): Promise<Bundle<PractitionerWithRoles>> => {
         const now = Date.now();
         const cacheAge = now - lastFetchTimeRef.current;
         const cacheFresh = cacheAge < 5 * 60 * 1000;
 
-        if (!forceReload && !shouldReload && !writtenSince('Practitioner', lastFetchTimeRef.current) && practitionersBundleRef.current && cacheFresh) {
+        if (!forceReload && !shouldReload && !writtenSince('Practitioner', lastFetchTimeRef.current)
+            && !writtenSince('PractitionerRole', lastFetchTimeRef.current) && practitionersBundleRef.current && cacheFresh) {
             return practitionersBundleRef.current;
         }
 
@@ -264,20 +271,41 @@ export const usePractitionerService = () => {
         }
     }, [fetchPractitioners, unpackBundle, lastUpserted, shouldReload]);
 
+    useEffect(() => onPractitionerRolesChanged((role) => {
+        const organizationId = wpOrganization.current?.id;
+        if (!organizationId || (role && role.organization?.reference !== `Organization/${organizationId}`)) return;
+        if (role) {
+            setPractitionersList(current => current.map(person => staffAfterRoleWrite(person, role, organizationId)));
+            setPractitionerState(current => current ? staffAfterRoleWrite(current, role, organizationId) : current);
+            setPractitionersBundle(current => current ? { ...current, entry: current.entry?.map(entry => ({
+                ...entry, resource: entry.resource ? staffAfterRoleWrite(entry.resource, role, organizationId) : entry.resource,
+            })) } : current);
+        }
+        // Starts a new generation: an older list read cannot publish over the returned write.
+        void fetchPractitionersWithPolling(true).catch(() => { setShouldReload(true); });
+    }), [fetchPractitionersWithPolling, wpOrganization]);
+
     // A read begun now that says whether it holds everyone, for a decision a retained list cannot certify.
     const readCurrentPractitioners = useCallback(async (): Promise<{ list: PractitionerWithRoles[]; complete: boolean }> => {
         const bundle = await fetchPractitionersWithPolling(true);
         return { list: unpackBundle(bundle), complete: !isSearchTruncated(bundle) };
     }, [fetchPractitionersWithPolling, unpackBundle]);
 
-    const fetchPractitioner = useCallback(async (id: string): Promise<PractitionerWithRoles> => {
-        const cachedPractitioner = practitionersList.find(practitioner => practitioner.practitioner.id === id);
+    // `practiceId` reads the person under that practice when the page itself belongs to none.
+    const fetchPractitioner = useCallback(async (id: string, practiceId?: string): Promise<PractitionerWithRoles> => {
+        // The cached directory holds this page's practice, so it cannot answer for another one.
+        const cachedPractitioner = !practiceId || practiceId === wpOrganization.current?.id
+            ? practitionersList.find(practitioner => practitioner.practitioner.id === id)
+            : undefined;
         if (cachedPractitioner) {
             return cachedPractitioner;
         }
 
-        return get<PractitionerWithRoles>(`${API_URL}/Practitioner/${id}`);
-    }, [get, practitionersList]);
+        const started = startSearch();
+        const organizationId = practiceId ?? wpOrganization.current?.id;
+        const person = await get<PractitionerWithRoles>(`${API_URL}/Practitioner/${id}`, practiceId ? { organizationId: practiceId } : {});
+        return staffWithHeldRoleWrites(person, organizationId, started);
+    }, [get, practitionersList, wpOrganization]);
 
     const updatePractitioner = useCallback((practitioner: Practitioner): Promise<Practitioner> => {
         return put<Practitioner>(`${API_URL}/Practitioner/${practitioner.id}`, practitioner);

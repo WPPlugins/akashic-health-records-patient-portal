@@ -26,7 +26,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { Plus, Trash2, FileText, Edit } from "lucide-react";
 import { FILED_ORIGINAL_FILE_NOTE } from "../../utils/records/filedOriginal";
 import { formatFileSize } from "../../utils/formatFileSize";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "../ui/tabs";
 import {
   FhirCode,
   FhirCodeableConcept,
@@ -36,6 +35,7 @@ import {
   FhirValueSetSearch,
 } from "..";
 import { formatFhirHumanName } from "../../utils/fhirHumanName.tsx";
+import { DOCUMENT_RECORD_STATUS_WORDS, DOCUMENT_REVIEW_WORDS, withPlainDisplays } from "../../utils/plainCodeDisplays.ts";
 
 interface FhirDocumentReferenceProps {
   elevated?: boolean;
@@ -94,6 +94,8 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
     rules: { validate: (content) => (Array.isArray(content) && content.length > 0) || DOCUMENT_NEEDS_FILE },
   });
   const noFileSlot = (errors.content as { root?: { message?: string } } | undefined)?.root?.message;
+  // A refused save opens More details when the field to fix is inside it.
+  const detailsWrong = Boolean(errors.status || errors.docStatus || errors.category || errors.author || errors.relatesTo || errors.context);
   const contextEncounterFieldArray = useFieldArray({ control, name: "context.encounter" });
 
   const fileInputsRef = useRef<(HTMLInputElement | null)[]>([]);
@@ -201,7 +203,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
       `}</style>
       {!titled && (
         <div className="mb-4">
-          <h2 className="text-lg font-semibold">Document Details</h2>
+          <h2 className="text-lg font-semibold">Document details</h2>
         </div>
       )}
       <div className="space-y-6">
@@ -219,37 +221,13 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
             )}
           />
         ) : (
-          <>
-          {/* Row 1: Status & Document Status */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FhirCode
-              label="Status *"
-              context="status"
-              options={documentReferenceStatus}
-              required
-              loading={loading}
-              disabled={disabled}
-            />
-            {/* Reviewed is the practice's mark; the server refuses a patient-side document that claims it. */}
-            {!isPatient && (
-              <FhirCode
-                label="Document Status"
-                context="docStatus"
-                options={compositionStatus}
-                loading={loading}
-                disabled={disabled}
-              />
-            )}
-          </div>
-
-          {/* Row 2: Document Type & Date/Time Available*/}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="fhir-dr-type-field">
               <FhirValueSetSearch
-                label="Document Type"
+                label="What it is"
                 context="type"
                 valueSetUrl={valueSetUrls.c80DocTypecodes}
-                placeholder="Search for types..."
+                placeholder="Search, for example referral or lab report"
                 multiple={false}
                 disabled={disabled}
               />
@@ -260,23 +238,11 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                 control={control}
                 disabled={disabled}
                 render={({ field }) => (
-                  <InputControl {...field} label="Date/Time Available" type="datetime-local" />
+                  <InputControl {...field} label="Date" type="datetime-local" />
                 )}
               />
             </div>
           </div>
-
-          {/* Row 3: Categorization of Document */}
-          <FhirCodeableConcept
-            label="Categorization of Document"
-            context="category"
-            options={documentClasscodes}
-            multiple
-            loading={loading}
-            disabled={disabled}
-          />
-
-          </>
         )}
 
         {/* Row 4: Description */}
@@ -289,25 +255,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
           )}
         />
 
-        <Tabs defaultValue="content">
-          <TabsList variant="line">
-            <TabsTrigger
-              value="content"
-              className="data-[state=active]:!text-blue-600 data-[state=active]:after:!bg-blue-600"
-            >
-              Content
-            </TabsTrigger>
-            {!practice && (
-            <TabsTrigger
-              value="authors"
-              className="data-[state=active]:!text-blue-600 data-[state=active]:after:!bg-blue-600"
-            >
-              Authors
-            </TabsTrigger>
-            )}
-          </TabsList>
-
-          <TabsContent value="content">
+          <div>
             <div className="space-y-4">
               {fileLocked && (
                 <p className="text-sm text-ink-muted" data-testid="filed-original-file-note">{FILED_ORIGINAL_FILE_NOTE}</p>
@@ -315,13 +263,13 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
               {contentFieldArray.fields.map((field: any, index) => (
                 <Card key={field.id}>
                   <CardHeader className="flex flex-row items-center justify-between">
-                    <CardTitle className="text-base">Document {index + 1}</CardTitle>
+                    <CardTitle className="text-base">File {index + 1}</CardTitle>
                     {!fileLocked && (
                     <Button
                       variant="ghost"
                       size="icon"
                       onClick={() => removeContent(index)}
-                      aria-label={`Remove content ${index + 1}`}
+                      aria-label={`Remove file ${index + 1}`}
                       disabled={disabled}
                     >
                       <Trash2 className={`h-4 w-4 ${disabled ? "text-muted-foreground" : "text-destructive"}`} />
@@ -462,18 +410,55 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                 disabled={disabled}
                 className="rounded-lg w-full h-12 flex items-center justify-center"
               >
-                <Plus className="mr-2 h-5 w-5" /> Add Document
+                <Plus className="mr-2 h-5 w-5" /> Add file
               </Button>
               )}
             </div>
-          </TabsContent>
+          </div>
 
-          <TabsContent value="authors">
+        {/* What a person adds is above; the record's own fields wait here, already filled where they have a usual answer. */}
+        {!practice && (
+          <details className="rounded-md border border-border" open={detailsWrong ? true : undefined}>
+            <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium">More details</summary>
+            <div className="space-y-6 px-3 pb-3 pt-2">
+          {/* Row 1: Status & Document Status */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <FhirCode
+              label="Record status *"
+              context="status"
+              options={withPlainDisplays(documentReferenceStatus, DOCUMENT_RECORD_STATUS_WORDS)}
+              required
+              loading={loading}
+              disabled={disabled}
+            />
+            {/* Reviewed is the practice's mark; the server refuses a patient-side document that claims it. */}
+            {!isPatient && (
+              <FhirCode
+                label="Review stage"
+                context="docStatus"
+                options={withPlainDisplays(compositionStatus, DOCUMENT_REVIEW_WORDS)}
+                loading={loading}
+                disabled={disabled}
+              />
+            )}
+          </div>
+
+          {/* Row 3: Categorization of Document */}
+          <FhirCodeableConcept
+            label="Category"
+            context="category"
+            options={documentClasscodes}
+            multiple
+            loading={loading}
+            disabled={disabled}
+          />
+
             <div className="space-y-4">
+              <h3 className="font-semibold text-lg">Authors</h3>
               {authorFieldArray.fields.map((field, index) => (
                 <Card key={field.id}>
                   <CardHeader className="flex flex-row items-center justify-between">
-                    <CardTitle className="text-base">Reference {index + 1}</CardTitle>
+                    <CardTitle className="text-base">Author {index + 1}</CardTitle>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -498,13 +483,13 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                       render={({ field }) => (
                         <div className="space-y-2">
                           <CustomSelectControl
-                            label={"Reference Type *"}
+                            label={"Author is *"}
                             options={[
                               { key: '', name: "" },
-                              { key: "Practitioner", name: "Practitioner" },
-                              { key: "Organization", name: "Organization" },
+                              { key: "Practitioner", name: "Clinician" },
+                              { key: "Organization", name: "Practice or organization" },
                               { key: "Patient", name: "Patient" },
-                              { key: "RelatedPerson", name: "Related Person" },
+                              { key: "RelatedPerson", name: "Family member or caregiver" },
                               { key: "Device", name: "Device" }
                             ]}
                             value={field.value ? { key: field.value, name: field.value } : undefined}
@@ -520,7 +505,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                       render={({ field }) => (
                         <div className="space-y-2">
                           <CustomSelectControl
-                            label={"Select Practitioner"}
+                            label={"Clinician"}
                             options={
                               [{ key: null, name: '' }, ...practitionersList.map((p: any) => {
                                 const pr = p?.practitioner ?? p;
@@ -559,22 +544,18 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                 disabled={disabled}
                 className="rounded-lg w-full h-12 flex items-center justify-center"
               >
-                <Plus className="mr-2 h-5 w-5" /> Add Reference
+                <Plus className="mr-2 h-5 w-5" /> Add author
               </Button>
             </div>
-          </TabsContent>
-        </Tabs>
-
-        {/* Advanced Sections for non-patients */}
-        {!isPatient && !practice && (
-          <>
+            {!isPatient && (
+              <>
             {/* Related Documents */}
             <div className="space-y-4">
-              <h3 className="font-semibold text-lg">Related Documents</h3>
+              <h3 className="font-semibold text-lg">Related documents</h3>
               {relatesToFieldArray.fields.map((field, index) => (
                 <Card key={field.id}>
                   <CardHeader className="flex flex-row items-center justify-between">
-                    <CardTitle className="text-base">Related Document {index + 1}</CardTitle>
+                    <CardTitle className="text-base">Related document {index + 1}</CardTitle>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -587,7 +568,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <FhirCode
-                      label="Relationship Type"
+                      label="How it is related"
                       context={`relatesTo.${index}.code`}
                       options={documentRelationshipType}
                       required
@@ -595,7 +576,7 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                       disabled={disabled}
                     />
                     <FhirReference
-                      label="Target of the relationship"
+                      label="Related document"
                       context={`relatesTo.${index}.target`}
                       referenceType="DocumentReference"
                       referenceList={documentReferencesList}
@@ -607,17 +588,17 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                 </Card>
               ))}
               <Button variant="outline" onClick={addRelatesTo} disabled={disabled} className="rounded-lg">
-                <Plus className="mr-2 h-4 w-4" /> Add Related Document
+                <Plus className="mr-2 h-4 w-4" /> Add related document
               </Button>
             </div>
 
             {/* Context */}
             <div className="space-y-4">
-              <h3 className="font-semibold text-lg">Context</h3>
+              <h3 className="font-semibold text-lg">Visit and setting</h3>
               <Card>
                 <CardContent className="space-y-4 pt-4">
                   <FhirReferenceCollection
-                    label="Encounters"
+                    label="Visits"
                     references={contextEncounterFieldArray}
                     context="context.encounter"
                     referenceTypes={[
@@ -640,36 +621,39 @@ export const FhirDocumentReference: React.FC<FhirDocumentReferenceProps> = ({
                     enableInlineActions={enableInlineActions}
                   />
                   <FhirValueSetSearch
-                    label="Main clinical acts documented"
+                    label="Services documented"
                     context="context.event"
                     valueSetUrl={valueSetUrls.v3ActCode}
-                    placeholder="Search for act codes..."
+                    placeholder="Search for services..."
                     multiple
                     disabled={disabled}
                   />
                   <FhirCodeableConcept
-                    label="Kind of facility where patient was seen"
+                    label="Type of facility"
                     context="context.facilityType"
                     options={c80Facilitycodes}
                     loading={loading}
                     disabled={disabled}
                   />
                   <FhirCodeableConcept
-                    label="Additional details about where the content was created"
+                    label="Practice setting"
                     context="context.practiceSetting"
                     options={c80PracticeCodes}
                     loading={loading}
                     disabled={disabled}
                   />
                   <FhirPeriod
-                    label="Time of service that is being documented"
+                    label="Dates of service"
                     context="context.period"
                     disabled={disabled}
                   />
                 </CardContent>
               </Card>
             </div>
-          </>
+              </>
+            )}
+            </div>
+          </details>
         )}
       </div>
     </div>

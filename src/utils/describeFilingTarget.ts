@@ -1,4 +1,5 @@
 import type { Encounter } from 'fhir/r4';
+import { visitWhen } from './visitWhen';
 
 /**
  * The line that says which visit an item is about to be filed to.
@@ -50,7 +51,7 @@ export const describeFilingTarget = (encounter: Encounter | undefined, now: Date
     // encounter - and saying so is the difference between a record entry and a misfiled one.
     if (!encounter) return 'Filed to the patient’s record';
 
-    const started = parse(encounter.period?.start);
+    const started = parse(visitWhen(encounter));
     const ended = parse(encounter.period?.end);
     const anchor = started ?? ended;
 

@@ -79,14 +79,20 @@ export const WaitingOnYouCard: React.FC<Props> = ({ work, openRowId, onOpenRow, 
                 ? `At least ${total} waiting on you — ${work.partial.join(' and ')} could only be partly checked`
                 : `${total} waiting on you${deadline ? ` — ${deadline}` : ''}`;
 
+        // The rail has no room for the notice, so the refusal travels in the sentence the button already speaks.
+        const said = work.refused.length > 0 ? spoken + '. Your role does not include ' + work.refused.join(' or ') + '.' : spoken;
+        // Kept focusable when only a refusal is left, so hover and a screen reader can still reach why.
+        const closed = work.nothingOwed && work.refused.length === 0;
+
         return (
             <button
                 type="button"
-                onClick={() => onOpenRow(work.rows[0]?.id ?? 'notes')}
-                disabled={work.nothingOwed}
-                title={spoken}
-                aria-label={spoken}
-                className="ak-card mb-4 flex min-h-[44px] w-full flex-col items-center justify-center gap-0.5 disabled:cursor-default"
+                onClick={() => { if (!work.nothingOwed) onOpenRow(work.rows[0]?.id ?? 'notes'); }}
+                disabled={closed}
+                aria-disabled={work.nothingOwed || undefined}
+                title={said}
+                aria-label={said}
+                className="ak-card mb-4 flex min-h-[44px] w-full flex-col items-center justify-center gap-0.5 disabled:cursor-default aria-disabled:cursor-default"
             >
                 {/* ⛔ `aria-hidden`: the button already says the whole sentence, and an icon that names
                     itself again makes a screen reader read the control twice. */}
@@ -115,6 +121,9 @@ export const WaitingOnYouCard: React.FC<Props> = ({ work, openRowId, onOpenRow, 
                     {work.unreadable.join(' and ')} could not be checked just now, so this list may not
                     be complete.
                 </p>
+            )}
+            {work.refused.length > 0 && (
+                <p className="ak-notice ak-notice--sm mt-2">Your role does not include {work.refused.join(' or ')}.</p>
             )}
             {work.partial.length > 0 && (
                 <p className="ak-notice ak-notice--sm mt-2">

@@ -1,8 +1,10 @@
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import { useNavigate, useOutletContext, useParams } from "react-router-dom";
-import { ChevronLeft, ChevronRight, FileClock } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileClock, Video } from "lucide-react";
 
 import { useFhirEncounters } from "../../../../../hooks/useFhirEncounters";
+import { useFhirAppointments } from "../../../../../hooks/useFhirAppointments";
+import { appointmentStartOf } from "../../../../../utils/visitWhen";
 import { useFhirObservations } from "../../../../../hooks/useFhirObservations";
 import { useFhirClinicalImpressions } from "../../../../../hooks/useFhirClinicalImpressions";
 import { useFhirConditions } from "../../../../../hooks/useFhirConditions";
@@ -21,6 +23,7 @@ import { ShowFieldHistoryToggle } from "../../../../../components/FieldHistory/S
 import { BoundValue } from "./BoundValue";
 import { medicationNameOf } from "../../../../../utils/medicationName";
 import { isFromAnotherHealthSystem } from "../../../../../utils/personalRecordSource";
+import { encounterIsVirtual } from "../../../../../utils/encounterClass";
 import type { MedicationRequest } from "fhir/r4";
 import "./RecordStream.css";
 
@@ -127,6 +130,9 @@ export const VisitDetail = () => {
 
     const medicines = useMemo(() => visitMedicines(medicationRequestsList, visitId), [medicationRequestsList, visitId]);
 
+    const appointmentReads = useFhirAppointments();
+    // Another patient's cached list never dates this patient's visit.
+    const appointmentsList = appointmentReads.listIsThisPatients ? appointmentReads.appointmentsList : undefined;
     const encounter = useMemo(
         () => (encountersList ?? []).find((candidate) => candidate.id === visitId),
         [encountersList, visitId],
@@ -142,9 +148,10 @@ export const VisitDetail = () => {
                       conditionsList ?? [],
                       documentReferencesList ?? [],
                       diagnosticReportsList ?? [],
+                      appointmentStartOf(appointmentsList ?? []),
                   )
                 : undefined,
-        [encounter, clinicalImpressionsList, observationsList, conditionsList, documentReferencesList, diagnosticReportsList],
+        [encounter, clinicalImpressionsList, observationsList, conditionsList, documentReferencesList, diagnosticReportsList, appointmentsList],
     );
 
     // Conditions are part of the empty test below, so a visit must not be called empty while they are
@@ -181,7 +188,13 @@ export const VisitDetail = () => {
             ) : (
                 <FieldHistoryProvider>
                     <h1 className="ak-page-title ahr-rs-h1">
-                        <BoundValue resourceType="Encounter" id={encounter?.id} path="period.start" label={longDate(detail.when)} />
+                        {/* History comes from the field that supplied the date: care start, else check-in. A booked start is not
+                            on this record, so it has no history here. */}
+                        {encounter?.period?.start
+                            ? <BoundValue resourceType="Encounter" id={encounter?.id} path="period.start" label={longDate(detail.when)} />
+                            : encounter?.statusHistory?.some((entry) => entry.status === "arrived" && entry.period?.start)
+                                ? <BoundValue resourceType="Encounter" id={encounter?.id} path="statusHistory" label={longDate(detail.when)} />
+                                : longDate(detail.when)}
                     </h1>
                     {(detail.clinician || detail.practice) && (
                         <p className="ahr-rs-who">
@@ -205,7 +218,13 @@ export const VisitDetail = () => {
                             />
                         </p>
                     )}
-                    <ShowFieldHistoryToggle />
+                    {encounterIsVirtual(encounter) && (
+                        <p className="ahr-rs-visit-kind">
+                            <Video aria-hidden="true" size={16} />
+                            <BoundValue resourceType="Encounter" id={encounter?.id} path="class" label="Video visit" />
+                        </p>
+                    )}
+                    <ShowFieldHistoryToggle showLabel="Show edit history" hideLabel="Hide edit history" />
 
                     {/* 🩺 CLINICAL NOTES ARE THE PATIENT'S TO READ BY DEFAULT — Cures Act information
                         blocking, and a clinician-review gate on release is itself blocking. ⇒ card 743
@@ -232,10 +251,13 @@ export const VisitDetail = () => {
                             </div>
                         ))}
 
-                    {detail.vitals.length > 0 && (
-                        <>
-                            <SectionHeading>Vitals linked to this visit</SectionHeading>
-                            {detail.vitals.map((vital) => (
+                    {[
+                        { title: 'Vitals linked to this visit', readings: detail.vitals },
+                        { title: 'Other readings linked to this visit', readings: detail.readings },
+                    ].map((group) => group.readings.length > 0 && (
+                        <Fragment key={group.title}>
+                            <SectionHeading>{group.title}</SectionHeading>
+                            {group.readings.map((vital) => (
                                 <div key={vital.id} className="ahr-rs-vit">
                                     <span><BoundValue resourceType="Observation" id={vital.id} path={vital.valuePath} label={vital.label} /></span>
                                     <b>{vital.value}</b>
@@ -263,8 +285,8 @@ export const VisitDetail = () => {
                                     )}
                                 </div>
                             ))}
-                        </>
-                    )}
+                        </Fragment>
+                    ))}
 
                     {/* 🩺 WHAT THE CLINICIAN CONCLUDED. Measured on staging: a visit carrying a Sore
                         throat diagnosis said "Nothing was recorded at this visit yet", and another
@@ -297,8 +319,18 @@ export const VisitDetail = () => {
                         The join is the document's own `context.encounter`, never the day it was uploaded. */}
                     {detail.results.length > 0 && (
                         <>
-                            <SectionHeading>Ordered at this visit</SectionHeading>
-                            {detail.results.map((result) => (
+                            <SectionHeading>Test results linked to this visit</SectionHeading>
+                            {detail.results.map((result) => result.resourceType === 'Observation' ? (
+                                <div key={`Observation/${result.id}`} className="ahr-rs-vit">
+                                    <span><BoundValue resourceType="Observation" id={result.id} path="code" label={result.label} /></span>
+                                    <b><BoundValue resourceType="Observation" id={result.id} path={result.valuePath ?? 'valueQuantity'} label={result.value ?? ''} /></b>
+                                    {result.interpretation && (
+                                        <span className={`ahr-rs-flag ${result.reassuring ? 'ahr-rs-ok' : 'ahr-rs-warn'}`}>
+                                            <BoundValue resourceType="Observation" id={result.id} path="interpretation" label={result.interpretation} />
+                                        </span>
+                                    )}
+                                </div>
+                            ) : (
                                 <button
                                     type="button"
                                     key={result.id}
@@ -400,7 +432,7 @@ export const VisitDetail = () => {
                             {`Some of this visit could not be loaded (${unreadParts.join(', ')}). Please try again.`}
                         </p>
                     )}
-                    {unreadParts.length === 0 && detail.notes.length === 0 && detail.vitals.length === 0 && detail.diagnoses.length === 0
+                    {unreadParts.length === 0 && detail.notes.length === 0 && detail.vitals.length === 0 && detail.readings.length === 0 && detail.diagnoses.length === 0
                         && detail.documents.length === 0 && detail.results.length === 0 && medicines.length === 0 && forms.length === 0 && (
                         <p className="mt-6 text-sm text-ink-muted">
                             Nothing was recorded at this visit yet. Notes and readings appear here once

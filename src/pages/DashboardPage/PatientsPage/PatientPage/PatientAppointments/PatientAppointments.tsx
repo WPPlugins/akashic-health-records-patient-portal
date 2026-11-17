@@ -10,9 +10,9 @@ import {
   useFhirAppointmentBroadcast,
   useFhirAppointments,
   useFhirAppointmentTargetedBroadcast,
-  useFhirPractitioners,
   useFhirTasks,
 } from "../../../../../hooks";
+import { usePortalClinicians } from "../../../../../hooks/usePracticeClinicians";
 import {
   Clock4,
   House,
@@ -67,7 +67,7 @@ import { getFhirPhotoUrl } from "../../../../../utils/fhirPhoto";
 import { viewerZoneLabelFor } from "../../../../../utils/practiceTimezone";
 import { useAppointmentPractices } from "../../../../../hooks/useAppointmentPractices";
 import { useAppointmentSites } from "../../../../../hooks/useAppointmentSites";
-import { appointmentPracticeId } from "../../../../../utils/appointmentPractice";
+import { appointmentIsAtPractice, appointmentPracticeId } from "../../../../../utils/appointmentPractice";
 import {
   appointmentDetailDate,
   appointmentDetailTime,
@@ -93,7 +93,7 @@ const PractitionerMark = ({ name, photo }: { name: string; photo?: import("fhir/
 
 // `isRoot` marks the patient's own page; the list and panel read the viewer instead.
 const PatientAppointments = (_props: { isRoot?: boolean }) => {
-  const { userRole, USER_ROLES, actingAs } = useAuthServiceContext();
+  const { userRole, USER_ROLES, actingAs, wpOrganization } = useAuthServiceContext();
 
   // Mounted as the staff chart and as the patient's own list: gate on the viewer, never on `isRoot`.
   const viewerIsPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
@@ -111,7 +111,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
   const chartPatient = listIsThisPatients ? patientState : undefined;
   // Loaded once here rather than per open panel.
   const { locationsList } = useFhirLocations();
-  const { practitionersList } = useFhirPractitioners();
+  const practitionersList = usePortalClinicians();
   const { tasksList } = useFhirTasks();
   const { openBookAppointment } = useBookAppointmentDialog();
   const [showBookingModal, setShowBookingModal] = useState(false);
@@ -280,7 +280,9 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
       ? appointmentTaskSummary(appointment.id ? tasksByAppointment.get(appointment.id) : undefined)
       : undefined;
     const happening = upcoming && isAppointmentHappeningNow(appointment);
-    const relative = happening ? "Happening now" : appointmentRelativeDay(appointment.start);
+    // A cancelled visit listed under Past can still have a future date; "in 5 days" there misleads.
+    const laterButOver = !upcoming && !!appointment.start && new Date(appointment.start).getTime() > Date.now();
+    const relative = happening ? "Happening now" : laterButOver ? "" : appointmentRelativeDay(appointment.start);
     return (
       <div
         role="button"
@@ -318,6 +320,9 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
           {/* The row says the practice has not agreed yet; a patient reads it without opening it. */}
           {upcoming && isAwaitingPractice(appointment) && (
             <span className="ahr-appt-note ahr-appt-note--open">{AWAITING_PRACTICE_LABEL}</span>
+          )}
+          {(appointment.status === "cancelled" || appointment.status === "noshow") && (
+            <span className="ahr-appt-note">{pastAppointmentBand(appointment.status)}</span>
           )}
           {/* Absent means no tasks were assigned, a different fact from all complete. */}
           {summary && (
@@ -444,6 +449,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
                 locations={sites}
                 onClose={() => setSelectedId(undefined)}
                 canceller={viewerIsPatient ? "patient" : "practice"}
+                practice={practiceOf(appointment).organization}
               />
             </div>
           )}
@@ -507,13 +513,25 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
           )}
         />
       ) : (
+        <>
+        {/* Visits only at other practices: booking here keeps its own door, which a visit elsewhere never closes. */}
+        {viewerIsPatient && offersBooking && wpOrganization?.current?.id && !categorizedAppointments.upcoming.some((appointment) =>
+          appointmentIsAtPractice(appointment, wpOrganization.current!.id!, practitionersList ?? [], locationsList ?? [])) && (
+          <EmptyState
+            className="ak-card"
+            title={`Nothing booked at ${wpOrganization.current.name?.trim() || "this practice"}`}
+            data-testid="patient-appointments-book-here"
+            action={<Button onClick={openBooking} className="btn btn-blue">Book a visit</Button>}
+          />
+        )}
         <div className="ahr-appts-list ak-card-list">
           {categorizedAppointments.upcoming.map((appointment) => (
             <AppointmentRow key={appointment.id} appointment={appointment} upcoming />
           ))}
         </div>
+        </>
       )}
-      <p className="ahr-appts-sec">Past appointments</p>
+      <p className="ahr-appts-sec">Past and cancelled appointments</p>
       {categorizedAppointments.past.length === 0 ? (
         <EmptyState
           className="ak-card"
@@ -542,8 +560,9 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
           <h1 className="ahr-view-title">Appointments</h1>
           {/* Kept although the deck draws none; Spencer, 2026-09-05, asked for these lines back. */}
           <p className="ak-page-title__sub">
-            Manage your bookings, view your upcoming visits, and review past
-            appointments.
+            {viewerIsPatient
+              ? "Manage your bookings, view your upcoming visits, and review past appointments."
+              : "This patient's upcoming and past appointments."}
           </p>
         </div>
         {/* No page-level Book button: booking happens from the header's Schedule appointment, and the
@@ -560,7 +579,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
         </div>
       ) : loading || !answered ? (
         <div data-testid="patient-appointments-loading" aria-busy="true">
-          {["Upcoming appointments", "Past appointments"].map((title) => (
+          {["Upcoming appointments", "Past and cancelled appointments"].map((title) => (
             <div key={title}>
               <p className="ahr-appts-sec">{title}</p>
               <div className="ahr-appts-list">

@@ -81,8 +81,10 @@ const FreeSeatKeeper = ({ practitionerId, staffName, seated, mayChoose }: {
         <div className="mb-4 pb-4 border-b border-border">
             <p className="text-sm text-muted-foreground">
                 {keeps
-                    ? `${staffName} keeps the free clinician seat while your subscription is lapsed.`
-                    : `Your subscription has lapsed, so one clinician keeps a seat. ${staffName}'s seat is kept for when you pay again.`}
+                    ? `${staffName} has the free clinician seat.`
+                    : mayChoose
+                        ? `Your practice has one free clinician seat. Choose ${staffName} to use it.`
+                        : `A practice administrator can give ${staffName} the free clinician seat.`}
             </p>
             {!keeps && mayChoose && (
                 <button type="button" className="btn btn-blue-ghost-sm mt-2" disabled={busy} onClick={() => void choose()}>

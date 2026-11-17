@@ -15,7 +15,7 @@ import React, { useState } from "react";
 import { ChevronRight, Pencil, Plus, Stethoscope } from 'lucide-react';
 import { Sheet, SheetContent, SheetTitle } from "../../../../components/ui/sheet";
 import { Skeleton } from "../../../../components/ui/skeleton.tsx";
-import EditHealthcareServicePage from "./HealthcareServicePage/HealthcareServicePage";
+import AddServiceModal from "../AddServiceModal";
 
 const HealthcareServicesPage = () => {
   const { userRole, USER_ROLES } = useAuthServiceContext();
@@ -100,7 +100,10 @@ const HealthcareServicesPage = () => {
     if (!healthcareService.type || healthcareService.type.length === 0) {
       return "";
     }
-    return formatFhirCodeableConcept(healthcareService.type[0]);
+    const concept = healthcareService.type[0];
+    // The service form stores the service name as the type text; the coded name is the real type.
+    const coded = concept.coding?.find((coding) => coding.display)?.display;
+    return concept.text === healthcareService.name && coded ? coded : formatFhirCodeableConcept(concept);
   };
 
   const getSpecialties = (healthcareService: HealthcareService): string => {
@@ -123,7 +126,7 @@ const HealthcareServicesPage = () => {
         <div className="min-w-0">
           <h1 className="ak-page-title">Services</h1>
           <p className="ak-page-title__sub">
-            Browse the healthcare services offered and explore their details.
+            The services your practice offers. Select one to change it.
           </p>
         </div>
         {!isPatient && isAuthorizedToEdit() && (
@@ -176,9 +179,9 @@ const HealthcareServicesPage = () => {
           <div className="flex flex-col items-center justify-center p-8 text-center space-y-5">
             <Stethoscope className="h-16 w-16 text-secondary mt-6" />
             <div>
-              <h3 className="ak-section-title mb-3">No services found</h3>
+              <h3 className="ak-section-title mb-3">No services yet</h3>
               <p className="text-secondary text-sm">
-                No healthcare services are currently available
+                Add the services your practice offers.
               </p>
             </div>
           </div>
@@ -190,6 +193,9 @@ const HealthcareServicesPage = () => {
                   const category = getServiceCategory(healthcareService);
                   const serviceType = getServiceType(healthcareService);
                   const specialties = getSpecialties(healthcareService);
+                  // A type that only repeats the service name adds nothing under it.
+                  const details = [category, serviceType === healthcareService.name ? "" : serviceType, specialties]
+                    .filter(Boolean).join(" · ");
 
                   return (
                     <div key={healthcareService.id}>
@@ -217,26 +223,9 @@ const HealthcareServicesPage = () => {
                                 {healthcareService?.active === true ? "Active" : "Inactive"}
                               </RowStatus>
                             </p>
-                            <div className="flex flex-wrap gap-1 items-center">
-                              {category && (
-                                <span className="text-secondary font-normal">
-                                  {category}
-                                </span>
-                              )}
-                              {serviceType && (
-                                <span className="text-secondary text-sm font-normal">
-                                  · {serviceType}
-                                </span>
-                              )}
-                              {specialties && (
-                                <span className="text-secondary text-sm font-normal">
-                                  · {specialties}
-                                </span>
-                              )}
-                              {healthcareService.active === false && (
-                                <RowStatus tone="ended">Inactive</RowStatus>
-                              )}
-                            </div>
+                            {details && (
+                              <p className="text-secondary font-normal">{details}</p>
+                            )}
                           </div>
                           {isAuthorizedToEdit() && (
                             <div>
@@ -274,11 +263,9 @@ const HealthcareServicesPage = () => {
       </div>
 
       {healthcareServiceEditor && (
-        <EditHealthcareServicePage
+        <AddServiceModal
           key={`service-${healthcareServiceEditor.resourceId}`}
-          presentation="modal"
-          healthcareServiceId={healthcareServiceEditor.resourceId}
-          initialHealthcareService={healthcareServiceEditor.healthcareService}
+          service={healthcareServiceEditor.healthcareService ?? null}
           onRequestClose={() => setHealthcareServiceEditor(null)}
           onSaved={handleHealthcareServiceEditorComplete}
           onDeleted={handleHealthcareServiceEditorComplete}

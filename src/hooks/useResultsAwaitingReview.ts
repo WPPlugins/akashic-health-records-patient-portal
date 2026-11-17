@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useHttpService } from '../services/HttpService.tsx';
 import { environment } from '../environments/environment.ts';
+import { isRefusedRead } from '../utils/fetchFailureMessage';
 
 /**
  * The results this practitioner ordered that have come back and nobody has acknowledged.
@@ -38,7 +39,9 @@ export interface ResultAwaitingReview {
  * results when nobody managed to look.
  */
 export const RESULTS_UNREADABLE = 'unreadable';
-export type ResultsAwaitingReview = ResultAwaitingReview[] | typeof RESULTS_UNREADABLE | undefined;
+/** The server refused the list: this role does not include results, which is an answer, not a failure. */
+export const RESULTS_REFUSED = 'refused';
+export type ResultsAwaitingReview = ResultAwaitingReview[] | typeof RESULTS_UNREADABLE | typeof RESULTS_REFUSED | undefined;
 
 /** The same ten minutes the owed-work card's other sources poll on. */
 const REFETCH_MS = 10 * 60 * 1000;
@@ -76,9 +79,15 @@ export const useResultsAwaitingReview = (enabled: boolean): { results: ResultsAw
             // IT DOES NOT CLEAR A GOOD ANSWER. A later failed poll leaves the last real list standing,
             // the same posture the drafts poll beside it takes: a network hiccup must not replace a
             // true count with anything.
-            .catch(() => {
+            .catch((failure) => {
                 if (mountedRef.current) {
-                    setResults((current) => (Array.isArray(current) ? current : RESULTS_UNREADABLE));
+                    // A refusal is an answer, not a hiccup: the role no longer reaches results, so the old list goes.
+                    if (isRefusedRead(failure)) {
+                        setResults(RESULTS_REFUSED);
+                        setPartial(false);
+                    } else {
+                        setResults((current) => (Array.isArray(current) ? current : RESULTS_UNREADABLE));
+                    }
                 }
             });
     }, [enabled, get]);

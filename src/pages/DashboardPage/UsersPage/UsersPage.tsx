@@ -1,3 +1,4 @@
+import { StaffSandboxModeSetting } from '../../../components/SandboxMode/StaffSandboxModeSetting';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invitationOutcomeNotice, type InvitationResult } from "../../../utils/staff/invitationOutcome";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -74,6 +75,8 @@ import { signInWords } from "../../../utils/staff/staffSignInStanding";
 // Radix <SelectItem> throws on an empty-string value, so the "All..." option uses this sentinel
 // (mapped back to '' - the no-filter state).
 const ALL_FILTER_VALUE = "__all__";
+// When the staff list is read again for someone who just joined and is not on it yet.
+const JOINED_REREAD_DELAYS_MS = [0, 3_000, 8_000, 20_000];
 // Why a row holds no role here, in its own words: a role that ran out of its dates was not turned off.
 const NOT_HELD_WORDS: Record<NotHeldReason, string> = {
   deactivated: "Deactivated",
@@ -84,7 +87,8 @@ const NOT_HELD_WORDS: Record<NotHeldReason, string> = {
 
 const UsersPage = () => {
   const navigate = useNavigate();
-  const { state: arrival } = useLocation() as { state?: { invitedName?: string; alreadyInvited?: boolean; outcome?: InvitationResult } };
+  const routed = useLocation();
+  const { state: arrival } = routed as { state?: { invitedName?: string; alreadyInvited?: boolean; outcome?: InvitationResult } };
   // What the Add Staff press did, in its own words: a missing result is never read as "sent".
   const arrivalNotice = arrival?.invitedName
     ? invitationOutcomeNotice(arrival.outcome ?? {
@@ -96,6 +100,14 @@ const UsersPage = () => {
       },
     }, arrival.invitedName)
     : undefined;
+  // The Add Staff outcome is said once: it is kept for this visit and cleared from the history entry, so coming
+  // back to Staff later, after they have joined, does not repeat it.
+  const [shownArrival] = useState(arrivalNotice);
+  useEffect(() => {
+    if (arrival?.invitedName) navigate(routed.pathname + routed.search, { replace: true, state: null });
+    // Once, on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const { userRole, USER_ROLES, getCognitoGroup, wpOrganization, currentUser } = useAuthServiceContext();
   const { canManage } = useStaffPermissionServiceContext();
   const { loading, error, practitionersList, loadPractitioners } = useFhirPractitioners();
@@ -172,7 +184,7 @@ const UsersPage = () => {
   // can find the person. Patients search name only; matching on a field they cannot see would let them probe
   // for staff emails by trial and error.
   const canSearchLoginEmail = !isPatient && canManageStaff;
-  const { invitations, unreadable: invitationsUnreadable, replace: replaceInvitation } =
+  const { invitations, unreadable: invitationsUnreadable, refused: invitationsRefused, replace: replaceInvitation, reload: reloadInvitations } =
     useStaffInvitations(!isPatient && canManageStaff);
   // Who cannot sign in: whether each current person's roles count, by the server's own grant read. Only whoever
   // manages staff asks, and only about people who hold a role now.
@@ -188,20 +200,25 @@ const UsersPage = () => {
   /*
    * Somebody who has just joined is on neither list without this: their invitation leaves once they hold a
    * role, and the staff list is cached for the session. Their invitation row stays until the role arrives,
-   * and the staff list is re-read once per newly joined role (ed-1 J1, 2026-10-03).
+   * and the staff list is re-read a few times, spaced out, because a new role can take a moment to be found.
    */
   const listedRoleIds = useMemo(
     () => new Set(practitionersList.flatMap(({ roles }) => roles.map((role) => role.id).filter((id): id is string => Boolean(id)))),
     [practitionersList],
   );
   const joinedUnlisted = useMemo(() => joinedNotYetListed(invitations, listedRoleIds), [invitations, listedRoleIds]);
-  const reReadFor = useRef(new Set<string>());
+  const reReadsFor = useRef(new Map<string, number>());
+  const [joinReread, setJoinReread] = useState(0);
   useEffect(() => {
-    const fresh = joinedUnlisted.map((invitation) => invitation.practitionerRoleId as string).filter((id) => !reReadFor.current.has(id));
-    if (fresh.length === 0 || !loadPractitioners) return;
-    fresh.forEach((id) => reReadFor.current.add(id));
-    void loadPractitioners(true);
-  }, [joinedUnlisted, loadPractitioners]);
+    const ids = joinedUnlisted.map((invitation) => invitation.practitionerRoleId as string);
+    const tries = Math.min(...ids.map((id) => reReadsFor.current.get(id) ?? 0));
+    if (ids.length === 0 || !loadPractitioners || tries >= JOINED_REREAD_DELAYS_MS.length) return;
+    const timer = window.setTimeout(() => {
+      ids.forEach((id) => reReadsFor.current.set(id, (reReadsFor.current.get(id) ?? 0) + 1));
+      void Promise.resolve(loadPractitioners(true)).catch(() => undefined).then(() => setJoinReread((n) => n + 1));
+    }, JOINED_REREAD_DELAYS_MS[tries]);
+    return () => window.clearTimeout(timer);
+  }, [joinedUnlisted, loadPractitioners, joinReread]);
 
   /*
    * Asked once, for anyone who is not a patient. Reaching this page at all already requires permission
@@ -328,7 +345,7 @@ const UsersPage = () => {
           : "";
 
       if (code && specialty) {
-        return `${code} (${specialty})`;
+        return `${code} · ${specialty}`;
       } else if (code) {
         return code;
       } else if (specialty) {
@@ -558,7 +575,7 @@ const UsersPage = () => {
                 {clinicianSetup && <SheetDescription className="ak-overlay__description">Seat assigned</SheetDescription>}
               </SheetHeader>
               <div className="ak-overlay__body flex-1">
-                {inviting && <FirstClinicianPanel showReadiness={false} onSetupChange={setClinicianSetup} onModeChange={setInviteMode} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} onDirtyChange={inviteDirty.report} />}
+                {inviting && <FirstClinicianPanel startWithInvitation showReadiness={false} onInvitationsChange={reloadInvitations} onSetupChange={setClinicianSetup} onModeChange={setInviteMode} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} onDirtyChange={inviteDirty.report} />}
               </div>
               <OverlayFooter />
               </OverlayFooterHost>
@@ -588,10 +605,10 @@ const UsersPage = () => {
         </>
       )}
 
-      {arrivalNotice && (
+      {shownArrival && (
         <>
-          <DismissibleAlert status={arrivalNotice.tone}>
-            {arrivalNotice.text}
+          <DismissibleAlert status={shownArrival.tone}>
+            {shownArrival.text}
           </DismissibleAlert>
           <Spacer margin="4" />
         </>
@@ -722,7 +739,12 @@ const UsersPage = () => {
             </div>
           )}
         </div>
-        {invitationsUnreadable && (
+        {invitationsRefused ? (
+          <DismissibleAlert status="warning">
+            Your access changed, so you can no longer manage staff invitations here.{" "}
+            <Button className="btn btn-blue-ghost-sm" onClick={() => window.location.reload()}>Reload to see your access</Button>
+          </DismissibleAlert>
+        ) : invitationsUnreadable && (
           <DismissibleAlert status="warning">
             We could not load invitations, so people who have not accepted yet are not shown.
           </DismissibleAlert>
@@ -772,7 +794,14 @@ const UsersPage = () => {
                   key={`invitation-${invitation.id}`}
                   invitation={invitation}
                   roleSummary={invitationRoleSummary(invitation)}
-                  onOpen={() => setOpenInvitation(invitation)}
+                  // Someone who has joined opens their staff record, even before the list has caught up with them.
+                  onOpen={() => {
+                    if (invitation.status === "accepted" && invitation.practitionerId && canManageStaff && organizationSetupComplete) {
+                      navigate(invitation.practitionerId, { relative: "route" });
+                      return;
+                    }
+                    setOpenInvitation(invitation);
+                  }}
                 />
               ))}
               {filteredPractitioners.map(
@@ -834,6 +863,8 @@ const UsersPage = () => {
                       // tablet they never appear. The row itself was the only control and it was a bare
                       // `div`. `akashic-docs/_CLAUDE/ui-findings-bugs.md` § B77.
                       role="button"
+                      // Named by the person and their status only, so the row is never mistaken for its own Give clinician seat button.
+                      aria-labelledby={`staff-row-${practitionerWithRoles.practitioner.id}-who staff-row-${practitionerWithRoles.practitioner.id}-status`}
                       tabIndex={rowIsActionable ? 0 : -1}
                       aria-disabled={rowIsActionable ? undefined : true}
                       onClick={(event: React.MouseEvent) =>
@@ -849,7 +880,7 @@ const UsersPage = () => {
                       }}
                       className={`ahr-list-card staff-directory-row group focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${canManageStaff && !organizationSetupComplete ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'}`}
                     >
-                      <div className="flex min-w-0 gap-3 items-center">
+                      <div id={`staff-row-${practitionerWithRoles.practitioner.id}-who`} className="flex min-w-0 gap-3 items-center">
                         {/* A photo when the person has one, their initials otherwise. */}
                         {practitionerWithRoles.practitioner.photo?.[0] ? (
                           <ProfilePhoto
@@ -897,6 +928,7 @@ const UsersPage = () => {
                           </div>
                         </div>
                       </div>
+                      <StaffSandboxModeSetting compact roles={practitionerWithRoles.roles} practitionerId={practitionerWithRoles.practitioner.id ?? ''} />
                       {/* THE ROW'S STATE, IN WORDS AT THE RIGHT, never an icon or a pill. Amber only for
                           a real gap; a provider deliberately kept staff-book-only is not broken, so it
                           reads plain. Deactivated outranks everything, because nothing else applies. */}
@@ -937,7 +969,7 @@ const UsersPage = () => {
                         const text = words.join(' · ');
                         // On a phone a short state keeps the name line, as the frame shows; a long one drops below.
                         return (
-                          <span className={text.length <= 24 ? 'staff-directory-status staff-directory-status--short' : 'staff-directory-status'}>
+                          <span id={`staff-row-${practitionerWithRoles.practitioner.id}-status`} className={text.length <= 24 ? 'staff-directory-status staff-directory-status--short' : 'staff-directory-status'}>
                             <RowStatus tone={tone}>{text}</RowStatus>
                           </span>
                         );

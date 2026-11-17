@@ -65,7 +65,11 @@ export const signInWords = (read: RoleStandingRead | undefined, heldRoles: reado
     if (refused.length === 0) return undefined;
     if (counted.length === 0) {
         const unsettled = account === 'unknown' || heldRoles.some(role => standingOf(role) !== 'not-counted');
-        return unsettled ? undefined : { text: 'Can’t sign in here', tone: 'attention' };
+        if (unsettled) return undefined;
+        // Say the next step: a role outside its dates is fixed on the role; anything else needs Akashic support.
+        const reasons = new Map(roles.map(role => [role.roleId, role.standing === 'counted' ? undefined : role.reason]));
+        const datesOnly = refused.every(role => reasons.get(role.id as string) === 'outside-period');
+        return { text: datesOnly ? 'Can’t sign in · Their role dates don’t include today' : 'Can’t sign in here · Contact Akashic support', tone: 'attention' };
     }
     if (refused.every(role => addsNothing(role, counted))) return undefined;
     return { text: 'One role isn’t working · Contact Akashic support', tone: 'attention' };

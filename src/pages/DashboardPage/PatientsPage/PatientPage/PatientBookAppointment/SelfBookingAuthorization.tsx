@@ -83,7 +83,7 @@ const NONE: ReadonlySet<ConsentInstrumentId> = new Set();
 
 const SelfBookingAuthorization = forwardRef<SelfBookingAuthorizationHandle, SelfBookingAuthorizationProps>(
   ({ organizationName, organizationId, onGateChange, subjectPatientId }, ref) => {
-    const { getConsentStatuses, getAgreement, agree } = useOrgAuthorizationServiceContext();
+    const { getConsentStatuses, getAnswerEligibility, getAgreement, agree } = useOrgAuthorizationServiceContext();
     const { actingAs, currentUser, wpOrganization } = useAuthServiceContext();
     const subjectName = actingAs?.subjectName?.trim() || undefined;
     // Whose booking answers these are. Statuses, ticks and recorded answers are kept for their owner only, withheld the
@@ -98,7 +98,7 @@ const SelfBookingAuthorization = forwardRef<SelfBookingAuthorizationHandle, Self
     // answer is published by the status read below, and read again before each answer is sent.
     const { limitation, begin, answering, readEligibility } = useProxyMayAnswerAgreements(subjectName ?? 'them', organizationId ?? '', {
       scope: [organizationId ?? '', subjectPatientId ?? ''].join('|'),
-      read: (transport) => getConsentStatuses(subjectPatientId, organizationId, transport),
+      read: (transport) => getAnswerEligibility(subjectPatientId, organizationId, transport),
     });
     const [attempt, setAttempt] = useState(0);
     const [tickedBy, setTickedBy] = useState<{ generation: number; set: ReadonlySet<ConsentInstrumentId> }>({ generation: owned.generation, set: NONE });
@@ -108,8 +108,9 @@ const SelfBookingAuthorization = forwardRef<SelfBookingAuthorizationHandle, Self
     const recorded = recordedBy.generation === owned.generation ? recordedBy.set : NONE;
     // The version the patient read, pinned when they agree; kept only for the practice and person it was read for.
     const documentsFor = [organizationId ?? '', actingAs?.subjectPatientId ?? '', subjectPatientId ?? ''].join('|');
-    const documentsRef = useRef<{ key: string; read: Partial<Record<ConsentInstrumentId, OrgAuthorizationAgreement>> }>({ key: documentsFor, read: {} });
-    if (documentsRef.current.key !== documentsFor) documentsRef.current = { key: documentsFor, read: {} };
+    const documentsRef = useRef<{ key: string; read: Partial<Record<ConsentInstrumentId, OrgAuthorizationAgreement>>;
+      pending: Partial<Record<ConsentInstrumentId, Promise<OrgAuthorizationAgreement>>> }>({ key: documentsFor, read: {}, pending: {} });
+    if (documentsRef.current.key !== documentsFor) documentsRef.current = { key: documentsFor, read: {}, pending: {} };
     const [openInstrument, setOpenInstrument] = useState<ConsentInstrumentId | null>(null);
     // The text and any failure carry the document they were read for, so one agreement's words never
     // show under another's title - agreeing there ticks the box of the one on screen.
@@ -154,6 +155,27 @@ const SelfBookingAuthorization = forwardRef<SelfBookingAuthorizationHandle, Self
         : []),
       [consent, recorded],
     );
+
+    // Load the documents while their questions are on screen, without recording an answer. Confirm
+    // joins an in-flight read and still checks current answering authority and each server-side version.
+    useEffect(() => {
+      if (!pending.length) return;
+      const reading = begin();
+      const cache = documentsRef.current;
+      for (const instrument of pending) {
+        if (cache.read[instrument] || cache.pending[instrument]) continue;
+        const read = Promise.resolve().then(() => getAgreement(organizationId, instrument, reading.transport)).then((document) => {
+          if (!reading.belongs() || documentsRef.current !== cache) throw new SaveRetiredError();
+          cache.read[instrument] = document;
+          return document;
+        }).finally(() => {
+          if (cache.pending[instrument] === read) delete cache.pending[instrument];
+        });
+        cache.pending[instrument] = read;
+        read.catch(() => undefined);
+      }
+      return () => reading.retire();
+    }, [pending, begin, getAgreement, organizationId, documentsFor, owner]);
 
     const refusedBySubject = useMemo(
       () => !!consent && BOOKING_AGREEMENT_ORDER.some((id) => consent.instruments[id] === 'declined' || consent.instruments[id] === 'withdrawn'),
@@ -245,50 +267,86 @@ const SelfBookingAuthorization = forwardRef<SelfBookingAuthorizationHandle, Self
         );
       }
 
-      // One at a time, and each success is kept, so a retry only sends what did not land. Access is confirmed
-      // afresh before every answer, and the run stops the moment what it was started for changes.
+      // Every answer is sent together and each success is kept, so a retry only sends what did not land. Access is
+      // confirmed afresh once, just before the answers go, and nothing is kept once what they were started for changes.
       const operation = begin();
       const cache = documentsRef.current;
       const forGeneration = owned.current();
       const forOwner = owner;
-      for (const instrument of pending) {
-        try {
-          const document = cache.read[instrument] ?? await getAgreement(organizationId, instrument, operation.transport);
-          if (!operation.belongs() || documentsRef.current !== cache) throw new SaveRetiredError();
-          cache.read[instrument] = document;
-          await operation.admitSend();
-          await agree({
-            captureMethod: 'portal-pending',
-            agreedVersion: document.version,
-            instrument,
-          }, organizationId, operation.transport);
-          operation.admit();
-          if (owned.current() !== forGeneration) throw new SaveRetiredError();
-          setRecordedBy((current) => ({ generation: forGeneration, set: new Set(current.generation === forGeneration ? current.set : NONE).add(instrument) }));
-          announceAgreementRecorded(instrument, forOwner);
-        } catch (error) {
-          if (isAgreementAuthorityLost(error)) {
-            throw new SelfBookingAuthorizationRefusal("authorization-record-failed", "This appointment was not booked. We could not confirm that you can answer these agreements for them. Contact the practice for help.", error);
-          }
-          if (isSaveRetired(error)) {
-            throw new SelfBookingAuthorizationRefusal(
-              "authorization-record-failed",
-              "This appointment was not booked. The visit details changed before the agreements were answered. Check your choices and try again.",
-              error,
-            );
-          }
-          console.error('Failed to record the agreement while booking:', error);
-          const denied = deniedOutright(error);
-          const reason = denied
-            ? DENIED_MESSAGE
-            : relayServerFailure(error, `Your agreement to the ${orgAgreementName(instrument)} could not be recorded. Please try again.`);
-          throw new SelfBookingAuthorizationRefusal(
+      const refusalFor = (instrument: ConsentInstrumentId, error: unknown): SelfBookingAuthorizationRefusal => {
+        if (error instanceof SelfBookingAuthorizationRefusal) return error;
+        if (isAgreementAuthorityLost(error)) {
+          return new SelfBookingAuthorizationRefusal("authorization-record-failed", "This appointment was not booked. We could not confirm that you can answer these agreements for them. Contact the practice for help.", error);
+        }
+        if (isSaveRetired(error)) {
+          return new SelfBookingAuthorizationRefusal(
             "authorization-record-failed",
-            `This appointment was not booked. ${reason}`,
+            "This appointment was not booked. The visit details changed before the agreements were answered. Check your choices and try again.",
             error,
           );
         }
+        console.error('Failed to record the agreement while booking:', error);
+        const denied = deniedOutright(error);
+        const reason = denied
+          ? DENIED_MESSAGE
+          : relayServerFailure(error, `Your agreement to the ${orgAgreementName(instrument)} could not be recorded. Please try again.`);
+        return new SelfBookingAuthorizationRefusal(
+          "authorization-record-failed",
+          `This appointment was not booked. ${reason}`,
+          error,
+        );
+      };
+      // The documents are read side by side up front; one that cannot be read stops the run before anything is sent.
+      const reads = new Map(pending.filter((instrument) => !cache.read[instrument]).map((instrument) => {
+        const read = cache.pending[instrument] ?? getAgreement(organizationId, instrument, operation.transport);
+        read.catch(() => undefined);
+        return [instrument, read] as const;
+      }));
+      const documents: { instrument: ConsentInstrumentId; version: number }[] = [];
+      for (const instrument of pending) {
+        try {
+          const document = cache.read[instrument] ?? await reads.get(instrument)!;
+          if (!operation.belongs() || documentsRef.current !== cache) throw new SaveRetiredError();
+          cache.read[instrument] = document;
+          documents.push({ instrument, version: document.version });
+        } catch (error) {
+          throw refusalFor(instrument, error);
+        }
       }
+      try {
+        await operation.admitSend();
+      } catch (error) {
+        throw refusalFor(pending[0], error);
+      }
+      const sent = await Promise.allSettled(documents.map(async ({ instrument, version }) => {
+        try {
+          await agree({ captureMethod: 'portal-pending', agreedVersion: version, instrument }, organizationId, operation.transport);
+        } catch (error) {
+          const failure = error as { status?: number; body?: { status?: string } } | undefined;
+          if (failure?.status === 409 && failure.body?.status === 'stale' && operation.belongs()) {
+            delete cache.read[instrument];
+            setTickedBy((current) => {
+              if (current.generation !== forGeneration) return current;
+              const set = new Set(current.set); set.delete(instrument);
+              return { ...current, set };
+            });
+            throw new SelfBookingAuthorizationRefusal('authorization-record-failed',
+              `This appointment was not booked. The ${orgAgreementName(instrument)} changed. Read it and agree again before booking.`, error);
+          }
+          throw error;
+        }
+        operation.admit();
+        if (owned.current() !== forGeneration) throw new SaveRetiredError();
+        setRecordedBy((current) => ({ generation: forGeneration, set: new Set(current.generation === forGeneration ? current.set : NONE).add(instrument) }));
+        announceAgreementRecorded(instrument, forOwner);
+      }));
+      // A change of visit or of authority explains the whole run, so it is told first; otherwise the first agreement,
+      // in the usual order, that did not land is named.
+      const failures = sent.flatMap((result, index) => result.status === 'rejected'
+        ? [{ instrument: documents[index].instrument, error: result.reason as unknown }]
+        : []);
+      const failure = failures.find(({ error }) => isSaveRetired(error) || isAgreementAuthorityLost(error)) ?? failures[0];
+      if (failure) throw refusalFor(failure.instrument, failure.error);
     }, [gate, organizationName, organizationId, pending, getAgreement, agree, subjectPatientId, limitation, begin, owned.current, owner]);
 
     useImperativeHandle(ref, () => ({ recordAnswer }), [recordAnswer]);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ArrowLeft, LifeBuoy } from "lucide-react";
 
 import { usePatientSupportService } from "../../services/PatientSupportService.tsx";
@@ -20,6 +20,7 @@ import { Input } from "../ui/input.tsx";
 export type PatientSupportTicketFormProps = {
     /** Back to the conversation. The panel stays open either way. */
     onBack: () => void;
+    backLabel?: string;
     /** The surface being helped with, in the reader's terms. */
     workspace: string;
     /** The in-app route, so support can open the screen rather than ask which one. */
@@ -30,11 +31,14 @@ export type PatientSupportTicketFormProps = {
 
 export const PatientSupportTicketForm = ({
     onBack,
+    backLabel = "Back to the assistant",
     workspace,
     route,
     lastQuestion,
 }: PatientSupportTicketFormProps) => {
     const { submitPatientSupportTicket } = usePatientSupportService();
+    const formId = useId();
+    const subjectId = `${formId}-subject`;
 
     const [subject, setSubject] = useState("");
     const [body, setBody] = useState("");
@@ -92,7 +96,7 @@ export const PatientSupportTicketForm = ({
                     onClick={onBack}
                     className="mt-3 self-start text-sm font-medium text-primary underline underline-offset-2 hover:no-underline"
                 >
-                    Back to the assistant
+                    {backLabel}
                 </button>
             </div>
         );
@@ -107,7 +111,7 @@ export const PatientSupportTicketForm = ({
                     className="flex items-center gap-1.5 text-sm font-medium text-primary hover:underline"
                 >
                     <ArrowLeft className="size-3.5" aria-hidden="true" />
-                    Back to the assistant
+                    {backLabel}
                 </button>
 
                 <p className="mt-3 flex items-center gap-1.5 text-sm font-medium text-ink-strong">
@@ -119,20 +123,20 @@ export const PatientSupportTicketForm = ({
                 </p>
 
                 <form
-                    id="ahr-patient-support-ticket"
+                    id={formId}
                     onSubmit={submit}
                     className="mt-3 space-y-3"
                 >
                     {/* `htmlFor` and an `id` rather than a label wrapped round the field: `Input` is a
                         component, so a wrapping label associates with nothing a browser can see. The
                         textarea below wraps because it is a real `<textarea>`. */}
-                    <label htmlFor="ahr-patient-support-subject" className="block">
+                    <label htmlFor={subjectId} className="block">
                         <span className="text-sm font-medium text-ink-strong">
                             What is it about?
                         </span>
                     </label>
                     <Input
-                        id="ahr-patient-support-subject"
+                        id={subjectId}
                         value={subject}
                         onChange={(event) => setSubject(event.target.value)}
                         placeholder="One line"
@@ -187,7 +191,7 @@ export const PatientSupportTicketForm = ({
             <div className="shrink-0 border-t border-border p-3">
                 <button
                     type="submit"
-                    form="ahr-patient-support-ticket"
+                    form={formId}
                     disabled={sending || !subject.trim() || !body.trim()}
                     className="btn btn-green w-full"
                 >

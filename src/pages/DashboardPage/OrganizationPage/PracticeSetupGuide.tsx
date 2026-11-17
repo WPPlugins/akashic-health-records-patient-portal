@@ -42,14 +42,15 @@ export const SETUP_STEP_COPY: Record<SetupStepId, StepCopy> = {
   },
   services: {
     todo: "Add your services",
-    todoDetail: "Categories of care. Each clinician's own services and hours are added when you set them up.",
+    todoDetail: "Choose Done adding services to complete this step. Each clinician's services and hours come next.",
     next: "add your services",
     hint: "every top-level category of care your practice offers.",
     done: "Practice services added",
   },
   clinician: {
-    todo: "Invite your first clinician",
-    next: "invite your first clinician",
+    todo: "Set up your first clinician",
+    todoDetail: "Invite them or add yourself. After they accept, give them a seat, services and working hours.",
+    next: "set up your first clinician",
     hint: "they accept, then a seat, services and availability so patients can book them.",
     done: "First clinician ready",
   },
@@ -86,6 +87,8 @@ export const AGENCY_STEP_COPY: Partial<Record<SetupStepId, Partial<StepCopy>>> =
 
 export const setupStepCopy = (id: SetupStepId, agency: boolean): StepCopy =>
   agency ? { ...SETUP_STEP_COPY[id], ...AGENCY_STEP_COPY[id] } : SETUP_STEP_COPY[id];
+
+const STEP_COUNT_WORDS: Record<number, string> = { 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight" };
 
 type PracticeSetupGuideProps = {
   agency: boolean;
@@ -215,7 +218,7 @@ const PracticeSetupGuide = ({ agency, steps, doneDetail, doneTitle, todoTitle, t
           {/* The deck's first visit names the count; once a step is done, the footer drops it. */}
           <div className="practice-setup__later">
             {laterNote ?? (done === 0
-              ? `You can add your logo and the rest of your staff later — complete these ${steps.length === 6 ? "six" : "five"} steps to prepare for appointments.`
+              ? `You can add your logo and the rest of your staff later — complete these ${STEP_COUNT_WORDS[steps.length] ?? steps.length} steps to prepare for appointments.`
               : "You can add your logo and the rest of your staff later.")}
           </div>
         </>

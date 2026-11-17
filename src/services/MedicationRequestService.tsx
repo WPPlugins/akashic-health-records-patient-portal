@@ -1,4 +1,5 @@
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
+import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -157,16 +158,18 @@ export const useMedicationRequestService = () => {
         return get<Bundle<MedicationRequest>>(`${API_URL}/MedicationRequest/${id}/_history`, options);
     }, [get]);
 
-    const createMedicationRequest = useCallback(async (medicationRequest: MedicationRequest, transport?: SaveTransport): Promise<MedicationRequest> => {
+    // `source`: the clinician's own-entry answer; with it the server builds the record and records where it came from.
+    const createMedicationRequest = useCallback(async (medicationRequest: MedicationRequest, transport?: SaveTransport, source?: EntrySource): Promise<MedicationRequest> => {
         let params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(medicationRequest.subject) as string);
 
-        return post<MedicationRequest>(`${API_URL}/MedicationRequest?${params.toString()}`, medicationRequest, { ...transport });
+        return post<MedicationRequest>(`${API_URL}/MedicationRequest?${params.toString()}`,
+            source ? ownEntryBody('nativeEntry', medicationRequest, source) : medicationRequest, { ...transport });
     }, [post, extractReferenceId]);
 
-    const updateMedicationRequest = useCallback(async (medicationRequest: MedicationRequest): Promise<MedicationRequest> => {
-        return put<MedicationRequest>(`${API_URL}/MedicationRequest/${medicationRequest.id}`, medicationRequest);
+    const updateMedicationRequest = useCallback(async (medicationRequest: MedicationRequest, source?: EntrySource): Promise<MedicationRequest> => {
+        return put<MedicationRequest>(`${API_URL}/MedicationRequest/${medicationRequest.id}`, source ? ownEntryBody('nativeEdit', medicationRequest, source) : medicationRequest);
     }, [put]);
 
     const deleteMedicationRequest = useCallback(async (medicationRequest: MedicationRequest): Promise<MedicationRequest> => {

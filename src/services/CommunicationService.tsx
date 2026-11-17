@@ -6,6 +6,9 @@ import { useCapabilityServiceContext } from './CapabilityService';
 import { FRONT_DESK_POOL_CHANNEL, parsePoolThreadId, readFrontDeskPoolNotice, withThreadPoolKey } from '../utils/messaging/poolThread';
 import { createPoolPingReread } from '../utils/messaging/poolPingReread';
 import { newerEdition } from '../utils/messaging/messageEdition';
+import type { ThreadMessageReadState } from '../utils/messaging/messagePreview';
+import { isAsOfIncomplete } from '../utils/searchTruncation';
+import { mayMissRecentWrite } from '../utils/recentWritesUnresolved';
 import { isEncounterRoomThreadId } from '../utils/encounterRoomThread';
 import { useOptionalWebSocketServiceContext } from './WebSocketService';
 import { STAFF_INBOX_THREAD_TYPES, belongsInStaffInbox } from '../utils/messaging/staffInboxThreads';
@@ -49,6 +52,7 @@ import { isRefusedRead } from '../utils/fetchFailureMessage';
 import type { NameRead } from '../utils/messaging/counterpartyRowName';
 import { readMyProxies } from '../hooks/useMyProxies';
 import { SaveRetiredError } from '../utils/saveOperation';
+import { recordListedThreadPasses, recordThreadPasses } from '../utils/messaging/threadPasses';
 
 /** The id-only notice the server sends a patient's helpers when a message arrives in one of the patient's threads. */
 const MESSAGE_THREAD_UPDATED = 'message.thread.updated';
@@ -131,6 +135,7 @@ interface ActionContext { scope: string; lifetime: number; key: string | null; p
 interface CommunicationThread {
     request: CommunicationRequest;
     messages: Communication[];
+    messageReadState: ThreadMessageReadState;
     unreadCount: number;
     lastActivity: Date;
     threadId?: string;
@@ -179,6 +184,8 @@ interface CommunicationRequestDisplayFields {
 }
 
 const FHIR_ID = /^[A-Za-z0-9.-]{1,64}$/;
+const threadMessageReadState = (bundle: Bundle<Communication>): ThreadMessageReadState =>
+    isSearchTruncated(bundle) || isAsOfIncomplete(bundle) || mayMissRecentWrite(bundle) ? 'partial' : 'complete';
 
 const createLegacyThreadShell = (
     threadId: string,
@@ -381,6 +388,9 @@ export const useCommunicationService = () => {
     const [patientCommunicationRequests, setPatientCommunicationRequests] = useState<CommunicationRequest[]>([]);
     const [staffCommunicationRequests, setStaffCommunicationRequests] = useState<CommunicationRequest[]>([]);
     const [communicationThreads, setCommunicationThreads] = useState<Map<string, CommunicationThread>>(new Map());
+    // A later read must not restore a message this opening has already removed.
+    const removedMessages = useRef(new Set<string>());
+    const removedThreads = useRef(new Set<string>());
     // WHETHER THE LOAD HAS FINISHED, AS STATE RATHER THAN AS THE REF BESIDE IT.
     //
     // `initializationRef.current.initialized` already tracks exactly this and cannot be read by a
@@ -441,6 +451,8 @@ export const useCommunicationService = () => {
         scope?: string;
         /** The viewing lifetime it started in. A scope left and come back to is a new lifetime, not this one. */
         lifetime?: number;
+        /** A thread opened after this read began is newer than its listing snapshot. */
+        opened?: Map<string, CommunicationRequest>;
     }>({
         initialized: false,
         initializing: false,
@@ -747,6 +759,9 @@ export const useCommunicationService = () => {
             return request;
         }
 
+        const run = initializationRef.current;
+        if (owns() && run.initializing && runIsCurrent(run)) run.opened?.set(requestId, request);
+
         if (currentUser?.fhir?.resourceType === 'Practitioner') {
             setPatientCommunicationRequests(prev => (owns() ? dedupeCommunicationRequests([request, ...prev.filter(req => req.id !== requestId)]) : prev));
         } else {
@@ -754,7 +769,7 @@ export const useCommunicationService = () => {
         }
 
         return request;
-    }, [createDirectThreadShellRequest, currentUser]);
+    }, [createDirectThreadShellRequest, currentUser, runIsCurrent]);
 
     // Written into the bucket and under the listing scope the caller started in, never ones recaptured now.
     const cacheDirectThread = useCallback((thread: DirectThread, shellRequest: CommunicationRequest | undefined, origin: { key: string | null; scope: string }) => {
@@ -973,9 +988,9 @@ export const useCommunicationService = () => {
         return localOnly.length === 0 ? kept : [...kept, ...localOnly];
     }, []);
 
-    const createCommunicationThread = useCallback((request: CommunicationRequest, messages: Communication[], forcedThreadId?: string): CommunicationThread => {
+    const createCommunicationThread = useCallback((request: CommunicationRequest, messages: Communication[], forcedThreadId?: string, messageReadState: ThreadMessageReadState = 'complete'): CommunicationThread => {
         // Fetched bundles arrive in arbitrary order (the Communication search has no _sort) - sort chronologically so every consumer can rely on it.
-        const sortedMessages = [...messages].sort((a, b) =>
+        const sortedMessages = (messageReadState === 'refused' ? [] : messages.filter(message => !message.id || !removedMessages.current.has(message.id))).sort((a, b) =>
             new Date(a.sent || a.meta?.lastUpdated || 0).getTime()
             - new Date(b.sent || b.meta?.lastUpdated || 0).getTime()
         );
@@ -993,6 +1008,7 @@ export const useCommunicationService = () => {
         return {
             request,
             messages: sortedMessages,
+            messageReadState,
             unreadCount,
             lastActivity,
             threadId
@@ -1023,6 +1039,8 @@ export const useCommunicationService = () => {
             setPatientCommunicationRequests([]);
             setStaffCommunicationRequests([]);
             setCommunicationThreads(new Map());
+            removedMessages.current.clear();
+            removedThreads.current.clear();
             setCommunicationDataLoaded(false);
             activeThreadId.current = null;
             initializationRef.current = {
@@ -1037,6 +1055,8 @@ export const useCommunicationService = () => {
             setPatientCommunicationRequests([]);
             setStaffCommunicationRequests([]);
             setCommunicationThreads(new Map());
+            removedMessages.current.clear();
+            removedThreads.current.clear();
             // The previous chart's answer is not this one's. Without this, moving between two patients
             // would leave the flag true and a consumer would read the old identity's emptiness as this
             // identity's zero - the same defect one chart to the left.
@@ -1053,6 +1073,8 @@ export const useCommunicationService = () => {
             setPatientCommunicationRequests([]);
             setStaffCommunicationRequests([]);
             setCommunicationThreads(new Map());
+            removedMessages.current.clear();
+            removedThreads.current.clear();
             setCommunicationDataLoaded(false);
             activeThreadId.current = null;
         }
@@ -1186,6 +1208,7 @@ export const useCommunicationService = () => {
         const response = await get<{ threads?: unknown; complete?: unknown }>(`${API_URL}/Communication/thread`);
         if (!Array.isArray(response?.threads)) throw new Error('Malformed thread listing: no thread list');
         if (response.complete !== undefined && typeof response.complete !== 'boolean') throw new Error('Malformed thread listing: completeness');
+        recordListedThreadPasses(response.threads as { threadId?: unknown; staffPasses?: unknown; passedToYou?: unknown }[]);
         return { threads: response.threads as DirectThread[], complete: response.complete !== false };
     }, [get, mayCall]);
 
@@ -1197,8 +1220,9 @@ export const useCommunicationService = () => {
         return put<CommunicationRequest>(`${API_URL}/CommunicationRequest/${request.id}`, request);
     }, [put]);
 
-    const createCommunication = useCallback(async (communication: Communication, send?: SendOperation): Promise<Communication> => {
-        return post<Communication>(`${API_URL}/Communication`, communication, { admit: send?.admit });
+    // `organizationId` names the thread's practice where none is selected, as on the patients site.
+    const createCommunication = useCallback(async (communication: Communication, send?: SendOperation, organizationId?: string): Promise<Communication> => {
+        return post<Communication>(`${API_URL}/Communication`, communication, { admit: send?.admit, ...(organizationId ? { organizationId } : {}) });
     }, [post]);
 
     // Settles this sender's own send whose answer was lost: whether it was sent, judged by the server alone.
@@ -1273,6 +1297,15 @@ export const useCommunicationService = () => {
             if (conflict) return conflict;
             throw error;
         }
+    }, [post]);
+
+    // The desk passes a patient's conversation to a member of staff, who may then read it and answer the patient themselves.
+    const passFrontDeskThread = useCallback(async (threadId: string, practitionerId: string): Promise<void> => {
+        const answer = await post<{ staffPasses?: unknown }>(
+            `${API_URL}/Communication/thread/${encodeURIComponent(threadId)}/pass`,
+            { practitionerId },
+        );
+        recordThreadPasses(threadId, answer?.staffPasses);
     }, [post]);
 
     const resolveFrontDeskThread = useCallback(async (
@@ -1377,12 +1410,14 @@ export const useCommunicationService = () => {
         const owns = () => actionCurrent(context);
         const thread = await resolveDirectThread(patientId, targetStaffAccountId, targetStaffRole, organizationId);
         if (!owns()) throw new SaveRetiredError();
+        // A patient's new conversation is answered with the front desk's; it is never filed under the person they chose.
+        const deskAnswer = thread.threadType === 'pool';
         const normalizedThread: DirectThread = {
             ...thread,
             patientId: thread.patientId || patientId,
             organizationId: thread.organizationId || organizationId,
-            staffAccountId: thread.staffAccountId || targetStaffAccountId,
-            staffRole: thread.staffRole || targetStaffRole
+            staffAccountId: deskAnswer ? thread.staffAccountId ?? null : thread.staffAccountId || targetStaffAccountId,
+            staffRole: deskAnswer ? thread.staffRole ?? null : thread.staffRole || targetStaffRole
         };
         // Independent reads, so neither waits on the other.
         const [bundle, shell] = await Promise.all([
@@ -1397,7 +1432,7 @@ export const useCommunicationService = () => {
 
         // The server's answer, plus anything we hold that it has not published yet - see
         // `keepLocalOnlyMessages`. Built inside the setter so the merge reads the CURRENT state.
-        let commThread = createCommunicationThread(shell, messages, normalizedThread.threadId);
+        let commThread = createCommunicationThread(shell, messages, normalizedThread.threadId, threadMessageReadState(bundle));
 
         setCommunicationThreads(prev => {
             if (!owns()) return prev;
@@ -1406,6 +1441,7 @@ export const useCommunicationService = () => {
                 shell,
                 keepLocalOnlyMessages(messages, prev.get(thread.threadId)),
                 normalizedThread.threadId,
+                threadMessageReadState(bundle),
             );
             updated.set(thread.threadId, commThread);
             return updated;
@@ -1465,7 +1501,7 @@ export const useCommunicationService = () => {
         // yet indexed the reply the desk had just sent - so the sender's own message vanished a moment
         // after appearing. Built inside the setter so the merge reads the CURRENT state.
         let commThread: CommunicationThread = {
-            ...createCommunicationThread(shell, messages, normalizedThread.threadId),
+            ...createCommunicationThread(shell, messages, normalizedThread.threadId, threadMessageReadState(bundle)),
             claim,
         };
 
@@ -1477,6 +1513,7 @@ export const useCommunicationService = () => {
                     shell,
                     keepLocalOnlyMessages(messages, prev.get(thread.threadId)),
                     normalizedThread.threadId,
+                    threadMessageReadState(bundle),
                 ),
                 claim,
             };
@@ -1489,14 +1526,17 @@ export const useCommunicationService = () => {
     }, [cacheDirectThread, createCommunicationThread, createDirectThreadShellRequest, enrichDirectThreadShellRequest, fetchCommunicationByThread, keepLocalOnlyMessages, resolveFrontDeskThread, unpackBundle, upsertDirectThreadShellIntoState, startAction, actionCurrent]);
 
     // With a transport, every PUT is admitted by it right before it is sent, and one it stops is left out of the answer.
-    const saveCommunicationBundle = useCallback(async (resources: Communication[], transport?: SaveTransport) => {
+    // `organizationId` names the thread's practice for a page that belongs to none, as a send does.
+    const saveCommunicationBundle = useCallback(async (resources: Communication[], transport?: SaveTransport, organizationId?: string) => {
         if (!resources || resources.length === 0) {
             return [];
         }
 
         const updatePromises = resources.map((resource: Communication) =>
-            put<Communication>(`${API_URL}/Communication/${resource.id}`, resource,
-                transport ? { admit: transport.admit, signal: transport.signal, onSend: transport.onSend, dispatch: transport.dispatch } : {})
+            put<Communication>(`${API_URL}/Communication/${resource.id}`, resource, {
+                ...(transport ? { admit: transport.admit, signal: transport.signal, onSend: transport.onSend, dispatch: transport.dispatch } : {}),
+                ...(organizationId ? { organizationId } : {}),
+            })
                 .catch(error => {
                     console.error(`Error updating Communication/${resource.id}:`, error);
                     return null;
@@ -1564,12 +1604,13 @@ export const useCommunicationService = () => {
             userId: trackedId,
             scope: requestScope,
             lifetime: runLifetime,
+            opened: new Map(),
         };
         initializationRef.current = run;
         const runCacheKey = liveCacheKey.current;
         const publishListing = (state: ThreadListingState) => setThreadListing({ scope: requestScope, lifetime: runLifetime, state });
         // A run that outlived its identity or viewing lifetime publishes and caches nothing, names included.
-        const runRetired = () => initializationRef.current !== run || liveNameLifetime() !== runLifetime;
+        const runRetired = () => initializationRef.current !== run || !runIsCurrent(run);
 
         try {
             let patientRequests: CommunicationRequest[] = [];
@@ -1906,74 +1947,83 @@ export const useCommunicationService = () => {
             patientRequests = dedupeCommunicationRequests([
                 ...cachedShellRequests.filter((request) => !shellIdsSupersededByRealRequests.has(request.id as string)),
                 ...patientRequests,
+                ...(run.opened?.values() ?? []),
             ]);
 
             if (runRetired()) {
                 return;
             }
 
-            setPatientCommunicationRequests(patientRequests);
-            setStaffCommunicationRequests(staffRequests);
+            patientRequests = patientRequests.filter(request => !request.id || !removedThreads.current.has(request.id));
+            staffRequests = staffRequests.filter(request => !request.id || !removedThreads.current.has(request.id));
+            setPatientCommunicationRequests(prev => runRetired() ? prev : patientRequests);
+            setStaffCommunicationRequests(prev => runRetired() ? prev : staffRequests);
 
             const allRequests = dedupeCommunicationRequests([...patientRequests, ...staffRequests]);
-            const threadsMap = new Map<string, CommunicationThread>();
-
-            const fetchPromises = allRequests
-                .filter(request => request.id)
-                .map(async (request) => {
-                    try {
-                        const requestId = request.id as string;
-                        let msgBundle: Bundle<Communication>;
-
-                        try {
-                            msgBundle = await fetchCommunicationByThread(requestId);
-                        } catch (threadError) {
-                            console.warn(`Thread-based fetch failed for ${requestId}, falling back to CommunicationRequest lookup.`, threadError);
-                            msgBundle = await fetchCommunication(request);
-                        }
-
-                        let messages: Communication[] = unpackBundle(msgBundle);
-
-                        if (messages.length === 0) {
-                            try {
-                                const fallbackBundle = await fetchCommunication(request);
-                                const fallbackMessages: Communication[] = unpackBundle(fallbackBundle);
-                                messages = fallbackMessages.length > 0 ? fallbackMessages : messages;
-                            } catch (fallbackError) {
-                                console.warn(`CommunicationRequest fallback fetch failed for ${requestId}.`, fallbackError);
-                            }
-                        }
-                        const thread = createCommunicationThread(request, messages, requestId);
-                        threadsMap.set((thread.threadId || request.id) as string, thread);
-                    } catch (error) {
-                        console.error(`Error fetching messages for request ${request.id}:`, error);
-                        const thread = createCommunicationThread(request, [], request.id as string);
-                        threadsMap.set((thread.threadId || request.id) as string, thread);
-                    }
+            const listedIds = new Set(allRequests.map(request => request.id).filter((id): id is string => !!id));
+            setCommunicationThreads(prev => {
+                if (runRetired()) return prev;
+                const next = new Map(prev);
+                allRequests.forEach(request => {
+                    if (!request.id || removedThreads.current.has(request.id)) return;
+                    const existing = prev.get(request.id);
+                    next.set(request.id, { ...createCommunicationThread(request, existing?.messages ?? [], request.id), messageReadState: existing?.messageReadState === 'refused' ? 'refused' : 'pending' });
                 });
+                return next;
+            });
+
+            const fetchPromises = allRequests.filter(request => request.id).map(async request => {
+                const requestId = request.id as string;
+                let messages: Communication[] = [];
+                let messageReadState: ThreadMessageReadState = 'complete';
+                try {
+                    let msgBundle: Bundle<Communication>;
+                    let legacyRead = false;
+                    try {
+                        msgBundle = await fetchCommunicationByThread(requestId, { admit: () => {
+                            if (runRetired()) throw new SaveRetiredError();
+                        } });
+                    } catch (error) {
+                        if (runRetired()) return;
+                        if (isRefusedRead(error) || !FHIR_ID.test(requestId)) throw error;
+                        msgBundle = await fetchCommunication(request);
+                        legacyRead = true;
+                    }
+                    messages = unpackBundle(msgBundle);
+                    messageReadState = threadMessageReadState(msgBundle);
+                    if (messages.length === 0 && !legacyRead && FHIR_ID.test(requestId)) {
+                        try {
+                            if (runRetired()) return;
+                            const fallback = await fetchCommunication(request);
+                            messages = unpackBundle(fallback);
+                            if (threadMessageReadState(fallback) === 'partial') messageReadState = 'partial';
+                        } catch {
+                            messageReadState = 'failed';
+                        }
+                    }
+                } catch (error) {
+                    if (runRetired()) return;
+                    console.error(`Error fetching messages for request ${requestId}:`, error);
+                    messageReadState = isRefusedRead(error) ? 'refused' : 'failed';
+                }
+                if (runRetired()) return;
+                setCommunicationThreads(prev => {
+                    if (runRetired() || !listedIds.has(requestId) || removedThreads.current.has(requestId)) return prev;
+                    const previousThread = prev.get(requestId);
+                    const readState = messageReadState === 'failed' && previousThread?.messageReadState === 'refused' ? 'refused' : messageReadState;
+                    const kept = readState === 'refused' ? [] : keepLocalOnlyMessages(messages, previousThread);
+                    const next = new Map(prev);
+                    next.set(requestId, createCommunicationThread(request, kept, requestId, readState));
+                    return next;
+                });
+            });
 
             await Promise.all(fetchPromises);
-            if (runRetired()) {
-                return;
-            }
-            // A re-initialisation right after a send re-reads every thread, and the search can lag the
-            // write: the desk's own note vanished from a Staff only thread until a reload. So, as the
-            // per-thread re-reads do, the server's answer wins for everything it returned and only what it
-            // has not mentioned yet survives alongside it.
-            setCommunicationThreads((prev) => {
-                // Checked where React runs it, which can be after a successor run has published its own map.
-                if (runRetired()) return prev;
-                const merged = new Map(threadsMap);
-                merged.forEach((thread, threadId) => {
-                    const kept = keepLocalOnlyMessages(thread.messages, prev.get(threadId));
-                    if (kept !== thread.messages) {
-                        merged.set(threadId, createCommunicationThread(thread.request, kept, threadId));
-                    }
-                });
-                return merged;
-            });
+            if (runRetired()) return;
+            // Each body is already published; completion must not replay an older snapshot over a later change.
+            setCommunicationThreads(prev => runRetired() ? prev : new Map([...prev].filter(([id]) => listedIds.has(id) || run.opened?.has(id))));
             run.initialized = true;
-            setCommunicationDataLoaded(true);
+            setCommunicationDataLoaded(prev => runRetired() ? prev : true);
 
         } catch (error: unknown) {
             if (runRetired()) return;
@@ -2139,7 +2189,8 @@ export const useCommunicationService = () => {
                         const recalculatedThread = createCommunicationThread(
                             prevThread.request,
                             prevThread.messages,
-                            prevThread.threadId || previousActiveThread
+                            prevThread.threadId || previousActiveThread,
+                            prevThread.messageReadState,
                         );
                         updated.set(previousActiveThread, recalculatedThread);
                     }
@@ -2151,7 +2202,8 @@ export const useCommunicationService = () => {
                         const recalculatedThread = createCommunicationThread(
                             newThread.request,
                             newThread.messages,
-                            newThread.threadId || threadOrRequestId
+                            newThread.threadId || threadOrRequestId,
+                            newThread.messageReadState,
                         );
                         updated.set(threadOrRequestId, recalculatedThread);
                     }
@@ -2202,7 +2254,7 @@ export const useCommunicationService = () => {
             const updated = new Map(prev);
             const existingThread = updated.get(requestId);
             const preservedMessages = existingThread?.messages || [];
-            const newThread = createCommunicationThread(request, preservedMessages, requestId);
+            const newThread = createCommunicationThread(request, preservedMessages, requestId, existingThread?.messageReadState ?? 'pending');
 
             updated.set(requestId, newThread);
             return updated;
@@ -2237,6 +2289,7 @@ export const useCommunicationService = () => {
                 existingRequest,
                 [],
                 existingRequest.id as string,
+                'pending',
             );
 
             setCommunicationThreads(prev => {
@@ -2264,7 +2317,7 @@ export const useCommunicationService = () => {
         const createdRequest = await createCommunicationRequest(request);
         addCommunicationRequestToState(createdRequest);
 
-        const thread = createCommunicationThread(createdRequest, [], createdRequest.id as string);
+        const thread = createCommunicationThread(createdRequest, [], createdRequest.id as string, 'pending');
 
         setCommunicationThreads(prev => {
             const updated = new Map(prev);
@@ -2323,7 +2376,7 @@ export const useCommunicationService = () => {
             const updated = new Map(prev);
             const existingThread = updated.get(requestId);
             const preservedMessages = existingThread?.messages || [];
-            const updatedThread = createCommunicationThread(request, preservedMessages, requestId);
+            const updatedThread = createCommunicationThread(request, preservedMessages, requestId, existingThread?.messageReadState ?? 'pending');
 
             updated.set(requestId, updatedThread);
             return updated;
@@ -2331,6 +2384,7 @@ export const useCommunicationService = () => {
     }, [createCommunicationThread, getRequestType]);
 
     const deleteCommunicationRequestFromState = useCallback((requestId: string) => {
+        removedThreads.current.add(requestId);
         setPatientCommunicationRequests(prev => prev.filter(req => req.id !== requestId));
         setStaffCommunicationRequests(prev => prev.filter(req => req.id !== requestId));
 
@@ -2366,7 +2420,7 @@ export const useCommunicationService = () => {
 
                 if (existingIndex === -1) {
                     updatedMessages.push(message);
-                    const updatedThread = createCommunicationThread(existingThread.request, updatedMessages, threadId);
+                    const updatedThread = createCommunicationThread(existingThread.request, updatedMessages, threadId, existingThread.messageReadState);
                     updated.set(threadId, updatedThread);
 
                     const senderReference = message.sender?.reference;
@@ -2415,7 +2469,7 @@ export const useCommunicationService = () => {
                     msg.id === message.id ? message : msg
                 );
 
-                const updatedThread = createCommunicationThread(existingThread.request, updatedMessages, threadId);
+                const updatedThread = createCommunicationThread(existingThread.request, updatedMessages, threadId, existingThread.messageReadState);
                 updated.set(threadId, updatedThread);
             }
 
@@ -2428,6 +2482,7 @@ export const useCommunicationService = () => {
 
         const threadId = getCommunicationThreadId(message);
         if (!threadId) return;
+        removedMessages.current.add(message.id);
 
         setCommunicationThreads(prev => {
             const updated = new Map(prev);
@@ -2435,7 +2490,7 @@ export const useCommunicationService = () => {
 
             if (existingThread) {
                 const updatedMessages = existingThread.messages.filter(msg => msg.id !== message.id);
-                const updatedThread = createCommunicationThread(existingThread.request, updatedMessages, threadId);
+                const updatedThread = createCommunicationThread(existingThread.request, updatedMessages, threadId, existingThread.messageReadState);
                 updated.set(threadId, updatedThread);
             }
 
@@ -2723,6 +2778,7 @@ export const useCommunicationService = () => {
         // from two ends: one gets you into the office's conversation, these two say who is answering it.
         claimFrontDeskThread,
         releaseFrontDeskThread,
+        passFrontDeskThread,
         openStaffDirectThread,
 
         getCommunicationThread,

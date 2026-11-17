@@ -4,6 +4,9 @@ import type { Condition, DiagnosticReport, Encounter, EpisodeOfCare, MedicationR
 import { useFhirDiagnosticReports } from "./useFhirDiagnosticReports";
 import { useFhirEpisodesOfCare } from "./useFhirEpisodesOfCare";
 import { useFhirEncounters } from "./useFhirEncounters";
+import { useFhirAppointments } from "./useFhirAppointments";
+import { appointmentStartOf } from "../utils/visitWhen";
+import type { Appointment } from "fhir/r4";
 import { useFhirMedicationRequests } from "./useFhirMedicationRequests";
 import { useFhirObservations } from "./useFhirObservations";
 import { useFhirConditions } from "./useFhirConditions";
@@ -22,6 +25,7 @@ import {
     readingDayEvents,
     resultCameBack,
     resultsEvent,
+    reportBodySite,
     visitEvent,
     visitHappened,
     type RecordEvent,
@@ -73,6 +77,8 @@ export interface PatientRecordStream {
     partlyFailed: boolean;
     /** Some reads answered as of a cutoff and not in full: what is shown is real, what they left out is unknown. */
     incomplete: boolean;
+    /** The parts whose reads failed, in reading order, so a heading can say its own failure. */
+    failedParts?: string[];
     /** The parts that were not read in full, in reading order. */
     incompleteParts: string[];
 }
@@ -109,8 +115,10 @@ export const ownedRead = <T,>(read: OwnedRead, list: T[] | undefined | null) => 
  * finished visit's reference, P06) builds the same events the ambient stream below does - two builders
  * would let "everything about this one" mean two different sets.
  */
-export const buildRecordEvents = ({ encounters, reports, observations, episodes, prescriptions, conditions = [], birthDate }: {
+export const buildRecordEvents = ({ encounters, reports, observations, episodes, prescriptions, conditions = [], birthDate, appointments }: {
     encounters: Encounter[];
+    /** The patient's appointments: the booked start dates a visit whose record has no time. */
+    appointments?: Appointment[];
     reports: DiagnosticReport[];
     observations: Observation[];
     episodes: EpisodeOfCare[];
@@ -120,21 +128,21 @@ export const buildRecordEvents = ({ encounters, reports, observations, episodes,
     /** The patient's birth date: an imported date before it is no date, so that record stays out. */
     birthDate?: string;
 }): RecordEvent[] => [
-    ...encounters.filter(visitHappened).map(visitEvent),
+    ...encounters.filter(visitHappened).map((encounter) => visitEvent(encounter, appointmentStartOf(appointments))),
     ...conditions.map((condition) => conditionEvent(condition, birthDate)).filter((event): event is RecordEvent => Boolean(event)),
     // Item 49: readings no visit or result here shows, one row per day.
     ...readingDayEvents(observations, { encounters: encounters.filter(visitHappened), reports: oneReportPerResult(reports).filter(resultCameBack), birthDate }),
-    ...oneReportPerResult(reports).filter(resultCameBack).map((report) => resultsEvent(
-        report,
-        countReportResults(report, observations),
-        returnedResultWithheld(report, observations),
-    )),
+    ...oneReportPerResult(reports).filter(resultCameBack).map((report) => ({
+        ...resultsEvent(report, countReportResults(report, observations), returnedResultWithheld(report, observations)),
+        bodySite: reportBodySite(report, observations),
+    })),
     ...episodes.filter(careHappened).map(careEvent),
     ...prescriptions.filter(prescriptionWritten).map(prescriptionEvent),
 ];
 
 export const usePatientRecordStream = (): PatientRecordStream => {
     const encounters = useFhirEncounters();
+    const appointmentReads = useFhirAppointments();
     const medications = useFhirMedicationRequests();
     const reports = useFhirDiagnosticReports();
     const episodes = useFhirEpisodesOfCare();
@@ -153,6 +161,7 @@ export const usePatientRecordStream = (): PatientRecordStream => {
     const episodesOfCareList = courses.list;
     const observationsList = measurements.list;
     const conditionsList = diagnoses.list;
+    const appointmentsList = ownedRead(appointmentReads, appointmentReads.appointmentsList).list;
 
     const events = useMemo<RecordEvent[]>(
         () => buildRecordEvents({
@@ -163,8 +172,9 @@ export const usePatientRecordStream = (): PatientRecordStream => {
             prescriptions: medicationRequestsList,
             conditions: conditionsList,
             birthDate,
+            appointments: appointmentsList,
         }),
-        [encountersList, diagnosticReportsList, observationsList, episodesOfCareList, medicationRequestsList, conditionsList, birthDate],
+        [encountersList, diagnosticReportsList, observationsList, episodesOfCareList, medicationRequestsList, conditionsList, birthDate, appointmentsList],
     );
 
     // Every source answers for itself. A read that has not run yet is still loading, not empty; a read
@@ -201,5 +211,6 @@ export const usePatientRecordStream = (): PatientRecordStream => {
                 : undefined,
         incomplete: unreadInFull.length > 0,
         incompleteParts: unreadInFull,
+        failedParts: failed,
     };
 };

@@ -30,29 +30,39 @@ export function useOwnerSession(generation: number, sessionRef: { current: numbe
 }
 
 // A practice still on the free plan may have a purchase the server is finishing from before this page opened.
-// One read-only check per owner says where it stands; it never opens a payment form or starts a purchase, and a
-// check that fails or runs out of time says nothing rather than guessing.
+// A read-only check says where it stands without opening a payment form or starting a purchase.
+// A failed or timed-out check stays unknown and can be retried without opening another purchase.
 export function useFoundingCheck(args: {
     wanted: boolean;
     owner: number;
     ownerIsLive: (generation: number) => boolean;
     check: (signal: AbortSignal) => Promise<FoundingState | 'none'>;
-}): FoundingState | null {
+}) {
     const { wanted, owner } = args;
     const latest = useRef(args);
     latest.current = args;
-    const [standing, setStanding] = useState<{ owner: number; state: FoundingState } | null>(null);
+    const [attempt, setAttempt] = useState(0);
+    const [standing, setStanding] = useState<{ owner: number; state: FoundingState | null; status: 'checking' | 'ready' | 'failed'; revision: number } | null>(null);
     useEffect(() => {
-        if (!wanted) return undefined;
+        if (!wanted) { setStanding(null); return undefined; }
         const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), CHECK_ALLOWANCE_MS);
+        let retired = false;
+        const current = () => !retired && latest.current.owner === owner && latest.current.ownerIsLive(owner);
+        setStanding(previous => ({ owner, state: previous?.owner === owner ? previous.state : null, status: 'checking', revision: previous?.revision ?? 0 }));
+        const failed = () => { if (current()) setStanding(previous => ({ owner, state: previous?.owner === owner ? previous.state : null, status: 'failed', revision: previous?.revision ?? 0 })); };
+        const timer = window.setTimeout(() => { controller.abort(); failed(); }, CHECK_ALLOWANCE_MS);
         latest.current.check(controller.signal).then((state) => {
-            if (controller.signal.aborted || !latest.current.ownerIsLive(owner)) return;
-            setStanding(state === 'none' ? null : { owner, state });
-        }, () => undefined).finally(() => window.clearTimeout(timer));
-        return () => { window.clearTimeout(timer); controller.abort(); };
-    }, [wanted, owner]);
-    return wanted && standing?.owner === owner ? standing.state : null;
+            if (controller.signal.aborted || !current()) return;
+            setStanding(previous => ({ owner, state: state === 'none' ? null : state, status: 'ready', revision: (previous?.revision ?? 0) + 1 }));
+        }, failed).finally(() => window.clearTimeout(timer));
+        return () => { retired = true; window.clearTimeout(timer); controller.abort(); };
+    }, [wanted, owner, attempt]);
+    const shown = wanted && standing?.owner === owner ? standing : null;
+    return { state: shown?.state ?? null,
+        status: wanted ? shown?.status ?? 'checking' as const : 'idle' as const,
+        revision: shown?.revision ?? 0,
+        retry: () => { if (latest.current.owner === owner && latest.current.ownerIsLive(owner)) setAttempt(value => value + 1); },
+    };
 }
 
 type Purchase = {

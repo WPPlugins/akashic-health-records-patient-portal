@@ -216,7 +216,7 @@ export const BUILT_IN_WORKSPACE_OPTIONS: StaffWorkspaceOption[] = [
     {
         name: 'Permission-based',
         key: 'Generic',
-        description: 'Starts with Profile only. Organization role permissions determine which other sections are available.',
+        description: 'Their profile, plus whatever their role allows.',
     },
     {
         name: 'HR',
@@ -226,10 +226,10 @@ export const BUILT_IN_WORKSPACE_OPTIONS: StaffWorkspaceOption[] = [
     {
         name: 'Billing',
         key: 'Billing',
-        description: 'Billing workspace. Payment and billing tools are coming soon.',
+        description: 'Invoices, prices and payments.',
     },
     // - exposed for beta at Spencer's direction (2026-08-02). The description is
-    // deliberately explicit that the tools are still landing, mirroring Billing above:
+    // deliberately explicit that the tools are still landing:
     // S4c shipped the SERVER side (segmentation + the counts-only audience preview) but S4d (the
     // campaign entity and sender) and S4e (reporting) are not built, so a user who selects this
     // today gets the workspace and its permissions, not a campaign composer. Saying so here is the
@@ -237,22 +237,22 @@ export const BUILT_IN_WORKSPACE_OPTIONS: StaffWorkspaceOption[] = [
     {
         name: 'Referrals',
         key: 'Referrals',
-        description: 'Referral coordination workspace - referrals this practice sends and receives.',
+        description: 'Referrals your practice sends and receives.',
     },
     {
         name: 'Lab technician',
         key: 'LabTechnicians',
-        description: 'Specimen workspace - lab orders this practice is working, and their results.',
+        description: 'Lab orders and their results.',
     },
     {
         name: 'Imaging technician',
         key: 'ImagingTechnicians',
-        description: 'Imaging workspace - studies this practice is working, and their results.',
+        description: 'Imaging orders and their results.',
     },
     {
         name: 'Records',
         key: 'Records',
-        description: 'Records workspace - requests for records held here, and records this practice has asked for.',
+        description: 'Records requests to and from your practice.',
     },
     {
         name: 'Marketing',

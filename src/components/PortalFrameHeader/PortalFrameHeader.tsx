@@ -279,8 +279,8 @@ export const PortalFrameHeader = ({
             from an ancestor and only looked left because the name filled its box. Spencer,
             2026-09-08 - the sign-in screen is the one place anything centres. */}
         <span className="flex min-w-0 flex-col text-left">
-          {/* The staff chrome's brand is the deck's 14px; on a phone its mark alone carries it, leaving the row to the actions. */}
-          <span className={`truncate font-medium ${contactRow ? "text-foreground text-[15px] sm:text-[18px]" : "text-ink-strong text-[14px]"}${actions ? " max-sm:hidden" : ""}`}>{practiceName}</span>
+          {/* The staff chrome's brand is the deck's 14px. On a phone the front-desk search is an icon, so the name fits, truncated. */}
+          <span className={`truncate font-medium ${contactRow ? "text-foreground text-[15px] sm:text-[18px]" : "text-ink-strong text-[14px]"}`}>{practiceName}</span>
           {practiceAddress ? (
             <span className="hidden truncate text-xs text-muted-foreground lg:inline">
               {practiceAddress}

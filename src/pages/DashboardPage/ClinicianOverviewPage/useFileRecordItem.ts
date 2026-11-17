@@ -11,6 +11,7 @@ import { useRiskAssessmentServiceContext } from '../../../services/RiskAssessmen
 import { useVisionPrescriptionServiceContext } from '../../../services/VisionPrescriptionService';
 import type { CataloguedKind } from '../../../utils/recordFieldCatalogue.generated';
 import type { SaveOperation, SaveTransport } from '../../../utils/saveOperation';
+import type { EntrySource } from '../../../utils/ownEntryBody';
 
 /**
  * Filing a confirmed item, on the ordinary route for its kind.
@@ -39,6 +40,7 @@ export interface FileRecordItemContext {
     operation?: SaveOperation;
     /** A reading is filed under this operation id, the same on every resend of that filing. */
     operationId?: string;
+    source?: EntrySource;
 }
 
 const REFRESH_ATTEMPTS = 6;
@@ -69,7 +71,7 @@ export const useFileRecordItem = () => {
     return useCallback(async (
         kind: CataloguedKind,
         values: Record<string, unknown>,
-        { patient, encounter, practitioner, operation, operationId }: FileRecordItemContext,
+        { patient, encounter, practitioner, operation, operationId, source }: FileRecordItemContext,
     ): Promise<void> => {
         const send = <R,>(create: (transport?: SaveTransport) => Promise<R>): Promise<R> =>
             (operation ? operation.step(() => create(operation.transport), true) : create(undefined));
@@ -79,6 +81,7 @@ export const useFileRecordItem = () => {
                 created = await send((transport) => allergy.createAllergyIntolerance(
                     allergy.transformToFhirAllergyIntolerance(values, patient, encounter, practitioner),
                     transport,
+                    source,
                 ));
                 break;
 
@@ -100,6 +103,7 @@ export const useFileRecordItem = () => {
                 created = await send((transport) => immunization.createImmunization(
                     immunization.transformToFhirImmunization(values, patient, encounter),
                     transport,
+                    source,
                 ));
                 break;
 
@@ -107,6 +111,7 @@ export const useFileRecordItem = () => {
                 created = await send((transport) => medication.createMedicationRequest(
                     medication.transformToFhirMedicationRequest(values, patient, encounter, practitioner),
                     transport,
+                    source,
                 ));
                 break;
 
@@ -116,6 +121,7 @@ export const useFileRecordItem = () => {
                     observation.transformToFhirObservation(values, patient, encounter),
                     operationId,
                     transport,
+                    source,
                 ));
                 // Saved but not shown to this clinician now: filed all the same, with no id to wait for.
                 created = 'resourceType' in filed ? filed : undefined;
@@ -126,6 +132,7 @@ export const useFileRecordItem = () => {
                 created = await send((transport) => procedure.createProcedure(
                     procedure.transformToFhirProcedure(values, patient, encounter, practitioner),
                     transport,
+                    source,
                 ));
                 break;
 

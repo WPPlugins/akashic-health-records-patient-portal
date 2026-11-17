@@ -28,6 +28,11 @@ class AKASHERE_Publishing_Authority {
         return is_string($stack) && isset(self::STACK_APIS[$stack]) ? self::STACK_APIS[$stack] : '';
     }
 
+    public static function identity_api_base() {
+        // Both hosts come from the build's fixed stack, never from request data.
+        return str_replace('https://fhir-base.', 'https://fhir-identity.', self::api_base());
+    }
+
     private static function header_value($name) {
         $key = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
 

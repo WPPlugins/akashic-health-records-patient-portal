@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { usePatientServiceContext, useTaskServiceContext } from '../services';
 
 import { describeFetchFailure } from '../utils/fetchFailureMessage';
+import { standingRefusalReason } from './useFhirQuestionnaireResponses';
 import { mayMissRecentWrite } from '../utils/recentWritesUnresolved';
 import { onViewerChange } from '../utils/writeThroughHold';
 
@@ -24,6 +25,7 @@ interface UseFhirTasksReturn {
     mayBeIncomplete: boolean;
     /** Reads this patient's list again, never from the cache. */
     recheck: () => Promise<void>;
+    refusalReason?: string;
     tasksBundle: ReturnType<typeof useTaskServiceContext>['tasksBundle'];
     tasksList: ReturnType<typeof useTaskServiceContext>['tasksList'];
 }
@@ -45,6 +47,8 @@ export const useFhirTasks = (options: UseFhirTasksOptions = {}): UseFhirTasksRet
 
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
+    // The server's plain reason when it refuses this patient's record, such as agreements not yet signed.
+    const [refusalReason, setRefusalReason] = useState<string | undefined>();
 
     // The read this hook's loading and error belong to. A newer read, another patient or another viewer retires the
     // older one, whose end then changes nothing here.
@@ -53,6 +57,7 @@ export const useFhirTasks = (options: UseFhirTasksOptions = {}): UseFhirTasksRet
         current.current += 1;
         setLoading(false);
         setError(undefined);
+        setRefusalReason(undefined);
     }, []);
     useEffect(retire, [patientState?.id, retire]);
     useEffect(() => onViewerChange(retire), [retire]);
@@ -66,6 +71,7 @@ export const useFhirTasks = (options: UseFhirTasksOptions = {}): UseFhirTasksRet
         const owns = () => current.current === request;
         setLoading(true);
         setError(undefined);
+        setRefusalReason(undefined);
 
         try {
             await fetchTasksWithPolling(patientState, fresh);
@@ -73,6 +79,7 @@ export const useFhirTasks = (options: UseFhirTasksOptions = {}): UseFhirTasksRet
             if (owns()) {
                 console.error('Failed to load tasks:', err);
                 setError(describeFetchFailure(err, errorMessage));
+                setRefusalReason(standingRefusalReason(err));
             }
         } finally {
             if (owns()) setLoading(false);
@@ -102,6 +109,7 @@ export const useFhirTasks = (options: UseFhirTasksOptions = {}): UseFhirTasksRet
     return {
         loading,
         error,
+        refusalReason,
         loadTasks,
         recheck,
         clearError,

@@ -86,7 +86,10 @@ const LabTestPicker = ({
       );
     }, DEBOUNCE_MS);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      searchIdRef.current += 1;
+    };
   }, [query, kind, searchLoincCodesWithStatus]);
 
   const benchMatches = useMemo(() => {
@@ -163,7 +166,7 @@ const LabTestPicker = ({
                 >
                   <span className="font-medium">{row.name ?? "Unnamed test"}</span>
                   {row.testCode ? (
-                    <span className="ml-2 text-muted-foreground">{row.testCode}</span>
+                    <>{' · '}<span className="text-muted-foreground">{row.testCode}</span></>
                   ) : null}
                 </button>
               </li>
@@ -196,8 +199,8 @@ const LabTestPicker = ({
           as laboratory work. */}
       {state.status === "results" && kind && !state.filteredByKind && (
         <p className="text-sm text-amber-ink">
-          These results are not narrowed to {kind === "imaging" ? "imaging" : "lab tests"}. The
-          lookup could not filter by kind, so check the test before you place the order.
+          This search could not be limited to {kind === "imaging" ? "imaging" : "lab tests"}.
+          Check each result before ordering.
         </p>
       )}
 
@@ -212,7 +215,7 @@ const LabTestPicker = ({
                 onClick={() => chooseCoded(coding)}
               >
                 <span className="font-medium">{coding.display}</span>
-                <span className="ml-2 text-muted-foreground">{coding.code}</span>
+                {' · '}<span className="text-muted-foreground">{coding.code}</span>
               </button>
             </li>
           ))}

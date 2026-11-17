@@ -4,6 +4,46 @@ import { getMountContext } from './mountContext';
 
 export type PortalPageType = 'patient' | 'staff';
 
+type WordPressConnectionOutcome =
+  | { ok: true; organizationId: string; installationId: string; signInEmail?: string }
+  | { ok: false; message: string; pending: boolean };
+
+const connectionAjax = async (action: string, code?: string) => {
+  const wp = environment.wpData;
+  if (!wp?.wpAjaxUrl || !wp.wpNonce) throw new Error('Open Akashic from WordPress admin to connect this website.');
+  const body = new URLSearchParams({ action, _ajax_nonce: wp.wpNonce });
+  if (code !== undefined) body.set('code', code);
+  const response = await fetch(wp.wpAjaxUrl, {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString(),
+  });
+  return { response, json: await response.json() };
+};
+
+export const readWordPressConnectionStatus = async (): Promise<{ pending: boolean }> => {
+  const { response, json } = await connectionAjax('akashere_wordpress_connection_status');
+  if (!response.ok || json?.success !== true || typeof json.data?.pending !== 'boolean') throw new Error('Connection status unavailable');
+  return { pending: json.data.pending };
+};
+
+export const connectWordPressPractice = async (code?: string): Promise<WordPressConnectionOutcome> => {
+  try {
+    const { response, json } = await connectionAjax('akashere_connect_wordpress', code);
+    const data = json?.data;
+    if (response.ok && json?.success === true && typeof data?.organizationId === 'string'
+      && typeof data?.installationId === 'string' && /^practice-connected:[0-9a-f-]{36}$/.test(data.installationId)) {
+      const email = typeof data.signInEmail === 'string' ? data.signInEmail.trim() : '';
+      return { ok: true, organizationId: data.organizationId, installationId: data.installationId,
+        ...(email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? { signInEmail: email } : {}),
+      };
+    }
+    if (json?.success === false && typeof data?.message === 'string' && data.message.length < 500) {
+      return { ok: false, message: data.message, pending: data.pending === true };
+    }
+  } catch { /* An uncertain response must resume the persisted request, not start another one. */ }
+  return { ok: false, message: 'The connection could not be confirmed. Finish connecting to check again.', pending: true };
+};
+
 export type PortalPageState =
   | { status: 'owned'; id: number; title: string; slug: string; url: string; revision?: number }
   | { status: 'none' };
@@ -162,6 +202,7 @@ export const savePublicForm = async (
   secret: string,
   publicUrl: string,
   title: string,
+  session?: WebsiteSession,
 ): Promise<void> => {
   await postPortalPagesAjax('akashere_save_public_form', {
     questionnaire_id: questionnaireId,
@@ -175,14 +216,14 @@ export const savePublicForm = async (
     // Stored so the Gutenberg "Public Form" block can show a friendly form-title label in its picker
     // (falls back to the handle for forms published before titles were captured).
     title,
-  });
+  }, session);
 };
 
 // Reads the questionnaire ids that have been published as public forms (WP option
 // `akashere_public_forms`). Returns only the count/ids - no handles or secrets. Used by the
 // org onboarding surface to detect the "create a public form" step.
-export const getPublicFormCount = async (): Promise<number> => {
-  const data = (await postPortalPagesAjax('akashere_get_public_forms')) as
+export const getPublicFormCount = async (session?: WebsiteSession): Promise<number> => {
+  const data = (await postPortalPagesAjax('akashere_get_public_forms', {}, session)) as
     | { questionnaireIds?: string[]; count?: number }
     | null
     | undefined;
@@ -192,12 +233,12 @@ export const getPublicFormCount = async (): Promise<number> => {
 // Reads the published public forms as a map keyed by questionnaire id { handle, publicUrl }.
 // Never returns the mint secret. Used by the questionnaire builder (shortcode read-back) and the
 // questionnaires list ("Public form" badge).
-export const getPublicForms = async (): Promise<{
+export const getPublicForms = async (session?: WebsiteSession): Promise<{
   forms: Record<string, { handle: string; title: string; publicUrl: string }>;
   questionnaireIds: string[];
   count: number;
 }> => {
-  const data = (await postPortalPagesAjax('akashere_get_public_forms')) as
+  const data = (await postPortalPagesAjax('akashere_get_public_forms', {}, session)) as
     | { forms?: Record<string, { handle: string; title: string; publicUrl: string }>; questionnaireIds?: string[]; count?: number }
     | null
     | undefined;
@@ -212,10 +253,10 @@ export const getPublicForms = async (): Promise<{
 
 // Removes a questionnaire's public-form WP-option entry (the WP side of Unpublish). The AWS
 // registration is deactivated separately via PublicFormService.deactivatePublicForm.
-export const deletePublicForm = async (questionnaireId: string): Promise<void> => {
+export const deletePublicForm = async (questionnaireId: string, session?: WebsiteSession): Promise<void> => {
   await postPortalPagesAjax('akashere_delete_public_form', {
     questionnaire_id: questionnaireId,
-  });
+  }, session);
 };
 
 /**

@@ -208,6 +208,7 @@ const Referrals = () => {
             )}
 
             <PlaceReferralDialog
+                key={patientId}
                 open={placing}
                 onOpenChange={setPlacing}
                 patientId={patientId ?? ""}

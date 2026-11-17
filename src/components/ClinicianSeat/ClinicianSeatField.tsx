@@ -1,4 +1,5 @@
 import { Checkbox } from '../ui/checkbox';
+import type { ReactNode } from 'react';
 import { Heading } from '../ui/heading';
 import { DismissibleAlert } from '../ui/dismissible-alert';
 import {
@@ -102,13 +103,6 @@ export const ClinicianSeatField = ({
                 </DismissibleAlert>
             )}
 
-            {/* Says WHY the box is disabled rather than leaving a dead control. */}
-            {!savedEnabled && !practitionerWorkspaceSelected && (
-                <DismissibleAlert status="info">
-                    A clinician seat can only be given to somebody who has the Practitioner workspace.
-                    Select the Practitioner workspace first.
-                </DismissibleAlert>
-            )}
         </div>
     );
 };
@@ -126,6 +120,7 @@ export interface ClinicianSeatConfirmDialogProps {
     onOpenChange: (open: boolean) => void;
     seatCharge: ClinicianSeatCharge;
     onConfirm: () => void;
+    children?: ReactNode;
 }
 
 export const ClinicianSeatConfirmDialog = ({
@@ -133,6 +128,7 @@ export const ClinicianSeatConfirmDialog = ({
     onOpenChange,
     seatCharge,
     onConfirm,
+    children,
 }: ClinicianSeatConfirmDialogProps) => (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
         <AlertDialogContent>
@@ -146,6 +142,7 @@ export const ClinicianSeatConfirmDialog = ({
                     {seatCharge.headline}
                 </AlertDialogDescription>
             </AlertDialogHeader>
+            {children}
             <AlertDialogFooter>
                 <AlertDialogCancel className="btn btn-amber">Don&apos;t enable</AlertDialogCancel>
                 <AlertDialogAction onClick={onConfirm}>
@@ -169,24 +166,40 @@ export const ClinicianSeatConfirmDialog = ({
  * created without a seat and nobody know why. It says "paid" only when the seat is: the first clinician is
  * free, and this screen claims only what is true.
  */
+/**
+ * Why a seat cannot be added from this workspace. Someone who also holds Admin is told to switch. Someone who may not
+ * manage clinicians is told who can. Someone who may, but whose seat would start the subscription, keeps the
+ * administrator sentence, since only Admin starts one.
+ */
+export const seatWithheldWords = ({ free, holdsAdmin, managesClinicians }: { free: boolean; holdsAdmin: boolean; managesClinicians: boolean }): string => {
+    if (holdsAdmin) return 'This workspace can’t add this seat. Switch to your Admin workspace to add it.';
+    if (!managesClinicians) return 'You can’t add clinician seats from this workspace. Ask someone who manages clinicians to add one.';
+    return `${free ? 'Only administrators can add a clinician seat.' : 'Only administrators can add a new paid clinician seat.'} Please contact an administrator to add one.`;
+};
+
 export const ClinicianSeatWithheldNote = ({
     practitionerWorkspaceSelected,
     free,
     seated = false,
+    holdsAdmin = false,
+    managesClinicians = false,
 }: {
     practitionerWorkspaceSelected: boolean;
     free: boolean;
     /** The person already holds a seat, so the missing authority is the one that removes it. */
     seated?: boolean;
+    holdsAdmin?: boolean;
+    managesClinicians?: boolean;
 }) =>
     seated ? (
         <DismissibleAlert status="info">
-            Only administrators can remove a clinician seat. Please contact an administrator to remove it.
+            {holdsAdmin
+                ? 'This workspace can’t remove this seat. Switch to your Admin workspace to remove it.'
+                : 'Only administrators can remove a clinician seat. Please contact an administrator to remove it.'}
         </DismissibleAlert>
     ) : practitionerWorkspaceSelected ? (
         <DismissibleAlert status="info">
-            {free ? 'Only administrators can add a clinician seat.' : 'Only administrators can add a new paid clinician seat.'}
-            {' '}Please contact an administrator to add one.
+            {seatWithheldWords({ free, holdsAdmin, managesClinicians })}
         </DismissibleAlert>
     ) : null;
 

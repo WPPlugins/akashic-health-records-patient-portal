@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import type { Encounter, Patient } from 'fhir/r4';
 import { Check, Loader2, TriangleAlert } from 'lucide-react';
 import { Input } from '../../../components/ui/input';
@@ -67,6 +67,7 @@ interface Props {
  * numbers only on save. BMI is derived live from height/weight as the user types.
  */
 export const VitalsForm: React.FC<Props> = ({ patient, encounter, rowKey, askWhen, onSaved }) => {
+  const fieldId = useId();
   const { recordVital } = useNativeVitalService();
   const owner = patient?.id ? `${patient.id}|${encounter?.id ?? ''}|${rowKey ?? ''}` : '';
   const [stored, setStored] = useState<Draft>(() => blank(owner));
@@ -200,18 +201,20 @@ export const VitalsForm: React.FC<Props> = ({ patient, encounter, rowKey, askWhe
             column each input was 63px, and 14px of field padding either side left ~35px of text -
             not enough for three digits, so a systolic of 120 clipped its last digit. The padding is
             --ak-field-padding-x and is right; the cell was too narrow for what it carries. */}
-        <div className="col-span-2">
-          <label className="block text-xs text-ink-muted mb-1">Systolic / Diastolic (mmHg)</label>
+        <fieldset className="col-span-2">
+          <legend className="block text-xs text-ink-muted mb-1">Systolic / Diastolic (mmHg)</legend>
           <div className="flex items-center gap-1.5">
-            <Input type="number" step="any" placeholder="120" value={raw.systolic ?? ''} onChange={setField('systolic')} disabled={locked('systolic')} />
+            <label htmlFor={`${fieldId}-systolic`} className="sr-only">Systolic (mmHg)</label>
+            <Input id={`${fieldId}-systolic`} type="number" step="any" placeholder="120" value={raw.systolic ?? ''} onChange={setField('systolic')} disabled={locked('systolic')} />
             <span className="text-faint">/</span>
-            <Input type="number" step="any" placeholder="80" value={raw.diastolic ?? ''} onChange={setField('diastolic')} disabled={locked('diastolic')} />
+            <label htmlFor={`${fieldId}-diastolic`} className="sr-only">Diastolic (mmHg)</label>
+            <Input id={`${fieldId}-diastolic`} type="number" step="any" placeholder="80" value={raw.diastolic ?? ''} onChange={setField('diastolic')} disabled={locked('diastolic')} />
           </div>
-        </div>
+        </fieldset>
         {SIMPLE_VITALS.map((v) => (
           <div key={v.key}>
-            <label className="block text-xs text-ink-muted mb-1">{v.label} ({v.unitDisplay})</label>
-            <Input type="number" step="any" value={raw[v.key] ?? ''} onChange={setField(v.key)} disabled={locked(v.key)} />
+            <label htmlFor={`${fieldId}-${v.key}`} className="block text-xs text-ink-muted mb-1">{v.label} ({v.unitDisplay})</label>
+            <Input id={`${fieldId}-${v.key}`} type="number" step="any" value={raw[v.key] ?? ''} onChange={setField(v.key)} disabled={locked(v.key)} />
           </div>
         ))}
         <div>
@@ -223,8 +226,8 @@ export const VitalsForm: React.FC<Props> = ({ patient, encounter, rowKey, askWhe
       </div>
       {askWhen && (
         <div>
-          <label htmlFor={`vitals-when-${owner}`} className="block text-xs text-ink-muted mb-1">When measured</label>
-          <Input id={`vitals-when-${owner}`} type="datetime-local" value={when} max={toLocalDateTimeInput(new Date())} disabled={saving}
+          <label htmlFor={`${fieldId}-when`} className="block text-xs text-ink-muted mb-1">When measured</label>
+          <Input id={`${fieldId}-when`} type="datetime-local" value={when} max={toLocalDateTimeInput(new Date())} disabled={saving}
             onChange={(e) => { const value = e.target.value; update((d) => ({ ...d, when: value, status: d.status.kind === 'badTime' ? { kind: 'idle' } : d.status })); }} />
         </div>
       )}

@@ -1078,6 +1078,7 @@ const NewUserPage = () => {
                                                     control={control}
                                                     render={({ field }) => (
                                                         <FormTokenField label="Prefix"
+                                                                        __experimentalShowHowTo={false}
                                                                         __experimentalAutoSelectFirstMatch
                                                                         __experimentalExpandOnFocus
                                                                         value={field.value || []}
@@ -1092,6 +1093,7 @@ const NewUserPage = () => {
                                                     control={control}
                                                     render={({ field }) => (
                                                         <FormTokenField label="Suffix"
+                                                                        __experimentalShowHowTo={false}
                                                                         __experimentalAutoSelectFirstMatch
                                                                         __experimentalExpandOnFocus
                                                                         value={field.value || []}
@@ -1104,24 +1106,7 @@ const NewUserPage = () => {
                             </CardBody>
                         </Card>
 
-                        <Card className="ak-card--flat mt-3">
-                            <CardHeader>
-                                <h2 className="ak-section-title">Role at this practice</h2>
-                                <p className="ak-card__description">Choose what this person does here. Their role and workspace access remain separate.</p>
-                            </CardHeader>
-                            <CardBody>
-                                <StaffRoleAssignmentFields disabled={submitting} workspacesIn="section" />
-
-                                <Spacer margin={spacerMargin}/>
-
-                                {/* telecom */}
-                                <FhirContactPoint telecoms={telecomFieldArray}
-                                                  label="Contact details that are specific to the role"
-                                                  required={true}
-                                                  disabled={submitting}/>
-                            </CardBody>
-                        </Card>
-
+                        {/* Workspaces first: a workspace such as Receptionist assigns its own role, so the role list is often already done. */}
                         <Card className="ak-card--flat mt-3">
                             <CardHeader>
                                 <h2 className="ak-section-title">Workspace access</h2>
@@ -1161,6 +1146,24 @@ const NewUserPage = () => {
                                         A clinician seat is assigned from their staff record once they have signed in.
                                     </DismissibleAlert>
                                 )}
+                            </CardBody>
+                        </Card>
+
+                        <Card className="ak-card--flat mt-3">
+                            <CardHeader>
+                                <h2 className="ak-section-title">Role at this practice</h2>
+                                <p className="ak-card__description">Choose what this person does here. Their role and workspace access remain separate.</p>
+                            </CardHeader>
+                            <CardBody>
+                                <StaffRoleAssignmentFields disabled={submitting} workspacesIn="section" />
+
+                                <Spacer margin={spacerMargin}/>
+
+                                {/* telecom */}
+                                <FhirContactPoint telecoms={telecomFieldArray}
+                                                  label="Contact details that are specific to the role"
+                                                  required={true}
+                                                  disabled={submitting}/>
                             </CardBody>
                         </Card>
                     </ProfileLayoutContainer>

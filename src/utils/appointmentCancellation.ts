@@ -17,6 +17,10 @@ import type { Appointment } from "fhir/r4";
 /** Statuses from which a patient cancelling still means something. */
 const CANCELLABLE = new Set(["proposed", "pending", "booked", "waitlist"]);
 
+const STAFF_CANCELLABLE = new Set([...CANCELLABLE, 'arrived', 'checked-in']);
+export const staffMayCancel = (appointment: Appointment | undefined): boolean =>
+  Boolean(appointment?.id && STAFF_CANCELLABLE.has(appointment.status));
+
 export const patientMayCancel = (
   appointment: Appointment | undefined,
   now: Date = new Date(),

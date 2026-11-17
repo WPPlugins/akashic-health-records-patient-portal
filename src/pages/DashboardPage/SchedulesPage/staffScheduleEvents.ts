@@ -258,11 +258,14 @@ export const buildStaffScheduleEvents = (
                 return;
             }
 
+            // Whole days off are calendar DATES at the site, drawn as All day like a whole working day.
+            const wholeDays = DATE_ONLY.test(notAvailable.during?.start ?? '') && DATE_ONLY.test(notAvailable.during?.end ?? '');
             events.push({
                 id: `${scheduleId}:unavailable:${unavailableIndex}:${unavailableStart.toISOString()}`,
                 title: staffName,
-                start: unavailableStart,
-                end: unavailableEnd,
+                ...(wholeDays
+                    ? { start: notAvailable.during!.start, end: addCalendarDays(notAvailable.during!.end as string, 1), allDay: true }
+                    : { start: unavailableStart, end: unavailableEnd }),
                 backgroundColor: 'var(--red-soft)',
                 borderColor: 'var(--danger)',
                 textColor: 'var(--danger)',

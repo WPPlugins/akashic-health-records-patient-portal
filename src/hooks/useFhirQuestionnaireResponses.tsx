@@ -17,6 +17,8 @@ interface UseFhirQuestionnaireResponsesReturn {
     incomplete: boolean;
     loading: boolean;
     error: string | undefined;
+    /** The server's own reason a clinical read was refused, when it gave one: what staff should check. */
+    refusalReason: string | undefined;
     /**
  * - was the server actually asked?
  *
@@ -37,6 +39,16 @@ interface UseFhirQuestionnaireResponsesReturn {
     questionnaireResponsesList: ReturnType<typeof useQuestionnaireResponseServiceContext>['questionnaireResponsesList'];
 }
 
+// Our handler's refusal of a clinical read carries a sentence written for staff, such as checking the patient's
+// agreements. A gateway refusal (awsErrorType) or any other code keeps the generic wording.
+export const standingRefusalReason = (err: unknown): string | undefined => {
+    const failure = err as { status?: unknown; awsErrorType?: unknown; body?: { code?: unknown; message?: unknown } } | null | undefined;
+    if ((failure?.status !== 403 && failure?.status !== 409) || failure.awsErrorType) return undefined;
+    const { code, message } = failure.body ?? {};
+    return typeof code === 'string' && code.startsWith('CLINICAL_STANDING_') && typeof message === 'string' && message.trim()
+        ? message : undefined;
+};
+
 export const useFhirQuestionnaireResponses = (options: UseFhirQuestionnaireResponsesOptions = {}): UseFhirQuestionnaireResponsesReturn => {
     const {
         autoLoad = true,
@@ -54,6 +66,7 @@ export const useFhirQuestionnaireResponses = (options: UseFhirQuestionnaireRespo
 
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
+    const [refusalReason, setRefusalReason] = useState<string | undefined>();
 
     const loadedAtRef = useRef(0);
     // Counts finished loads, so the next read-back is scheduled after each one, whether or not it changed the list.
@@ -85,6 +98,7 @@ export const useFhirQuestionnaireResponses = (options: UseFhirQuestionnaireRespo
         const current = () => mountedRef.current && request === latestLoadRef.current;
         setLoading(true);
         setError(undefined);
+        setRefusalReason(undefined);
 
         try {
             // Stamped as the read starts, so the re-render it causes does not ask a second time.
@@ -94,6 +108,7 @@ export const useFhirQuestionnaireResponses = (options: UseFhirQuestionnaireRespo
             if (!current()) return;
             console.error('Failed to load questionnaire responses:', err);
             setError(describeFetchFailure(err, errorMessage));
+            setRefusalReason(standingRefusalReason(err));
         } finally {
             if (current()) {
                 setLoading(false);
@@ -106,6 +121,7 @@ export const useFhirQuestionnaireResponses = (options: UseFhirQuestionnaireRespo
 
     const clearError = useCallback(() => {
         setError(undefined);
+        setRefusalReason(undefined);
     }, []);
 
     useEffect(() => {
@@ -143,6 +159,7 @@ export const useFhirQuestionnaireResponses = (options: UseFhirQuestionnaireRespo
     return {
         loading: guard.loading(loading, Boolean(error)),
         error,
+        refusalReason,
         // Derived from the SAME condition the early returns above test, never tracked separately: a
         // hand-set flag goes stale the first time somebody adds a third reason to bail, and silently.
         attempted: Boolean(patientState),

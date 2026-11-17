@@ -1096,7 +1096,7 @@
 /* Each queue row is the shared .ak-row (padding, hairline and cell type); only its deck columns are local. */
 #akashic-health-records-patient-portal-root .ahr-fd-row {
   display: grid;
-  grid-template-columns: 76px 156px minmax(0, 1fr) 104px 40px;
+  grid-template-columns: minmax(100px, max-content) 156px minmax(0, 1fr) 104px 40px;
   white-space: nowrap;
   cursor: pointer;
 }

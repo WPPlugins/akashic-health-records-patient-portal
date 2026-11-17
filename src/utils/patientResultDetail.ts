@@ -1,6 +1,7 @@
 import type { Attachment, DiagnosticReport, Observation } from "fhir/r4";
 
 import { vitalValue } from "./patientVisitDetail";
+import { withObservationSite } from "./observationBodySite";
 import { reportTextAsOne } from "./reportText";
 import { isSignedReport, readAddenda, type ReportAddendum } from "./reportAddendum";
 import { CHANGED_HERE_TEXT, changedHere, isReturnedResult, returnedResultWithheld, withheldText, WITHHELD_RESULT_TEXT } from "./returnedPublication";
@@ -144,15 +145,14 @@ export const buildResultDetail = (
         if (observation.status === "entered-in-error") return;
         const ownValue = Object.keys(observation).some((key) => key.startsWith("value"))
             || Boolean(observation.component?.length);
-        if (observation.hasMember?.length && !ownValue) {
+        if (ownValue || !observation.hasMember?.length) members.push(observation);
+        if (observation.hasMember?.length) {
             // A returned publication proves its direct members, not a panel's descendants.
             if (isReturnedResult(report)) {
-                memberWithheld ??= WITHHELD_RESULT_TEXT;
+                if (!ownValue) memberWithheld ??= WITHHELD_RESULT_TEXT;
                 return;
             }
             observation.hasMember.forEach((member) => expand(member.reference));
-        } else {
-            members.push(observation);
         }
     };
     named.forEach(expand);
@@ -162,10 +162,12 @@ export const buildResultDetail = (
             const { text, reassuring } = interpretationOf(observation);
             return {
                 id: observation.id ?? "",
-                label:
+                label: withObservationSite(
                     observation.code?.text?.trim() ||
                     observation.code?.coding?.[0]?.display?.trim() ||
                     "Result",
+                    observation,
+                ),
                 value: vitalValue(observation) ?? "",
                 valuePath: observation.valueQuantity?.value !== undefined && !isBloodPressurePanel(observation) ? "valueQuantity" as const : "component" as const,
                 range: rangeOf(observation),

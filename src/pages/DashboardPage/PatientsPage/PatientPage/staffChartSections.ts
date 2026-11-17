@@ -55,7 +55,7 @@ export const RECORD_SECTION_GROUPS: PatientNavSection[] = [
     { id: "medication-statements", label: "Medicines taken" },
     { id: "medication-requests", label: "Prescriptions" },
     { id: "medication-administrations", label: "Medicines given" },
-    { id: "medication-dispenses", label: "Medicines dispensed" },
+    { id: "medication-dispenses", label: "Medicines supplied" },
     { id: "immunizations", label: "Vaccines" },
     { id: "immunization-evaluations", label: "Vaccine dose checks" },
     { id: "immunization-recommendations", label: "Vaccines due" },

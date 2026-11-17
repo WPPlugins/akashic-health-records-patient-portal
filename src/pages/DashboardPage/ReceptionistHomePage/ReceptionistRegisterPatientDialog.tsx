@@ -65,6 +65,7 @@ import { useLifetime } from '../../../hooks/useLifetime';
 import { onViewerChange } from '../../../utils/writeThroughHold';
 import './ReceptionistRegisterPatientDialog.css';
 import { useRelatedPersonServiceContext } from '../../../services/RelatedPersonService.tsx';
+import { SANDBOX_NO_SEND, useInSandbox } from '../../../components/SandboxMode/sandboxSends';
 import { useRelatedPersonAuthorityService } from '../../../services/RelatedPersonAuthorityService.tsx';
 import {
   DESIGNATION_ATTESTATION_LABEL,
@@ -239,6 +240,7 @@ export default function ReceptionistRegisterPatientDialog({
   prefill,
   scope,
 }: ReceptionistRegisterPatientDialogProps) {
+  const inSandbox = useInSandbox();
   const { wpOrganization, currentUser, actingAsRef } = useAuthServiceContext();
   const { createReferenceObject } = useFhirServiceContext();
   const { createRelatedPerson } = useRelatedPersonServiceContext();
@@ -273,6 +275,7 @@ export default function ReceptionistRegisterPatientDialog({
   const [form, setForm] = useState<RegisterForm>(EMPTY_FORM);
   const fieldId = useId();
   const [submitting, setSubmitting] = useState(false);
+  const [savingDetails, setSavingDetails] = useState(false);
   const [error, setError] = useState<string | undefined>();
   // fix wave (Important 1b) - ALL candidates the server returned (up to MAX_CANDIDATES),
   // not just the first. `truncated` is surfaced rather than dropped: the receptionist should know
@@ -906,9 +909,37 @@ export default function ReceptionistRegisterPatientDialog({
       // exists, so we open the workspace with what we have rather than risk a duplicate on retry.
       const phone = form.phone.trim();
       const address = buildAddress();
-      const hasExtras = Boolean(
-        phone || form.birthDate || form.gender || form.maritalStatus || address,
-      );
+      const applyExtras = (draft: Patient): Patient => {
+        if (form.birthDate) draft.birthDate = form.birthDate;
+        if (form.gender) draft.gender = form.gender as Patient["gender"];
+        if (phone) {
+          const telecom = [...(draft.telecom ?? [])];
+          const index = telecom.findIndex((point) => point.system === "phone");
+          if (index >= 0)
+            telecom[index] = { ...telecom[index], value: phone };
+          else telecom.push({ system: "phone", value: phone });
+          draft.telecom = telecom;
+        }
+        if (form.maritalStatus) {
+          const option = MARITAL_STATUS_OPTIONS.find(
+            (o) => o.value === form.maritalStatus,
+          );
+          draft.maritalStatus = {
+            coding: [
+              {
+                system: MARITAL_STATUS_SYSTEM,
+                code: form.maritalStatus,
+                display: option?.label,
+              },
+            ],
+            text: option?.label,
+          };
+          }
+          if (address) draft.address = address;
+          return draft;
+      };
+      // The create already stores some of these; a second write that would change nothing only makes the desk wait.
+      const hasExtras = JSON.stringify(applyExtras(JSON.parse(JSON.stringify(created)) as Patient)) !== JSON.stringify(created);
 
       let finalPatient = created;
       let enrichFailed = false;
@@ -916,6 +947,7 @@ export default function ReceptionistRegisterPatientDialog({
       let enrichUnconfirmed = false;
 
       if (hasExtras) {
+        setSavingDetails(true);
         // What the write itself threw, so a failed read is never taken for a write that may have landed.
         let writeFailure: unknown;
         try {
@@ -944,36 +976,7 @@ export default function ReceptionistRegisterPatientDialog({
                 : { ...record, meta: { ...record.meta, versionId: created.meta.versionId } };
             },
             stillHolds: (record) => owned(record) === owned(created),
-            apply: (draft) => {
-
-              if (form.birthDate) draft.birthDate = form.birthDate;
-              if (form.gender) draft.gender = form.gender as Patient["gender"];
-              if (phone) {
-                const telecom = [...(draft.telecom ?? [])];
-                const index = telecom.findIndex((point) => point.system === "phone");
-                if (index >= 0)
-                  telecom[index] = { ...telecom[index], value: phone };
-                else telecom.push({ system: "phone", value: phone });
-                draft.telecom = telecom;
-              }
-              if (form.maritalStatus) {
-                const option = MARITAL_STATUS_OPTIONS.find(
-                  (o) => o.value === form.maritalStatus,
-                );
-                draft.maritalStatus = {
-                  coding: [
-                    {
-                      system: MARITAL_STATUS_SYSTEM,
-                      code: form.maritalStatus,
-                      display: option?.label,
-                    },
-                  ],
-                  text: option?.label,
-                };
-              }
-              if (address) draft.address = address;
-              return draft;
-            },
+            apply: applyExtras,
             write: (candidate, basedOn) => updatePatient(candidate, basedOn, enrichTransport).catch((error: unknown) => {
               writeFailure = error;
               throw error;
@@ -1125,6 +1128,7 @@ export default function ReceptionistRegisterPatientDialog({
       }
     } finally {
       if (current()) setSubmitting(false);
+      setSavingDetails(false);
     }
   };
 
@@ -1145,7 +1149,7 @@ export default function ReceptionistRegisterPatientDialog({
             {/* The standing description made the same claim unconditionally, and it is on screen
                 the whole time the receptionist is deciding. It now says what is true before the
                 answer is given, and the email field's own help text says what follows from it. */}
-            Create a patient record. If you enter an email, the patient receives sign-in instructions. You can fill in the remaining details later.
+            Create a patient record. {inSandbox ? SANDBOX_NO_SEND : 'If you enter an email, the patient receives sign-in instructions.'} You can fill in the remaining details later.
           </DialogDescription>
         </DialogHeader>
 
@@ -1201,10 +1205,11 @@ export default function ReceptionistRegisterPatientDialog({
           )}
           {candidates.length > 0 && (
             <div className="ahr-reg__matches">
-              {candidates.map((c) => (
+              {candidates.map((c, index) => (
                 <DuplicateCandidateCard
                   key={c.candidateToken}
                   candidate={c}
+                  position={candidates.length > 1 ? `${index + 1} of ${candidates.length}` : undefined}
                   onLink={() => handleLink(c)}
                   onDismiss={handleDismissCandidates}
                   allowCreate={!boundAccount && !candidates.some((candidate) => candidate.sameAccount === true)}
@@ -1285,6 +1290,7 @@ export default function ReceptionistRegisterPatientDialog({
                     Enter a valid email address.
                   </p>
                 )}
+                {inSandbox && <p className="text-xs text-muted-foreground">{SANDBOX_NO_SEND}</p>}
               </Field>
             )}
 
@@ -1525,7 +1531,7 @@ export default function ReceptionistRegisterPatientDialog({
             onClick={() => void handleSubmit()}
             disabled={!canSubmit || recovering || unresolvedChoice || choosingAmongCandidates || Boolean(adoptionHold) || holdUnreadable || boundAccount || (advice !== undefined && advice !== 'complete')}
           >
-            {submitting ? "Registering…" : "Register Patient"}
+            {submitting ? (savingDetails ? "Saving details…" : "Registering…") : "Register Patient"}
           </button>
         </div>
       </DialogContent>

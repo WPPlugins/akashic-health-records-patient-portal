@@ -5,6 +5,7 @@
 import type { Invoice } from 'fhir/r4';
 import { formatMoney } from '../../../utils/money';
 import { readInvoiceDueDate, readInvoiceTotalCents } from '../../../utils/invoiceTransform';
+import { formatDate } from '../../../utils/dateUtils';
 
 export const UNREADABLE_BILL_FIELD = 'Could not load';
 
@@ -137,6 +138,13 @@ export const invoiceRowLabel = (parts: {
  * a bill that is off the books, and "Voided" beside "Void" is two labels for one fact.
  */
 export type InvoiceState = 'past-due' | 'sent' | 'paid' | 'part-paid' | 'void' | 'draft';
+
+/** The date a patient needs: when an owed bill is due, else when it was billed. */
+export const billDateLine = (invoice: Invoice, state: InvoiceState): string => {
+    const due = readInvoiceDueDate(invoice);
+    const owed = state === 'sent' || state === 'past-due' || state === 'part-paid';
+    return owed && due ? `Due by ${formatDate(due)}` : `Billed ${formatDate(invoice.date ?? invoice.meta?.lastUpdated)}`;
+};
 
 export const invoiceState = (invoice: Invoice, overdue: boolean, partPaid = false): InvoiceState => {
     if (invoice.status === 'cancelled' || invoice.status === 'entered-in-error') return 'void';

@@ -153,6 +153,7 @@ import {
 } from '../../modals';
 import { formatFhirHumanName } from '../../utils/fhirHumanName.tsx';
 import { getNestedError } from '../../utils/formUtils.ts';
+import { resourceLabel } from '../../utils/history/resourceLabel.ts';
 
 interface FhirReferenceProps {
     label: string;
@@ -472,7 +473,7 @@ const FhirReference = ({
                                                                 onClick={() => view(customSelectValue)}
                                                                 disabled={disabled}>
                                                             <ExternalLink className="w-4 h-4" />
-                                                            View{" "}<span className="sr-only">{referenceType}</span>
+                                                            View{" "}<span className="sr-only">{resourceLabel(referenceType)}</span>
                                                         </button>
                                                     </FlexItem>
                                                 )}
@@ -483,7 +484,7 @@ const FhirReference = ({
                                                                 onClick={() => create()}
                                                                 disabled={disabled}>
                                                             <Plus className="w-4 h-4" />
-                                                            Create{" "}<span className="sr-only">new {referenceType}</span>
+                                                            Create{" "}<span className="sr-only">{resourceLabel(referenceType)}</span>
                                                         </button>
                                                     </FlexItem>
                                                 )}

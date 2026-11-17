@@ -1,0 +1,60 @@
+import { withPortalArrival } from '../../../utils/portalArrival';
+import { useState, type FormEvent } from 'react';
+import { useAuthServiceContext, useOrganizationServiceContext } from '../../../services';
+import type { PracticeDirectory } from '../../../services/OrganizationService';
+import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
+import { InputControl } from '../../../components/ui/input-control';
+
+export const FindPractice = () => {
+    const { currentUser } = useAuthServiceContext();
+    const { findPracticePortals } = useOrganizationServiceContext();
+    const [query, setQuery] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [result, setResult] = useState<PracticeDirectory | null>(null);
+    const [error, setError] = useState<string>();
+    const lives = useSaveScope(currentUser?.fhir?.id, () => { setResult(null); setBusy(false); setError(undefined); });
+    const search = async (event: FormEvent) => {
+        event.preventDefault();
+        if (query.trim().length < 3 || query.trim().length > 80) return;
+        lives.renew();
+        const life = lives.start();
+        setBusy(true); setResult(null); setError(undefined);
+        try {
+            const found = await life.step(() => findPracticePortals(query.trim(), { signal: life.transport.signal }));
+            if (life.belongs()) setResult(found);
+        } catch (failure) {
+            if (!isSaveRetired(failure) && life.belongs()) setError('We could not search practices just now. Try again.');
+        } finally {
+            if (life.belongs()) setBusy(false);
+            life.retire();
+        }
+    };
+    return (
+        <section className="ak-card my-4 p-4" aria-label="Find a practice">
+            <h2 className="ak-section-title">Find a practice</h2>
+            <p className="text-sm text-ink-muted">Search for a practice’s patient portal. Opening it does not add a practice or give it access to your record.</p>
+            <form onSubmit={search} className="mt-2 flex flex-wrap items-end gap-2">
+                <div className="min-w-0 flex-1">
+                    <InputControl label="Practice name" value={query} maxLength={80} minLength={3}
+                        onChange={value => { lives.renew(); setQuery(value ?? ''); setResult(null); setError(undefined); setBusy(false); }} />
+                </div>
+                <button className="btn btn-blue" type="submit" disabled={busy || query.trim().length < 3}>
+                    {busy ? 'Searching…' : 'Find practice'}
+                </button>
+            </form>
+            {error && <p role="alert" className="mt-2">{error}</p>}
+            {result && <div className="mt-2" aria-live="polite">
+                {result.practices.length === 0 && <p>{result.more
+                    ? 'We could not check every practice. Try a more specific name.'
+                    : 'No matching patient portals found. Try a more specific name or ask the practice for its portal address.'}</p>}
+                <ul>{result.practices.map(practice => <li key={practice.url} className="mt-2">
+                    {/* A public directory result has no clinical target. Open the practice itself;
+                        its arrival gate confirms a fresh sign-in instead of probing it in a frame. */}
+                    <a className="text-primary underline" href={withPortalArrival(practice.url, 'resolve')}>Open {practice.name}</a>
+                    <span className="block text-sm text-ink-muted">{practice.hostname}</span>
+                </li>)}</ul>
+                {result.more && result.practices.length > 0 && <p>There may be more practices. Try a more specific name.</p>}
+            </div>}
+        </section>
+    );
+};

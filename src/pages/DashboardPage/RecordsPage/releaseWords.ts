@@ -21,10 +21,10 @@ export const CATEGORY_LABEL: Record<RecordsCategory, string> = {
 
 export const OFFERED: RecordsCategory[] = [
   "Condition", "AllergyIntolerance", "MedicationStatement", "MedicationRequest", "Immunization", "Observation",
-  "DiagnosticReport", "Procedure", "Encounter", "ClinicalImpression", "DocumentReference", "CarePlan",
+  "DiagnosticReport", "Procedure", "Encounter", "ClinicalImpression", "DocumentReference", "CarePlan", "ServiceRequest",
 ];
 
-export const NOT_OFFERED_NOTE = "Orders, clinical messages and consent documents are not part of a release yet. A document's file goes in only once it has passed its malware check; any file left out is named with the reason.";
+export const NOT_OFFERED_NOTE = "Clinical messages and consent documents are not part of a release yet. A document's file goes in only once it has passed its malware check; any file left out is named with the reason.";
 
 export interface CategoryLine {
   category: RecordsCategory;
@@ -51,16 +51,12 @@ export const categoryLines = (manifest: RecordsManifestSummary): CategoryLine[] 
     };
   });
 
-/** Why items were left out, each reason once with how many it covers. Shown to staff only, never in the packet. */
-export const leftOutReasons = (manifest: RecordsManifestSummary): Array<{ reason: string; count: number }> => {
-  const counts = new Map<string, number>();
-  for (const item of manifest.items) {
-    if (item.disposition === "include") continue;
-    const reason = item.dispositionReason ?? "not decided";
-    counts.set(reason, (counts.get(reason) ?? 0) + 1);
-  }
-  return [...counts].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count);
-};
+// The server's origin reasons (recordsManifest.ts, from recordsDisposition.ts), as its exact strings.
+const NO_ORIGIN = /^classification-unresolved: the record has no recorded origin$/;
+const ORIGIN_UNSETTLED = /^classification-unresolved: the record has origin \S+, whose program status is not established$/;
+/** Whether any record was left out only because its source could not be cleared for release. */
+export const leftOutForOrigin = (manifest: RecordsManifestSummary): boolean => manifest.items.some((item) =>
+  item.disposition !== "include" && (NO_ORIGIN.test(item.dispositionReason ?? "") || ORIGIN_UNSETTLED.test(item.dispositionReason ?? "")));
 
 /**
  * What an athena attempt's own record says, never more: athena having it is not delivery, delivered needs its proof,

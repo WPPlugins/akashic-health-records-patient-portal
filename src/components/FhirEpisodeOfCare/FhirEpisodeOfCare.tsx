@@ -132,6 +132,7 @@ export const FhirEpisodeOfCare: React.FC<FhirEpisodeOfCareProps> = ({ elevated =
                                          context="type"
                                          options={episodeofcareType}
                                          multiple={true}
+                                         keepTypedText={true}
                                          loading={loading}
                                          disabled={disabled}/>
 

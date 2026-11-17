@@ -12,7 +12,7 @@ interface LoincCodeSearchProps {
 const MIN_SEARCH_CHARS = 2;
 const LoincCodeSearch = ({
   onSelect,
-  placeholder = "Search LOINC codes (e.g. blood pressure)...",
+  placeholder = "Search tests (for example, glucose)…",
   disabled = false,
 }: LoincCodeSearchProps) => {
   const { searchLoincCodesWithStatus } = useValueSetServiceContext();
@@ -76,8 +76,8 @@ const LoincCodeSearch = ({
           The two messages are therefore separate states, and the failure says what to do next. */}
       {!searching && unavailable && (
         <div className="text-sm text-secondary">
-          The code service could not be reached, so we cannot say whether a code exists for
-          "{query.trim()}". Try again, or enter the name as free text.
+          The test list could not be reached, so we cannot say whether "{query.trim()}" is in it.
+          Try again, or type the test name.
         </div>
       )}
       {!searching &&
@@ -85,7 +85,7 @@ const LoincCodeSearch = ({
         query.trim().length >= MIN_SEARCH_CHARS &&
         results.length === 0 && (
           <div className="text-sm text-muted-foreground">
-            No LOINC codes found for "{query.trim()}".
+            No tests found for "{query.trim()}".
           </div>
         )}
       {!searching && results.length > 0 && (

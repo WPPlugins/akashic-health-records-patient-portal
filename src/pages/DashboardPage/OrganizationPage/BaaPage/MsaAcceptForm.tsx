@@ -14,6 +14,7 @@ import { msaClosingLines, resolveMsaBlocks, type MsaPreview } from '../../../../
 import type { BaaSignFormParts } from './BaaSignForm';
 import { MSA_ACCEPTED_EVENT } from '../../../../hooks/useMsaOwnerEntry';
 import { readHeldMsa as readHeld, writeHeldMsa as writeHeld } from '../../../../utils/msaRecovery';
+import { LegacyHoldError } from '../../../../utils/stackScopedStorage';
 import { MsaHeldForm } from './MsaRecovery';
 
 interface MsaAcceptFormProps {
@@ -144,6 +145,9 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
             } else if (reason === 'msa-copy-conflict') {
                 setBlocked(true);
                 setError('The signed copy could not be confirmed as reviewed. Contact Akashic support; its original reference has been kept.');
+            } else if (failure instanceof LegacyHoldError) {
+                setBlocked(true);
+                setError(failure.message);
             } else {
                 setError(heldRef.current ? RECORDING : 'This browser could not save your progress. Check that it allows site storage, then try again.');
             }

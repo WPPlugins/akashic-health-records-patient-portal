@@ -423,8 +423,6 @@ const OrdinaryVisitInvitationPanel = ({
     const offeredTeams = useMemo(() => (teams ?? []).filter((t) => t.eligibleMembers.length > 0), [teams]);
     const boundTeam = view?.teamId ? teams?.find((t) => t.teamId === view.teamId) : undefined;
     const bindingUnavailable = teams !== undefined && Boolean(view?.teamId) && !boundTeam;
-    // Team members can be asked to join video visits only, which the write enforces. A visit the view says is in person,
-    // or whose modality could not be read, offers no Ask and says why; a view that says nothing leaves it to the write.
     const askBlocked = view?.modality === 'in-person' || view?.modality === 'unknown';
     // A cancelled, entered-in-error or ended visit is history to its organizers: shown as it was, with nothing to change.
     const now = useVisitClock(view ? [view] : []);
@@ -763,11 +761,9 @@ const OrdinaryVisitInvitationPanel = ({
                             This visit’s collaboration team is no longer available, so no one else can be asked to join.
                         </p>
                     )}
-                    {askBlocked && !history && (
+                    {view?.modality === 'unknown' && !history && (
                         <p className="text-sm text-muted-foreground">
-                            {view?.modality === 'in-person'
-                                ? 'Collaboration team members can be asked to join video visits only, and this visit is in person.'
-                                : 'Whether this is a video visit could not be confirmed, so no one can be asked to join right now.'}
+                            Whether this is a video visit could not be confirmed, so no one can be asked to join right now.
                         </p>
                     )}
                     {choosingTeam && (

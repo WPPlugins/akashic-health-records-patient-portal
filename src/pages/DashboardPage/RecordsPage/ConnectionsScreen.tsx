@@ -1,3 +1,4 @@
+import { PortalLink } from '../../../components/PortalDeparture/PortalLink';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Link2, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
@@ -34,11 +35,12 @@ const LINK_NOT_KEPT = "Your browser blocked saving this step, so nothing was sen
 const LINK_REFUSED = "We could not confirm this connection is yours.";
 const LINK_HOLDS = {
   "reconnect-required": STALE_LINK,
-  "identity-conflict": "The person at the other health system does not match your record here, so we cannot confirm it is you.",
+  "identity-conflict": "The person at the other health system does not match your record here, so we cannot confirm it is you. Check that your name and date of birth match what that health system has. If they still do not match, contact that health system.",
   "facts-missing": "The other health system did not send enough to check it is you.",
 } as const;
 // Refusals that settle the decision: another one already holds the link, or its write lost to another.
 const SETTLED_REFUSALS = ["already-linked", "link-conflict"];
+const RECORDS_SYSTEM_WORDS = new Set(["epic", "mychart", "my chart", "athena", "athenahealth", "athenaone", "cerner", "oracle health"]);
 const factsLine = (facts: LinkFacts) => (facts.names.join(", ") || "No name sent") + " · born " + (facts.birthDate || "not returned");
 
 // The server answers a start from a page whose sign-in cannot come back here with its own portal entry instead.
@@ -60,6 +62,8 @@ export interface ConnectionsAudience {
   connectionPage?: (scope: RecordsCallScope, cursor?: string) => Promise<{ connections: PersonalConnection[]; cursor?: string }>;
   /** Raised elsewhere on the page when a connection may have changed under it; each new value reloads the list. */
   changed?: number;
+  /** Asked elsewhere on the page to show one connection: each new ask scrolls to its row and focuses its next step. */
+  show?: { connectionId: string; ask: number };
   /** Whether this person may use connections here at all; without it nothing is asked of the server. */
   mayWork: boolean;
   refusal: string;
@@ -125,6 +129,8 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   const [error, setError] = useState<string>();
   const [starting, setStarting] = useState<string>();
   const [startError, setStartError] = useState<string>();
+  // The row whose Connect was pressed, so a failed start is said beside it rather than below the list.
+  const [startedFrom, setStartedFrom] = useState<string>();
   const [handoff, setHandoff] = useState<string>();
   const [confirming, setConfirming] = useState<string>();
   // The one link being reviewed or sent, and only its own operation may change it.
@@ -216,6 +222,18 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     void reload();
     return () => { run.current += 1; };
   }, [reload, owner]);
+  const rowsList = useRef<HTMLUListElement>(null);
+  // A request made while the list reloads waits for its row; each request moves focus once, and a newer one replaces it.
+  const shown = useRef<typeof audience.show>();
+  useEffect(() => {
+    if (!audience.show || shown.current === audience.show) return;
+    const id = audience.show.connectionId;
+    const row = id ? [...rowsList.current?.querySelectorAll<HTMLElement>("[data-connection]") ?? []].find((each) => each.dataset.connection === id) : undefined;
+    if (!row) return;
+    shown.current = audience.show;
+    row.scrollIntoView?.({ block: "center" });
+    (row.querySelector<HTMLElement>('[aria-label^="Connect again to "], [aria-label^="Find "]') ?? row).focus();
+  }, [audience.show, loading, connections]);
   const seenChange = useRef(audience.changed);
   useEffect(() => {
     if (audience.changed === seenChange.current) return;
@@ -227,7 +245,9 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     const retained = ownedAttempts().map(start => pendingAttempts.find(each => each.attemptId === start.attemptId) ?? start);
     if (audience.personal && retained.some(start => !start.issuer || start.issuer.issuerId === issuer.issuerId)) return;
     const life = lives.start();
-    setStarting(replacing ? "row:" + replacing.connectionId : offerKey(issuer));
+    const from = replacing ? "row:" + replacing.connectionId : offerKey(issuer);
+    setStarting(from);
+    setStartedFrom(from);
     setStartError(undefined);
     setHandoff(undefined);
     // The session and opening this start belongs to, captured before the request; the return is held against it.
@@ -248,7 +268,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
       const scope = { admit: life.admit, signal: life.transport.signal, organizationId };
       const { authorizeUrl, attemptId } = await life.step(() => audience.personal
         ? startConnection(issuer.issuerId, scope, replacing?.connectionId, prepared!.attemptId, issuer.editionId)
-        : startConnection(issuer.issuerId, scope, replacing?.connectionId), true);
+        : startConnection(issuer.issuerId, scope, replacing?.connectionId, undefined, issuer.editionId), true);
       // Only an https address is followed; the server's answer is the vendor's sign-in page and nothing else.
       if (typeof authorizeUrl !== "string" || !/^https:\/\//i.test(authorizeUrl) || typeof attemptId !== "string" || !attemptId
         || !epoch || view.state !== "signed-in" || !me || (!audience.personal && !organizationId)) {
@@ -276,8 +296,8 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
         if (prepared) setAttemptNotes(now => ({ ...now, [prepared!.attemptId]: { text: 'We could not check this sign-in. Check again before trying it again.' } }));
         return;
       }
-      const release = () => {
-        if (prepared) releaseAttempt(prepared);
+      const release = (why?: string) => {
+        if (prepared) releaseAttempt(prepared, why);
       };
       // The offer this choice came from was replaced: the person chooses again from a fresh search.
       // The server refuses it before any attempt is written, so the held start is released.
@@ -285,8 +305,14 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
         release(); setStartError(CATALOGUE_CHANGED); setSearchRun(n => n + 1); return;
       }
       // The health system could not be reached or used: the server recorded the attempt as refused.
-      if (codeOf(failure) === "issuer-unreachable" || codeOf(failure) === "issuer-unusable") {
-        release(); setStartError(relayServerFailure(failure, NOT_STARTED)); return;
+      // Unreachable means this request got no answer, which may be on either side: name the system without blaming it.
+      if (codeOf(failure) === "issuer-unreachable") {
+        const why = "We couldn't reach " + (issuerLine(issuer.environmentLabel) ?? issuer.vendorDisplay) + " right now. Try again in a few minutes.";
+        release(why); setStartError(prepared ? undefined : why); return;
+      }
+      if (codeOf(failure) === "issuer-unusable") {
+        const why = relayServerFailure(failure, NOT_STARTED);
+        release(why); setStartError(prepared ? undefined : why); return;
       }
       const entry = handoffOf(failure);
       if (entry) {
@@ -395,13 +421,13 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     }
   };
 
-  const releaseAttempt = (start: PersonalConnectionStart) => {
+  const releaseAttempt = (start: PersonalConnectionStart, why?: string) => {
     retirePersonalConnectionAttempt(start);
     if (ownedAttempts().some(each => each.attemptId === start.attemptId)) {
       setAttemptNotes(now => ({ ...now, [start.attemptId]: { text: 'Your browser could not save this change. Allow site storage and check again.' } }));
       return;
     }
-    setAttemptNotes(now => ({ ...now, [start.attemptId]: { ...now[start.attemptId], settled: true, checking: false, leavable: false } }));
+    setAttemptNotes(now => ({ ...now, [start.attemptId]: { ...now[start.attemptId], ...(why ? { text: why } : {}), settled: true, checking: false, leavable: false } }));
   };
   const observeAttempt = async (start: PersonalConnectionStart, cancel = false) => {
     const request = cancel ? audience.cancelAttempt : audience.checkAttempt;
@@ -488,6 +514,14 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   const matched = [...shownIssuers, ...(current?.providers ?? []).filter(p => !shownIssuers.some(shown => offerKey(shown) === offerKey(p)))];
   // A sign-in that serves any practice follows the matches as a way in when none of its practices was found.
   const offered = [...matched, ...(search ? issuers.filter(issuer => issuer.anyPractice && !matched.some(shown => shown.issuerId === issuer.issuerId)) : [])];
+  const errorRow = startError && startedFrom && (offered.some(issuer => offerKey(issuer) === startedFrom)
+    || connections.some(connection => "row:" + connection.connectionId === startedFrom)) ? startedFrom : undefined;
+  const startAlert = startError && (
+    <Alert variant="destructive">
+      <AlertCircle className="h-4 w-4" />
+      <AlertDescription>{startError}</AlertDescription>
+    </Alert>
+  );
 
   return (
     <div>
@@ -537,6 +571,8 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                   </Alert>
                 )}
                 {catalogue === "available" && offersCatalogue && issuerSearch.trim().length < 2 && <p className="records-note">Type at least two letters of a name to find more health systems.</p>}
+                {/* Hospitals rarely carry their records system in their name, so typing "Epic" finds the wrong places. */}
+                {offersCatalogue && RECORDS_SYSTEM_WORDS.has(search) && <p className="records-note" role="status">Type the name of your hospital, clinic or practice. Most do not have their records system in their name.</p>}
                 {searching && <p className="records-loading" role="status"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Searching health systems</p>}
                 {current?.note && <p className="records-note" role="alert">{current.note}</p>}
                 {search && !searching && !current?.note && matched.length === 0 && !(offersCatalogue && catalogue === "unavailable") && <p className="records-note" role="status">We could not find that name. Try the name of the practice, hospital or health system, or the town it is in.</p>}
@@ -555,6 +591,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                       {already && <span className="records-row__meta">You are already connected. Your connection is listed below.</span>}
                       {found.lines.map(line => <span key={line} className="records-row__meta">{line}</span>)}
                       {issuerLine(issuer.issuerDisplay) && <span className="records-row__meta">{issuer.issuerDisplay}</span>}
+                      {errorRow === offerKey(issuer) && startAlert}
                       {offered.findIndex(other => other.issuerId === issuer.issuerId) === index
                         && shownAttempts.filter(start => start.issuer?.issuerId === issuer.issuerId).map(attemptControls)}
                     </li>
@@ -563,12 +600,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                 {current?.cursor && <Button type="button" className="btn btn-blue-ghost" disabled={current.busy} onClick={() => void searchPage(current.term, current)}>Show more health systems</Button>}
               </>
             )}
-            {startError && (
-              <Alert variant="destructive">
-                <AlertCircle className="h-4 w-4" />
-                <AlertDescription>{startError}</AlertDescription>
-              </Alert>
-            )}
+            {!errorRow && startAlert}
             {shownAttempts.some(start => !offered.some(issuer => issuer.issuerId === start.issuer?.issuerId)) && (
               <ul className="records-list ak-card-list" aria-label="Health system sign-ins">
                 {shownAttempts.filter(start => !offered.some(issuer => issuer.issuerId === start.issuer?.issuerId)).map(start => (
@@ -586,7 +618,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
             {handoff && (
               <div className="records-note" role="status">
                 <p>Connect other health systems from your practice&apos;s portal. Sign in there and press Connect.</p>
-                <p><a className="btn btn-blue" href={handoff}>Continue at your practice&apos;s portal</a></p>
+                <p><PortalLink className="btn btn-blue" href={handoff} audience="patient">Continue at your practice&apos;s portal</PortalLink></p>
               </div>
             )}
 
@@ -594,7 +626,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
               <EmptyState icon={Link2} title="No connections yet" />
             )}
             {connections.length > 0 && (
-              <ul className="records-list ak-card-list" aria-label={audience.connectionsLabel}>
+              <ul ref={rowsList} className="records-list ak-card-list" aria-label={audience.connectionsLabel}>
                 {connections.map((connection) => {
                   const types = readableTypes(connection.grantedScopes);
                   const mayAct = connection.owner === me || audience.mayOffOthers;
@@ -615,7 +647,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                   const mayLink = Boolean(audience.confirmLink) && connection.status === "connected" && connection.identity?.action === "confirm" && connection.owner === me;
                   const link = linking?.connectionId === connection.connectionId ? linking : undefined;
                   return (
-                    <li key={connection.connectionId} className="records-row ak-card">
+                    <li key={connection.connectionId} className="records-row ak-card" data-connection={connection.connectionId} tabIndex={-1}>
                       <span className="records-row__who">{systemName(connection)}</span>
                       <span className="records-row__state">{replaced ? "Replaced, still on" : connectionStateLabel(connection)}</span>
                       {recovery && <span className="records-row__meta" role="status">{recovery}</span>}
@@ -647,6 +679,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                           </Button>
                         </span>
                       )}
+                      {errorRow === "row:" + connection.connectionId && startAlert}
                       {findAgain && (
                         <span className="records-row__meta">
                           <Button type="button" className="btn btn-blue-ghost" aria-label={"Find " + systemName(connection) + " to connect again"}

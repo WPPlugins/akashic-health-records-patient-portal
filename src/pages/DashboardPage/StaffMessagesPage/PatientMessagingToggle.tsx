@@ -12,7 +12,8 @@ import {
 } from '../../../utils/patientMessagingDirectory';
 
 /**
- * "Let patients start new conversations with you" - the practitioner's own answer.
+ * "Allow direct replies from patients" - the practitioner's own answer. Patients never start a conversation with
+ * a member of staff; a patient's new message goes to the front desk. This decides only where their replies go.
  *
  * Spencer, 2026-09-04: "In the practitioner's messages page UI let's add a toggle to allow new direct
  * messages from patients or not." A control belongs where its effect is felt: somebody notices they are
@@ -117,14 +118,11 @@ export const PatientMessagingToggle: React.FC<PatientMessagingToggleProps> = ({ 
   return (
     <div className="ahr-msg-intake">
       <div className="text-start">
-        <p className="ak-label">Let patients start new conversations with you</p>
-        {/* States the consequence of turning it OFF, because that is the direction with one. The reply
-            half is what people assume wrongly, and either wrong assumption is bad: believing replies stop
-            makes this feel harsher than it is, and a patient actually losing the ability to answer would
-            be the defect the whole control is written around. */}
+        <p className="ak-label">Allow direct replies from patients</p>
+        {/* Either way the patient can always answer; this only decides who reads the answer first. */}
         <p className="ak-field-help">
-          Off, patients see that you are not accepting new messages and are pointed to the front desk.
-          Anyone you have already written to can still reply.
+          On, a patient can reply straight to you for 14 days after your last message to them.
+          Off, their replies go to the front desk, which passes them on to you.
         </p>
         {saveFailed && (
           <p className="ak-field-error" role="alert">The setting could not be saved, so it has not changed. Try again.</p>
@@ -134,7 +132,7 @@ export const PatientMessagingToggle: React.FC<PatientMessagingToggleProps> = ({ 
         checked={accepts}
         disabled={saving}
         onChange={handleChange}
-        aria-label="Let patients start new conversations with you"
+        aria-label="Allow direct replies from patients"
         data-testid="accept-new-patient-threads"
       />
     </div>

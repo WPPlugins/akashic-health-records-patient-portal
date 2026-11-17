@@ -3,6 +3,7 @@ import { credentials, authStorageArea } from '../services/authStorage';
 import { environment } from '../environments/environment';
 import { viewerEpoch, onViewerChange, writeThroughViewer } from '../utils/writeThroughHold';
 import { SaveRetiredError } from '../utils/saveOperation';
+import { LegacyHoldError, stackScopedStorage } from '../utils/stackScopedStorage';
 import { readPracticeRemovals, retainPracticeRemoval, type PracticeRemovalIntent, type PracticeRemovalOutcome } from '../utils/practiceAgencyRemoval';
 import type { RequestAdmission } from '../services/HttpService';
 
@@ -23,6 +24,9 @@ function custody(organizationId?: string): { owner: string; opening: string } | 
 }
 
 type Call = (intent: PracticeRemovalIntent, mode: 'send' | 'status' | 'resume', admit: RequestAdmission) => Promise<PracticeRemovalOutcome>;
+
+// Kept per stack, so a removal held in Sandbox is never resent to the live practice, or the reverse.
+const removalStore = stackScopedStorage(authStorageArea);
 
 export function usePracticeAgencyRemoval(organizationId: string | undefined, call: Call) {
     const [, update] = useState(0);
@@ -47,7 +51,8 @@ export function usePracticeAgencyRemoval(organizationId: string | undefined, cal
     };
     const [history, setHistory] = useState<{ owner: string; rows: PracticeRemovalIntent[] }>();
     const [results, setResults] = useState<Record<string, PracticeRemovalOutcome>>({});
-    const [fault, setFault] = useState<{ owner: string; message: string }>();
+    // `contractorId` scopes a fault to one contractor: an old hold for one never stops removing another.
+    const [fault, setFault] = useState<{ owner: string; message: string; contractorId?: string }>();
     const [busyOwner, setBusyOwner] = useState<string>();
     const active = useRef(false);
     useEffect(() => {
@@ -55,7 +60,7 @@ export function usePracticeAgencyRemoval(organizationId: string | undefined, cal
         setBusyOwner(undefined);
         if (!current) return;
         try {
-            const store = authStorageArea();
+            const store = authStorageArea() ? removalStore : undefined;
             if (!store) throw new Error('Browser storage is unavailable.');
             setHistory({ owner: current.owner, rows: readPracticeRemovals(store, current.owner) });
             setFault(undefined);
@@ -69,9 +74,9 @@ export function usePracticeAgencyRemoval(organizationId: string | undefined, cal
         active.current = true;
         setBusyOwner(current.owner);
         try {
-            const store = authStorageArea();
+            const store = authStorageArea() ? removalStore : undefined;
             if (!store) throw new Error('Browser storage is unavailable.');
-            const rows = retainPracticeRemoval(store, intent);
+            const rows = retainPracticeRemoval(store, intent, authStorageArea);
             admit();
             setHistory({ owner: current.owner, rows });
             const result = await call(intent, mode, admit);
@@ -87,7 +92,9 @@ export function usePracticeAgencyRemoval(organizationId: string | undefined, cal
         } catch (failure) {
             try { admit(); } catch { return; }
             const detail = failure instanceof Error ? failure.message : 'The original answer is unknown.';
-            setFault({ owner: current.owner, message: `${detail} Check the saved request before continuing. Its result is unconfirmed.` });
+            setFault(failure instanceof LegacyHoldError
+                ? { owner: current.owner, message: detail, contractorId: intent.contractorId }
+                : { owner: current.owner, message: `${detail} Check the saved request before continuing. Its result is unconfirmed.` });
         } finally {
             try { admit(); active.current = false; setBusyOwner(undefined); } catch { /* A later opening owns its busy state. */ }
         }
@@ -96,7 +103,8 @@ export function usePracticeAgencyRemoval(organizationId: string | undefined, cal
     const start = async (contractorId: string, name: string) => {
         const admit = capture();
         try { admit(); } catch { return; }
-        if (!current || fault?.owner === current.owner || active.current) return;
+        if (!current || active.current) return;
+        if (fault?.owner === current.owner && (fault.contractorId === undefined || fault.contractorId === contractorId)) return;
         const unresolved = rows.find(row => row.contractorId === contractorId && results[row.operationId]?.kind !== 'fenced');
         if (unresolved) {
             setFault({ owner: current.owner, message: 'Check or resume the saved request for this contractor before starting another.' });

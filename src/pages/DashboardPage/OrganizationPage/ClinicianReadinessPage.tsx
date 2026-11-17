@@ -15,7 +15,7 @@ import { isPatientOnly, type BookabilityBlocker } from "../../../utils/booking/b
 import { isClinicianEnabled } from "../../../utils/clinicianEnabled";
 import { practitionerIdOfRole, seatCapacityAdmits, useSeatStanding, type SeatStanding } from "../../../utils/seatStanding";
 import { useAuthServiceContext } from "../../../services";
-import { locationTimeZoneOf, practiceTimeZoneOf } from "../../../utils/practiceTimezone";
+import { locationTimeZoneOf, practiceTimeZoneOf, timeZoneDisplayName } from "../../../utils/practiceTimezone";
 import { formatScheduleDate } from "../../../utils/initialScheduleHorizon";
 import { hoursEndingSoon, todayWhereScheduleRuns } from "../../../utils/scheduleExpiry";
 import { onlySites } from "../../../utils/roomLocation";
@@ -202,7 +202,7 @@ export const useClinicianReadiness = () => {
           const location = locationById.get(ref.reference?.split("/")[1] ?? "");
           if (!location) return ref.display ?? "";
           const zone = locationTimeZoneOf(location);
-          return zone ? `${location.name ?? ""} (${zone})` : location.name ?? "";
+          return zone ? `${location.name ?? ""} (${timeZoneDisplayName(zone)})` : location.name ?? "";
         }).filter(Boolean))],
         scheduleReady: chain.find((link) => link.id === "scheduleWithHours")?.done ?? false,
         hoursEnd: hoursEndingSoon(schedulesList, id, (schedule) => todayWhereScheduleRuns(schedule, locationsList, practiceZone)),

@@ -1,3 +1,4 @@
+import { runWithConcurrencyLimit } from '../../utils/runWithConcurrencyLimit';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
 import { buildFieldTimeline } from '../../utils/fieldHistory/buildFieldTimeline';
 import { demographicTimeline } from '../../utils/fieldHistory/demographicTimeline';
@@ -19,31 +20,6 @@ function resourceKey(resourceType: string, id: string): string {
     return `${resourceType}/${id}`;
 }
 
-
-/**
- * Runs `worker` over `items` with at most `limit` in flight at once. A fixed-size pool of
- * "runners" each pull the next unclaimed item off the shared cursor until the list is exhausted --
- * standard bounded-concurrency pattern, no external dependency.
- */
-async function runWithConcurrencyLimit<T>(
-    items: T[],
-    limit: number,
-    worker: (item: T) => Promise<void>
-): Promise<void> {
-    let cursor = 0;
-
-    async function runNext(): Promise<void> {
-        const index = cursor++;
-        if (index >= items.length) {
-            return;
-        }
-        await worker(items[index]);
-        return runNext();
-    }
-
-    const poolSize = Math.min(limit, items.length);
-    await Promise.all(Array.from({ length: poolSize }, () => runNext()));
-}
 
 /**
  * What one record's attribution read covered: `complete`, `incomplete` (partial, failed or unsaid, so no author is

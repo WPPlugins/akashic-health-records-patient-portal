@@ -127,22 +127,19 @@
 #akashic-health-records-patient-portal-root .chart-nav[data-collapsed="true"] .chart-nav-chevron { margin-left: 0; width: 12px; height: 12px; }
 #akashic-health-records-patient-portal-root .chart-nav[data-collapsed="true"] .chart-nav-toggle { justify-content: center; }
 
-/* A phone keeps the rail as one scrolling row, so the section is on screen rather than below forty icons. */
+#akashic-health-records-patient-portal-root .chart-nav-phone { display: none; }
+
+/* A named picker keeps every section reachable on a phone without a clipped icon rail. */
 @media (max-width: 639px) {
-  #akashic-health-records-patient-portal-root .chart-nav[data-collapsed="true"] {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    overflow-x: auto;
-    padding: 4px 8px;
+  #akashic-health-records-patient-portal-root .chart-nav-phone { display: block; }
+  #akashic-health-records-patient-portal-root .chart-nav-phone > span {
+    display: block;
+    margin-bottom: 4px;
+    font-size: 13px;
   }
-  #akashic-health-records-patient-portal-root .chart-nav[data-collapsed="true"] .chart-nav-toggle { flex: none; padding: 0; }
-  #akashic-health-records-patient-portal-root .chart-nav[data-collapsed="true"] .chart-nav-toggle button { justify-content: center; min-width: 44px; }
-  #akashic-health-records-patient-portal-root .chart-nav[data-collapsed="true"] .chart-nav-items { flex: none; }
-  #akashic-health-records-patient-portal-root .chart-nav[data-collapsed="true"] .chart-nav-items { display: flex; gap: 2px; }
-  #akashic-health-records-patient-portal-root .chart-nav[data-collapsed="true"] .chart-nav-item { width: 44px; }
-  #akashic-health-records-patient-portal-root .chart-nav-item,
-  #akashic-health-records-patient-portal-root .chart-nav-toggle button { min-height: 44px; }
+  #akashic-health-records-patient-portal-root .chart-nav-phone select { width: 100%; min-height: 44px; }
+  #akashic-health-records-patient-portal-root .chart-nav-toggle,
+  #akashic-health-records-patient-portal-root .chart-nav-items { display: none; }
 }
 
 @media (min-width: 640px) {

@@ -24,6 +24,10 @@ import { groupImportedCopies } from '../../../../utils/importedCopies';
 import { formatFhirDateTimeForDisplay } from '../../../../utils/fhirDateTimeDisplay';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 import { twinKindWords } from '../../../../utils/conditionKind';
+import { isFromAnotherHealthSystem } from '../../../../utils/personalRecordSource';
+import { conditionRows, isCurrent } from '../../../../utils/patientHealthSummary';
+import { groupConditionRecords } from '../../../../utils/conditionDisplayGroups';
+import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
 
 const Conditions = () => {
     const { standing: recordStanding } = useChartRecordStanding();
@@ -98,6 +102,12 @@ const Conditions = () => {
     const mayEditRow = (condition: Condition) =>
         isAuthorizedToEdit() && !(viewerIsPatientSide && recordedByCareTeam(condition));
 
+    // The patient's page has Current and History tabs; Current counts what the Conditions heading counts.
+    const [tab, setTab] = useState<RecordTab>('current');
+    const currentConditions = practiceView.shown.filter(isCurrent);
+    const pastConditions = practiceView.shown.filter((condition) => !isCurrent(condition));
+    const listed = !viewerIsPatientSide ? practiceView.shown : tab === 'current' ? currentConditions : pastConditions;
+
     const { requestCorrection, error: correctionError, recovery: correctionRecovery } = useRequestRecordCorrection(
         selectedCondition ? resolveConditionAuthorReference(selectedCondition) : undefined);
     const mayRequestCorrection = Boolean(selectedCondition) && viewerIsPatientSide && recordedByCareTeam(selectedCondition as Condition);
@@ -170,13 +180,26 @@ const Conditions = () => {
                 ) : (
                     <ScrollableTab>
                         <RecordPracticeNote view={practiceView} />
-                        {practiceView.shown.length !== 0 && (
+                        {viewerIsPatientSide && practiceView.shown.length !== 0 && (
+                            <RecordTabs
+                                tab={tab}
+                                onChange={setTab}
+                                label="Which conditions to show"
+                                currentCount={conditionRows(currentConditions).length}
+                                historyCount={groupConditionRecords(pastConditions).length}
+                            />
+                        )}
+                        {viewerIsPatientSide && listed.length === 0 && practiceView.shown.length !== 0 && (
+                            <p className="text-sm text-secondary">{tab === 'current' ? 'No current conditions recorded.' : 'No past conditions recorded.'}</p>
+                        )}
+                        {listed.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {groupImportedCopies(practiceView.shown).map((copies: Condition[]) => {
+                                {(viewerIsPatientSide ? groupConditionRecords(listed) : groupImportedCopies(listed)).map((copies: Condition[]) => {
                                     const condition = copies[0];
                                     const displayTitle = getConditionDisplay(condition);
                                     const statusInfo = getConditionStatusInfo(condition);
-                                    const dateInfo = getConditionDateInfo(condition);
+                                    // A record from another health system has its dates in its source details below; not said twice.
+                                    const dateInfo = isFromAnotherHealthSystem(condition) ? '' : getConditionDateInfo(condition);
                                     const kindInfo = twinKindWords(condition, practiceView.shown, (each) => formatFhirCodeableConcept(each.code) || getCodeableConceptDisplay(each.code));
 
                                     return (

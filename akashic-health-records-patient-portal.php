@@ -4,7 +4,7 @@
  * Plugin Name: Akashic Health Records Patient Portal
  * Plugin URI: https://akashic.health
  * Description: Patient and staff portals for appointments, health records, forms, and messaging through Akashic.
- * Version: 1.1.5
+ * Version: 1.1.6
  * Requires at least: 6.6
  * Requires PHP: 7.4
  * Author: Code Monkeys LLC
@@ -16,7 +16,7 @@
 
 defined('ABSPATH') || exit;
 
-define('AKASHERE_VERSION', '1.1.5');
+define('AKASHERE_VERSION', '1.1.6');
 define('AKASHERE_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AKASHERE_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AKASHERE_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -47,12 +47,14 @@ final class AKASHERE_Plugin {
         require_once AKASHERE_PLUGIN_DIR . 'includes/frontend/class-akashere-portal-isolation.php';
         require_once AKASHERE_PLUGIN_DIR . 'includes/frontend/class-akashere-portal-frame.php';
         require_once AKASHERE_PLUGIN_DIR . 'includes/frontend/class-akashere-portal-freshness.php';
+        require_once AKASHERE_PLUGIN_DIR . 'includes/frontend/class-akashere-portal-arrival.php';
         require_once AKASHERE_PLUGIN_DIR . 'includes/class-akashere-installation.php';
         require_once AKASHERE_PLUGIN_DIR . 'includes/class-akashere-secure-transport.php';
         require_once AKASHERE_PLUGIN_DIR . 'includes/class-akashere-publishing-authority.php';
         require_once AKASHERE_PLUGIN_DIR . 'includes/admin/class-akashere-portal-pages.php';
         require_once AKASHERE_PLUGIN_DIR . 'includes/admin/class-akashere-public-forms.php';
         require_once AKASHERE_PLUGIN_DIR . 'includes/admin/class-akashere-installation-code.php';
+        require_once AKASHERE_PLUGIN_DIR . 'includes/admin/class-akashere-wordpress-connection.php';
         require_once AKASHERE_PLUGIN_DIR . 'includes/admin/class-akashere-setup-token.php';
     }
 
@@ -70,6 +72,7 @@ final class AKASHERE_Plugin {
             new AKASHERE_Portal_Pages();
             new AKASHERE_Public_Forms();
             new AKASHERE_Installation_Code();
+            new AKASHERE_WordPress_Connection();
             new AKASHERE_Setup_Token();
         }
 
@@ -87,6 +90,7 @@ final class AKASHERE_Plugin {
         // Card 654 - a cached portal page names the PREVIOUS bundle, so the browser legitimately runs
         // old code after a deploy with no visible symptom. Portal pages only.
         new AKASHERE_Portal_Freshness();
+        new AKASHERE_Portal_Arrival();
     }
 
     public function activate() {

@@ -14,6 +14,9 @@ import { PrintableRegion, PrintRecord } from '../components/ui/print-record';
 import { useFhirImmunizationTargetedBroadcast } from '../hooks';
 import { describeWriteFailure } from '../utils/fetchFailureMessage';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
+import { OwnEntryQuestion } from '../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../utils/conditionContentClass';
 
 interface ImmunizationModalProps {
     isOpen: boolean;
@@ -46,6 +49,7 @@ export const ImmunizationModal: React.FC<ImmunizationModalProps> = ({
     const [error, setError] = useState<string | undefined>();
 
     const isNew = !immunization;
+    const ownEntry = useOwnEntryAnswer(isOpen ? immunization?.id ?? 'new' : undefined, immunization, isNew, OWN_ENTRY_PRODUCERS.Immunization);
     // A RELATED PERSON IS A PATIENT VIEWER. This read
     // `userRole === USER_ROLES.PATIENT`, so a parent acting for a child was treated as
     // staff here while the matching page and FhirImmunization itself both counted them.
@@ -126,12 +130,14 @@ export const ImmunizationModal: React.FC<ImmunizationModalProps> = ({
             let result: Immunization;
 
             if (isNew) {
-                result = await createImmunization(transformToFhirImmunization(data, patientState, encounterState));
+                result = await createImmunization(transformToFhirImmunization(data, patientState, encounterState), undefined, ownEntry.source);
+                ownEntry.clear();
             } else {
                 result = await updateImmunization({
                     id: immunization?.id,
                     ...transformToFhirImmunization(data, patientState, encounterState)
-                });
+                }, ownEntry.source);
+                ownEntry.clear();
             }
 
             const successMsg = `Immunization ${isNew ? 'created' : 'updated'} successfully.`;
@@ -214,9 +220,15 @@ export const ImmunizationModal: React.FC<ImmunizationModalProps> = ({
                                                       onClose={() => undefined}/>
                             </PrintableRegion>
                         ) : (
-                            <FhirImmunization elevated={false}
-                                              disabled={submitting}
-                                              enableInlineActions={false}/>
+                            <>
+                                {ownEntry.asks && (
+                                    <OwnEntryQuestion name="vaccine-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                                                      editing={ownEntry.editing} disabled={submitting}/>
+                                )}
+                                <FhirImmunization elevated={false}
+                                                  disabled={submitting}
+                                                  enableInlineActions={false}/>
+                            </>
                         )}
                     </div>
                 </form>

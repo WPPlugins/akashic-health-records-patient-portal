@@ -147,7 +147,7 @@ export const appointmentTaskSummary = (
     // not do the arithmetic themselves.
     sentence:
       done === total
-        ? `All ${total === 1 ? "" : `${total} `}${noun} done before this visit`
+        ? (total === 1 ? "Task done before this visit" : `All ${total} tasks done before this visit`)
         : `${done} of ${total} ${noun} done before this visit`,
   };
 };

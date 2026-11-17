@@ -33,13 +33,20 @@ interface FhirAllergyIntoleranceProps {
     elevated?: boolean;
     disabled?: boolean;
     enableInlineActions?: boolean;
+    isNew?: boolean;
 }
 
-export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ elevated = true, disabled = false, enableInlineActions = true }) => {
-    const { watch, control } = useFormContext();
+export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ elevated = true, disabled = false, enableInlineActions = true, isNew = false }) => {
+    const { watch, control, setValue } = useFormContext();
     const { fetchValueSet, valueSetUrls } = useValueSetServiceContext();
     const { userRole, USER_ROLES } = useAuthServiceContext();
     const isPatientRole = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
+
+    useEffect(() => {
+        if (!isPatientRole || !isNew) return;
+        setValue('clinicalStatus', { system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical', code: 'active', display: 'Active' });
+        setValue('verificationStatus', { system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-verification', code: 'unconfirmed', display: 'Unconfirmed' });
+    }, [isPatientRole, isNew, setValue]);
 
     const [loading, setLoading] = useState(false);
 
@@ -131,6 +138,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
 
                 <Spacer margin={spacerMargin}/>
 
+                {isPatientRole ? <p className="text-sm text-secondary">You are reporting an allergy or reaction for your care team to review.</p> : <>
                 {/* clinicalStatus */}
                 <FhirCodeableConcept label="Clinical Status"
                                      context="clinicalStatus"
@@ -150,6 +158,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
 
                 <Spacer margin={spacerMargin}/>
 
+                </>}
                 {/* type */}
                 <FhirCode label="Type"
                           context="type"

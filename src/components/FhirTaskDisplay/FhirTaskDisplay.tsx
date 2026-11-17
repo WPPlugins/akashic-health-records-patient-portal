@@ -1,3 +1,4 @@
+import { TaskUrl } from './TaskUrl';
 import React from "react";
 import { Task, TaskInput, TaskOutput } from "fhir/r4";
 import { FhirCodeableConceptDisplay } from "../../utils/fhirCodeableConcept";
@@ -97,26 +98,26 @@ const renderTaskValue = (item: TaskInput | TaskOutput): React.ReactNode => {
   }
   if (item.valueUri) {
     return (
-      <a
+      <TaskUrl
         href={item.valueUri}
         target="_blank"
         rel="noopener noreferrer"
         className="text-primary underline"
       >
         {item.valueUri}
-      </a>
+      </TaskUrl>
     );
   }
   if (item.valueUrl) {
     return (
-      <a
+      <TaskUrl
         href={item.valueUrl}
         target="_blank"
         rel="noopener noreferrer"
         className="text-primary underline"
       >
         {item.valueUrl}
-      </a>
+      </TaskUrl>
     );
   }
   if (item.valueUuid) {

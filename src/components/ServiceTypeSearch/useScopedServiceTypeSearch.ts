@@ -44,6 +44,12 @@ export const withoutVisitWords = (query: string): string => {
     return kept.length > 0 && kept.length < words.length ? kept.join(' ') : query.trim();
 };
 
+// SNOMED calls an ordinary office or clinic visit a consultation, so those words are also asked as that.
+const PLAIN_WORDS: Record<string, string> = { office: 'consultation', clinic: 'consultation' };
+
+export const plainTerm = (query: string): string =>
+    withoutVisitWords(query).split(' ').map((word) => PLAIN_WORDS[word.toLowerCase()] ?? word).join(' ');
+
 /**
  * Debounced SNOMED search within a category's ECL scope. Paused, or with no category or too short a query, it offers
  * nothing. A monotonically increasing id guards against a slow earlier request overwriting a newer one.
@@ -70,6 +76,11 @@ export const useScopedServiceTypeSearch = (category: ServiceCategory | undefined
             const shorter = withoutVisitWords(typed);
             if (found.length === 0 && shorter !== typed && shorter.length >= MIN_SNOMED_SEARCH_CHARS) {
                 found = await searchSnomed(ecl, shorter);
+            }
+            const plain = plainTerm(typed);
+            if (plain !== shorter && plain !== typed) {
+                const asPlain = await searchSnomed(ecl, plain);
+                found = [...asPlain, ...found.filter((hit) => !asPlain.some((p) => p.system === hit.system && p.code === hit.code))];
             }
             if (currentId === searchIdRef.current) {
                 setResults(found);

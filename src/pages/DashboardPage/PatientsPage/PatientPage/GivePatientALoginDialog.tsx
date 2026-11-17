@@ -1,6 +1,7 @@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../../../components/ui/dialog.tsx';
 import { Input } from '../../../../components/ui/input.tsx';
 import { useActivationContinuation } from '../../../../hooks/useActivationContinuation';
+import { SANDBOX_NO_SEND, useInSandbox } from '../../../../components/SandboxMode/sandboxSends';
 
 interface Props {
     open: boolean; onOpenChange(open: boolean): void; patientId: string; patientName?: string; onActivated(isCurrent: () => boolean): void;
@@ -9,6 +10,7 @@ interface Props {
 export default function GivePatientALoginDialog({ open, onOpenChange, patientId, patientName, onActivated }: Props) {
     const flow = useActivationContinuation({ open, childPatientId: patientId, onActivated });
     const subject = patientName?.trim() || 'this patient';
+    const inSandbox = useInSandbox();
     const changeOpen = (next: boolean) => { if (!next && !flow.retire()) return; onOpenChange(next); };
     return (
         <Dialog open={open} onOpenChange={changeOpen}>
@@ -23,6 +25,7 @@ export default function GivePatientALoginDialog({ open, onOpenChange, patientId,
                         disabled={flow.submitting} placeholder="patient@example.com" />
                     {flow.email.trim() && !flow.emailValid && <p className="text-xs text-destructive">Enter a valid email address.</p>}
                     <p className="text-xs text-muted-foreground">Only do this once you are sure this is the right person — you are vouching that they are.</p>
+                    {inSandbox && <p className="text-xs text-muted-foreground">{SANDBOX_NO_SEND}</p>}
                 </div>
                 {flow.notice && <p role="status" className="text-sm">{flow.notice}</p>}
                 {flow.answer?.caseReference && <p className="text-xs">Reference: {flow.answer.caseReference}</p>}

@@ -2,6 +2,7 @@ import type { Address, Location } from "fhir/r4";
 import { writeThroughViewer } from "./writeThroughHold";
 import { isSiteLocation } from "./roomLocation";
 import type { SiteLocationDraft } from "./newSiteLocation";
+import { stackSessionStorage, legacySessionHolder } from './stackScopedStorage';
 
 // A receiving practice's first office: one resource at an id its practice alone names, so a lost answer, a reload or a
 // second tab can only ever find that same office. The server freezes what it was created for on the office itself; the
@@ -48,7 +49,7 @@ const keyOf = (practiceId: string) => practiceId + "|" + (writeThroughViewer() ?
 
 const readAll = (): Record<string, OfficeHold> => {
   try {
-    const parsed = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "{}");
+    const parsed = JSON.parse(stackSessionStorage.getItem(STORAGE_KEY) ?? "{}");
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch {
     return {};
@@ -57,7 +58,7 @@ const readAll = (): Record<string, OfficeHold> => {
 
 const writeAll = (holds: Record<string, OfficeHold>) => {
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(holds));
+    stackSessionStorage.setItem(STORAGE_KEY, JSON.stringify(holds));
   } catch {
     // Storage is a convenience: without it a reload re-reads the office from the server.
   }
@@ -68,6 +69,9 @@ export const readOfficeHold = (practiceId: string): OfficeHold | undefined => {
   const hold = readAll()[keyOf(practiceId)];
   return hold && typeof hold.operationId === "string" && hold.draft ? hold : undefined;
 };
+
+/** Whether this viewer left a first office for this practice unconfirmed before the last update. Read only. */
+export const legacyOfficeHeld = (practiceId: string): boolean => legacySessionHolder(STORAGE_KEY, keyOf(practiceId));
 
 export const holdOffice = (practiceId: string, hold: OfficeHold): void => writeAll({ ...readAll(), [keyOf(practiceId)]: hold });
 

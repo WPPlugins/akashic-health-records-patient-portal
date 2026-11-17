@@ -1,7 +1,11 @@
 import type { Appointment } from "fhir/r4";
-import { cancelledAsDeclinedRequest } from "../../../utils/appointmentCancellation";
+import { cancelledAsDeclinedRequest, cancelledByPatient, cancelledByPractice } from "../../../utils/appointmentCancellation";
+
+/** Who asked the desk to cancel, so the patient and the practice can later tell their cancellations apart. */
+export type CancelledBy = "patient" | "practice";
 import { compareVersions } from "../../../utils/writeThroughHold";
 import { AWAITING_APPROVAL_STATUSES } from "../ClinicianOverviewPage/encounterLifecycle";
+import { RecordChangedError } from "../../../utils/recordChanged";
 
 export const AKASHIC_APPOINTMENT_ARRIVAL_TIMELINESS_EXTENSION =
   "https://akashichealthrecords.com/fhir/StructureDefinition/appointment-arrival-timeliness";
@@ -42,8 +46,8 @@ export const RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS: Array<{
   label: string;
 }> = [
   { value: "booked", label: "Booked" },
-  { value: "arrived-on-time", label: "Arrived — On Time" },
-  { value: "arrived-late", label: "Arrived — Late" },
+  { value: "arrived-on-time", label: "Checked in — on time" },
+  { value: "arrived-late", label: "Checked in — late" },
   { value: "fulfilled", label: "Completed" },
   { value: "cancelled", label: "Cancelled" },
   { value: "noshow", label: "No Show" },
@@ -83,6 +87,9 @@ export const noShowUnavailableReason = (
 
 const ARRIVAL_OPTIONS = new Set<ReceptionistAppointmentStatus>(["arrived-on-time", "arrived-late"]);
 
+export const isCancelledStatusChange = (appointment: Appointment, option: ReceptionistAppointmentStatus): boolean =>
+  appointment.status === "cancelled" && option !== "cancelled";
+
 const dayIn = (instant: Date, timeZone: string): string | undefined => {
   try {
     return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(instant);
@@ -102,6 +109,16 @@ export const arrivalDayUnavailableReason = (
   now: Date = new Date(),
 ): string | undefined => {
   if (!ARRIVAL_OPTIONS.has(option) && option !== "fulfilled") return undefined;
+  // A visit cannot be completed before its own time, arrived or not: a desk click would close one that has not happened.
+  if (option === "fulfilled" && appointment.start) {
+    const begins = Date.parse(appointment.start);
+    if (Number.isFinite(begins) && begins > now.getTime()) return "not until the appointment time";
+  }
+  // Nobody is late before their visit has begun.
+  if (option === "arrived-late" && appointment.start) {
+    const begins = Date.parse(appointment.start);
+    if (Number.isFinite(begins) && begins > now.getTime()) return "not until the appointment time has passed";
+  }
   if (appointment.status === "arrived" || appointment.status === "checked-in") return undefined;
   if (!appointment.start || !timeZone) return undefined;
   const start = new Date(appointment.start);
@@ -163,7 +180,7 @@ export const getReceptionistAppointmentStatus = (
       : "arrived-on-time";
   }
 
-  // Unconfirmed appointments (patient self-booked / requested) read as "Pending" until a
+  // Unconfirmed appointments (patient self-booked / requested) read as "Requested" until a
   // receptionist confirms them ( booked).
   if (
     appointment.status === "proposed" ||
@@ -180,7 +197,7 @@ export const getReceptionistAppointmentStatusLabel = (
   appointment: Appointment,
 ): string => {
   const status = getReceptionistAppointmentStatus(appointment);
-  if (status === "pending") return appointment.status === "proposed" ? "Requested" : "Pending";
+  if (status === "pending") return appointment.status === "waitlist" ? "Pending" : "Requested";
   return (
     RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS.find(
       (option) => option.value === status,
@@ -191,7 +208,10 @@ export const getReceptionistAppointmentStatusLabel = (
 export const applyReceptionistAppointmentStatus = (
   appointment: Appointment,
   nextStatus: ReceptionistAppointmentStatus,
+  cancelledBy?: CancelledBy,
 ): Appointment => {
+  // This intent is no longer valid for the current record; it was refused before any request was sent.
+  if (isCancelledStatusChange(appointment, nextStatus)) throw new RecordChangedError('A cancelled visit cannot be changed here. Book a new appointment instead.', false, appointment);
   const remainingExtensions = (appointment.extension || []).filter(
     (extension) =>
       extension.url !== AKASHIC_APPOINTMENT_ARRIVAL_TIMELINESS_EXTENSION &&
@@ -263,6 +283,9 @@ export const applyReceptionistAppointmentStatus = (
   if (nextStatus === "cancelled" && AWAITING_APPROVAL_STATUSES.has(appointment.status)) {
     return cancelledAsDeclinedRequest(nextAppointment);
   }
+  if (nextStatus === "cancelled" && cancelledBy) {
+    return cancelledBy === "patient" ? cancelledByPatient(nextAppointment) : cancelledByPractice(nextAppointment);
+  }
 
   return nextAppointment;
 };
@@ -306,8 +329,11 @@ export const checkStatusChange = async ({
     // A proved newer version can no longer take it, but it may itself be the change followed by another, so it is
     // the basis for a new decision without saying the change was not saved. An older or incomparable copy proves
     // nothing about the pending write, so the outcome stays unknown.
-    const newer = basedOn && compareVersions(current, { meta: { versionId: basedOn } }) === 1;
-    return newer ? { state: "superseded", current } : { state: "unknown" };
+    const order = basedOn ? compareVersions(current, { meta: { versionId: basedOn } }) : undefined;
+    if (order === 1) return { state: "superseded", current };
+    // Still at the version it was written over: it did not land. A retry is written over that same version, so the
+    // first attempt can no longer land after it.
+    return order === 0 ? { state: "unsaved" } : { state: "unknown" };
   } catch {
     return { state: "unknown", unreadable: true };
   }

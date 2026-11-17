@@ -147,11 +147,15 @@ export function useVisitNoteLead(patient?: Patient, encounter?: Encounter): Visi
         || practiceOf(encounter ?? {}) !== practiceId || encounter?.subject?.reference !== `Patient/${patient.id}`) return cannotCheck();
       const options = { ...operation.transport, organizationId: practiceId, cache: 'no-store' as const };
       const base = environment.fhirBaseApi.replace(/\/?$/, '/');
-      const appointment = await operation.step(() => get<Appointment>(`${base}Appointment/${appointmentId}`, options));
+      const readRole = (id: string) => operation.step(() => get<PractitionerRole>(
+        `${environment.fhirIdentityApi.replace(/\/?$/, '/')}PractitionerRole/${id}`, options));
+      const booking = operation.step(() => get<Appointment>(`${base}Appointment/${appointmentId}`, options));
+      // The booking usually names the clinician's own role, so that role is read beside it rather than after it.
+      const early = new Map(ownRoleIds.filter(safeId).map(id => [id, readRole(id)] as const));
+      early.forEach(read => { read.catch(() => undefined); });
+      const appointment = await booking;
       return scheduledNoteClinician({ appointment, appointmentId, practiceId, patientId: patient.id,
-        readRole: id => operation.step(() => get<PractitionerRole>(
-          `${environment.fhirIdentityApi.replace(/\/?$/, '/')}PractitionerRole/${id}`, options)),
-        admit: operation.admit });
+        readRole: id => early.get(id) ?? readRole(id), admit: operation.admit });
     };
     void read().then(host => {
       operation.admit();

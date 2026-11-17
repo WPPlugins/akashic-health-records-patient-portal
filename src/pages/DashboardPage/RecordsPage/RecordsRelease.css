@@ -23,7 +23,7 @@
 
 .records-release__summary {
     display: grid;
-    gap: 0.5rem;
+    gap: 0.625rem;
 }
 
 .records-release__lines,
@@ -46,9 +46,28 @@
     overflow-wrap: anywhere;
 }
 
-.records-release__count,
+.records-release__count {
+    color: var(--ink);
+    text-align: right;
+}
+
 .records-release__reasons {
     color: var(--ink-muted);
+}
+
+.records-release__left {
+    color: var(--ink-strong);
+    font-weight: 600;
+}
+
+#akashic-health-records-patient-portal-root .records-release__callout {
+    margin: 0;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid var(--amber-line);
+    border-radius: 0.5rem;
+    background: var(--amber-soft);
+    color: var(--amber-ink);
+    font-weight: 500;
 }
 
 .records-release__grow {
@@ -56,8 +75,132 @@
 }
 
 @media (max-width: 640px) {
-    .records-release__categories,
-    .records-release__lines li {
+    .records-release__categories {
         grid-template-columns: minmax(0, 1fr);
     }
+
+    .records-release__lines li {
+        gap: 0.5rem;
+    }
+}
+
+#akashic-health-records-patient-portal-root .records-release__subheading {
+    margin: 0.5rem 0 0;
+    color: var(--ink-strong);
+    font-weight: 600;
+}
+
+.records-release__groups {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.625rem;
+}
+
+.records-release__groups li {
+    display: grid;
+    gap: 0.125rem;
+    color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .records-release__groups .records-release__label {
+    font-weight: 500;
+}
+
+.records-release__pin {
+    display: grid;
+    gap: 0.25rem;
+}
+
+.records-release__reason {
+    color: var(--ink-muted);
+    overflow-wrap: anywhere;
+}
+
+.records-details {
+    color: var(--ink-muted);
+    font-size: 0.8125rem;
+}
+
+.records-details summary {
+    cursor: pointer;
+    width: fit-content;
+}
+
+.records-details p,
+.records-details ul {
+    margin: 0.375rem 0 0;
+    padding-left: 1rem;
+    overflow-wrap: anywhere;
+}
+
+#akashic-health-records-patient-portal-root .records-release__subheading:first-child {
+    margin-top: 0;
+}
+
+/* Confirming delivery is the one thing a person must do here, so it sits apart from the status notes. */
+#akashic-health-records-patient-portal-root .records-confirm {
+    flex: 1 1 100%;
+    display: grid;
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+    padding: var(--ak-card-pad);
+    border: 1px solid var(--line);
+    border-radius: var(--ak-control-radius);
+    background: var(--paper);
+}
+
+#akashic-health-records-patient-portal-root .records-confirm__heading {
+    margin: 0;
+    color: var(--ink-strong);
+    font-size: 1rem;
+    font-weight: 600;
+}
+
+#akashic-health-records-patient-portal-root .records-confirm label.records-confirm__label {
+    color: var(--ink-strong);
+    font-weight: 600;
+}
+
+#akashic-health-records-patient-portal-root .records-confirm__hint {
+    margin: 0;
+    color: var(--ink-muted);
+}
+
+#akashic-health-records-patient-portal-root .records-confirm__input {
+    border-color: var(--ink-muted);
+    background: var(--surface);
+    color: var(--ink-strong);
+}
+
+#akashic-health-records-patient-portal-root .records-confirm__input:focus-visible {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgb(var(--primary-rgb) / 0.25);
+}
+
+#akashic-health-records-patient-portal-root .records-confirm__action {
+    display: flex;
+    justify-content: flex-end;
+}
+
+@media (max-width: 640px) {
+    #akashic-health-records-patient-portal-root .records-confirm__action > * {
+        width: 100%;
+    }
+}
+
+#akashic-health-records-patient-portal-root .records-release__held {
+    list-style: disc;
+    margin: 0.25rem 0 0;
+    padding-left: 1.25rem;
+    display: grid;
+    gap: 0.125rem;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+
+#akashic-health-records-patient-portal-root .records-release__held li {
+    display: list-item;
+    color: var(--ink);
 }

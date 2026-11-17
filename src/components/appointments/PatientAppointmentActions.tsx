@@ -1,14 +1,18 @@
 import { useState } from "react";
 import { CalendarX, Car } from "lucide-react";
-import type { Appointment, Location } from "fhir/r4";
+import type { Appointment, Location, Organization } from "fhir/r4";
 import { useAppointmentServiceContext } from "../../services";
+import { useBookAppointmentDialog } from "../BookAppointmentDialog/BookAppointmentDialogProvider.tsx";
 import { cancelledByPatient, cancelledByPractice, patientMayCancel } from "../../utils/appointmentCancellation.ts";
 import { useFhirLocations } from "../../hooks";
+import { useMyOrganizations } from "../../hooks/useMyOrganizations.tsx";
 import { appointmentLocationId, directionsUrl } from "../../utils/appointmentDirections.ts";
 import { appointmentOwningPracticeId } from "../../utils/appointmentPractice.ts";
 import { appointmentFollowUpLines, appointmentVersion } from "../../utils/appointmentVersion.ts";
 import { settleUnknownWrite, writeOutcomeUnknown } from "../../utils/appointmentWriteOutcome.ts";
 import { isRecordChanged } from "../../utils/recordChanged.ts";
+import { bookingRuleRefusal } from "../../utils/booking/bookingRuleRefusal.ts";
+import { cancelCutoffLine } from "../../utils/booking/cancelCutoff.ts";
 import { isSaveRetired, useSaveScope } from "../../utils/saveOperation.ts";
 import "./PatientAppointmentActions.css";
 
@@ -69,6 +73,8 @@ export interface PatientAppointmentActionsProps {
   locations?: readonly Location[];
   /** Who is cancelling. The staff chart passes "practice"; the patient's own surfaces leave it. */
   canceller?: "patient" | "practice";
+  /** A practice the host already resolved; used for the cancel cutoff only when it owns the appointment. */
+  practice?: Organization;
 }
 
 export const PatientAppointmentActions = ({
@@ -76,13 +82,27 @@ export const PatientAppointmentActions = ({
   onClose,
   locations,
   canceller = "patient",
+  practice,
 }: PatientAppointmentActionsProps) => {
   const { locationsList: practiceLocations } = useFhirLocations();
+  // The cutoff is the owning practice's, which can differ from the practice that manages the site. A supplied
+  // practice counts only when it is that owner; otherwise the owner is found in the patient's practices list.
+  const owningPracticeId = appointmentOwningPracticeId(appointment);
+  const suppliedOwner = owningPracticeId && practice?.id === owningPracticeId ? practice : undefined;
+  const { organizations: myPractices } = useMyOrganizations({ enabled: canceller === "patient" && !suppliedOwner && Boolean(owningPracticeId) });
+  const owningPractice = suppliedOwner ?? (owningPracticeId ? myPractices.find((candidate) => candidate.id === owningPracticeId) : undefined);
   const locationsList = locations ?? practiceLocations;
   const { updateAppointment, fetchAppointment } = useAppointmentServiceContext();
+  const { openBookAppointment } = useBookAppointmentDialog();
+  const bookAnother = () => {
+    const owner = appointmentOwningPracticeId(appointment);
+    onClose();
+    openBookAppointment(owner ? { organization: { resourceType: "Organization", id: owner } } : undefined);
+  };
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const [cancelFailed, setCancelFailed] = useState<false | "failed" | "changed" | "unknown">(false);
+  const [cancelFailed, setCancelFailed] = useState<false | "failed" | "changed" | "unknown" | "refused">(false);
+  const [cancelRefusal, setCancelRefusal] = useState("");
   // What a saved cancellation left unfinished on the practice's schedule; the sheet stays to say so.
   const [cancelFollowUps, setCancelFollowUps] = useState<string[]>([]);
   const [cancelUnresolved, setCancelUnresolved] = useState(false);
@@ -141,7 +161,11 @@ export const PatientAppointmentActions = ({
     } catch (error) {
       if (isSaveRetired(error)) return;
       // Said on screen, never swallowed. See the note at the top of this file.
-      if (isRecordChanged(error)) setCancelFailed("changed");
+      const refusal = bookingRuleRefusal(error);
+      if (refusal) {
+        setCancelRefusal(refusal);
+        setCancelFailed("refused");
+      } else if (isRecordChanged(error)) setCancelFailed("changed");
       else if (writeOutcomeUnknown(error)) settling = true;
       else setCancelFailed("failed");
     } finally {
@@ -165,6 +189,7 @@ export const PatientAppointmentActions = ({
   // to ring about moving a visit they attended last month, or one they have just checked in to, is the
   // same class of wrong as offering them Cancel there.
   const mayCancel = patientMayCancel(appointment);
+  const cutoffLine = canceller === "patient" ? cancelCutoffLine(appointment.start, owningPractice) : undefined;
 
   return (
     <>
@@ -194,6 +219,9 @@ export const PatientAppointmentActions = ({
           {appointmentFollowUpLines(cancelFollowUps).map((line) => <p key={line}>{line}</p>)}
         </div>
       )}
+      {cancelFailed === "refused" && (
+        <div role="alert" className="text-sm text-destructive">{cancelRefusal}</div>
+      )}
       {cancelFailed === "failed" && (
         <p role="alert" className="text-sm text-destructive">
           Your appointment was not cancelled. Please try again, or call the practice.
@@ -208,7 +236,7 @@ export const PatientAppointmentActions = ({
             ⚠️ Only where cancelling means something — not on a past visit, and not once the patient
             has arrived, which is a conversation with the front desk rather than a button. */}
         {/* A cancel refused as changed, or not yet known, is not offered again until the visit is opened afresh. */}
-        {mayCancel && cancelFailed !== "unknown" && cancelFailed !== "changed" && cancelFollowUps.length === 0 && (
+        {mayCancel && !cutoffLine && cancelFailed !== "unknown" && cancelFailed !== "changed" && cancelFailed !== "refused" && cancelFollowUps.length === 0 && (
           confirmingCancel ? (
             /* NEVER ON THE FIRST CLICK. A cancelled appointment cannot be un-cancelled from here -
  the patient would have to rebook and the slot may be gone. */
@@ -288,7 +316,14 @@ export const PatientAppointmentActions = ({
         <p className="ahr-cancel-note">
           {canceller === "practice"
             ? "Cancelling here records the practice as cancelling it."
-            : "Need a different time? Contact the practice and they can move this appointment for you."}
+            : cutoffLine ?? (
+              <>
+                Need a different time? Cancel this visit, then book a new one.{" "}
+                <button type="button" className="ak-link" onClick={bookAnother}>
+                  Book a visit
+                </button>
+              </>
+            )}
         </p>
       )}
     </>

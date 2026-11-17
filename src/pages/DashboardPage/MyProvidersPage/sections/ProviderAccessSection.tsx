@@ -78,8 +78,11 @@ export const ProviderAccessSection = ({
   organizationName,
   instrument = RECORDS_INSTRUMENT,
   collabTeams,
+  onVisitsChanged,
 }: {
   orgId: string;
+  /** Told once a withdrawal's cancelled visits are read back, so the card's visit list can read them again. */
+  onVisitsChanged?: () => void;
   /** This practice's people in the patient's collaboration teams, named in the withdraw confirmation. */
   collabTeams?: OrgCollabTeam[] | null;
   organizationName?: string;
@@ -239,7 +242,11 @@ export const ProviderAccessSection = ({
           console.error("Failed to read the visits a withdrawal cancelled:", holdError);
           if (previewed.length > 0) setWithdrawalOutcome({ state: "unconfirmed" });
         })
-        .then(() => { if (followUp.belongs() && patientState) return fetchAppointmentsWithPolling(patientState, true); })
+        .then(() => {
+          if (!followUp.belongs()) return;
+          if (previewed.length > 0) onVisitsChanged?.();
+          if (patientState) return fetchAppointmentsWithPolling(patientState, true);
+        })
         .catch((refreshError) => console.error("Failed to re-read the appointments after a withdrawal:", refreshError));
     } catch (error) {
       if (isSaveRetired(error) || !operation.belongs()) return;

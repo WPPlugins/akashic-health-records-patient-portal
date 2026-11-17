@@ -1,0 +1,2 @@
+.lab-reports{display:flex;flex-direction:column;gap:.5rem}.lab-reports-heading{font-size:.875rem;font-weight:500}.lab-report-row{align-items:center;display:flex;flex-wrap:wrap;gap:.5rem}.lab-report-name{color:var(--muted-foreground);font-size:.875rem}
+.report-addenda{display:flex;flex-direction:column;gap:.5rem}.report-addenda-heading{font-size:.875rem;font-weight:500}.report-addendum{border-left:3px solid var(--border);padding-left:.75rem}.report-addendum-text{font-size:.875rem;white-space:pre-wrap}.report-addendum-who{color:var(--muted-foreground);font-size:.8125rem}

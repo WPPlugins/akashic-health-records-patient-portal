@@ -96,9 +96,9 @@ const options = (scope: RecordsCallScope) => {
     return { admit: scope.admit, signal: scope.signal, bypassOrganization: true, bypassActingAs: true, organizationId: '' };
 };
 const query = (cursor?: string) => cursor ? '?cursor=' + encodeURIComponent(cursor) : '';
-const catalogueQuery = (term: string, cursor?: string) => '?q=' + encodeURIComponent(term) + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+export const catalogueQuery = (term: string, cursor?: string) => '?q=' + encodeURIComponent(term) + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
 const CATALOGUE_OFFERS: readonly CatalogueOffer[] = ['none', 'available', 'unavailable'];
-const offerOf = (answer: { issuers: RecordsIssuer[]; catalogue?: unknown }): RecordsIssuerOffer =>
+export const offerOf = (answer: { issuers: RecordsIssuer[]; catalogue?: unknown }): RecordsIssuerOffer =>
     Object.assign(answer.issuers, { catalogue: CATALOGUE_OFFERS.find(offer => offer === answer.catalogue) });
 const owned = async <T extends { operationId: string }>(answer: Promise<T>, operationId: string): Promise<T> => {
     const value = await answer;

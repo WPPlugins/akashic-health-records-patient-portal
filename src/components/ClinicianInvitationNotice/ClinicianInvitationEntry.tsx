@@ -229,7 +229,7 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
     <PracticeDoorCard organization={practice}>
       <div className="space-y-3">
         <Heading level={2}>
-          {practice?.name ? `Join ${practice.name}` : "Join this practice"}
+          Review the invitation
         </Heading>
         {error && <DismissibleAlert status="error">{error}</DismissibleAlert>}
 
@@ -271,8 +271,7 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
         {step.kind === "create" && (
           <form onSubmit={onCreate} noValidate className="space-y-3">
             <p>
-              Only for somebody with no Akashic account yet. If you have one, sign in with it instead: that account
-              is the one that joins.
+              Welcome to Akashic. Create an account below or sign in with your existing account.
             </p>
             <InputControl
               label="First name"
@@ -320,6 +319,8 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
             )}
             <InputControl
               label="Sign-in code"
+              placeholder="8-digit code"
+              help="The code expires 15 minutes after it is sent."
               inputMode="numeric"
               autoComplete="one-time-code"
               value={code}

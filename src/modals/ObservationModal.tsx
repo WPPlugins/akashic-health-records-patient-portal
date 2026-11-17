@@ -22,6 +22,9 @@ import { describeWriteFailure } from '../utils/fetchFailureMessage';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
 import { toLocalDateTimeInput } from '../utils/dateUtils';
 import { GENERIC_ENTRY_HELD_NOTE, editDropsSourceNote, releasableOriginOf } from '../utils/releaseOrigin';
+import { OwnEntryQuestion } from '../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../utils/conditionContentClass';
 
 interface ObservationModalProps {
     isOpen: boolean;
@@ -81,6 +84,7 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
     const [observationProfile, setObservationProfile] = useState<string>();
 
     const isNew = !observation;
+    const ownEntry = useOwnEntryAnswer(`${patientState?.id ?? ''}:${observation?.id ?? 'new'}`, observation, isNew, OWN_ENTRY_PRODUCERS.Observation);
     // A new reading is one save under one operation id; one never confirmed is checked when the modal opens.
     const reading = useObservationOperation('observation-modal', operationPartiesOf(useAuthServiceContext(), patientState?.id), useObservationServiceContext());
     // Each opening owns its saves: closing it, another patient or another person retires them before they are sent.
@@ -88,6 +92,7 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
     const submittingNow = useRef(false);
     useEffect(() => {
         saveScope.renew();
+        ownEntry.clear();
         // A new opening starts idle: whatever the retired one was doing no longer holds its controls.
         submittingNow.current = false;
         setSubmitting(false);
@@ -314,7 +319,7 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
                 try {
                     // A confirmed answer settles its own operation, even one that arrives after the modal closed.
                     const created = await operation.step(async () => {
-                        const answer = await createObservationOnce(transformToFhirObservation(data, patientState, encounterState), operationId, operation.transport);
+                        const answer = await createObservationOnce(transformToFhirObservation(data, patientState, encounterState), operationId, operation.transport, ownEntry.source);
                         reading.settled(operationId);
                         return answer;
                     }, true);
@@ -337,10 +342,11 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
                     id: observation?.id,
                     ...transformToFhirObservation(data)
                 // Every edit names the version it was made on. Today's callers open this modal only to create.
-                }, observation?.meta?.versionId);
+                }, observation?.meta?.versionId, operation.transport, ownEntry.source);
             }
 
             if (!operation.belongs()) return;
+            ownEntry.clear();
             const successMsg = `Observation ${isNew ? 'created' : 'updated'} successfully.`;
             setSuccess(successMsg);
             if (result) onSuccess?.(result);
@@ -410,7 +416,9 @@ export const ObservationModal: React.FC<ObservationModalProps> = ({
                         />
                     )}
 
-                    {(() => {
+                    {ownEntry.asks && <OwnEntryQuestion name="observation-own-entry" value={ownEntry.source}
+                        onChange={ownEntry.setSource} editing={ownEntry.editing} disabled={submitting || (isNew && Boolean(reading.earlier))}/>}
+                    {!ownEntry.asks && (() => {
                         const origin = isNew ? undefined : releasableOriginOf(observation);
                         const note = isNew ? GENERIC_ENTRY_HELD_NOTE : origin ? editDropsSourceNote(origin) : undefined;
                         return note && <p role="note" className="mb-4 text-sm text-ink-muted">{note}</p>;

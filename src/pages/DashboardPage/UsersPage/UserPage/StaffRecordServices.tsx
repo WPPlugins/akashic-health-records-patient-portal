@@ -3,10 +3,10 @@ import type { Reference } from 'fhir/r4';
 import { Card } from '../../../../components/ui/card';
 import { useAuthServiceContext, usePractitionerServiceContext, useStaffPermissionServiceContext } from '../../../../services';
 import { useFhirHealthcareServices } from '../../../../hooks';
-import { getRefSelfBookableOverride, overrideToChoice } from '../../../../config/serviceSelfBookable';
+import { getRefSelfBookableOverride } from '../../../../config/serviceSelfBookable';
 import { getRefTelehealthEligibleOverride, overrideToTelehealthChoice } from '../../../../config/serviceTelehealthEligible';
 import StaffServicesOfferedPage from './StaffServicesOfferedPage/StaffServicesOfferedPage';
-import { SELF_BOOKABLE_CHOICE_LABELS, TELEHEALTH_CHOICE_LABELS } from './StaffServicesOfferedPage/offeredServiceLabels';
+import { selfBookingLine, TELEHEALTH_CHOICE_LABELS } from './StaffServicesOfferedPage/offeredServiceLabels';
 import { EmptyState } from '../../../../components/ui/empty-state';
 
 const refId = (ref: Reference): string | undefined => ref.reference?.split('/').pop();
@@ -60,8 +60,8 @@ const StaffRecordServices = () => {
                             <strong className="min-w-0 break-words ak-card__title">{serviceName(id, ref)}</strong>
                             <dl className="mt-2 grid gap-3 sm:grid-cols-2">
                                 <div>
-                                    <dt className="ak-label">Patient self-booking</dt>
-                                    <dd>{SELF_BOOKABLE_CHOICE_LABELS[overrideToChoice(getRefSelfBookableOverride(ref))]}</dd>
+                                    <dt className="ak-label">Patients can book online</dt>
+                                    <dd>{selfBookingLine(healthcareServicesList.find((service) => service.id === id), getRefSelfBookableOverride(ref))}</dd>
                                 </div>
                                 <div>
                                     <dt className="ak-label">Delivered by video</dt>

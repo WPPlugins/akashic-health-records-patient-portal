@@ -14,19 +14,12 @@ import {
 } from './sandboxLifecycle';
 import { viewerEpoch, writeThroughViewer } from '../../utils/writeThroughHold';
 import { markLanding } from './SandboxLandingNotice';
-import { agreementChanged, type SandboxAgreementCopy } from './sandboxAgreement';
 import { storedSessionId } from '../../services/sessionEndedElsewhere';
 import type { SaveTransport } from '../../utils/saveOperation';
 
 export const RESTORE_FINISHED_COPY = 'The restore from live finished. You can enter Sandbox Mode.';
 
-export const ACK_NOT_RECORDED_COPY =
-    'We could not record that you agreed, so Sandbox Mode did not open. Nothing has changed. Try again.';
-
 export const SIGN_IN_AGAIN_COPY = 'Your sign-in could not be confirmed, so Sandbox Mode did not open. Sign in again and try again.';
-
-export const AGREEMENT_CHANGED_COPY =
-    'The Sandbox agreement has changed. Read the new version below and agree again to enter.';
 
 export const canEnterSandbox = async (accessToken: string | null | undefined): Promise<boolean> => {
     const jkt = readDpopJkt(accessToken);
@@ -60,7 +53,7 @@ const retiredError = () => new DOMException('The entry was retired.', 'AbortErro
 // failed preparation refuses and stays on live; `beforeEnter` runs only after it succeeds.
 //
 // ONE OWNER PER OPENING, SIGN-IN, VIEWER AND PRACTICE. Any change of those, even back to earlier values, starts a new
-// owner: the sheet reads and is agreed to again, and the earlier owner's requests, outcomes and switch are retired. The
+// owner: the earlier owner's requests, outcomes and switch are retired. The
 // sign-in is the shared session id, read from storage at every check, so a sign-out elsewhere is seen without a render.
 export const useSandboxEntry = (beforeEnter?: (transport: SaveTransport) => Promise<void>) => {
     const { getValidToken, wpOrganization, currentUser } = useAuthServiceContext();
@@ -171,10 +164,9 @@ export const useSandboxEntry = (beforeEnter?: (transport: SaveTransport) => Prom
         return { retired, ownerRetired, ownedPost, ownedGet, record };
     };
 
-    // Agrees to exactly the copy on screen. Answers `changed` when the server holds other copy, so the sheet reads
-    // it again and asks again; a retired entry sends, shows and opens nothing more.
-    const enter = async (copy: SandboxAgreementCopy, copyOwner: number): Promise<'changed' | void> => {
-        if (busyRef.current || copyOwner !== owner) return;
+    // Entry records no legal decision. The current owner still holds every access and preparation check.
+    const enter = async (entryOwner: number): Promise<void> => {
+        if (busyRef.current || entryOwner !== liveOwner()) return;
         if (storedSessionId() === null) {
             setRefusal(SIGN_IN_AGAIN_COPY);
             return;
@@ -198,21 +190,12 @@ export const useSandboxEntry = (beforeEnter?: (transport: SaveTransport) => Prom
                 setRefusal(NOT_READY_COPY);
                 return;
             }
-            // EVERY ENTRY IS AGREED TO, AND THE AGREEMENT IS ON THE RECORD FIRST. Asked of the live practice,
-            // where the person is when they choose to enter. A record that cannot be written is a refused
-            // entry: an agreement nobody can show was given is not one.
-            try {
-                await ownedPost(`${environment.liveFhirFoundationApi}/sandbox-acknowledgement`, { version: copy.version, bodyHash: copy.bodyHash });
-            } catch (error) {
-                if (retired()) return;
-                if (agreementChanged(error)) {
-                    setRefusal(AGREEMENT_CHANGED_COPY);
-                    return 'changed';
-                }
-                setRefusal(ACK_NOT_RECORDED_COPY);
+            const access = await ownedGet(`${environment.apiUrl}/my-sandbox-mode`);
+            if (retired()) return;
+            if ((access as { enabled?: unknown })?.enabled !== true) {
+                setRefusal('Sandbox Mode is disabled for you at this practice. Ask your administrator or HR.');
                 return;
             }
-            if (retired()) return;
             const prepared = await prepareSandbox({
                 post: ownedPost as never,
                 get: ownedGet as never,

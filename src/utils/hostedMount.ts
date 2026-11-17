@@ -11,7 +11,7 @@ export const isHostedMount = (): boolean => !environment.wpData;
 
 // Public forms are embedded in a WordPress page, so a hosted client shows them but cannot act on them.
 export const PUBLIC_FORMS_NEED_WORDPRESS =
-    'Public forms are available through the Akashic WordPress plugin. Open your WordPress site to use this feature.';
+    'Public forms appear on your practice’s WordPress website. To build or change them, sign in to that site and open Forms in the Akashic plugin. No WordPress site yet? Ask your web developer to set one up with the Akashic plugin.';
 
 /**
  * The subdomain label this page was served from, for the hostname resolve.

@@ -85,6 +85,8 @@ export interface OwedWorkSources {
  * claim about a list nobody could read - the false zero this module exists to prevent.
  */
     resultsUnreadable?: boolean;
+    /** The role was refused the list: answered, and named on the card as outside the role. */
+    resultsRefused?: boolean;
     /** Read, but the server stopped before its last page: a floor, never a total or an all-clear. */
     resultsPartial?: boolean;
 }
@@ -100,6 +102,8 @@ export interface OwedWork {
     unreadable: string[];
     /** Lists that were read only in part, in the reader's words. */
     partial: string[];
+    /** Lists this role does not include, in the reader's words. */
+    refused: string[];
     /**
  * True only when we looked and there is nothing. Distinct from *not loaded* - the caller must not
  * print an all-clear over a list that has not arrived, which is the false-zero the patient home's
@@ -247,16 +251,18 @@ export const deriveOwedWork = (
     }
 
     const unreadable = sources.resultsUnreadable ? ['Results'] : [];
+    const refused = sources.resultsRefused ? ['results'] : [];
     const partial = sources.resultsPartial && !sources.resultsUnreadable ? ['Results'] : [];
 
     const everySourceAnswered = sources.scribeDrafts !== undefined
         && messages !== undefined
-        && (results !== undefined || sources.resultsUnreadable === true);
+        && (results !== undefined || sources.resultsUnreadable === true || sources.resultsRefused === true);
 
     return {
         rows,
         unreadable,
         partial,
+        refused,
         // An unreadable source can never make the all-clear TRUE, only stop it hanging for ever.
         nothingOwed: rows.length === 0 && everySourceAnswered && unreadable.length === 0 && partial.length === 0,
     };

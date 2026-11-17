@@ -5,12 +5,11 @@ import { NO_PACKETS, PacketSummaryReader, packetRefreshKey, type PatientPacketSu
 import AccountSummary from "./AccountSummary.tsx";
 import HomeWelcome from "./HomeWelcome.tsx";
 import PatientHomeBanner from "./PatientHomeBanner.tsx";
-import PatientQueue from "./PatientQueue.tsx";
+import { PatientHomeColumns } from "./PatientHomeColumns.tsx";
 import { usePatientUrgentNotice } from "./usePatientUrgentNotice.ts";
 import { usePatientSetupSummary } from "./usePatientSetupSummary.ts";
 import { chooseBannerOccupant, offersMessageAction } from "./patientHomeBanner.ts";
 import EverythingElse from "./EverythingElse.tsx";
-import NextAppointment from "./NextAppointment.tsx";
 import { usePatientAppointmentsStayCurrent } from "./usePatientAppointmentsStayCurrent.ts";
 import { PatientUnpaidInvoicesProvider } from "./usePatientUnpaidInvoices.tsx";
 import { PatientHomeReferralsProvider } from "./PatientHomeReferralsProvider.tsx";
@@ -18,6 +17,9 @@ import { isOrglessPatientsHost } from "../../../utils/hostedMount";
 import { isAdolescentSelf } from "../../../utils/adolescentFeatureGate.ts";
 import { readsForAnother } from "../../../utils/visitListProvesNoneBooked.ts";
 import PracticesWaitingOnYou from "./PracticesWaitingOnYou.tsx";
+import PracticeFormsForYou from "./PracticeFormsForYou.tsx";
+import { BookVisitFromHome } from "./BookVisitFromHome";
+import { HomeAppointments } from "./HomeAppointments";
 
 const HomePage = () => {
   const { USER_ROLES, currentUser, userRole, actingAs } = useAuthServiceContext();
@@ -64,8 +66,7 @@ const HomePage = () => {
     allowedRoles: [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON],
   });
 
-  // With no practice there are no visits, messages or bills to rank; setup and the doors remain, and a
-  // practice still waiting on the patient's agreements shows what it is waiting on.
+  // Practice workflows keep their own doors; the personal portal still shows the patient's authorized appointments.
   if (isOrglessPatientsHost()) {
     // The banner and the billing door read bills here too, so they share the one owned load.
     return (
@@ -73,7 +74,10 @@ const HomePage = () => {
         <div className="ak-home">
           <PatientHomeBanner canMessage={canMessage} />
           <HomeWelcome />
+          <BookVisitFromHome />
+          <HomeAppointments />
           <PracticesWaitingOnYou />
+          <PracticeFormsForYou />
           <EverythingElse />
         </div>
       </PatientUnpaidInvoicesProvider>
@@ -114,37 +118,14 @@ const HomePage = () => {
           the queue answers "what needs me first". */}
       <AccountSummary hideMessages={!canMessage} />
 
-      {/* Card 280 / spec §7b — two columns above ~1060px of CONTAINER width, one below.
-          🚨 The old `lg:col-span-3` grid was a VIEWPORT breakpoint, which is wrong for a mount inside
-          someone else's page: the window can say 1440 while the app has 900. The widths now come from
-          container queries in index.css, and that file carries the arithmetic. */}
-      <div className="ak-home__columns">
-        <div className="ak-home__queue space-y-3">
-          {/* Card 273 / D1 — ONE list ordered by urgency. It REPLACES the per-type Messages and Tasks
-              cards that used to sit here, and that replacement is the point rather than a side effect:
-              a card per kind is a section per kind, and a section can be pushed to the bottom, which
-              is how messages got buried.
-              📌 Nothing is lost — both surfaces still exist at their own routes, reachable from the
-              door list and from the summary band's counts. What the home no longer carries is the
-              Tasks card's COMPLETED tab, which has no place in a queue of things that need you. */}
-          {packetRefresh && <PacketSummaryReader patientId={patientId} refresh={packetRefresh} onRead={setPacketRead} />}
-          <PatientQueue
-            packetRead={packetRefresh ? packetRead : undefined}
-            urgentBannerOffersMessaging={Boolean(canMessage && urgentNotice && offersMessageAction(urgentNotice))}
-            canMessage={canMessage}
-            setupBannerOffersItems={bannerOccupant.kind === "setup"}
-            readerIsHelper={readsForAnother({ userRole, USER_ROLES, actingAs })}
-          />
-        </div>
-
-        {/* ⛔ REFERENCE, NEVER QUEUE. Things you act on one side, things you look at the other — the
-            same rule the encounter workspace landed on. "Everything else" belongs here for the same
-            reason: it is the door to everything, not a thing to do. */}
-        <aside className="ak-home__reference space-y-3">
-          <NextAppointment />
-          <EverythingElse />
-        </aside>
-      </div>
+      {packetRefresh && <PacketSummaryReader patientId={patientId} refresh={packetRefresh} onRead={setPacketRead} />}
+      <PatientHomeColumns
+        packetRead={packetRefresh ? packetRead : undefined}
+        urgentBannerOffersMessaging={Boolean(canMessage && urgentNotice && offersMessageAction(urgentNotice))}
+        canMessage={canMessage}
+        setupBannerOffersItems={bannerOccupant.kind === "setup"}
+        readerIsHelper={readsForAnother({ userRole, USER_ROLES, actingAs })}
+      />
     </div>
     </PatientHomeReferralsProvider>
     </PatientUnpaidInvoicesProvider>

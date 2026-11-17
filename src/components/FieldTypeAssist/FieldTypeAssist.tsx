@@ -43,7 +43,7 @@ const FieldTypeAssist: React.FC<FieldTypeAssistProps> = ({ fieldLabel, onAccept,
       {state === 'unavailable' && (
         <>
           <Text variant="muted">
-            No LOINC match found for &quot;{fieldLabel}&quot;. Choose the field type manually.
+            No standard question found for &quot;{fieldLabel}&quot;. Choose the field type manually.
           </Text>
           <Flex justify="flex-end" style={{ marginTop: 16 }}>
             <button type="button" className="btn btn-blue" onClick={onClose}>
@@ -57,7 +57,7 @@ const FieldTypeAssist: React.FC<FieldTypeAssistProps> = ({ fieldLabel, onAccept,
           <Text variant="muted">
             {state === 'clarify'
               ? 'Which of these matches "' + fieldLabel + '"?'
-              : 'Suggested standard definition - review before adding'}
+              : 'Suggested standard question - review before adding'}
           </Text>
           <ItemGroup isBordered isSeparated isRounded style={{ marginTop: 12 }}>
             {matches.map((match) => (
@@ -65,7 +65,8 @@ const FieldTypeAssist: React.FC<FieldTypeAssistProps> = ({ fieldLabel, onAccept,
                 <Flex justify="space-between" align="center">
                   <FlexBlock>
                     {/* Paragraphs, not the default span: inline, the three ran together as one line. */}
-                    <Text as="p" weight={600}>{match.display} - LOINC {match.code}</Text>
+                    <Text as="p" weight={600}>{match.display}</Text>
+                    <details><summary>Code details</summary>LOINC {match.code}</details>
                     <Text as="p" variant="muted">{match.rationale}</Text>
                     {match.answerType && (
                       <Text as="p" variant="muted">

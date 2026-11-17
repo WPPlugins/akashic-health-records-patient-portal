@@ -20,7 +20,8 @@ import { rememberSignupDetails } from '../../utils/signupDetailsHandoff';
 import { rememberFoundingAdmin } from '../../utils/foundingAdminHandoff';
 import PracticeDoorCard from '../LoginPage/PracticeDoorCard';
 import { clearSetupToken, readSetupToken } from '../../utils/wpAdminApi';
-import { rememberSignInEmail, rememberVerifiedEmail } from '../../utils/verifiedEmailHandoff';
+import { rememberRequestedSignupEmail, rememberSignInEmail, rememberVerifiedEmail } from '../../utils/verifiedEmailHandoff';
+import { requestNeutralAccount } from '../../services/neutralAccountRequest';
 
 type AuthMode = 'signup' | 'verify';
 
@@ -50,7 +51,7 @@ const SignupPage = () => {
      */
     const [pastedSetupToken, setPastedSetupToken] = useState('');
     const [askForSetupToken, setAskForSetupToken] = useState(false);
-    const { signUp, confirmSignUp, resendConfirmationCode, wpOrganization } = useAuthServiceContext();
+    const { confirmSignUp, resendConfirmationCode, wpOrganization } = useAuthServiceContext();
     // The wait between codes, held as a DEADLINE rather than a self-decrementing counter - a
     // background tab throttles timers and a counter would drift into "still waiting" long after the
     // wait was over. Both are set together at send time so no render shows an enabled "(0s)" button.
@@ -232,21 +233,22 @@ const SignupPage = () => {
                 setSuccess(undefined);
                 setError(undefined);
                 reset();
-                setSuccess('Admin account created successfully! You can now sign in.');
-                // Sign-in is the next screen and asks for this address: carry it, as the patient path does.
-                rememberSignInEmail(String(email).trim());
-
-                setTimeout(() => {
-                    navigate('/login');
-                }, 2_000);
+                rememberSignInEmail(String(email).trim(), { sendCode: true });
+                navigate('/login');
             } else {
-                await signUp(data);
-
-                setSuccess(undefined);
-                setError(undefined);
-                setSignupEmail(email);
-                setAuthMode('verify');
-                startResendCooldown();
+                const outcome = await requestNeutralAccount({ email, firstname: data.firstname, lastname: data.lastname,
+                    ...(data.dob ? { birthdate: String(data.dob) } : {}), for: 'practice' });
+                if (outcome.outcome !== 'accepted') {
+                    setError(outcome.outcome === 'unreachable'
+                        ? 'We could not reach Akashic. Check your connection and try again.' : outcome.message);
+                    return;
+                }
+                rememberSignupDetails(String(email).trim(), {
+                    ...(toE164(String(data.phone ?? '')) ? { phone: toE164(String(data.phone)) as string } : {}),
+                    ...(data.dob ? { birthDate: String(data.dob) } : {}),
+                });
+                rememberRequestedSignupEmail(String(email).trim());
+                navigate('/login');
             }
         } catch (error: any) {
             // An address with an unfinished signup: back to the code, not a dead end at sign up.
@@ -578,7 +580,7 @@ const SignupPage = () => {
                         {!arrivedForVerification && (
                             <>
                                 <DismissibleAlert status="info">
-                                    A verification code has been sent to {signupEmail}. Please check your email and enter the code below.
+                                    We sent a code to {signupEmail}. Enter it below.
                                 </DismissibleAlert>
                                 <Spacer margin={spacerMargin} />
                             </>

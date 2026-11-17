@@ -1,4 +1,5 @@
 import type { CampaignCapabilities } from '../../../services/CampaignService';
+import { campaignReadinessWords } from './campaignReadinessWords';
 // WHETHER THIS PRACTICE CAN SEND A CAMPAIGN BY TEXT, AND IF NOT, WHICH THING IS MISSING.
 //
 // The composer offered "Also send as a text message" as an ordinary enabled control at a practice with
@@ -45,7 +46,7 @@ export const smsChannelAvailability = (
     if (!capabilities.implementedChannels.includes('sms')) return { available: false, reason: 'Text campaign execution is unavailable.', remedy: 'Keep the saved text and check again later.' };
     const readiness = capabilities.readiness.sms;
     if (!readiness || readiness.state === 'unknown') return { available: 'unknown' };
-    if (readiness.state === 'blocked' && readiness.reason !== 'quiet-hours') return { available: false, reason: readiness.reason ?? 'Text campaign execution is not ready.', remedy: 'Resolve the readiness requirement before sending.' };
+    if (readiness.state === 'blocked' && readiness.reason !== 'quiet-hours') return { available: false, ...campaignReadinessWords(readiness.reason) };
     if (smsPromotionsEnabled === undefined) return { available: 'unknown' };
     if (smsRegistrationApproved === false && (smsPromotionsHeld ?? 0) > 0) {
         return {

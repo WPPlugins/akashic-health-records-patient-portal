@@ -1,3 +1,4 @@
+import { useEncounterNotesContext } from './EncounterNotesContext';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isRecordChanged } from '../../../utils/recordChanged';
 import { ENDED_ENCOUNTER_STATUSES, moveEncounter, OPEN_ENCOUNTER_STATUSES, VISIT_CHANGED_MESSAGE, type EncounterChange } from '../../../utils/encounterChange';
@@ -49,6 +50,22 @@ export const VISIT_START_NOT_KEPT = 'This visit was not started. This browser ca
 export const VISIT_START_UNREADABLE = 'This visit was not started. We could not read an earlier start of it in this tab. '
   + 'Refresh the board and look for that visit before starting another.';
 export const VISIT_START_SCOPE_UNCONFIRMED = 'We could not check the first start of this visit here. Akashic support can look it up.';
+export const VISIT_START_ACCESS_UNREAD = "We couldn't confirm your access to start this visit. Nothing was saved. Try again in a moment.";
+
+// The server could not read the clinician's roles and says so in its own answer, so nothing was written and one resend is safe.
+const STANDING_UNREAD_RETRY_MS = 1000;
+const standingUnread = (error: unknown): boolean => error instanceof HttpError && error.status === 503 && !error.awsErrorType
+  && (error.body as { code?: unknown } | null | undefined)?.code === 'CLINICAL_STANDING_UNREAD';
+const resendOnceIfUnread = async <T,>(send: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+  try {
+    return await send();
+  } catch (error) {
+    if (!standingUnread(error) || signal.aborted) throw error;
+    await new Promise(resolve => setTimeout(resolve, STANDING_UNREAD_RETRY_MS));
+    if (signal.aborted) throw error;
+    return send();
+  }
+};
 
 export const UNCONFIRMED_VISIT_RETRY = 'This visit may already have started, but it is not showing yet.'
   + ' Start it again anyway? Choose Cancel to wait a moment and check again.';
@@ -67,6 +84,7 @@ interface EncounterActionsOptions {
 
 export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActionsOptions) => {
   const navigate = useNavigate();
+  const notes = useEncounterNotesContext();
   const { createEncounter, prepareVisit, changeEncounter, fetchEncounters, readVisitStartScope } = useEncounterServiceContext();
   const { currentUser, wpOrganization } = useAuthServiceContext();
   // / Slice A - used only to EXPLAIN a start failure, never to pre-gate the click. The server
@@ -84,6 +102,7 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
   // retires it, so nothing it was waiting on is sent, entered or reported afterwards.
   const scope = useSaveScope((wpOrganization?.current as Organization | null | undefined)?.id ?? 'board', () => {
     setBusyKey(undefined);
+    setFinishingKey(undefined);
     setConfirmingFinish(undefined);
     setEndingCall(false);
   });
@@ -124,10 +143,10 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
           // Made on the visit as stored, so what it gained since the board read it (a room, a diagnosis) stays.
           // Inside an original view the start first freezes what was shown, then names it under its own operation.
           const named = await operation.step(() => startInView(view, existingId, undefined, operation.transport.signal));
-          const started = await operation.step(() => changeEncounter(existingId, moveEncounter(
+          const started = await operation.step(() => resendOnceIfUnread(() => changeEncounter(existingId, moveEncounter(
             ['planned', 'arrived', 'triaged', 'onleave'], 'in-progress',
             (current) => ({ period: { ...current.period, start: current.period?.start ?? new Date().toISOString() } }),
-          ), { transport: operation.transport, ...named }), true);
+          ), { transport: operation.transport, ...named }), operation.transport.signal), true);
           enterEncounter(started, item);
           startedEncounter = started;
         }
@@ -183,7 +202,8 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
       }
       if (!mayCreateFor(item)) return;
       creating = true;
-      const created = await operation.step(() => createEncounter(encounter, operation.transport, custody.operationId, custody.runtimeScope), true);
+      const created = await operation.step(() => resendOnceIfUnread(
+        () => createEncounter(encounter, operation.transport, custody.operationId, custody.runtimeScope), operation.transport.signal), true);
       operation.admit();
       unconfirmedStarts.current.delete(item.key);
       settleVisitStartOperation(startScope, custody.operationId, custody.runtimeScope);
@@ -203,6 +223,10 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
       }
       if (isRecordChanged(err)) {
         window.alert(VISIT_CHANGED_MESSAGE);
+        return;
+      }
+      if (standingUnread(err)) {
+        toast.error(VISIT_START_ACCESS_UNREAD);
         return;
       }
       // / auth-consent Slice A. The overwhelmingly common cause of this failure is that the
@@ -404,7 +428,10 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
         transport: operation.transport,
         ...(finishing ? { onSettlementPending: () => { settlementPending = true; } } : {}),
       }), true);
-      if (settlementPending && operation.belongs()) toast.info(SETTLEMENT_PENDING_MESSAGE);
+      if (finishing && writtenEncounter?.status === 'finished' && operation.belongs()) {
+        if (settlementPending) toast.info(SETTLEMENT_PENDING_MESSAGE);
+        else toast.success('Visit finished.');
+      }
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to update the encounter', err);
@@ -466,14 +493,14 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
   // encounter. A live call asks first (the workspace's own confirmation), and a failed end leaves the
   // encounter unfinished.
   const [confirmingFinish, setConfirmingFinish] = useState<QueueItem | undefined>(undefined);
+  const [finishingKey, setFinishingKey] = useState<string>();
   const [endingCall, setEndingCall] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
-  const endThenFinish = useCallback(async (item: QueueItem, admission: FinishAdmission) => {
-    const operation = scope.start();
+  const endThenFinish = useCallback(async (item: QueueItem, admission: FinishAdmission, operation: SaveOperation) => {
     const context = item.encounter?.id ? encounterContext(item.encounter.id) : undefined;
     if (video && context) {
       setEndingCall(true);
@@ -491,12 +518,21 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
         }
       }
     }
+    if (!admission.holds() || !item.encounter?.id) return;
+    try {
+      await operation.step(() => notes.ensureLoaded({ resourceType: 'Patient', id: item.patientId }, item.encounter!.id as string));
+      await operation.step(() => notes.commit(item.patientId, item.encounter!.id as string, operation.transport, true), true);
+    } catch (error) {
+      if (isSaveRetired(error) || !operation.belongs()) return;
+      window.alert('The note could not be finished. Open documentation to check it, then finish the visit.');
+      return;
+    }
     if (!admission.holds()) return;
     await decideAs(operation, item, moveEncounter(
       OPEN_ENCOUNTER_STATUSES, 'finished',
       (current) => ({ period: { ...current.period, end: new Date().toISOString() } }),
     ), true);
-  }, [video, decideAs, scope]);
+  }, [video, decideAs, notes]);
   // Held from before the call ends to after the visit is written; a recording anywhere for this visit refuses it.
   const endAndFinish = useCallback(async (item: QueueItem) => {
     const admission = admitFinish(recordingTarget(item.patientId, item.encounter?.id), () => mountedRef.current);
@@ -506,25 +542,28 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
       if (said) window.alert(said);
       return;
     }
+    setConfirmingFinish(undefined);
+    const operation = scope.start();
+    setFinishingKey(item.key);
     try {
-      await endThenFinish(item, admission);
+      await endThenFinish(item, admission, operation);
     } finally {
+      if (operation.belongs()) setFinishingKey(current => current === item.key ? undefined : current);
       admission.release();
+      operation.retire();
     }
-  }, [endThenFinish]);
+  }, [endThenFinish, scope]);
   const finish = useCallback(async (item: QueueItem) => {
     // Refused before the live-call question: nothing is confirmed while a recording is undecided.
     const unsettled = unsettledRecording(recordingTarget(item.patientId, item.encounter?.id));
     if (unsettled) { window.alert(finishBlockedMessage(unsettled)); return; }
-    const context = item.encounter?.id ? encounterContext(item.encounter.id) : undefined;
-    if (video && context && video.call.phase !== 'idle' && video.call.context === context) {
-      setConfirmingFinish(item);
-      return;
-    }
-    await endAndFinish(item);
-  }, [video, endAndFinish]);
+    setConfirmingFinish(item);
+  }, []);
   const liveFinish = {
     open: !!confirmingFinish,
+    patientName: confirmingFinish && (confirmingFinish.patientName || confirmingFinish.encounter?.subject?.display),
+    liveCall: !!(video && confirmingFinish?.encounter?.id && video.call.phase !== 'idle'
+      && video.call.context === encounterContext(confirmingFinish.encounter.id)),
     finishing: endingCall,
     onOpenChange: (open: boolean) => { if (!open && !endingCall) setConfirmingFinish(undefined); },
     onConfirm: () => { if (confirmingFinish) void endAndFinish(confirmingFinish); },
@@ -538,5 +577,5 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
   [decide]);
   const markReady = useCallback((item: QueueItem) => decide(item, moveEncounter(['planned', 'arrived'], 'triaged')), [decide]);
 
-  return { busyKey, start, prepareVideo, isVideoVisit, resume, reopen, openChart, setOnLeave, bringBackIn, finish, liveFinish, roomPatient, markReady };
+  return { busyKey, finishingKey, start, prepareVideo, isVideoVisit, resume, reopen, openChart, setOnLeave, bringBackIn, finish, liveFinish, roomPatient, markReady };
 };

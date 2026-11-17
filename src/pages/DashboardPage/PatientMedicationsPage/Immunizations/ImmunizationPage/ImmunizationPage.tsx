@@ -17,6 +17,9 @@ import { useArchive } from '../../../../../hooks/useArchive';
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
 import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
+import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../../../utils/conditionContentClass';
 
 const EditImmunizationPage: React.FC = () => {
     const { immunizationId } = useParams<{ immunizationId: string }>();
@@ -46,6 +49,7 @@ const EditImmunizationPage: React.FC = () => {
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const isNew = immunizationId === 'new';
     const spacerMargin = '24px';
+    const ownEntry = useOwnEntryAnswer(immunizationId, immunization, isNew, OWN_ENTRY_PRODUCERS.Immunization);
 
     const methods = useForm({
         defaultValues: {
@@ -132,14 +136,15 @@ const EditImmunizationPage: React.FC = () => {
 
         try {
             if (isNew) {
-                await createImmunization(transformToFhirImmunization(data, patientState, encounterState));
+                await createImmunization(transformToFhirImmunization(data, patientState, encounterState), undefined, ownEntry.source);
 
                 navigate('..', { relative: 'path' });
             } else {
                 await updateImmunization({
                     id: immunization?.id,
                     ...transformToFhirImmunization(data, patientState, encounterState)
-                });
+                }, ownEntry.source);
+                ownEntry.clear();
             }
 
             setSuccess(`Vaccine ${isNew ? 'added' : 'saved'}.`);
@@ -238,8 +243,14 @@ const EditImmunizationPage: React.FC = () => {
                                                               onClose={() => undefined}/>
                                     </PrintableRegion>
                                 ) : (
-                                    <FhirImmunization elevated={true}
-                                                      disabled={submitting}/>
+                                    <>
+                                        {ownEntry.asks && (
+                                            <OwnEntryQuestion name="vaccine-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                                                              editing={ownEntry.editing} disabled={submitting}/>
+                                        )}
+                                        <FhirImmunization elevated={true}
+                                                          disabled={submitting}/>
+                                    </>
                                 )}
                             </ProfileLayoutContainer>
                         </ScrollableTab>

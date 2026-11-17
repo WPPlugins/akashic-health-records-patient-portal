@@ -12,6 +12,7 @@ import { VisitInvitationPanel } from './VisitInvitationPanel.tsx';
 import type { MyVisitInvitation } from '../../types/visitInvitation.ts';
 import { relayServerFailure } from '../../utils/fetchFailureMessage';
 import { onViewerChange, viewerEpoch } from '../../utils/writeThroughHold';
+import { useFirstSignInGateStatus } from '../FirstSignInGate/firstSignInGateStatus';
 
 // - "visits you've been asked to join".
 //
@@ -47,6 +48,7 @@ export const MyVisitInvitations = ({ className }: { className?: string }) => {
     const { fetchMyVisitInvitations } = useAppointmentServiceContext();
     const { currentUser } = useAuthServiceContext();
     const { mayCall } = useCapabilityServiceContext();
+    const agreements = useFirstSignInGateStatus();
 
     const [invitations, setInvitations] = useState<MyVisitInvitation[]>([]);
     const [loading, setLoading] = useState(true);
@@ -77,8 +79,8 @@ export const MyVisitInvitations = ({ className }: { className?: string }) => {
     // "unknown" as "denied" would hide every genuine invitation for the whole window between the two
     // merges - and an unanswered invitation going unnoticed is the one failure this list exists to
     // prevent.
-    const eligible = mayCall('GET', '/my-visit-invitations')
-        ?? Boolean(viewerType && CAN_HOLD_INVITATIONS.has(viewerType));
+    const eligible = agreements === 'clear' && (mayCall('GET', '/my-visit-invitations')
+        ?? Boolean(viewerType && CAN_HOLD_INVITATIONS.has(viewerType)));
 
     const load = useCallback(async () => {
         // Don't ask a question whose answer is structurally "no". This is also what lets the component be

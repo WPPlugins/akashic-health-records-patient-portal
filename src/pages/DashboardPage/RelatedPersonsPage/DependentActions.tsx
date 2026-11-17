@@ -34,6 +34,7 @@ import {
     forgetGuardianRequest, guardianProducerAnswerOf, guardianProducerRefusalOf, keepGuardianRequest, keptGuardianRequest, newGuardianRequestId,
     type GuardianProducerAnswer, type GuardianProducerFlow,
 } from '../../../services/guardianProducerRequest';
+import { LegacyHoldError } from '../../../utils/stackScopedStorage';
 
 // - the minimal parent-facing client.
 //
@@ -228,9 +229,16 @@ const useGuardianRequest = (
     };
 
     // The id this send carries, kept before it leaves so a lost answer, a closed form or a reload still finds it.
-    const begin = (): string => {
+    // Undefined when a request kept before the last update may still have been sent: no second one starts.
+    const begin = (): string | undefined => {
         const id = requestId ?? newGuardianRequestId();
-        keepGuardianRequest(flow, childId, id);
+        try {
+            keepGuardianRequest(flow, childId, id);
+        } catch (failure) {
+            if (!(failure instanceof LegacyHoldError)) throw failure;
+            setEarlier({ text: failure.message, tone: 'pending' });
+            return undefined;
+        }
         setRequestId(id);
         return id;
     };
@@ -336,6 +344,7 @@ export const AddDependentDialog = ({ onCreated, renderTrigger }: {
 
         // The send belongs to this opening, viewer and practice; an answer arriving after any of them moved on says nothing.
         const requestId = request.begin();
+        if (!requestId) return;
         const owner = opening.owner();
         setSendingFor(owner);
         const outcome = await ownedGuardianSend<GuardianProducerAnswer>({}, 'this child', owner,
@@ -594,6 +603,7 @@ export const InviteCoGuardianDialog = ({
 
         const sentTo = email.trim();
         const requestId = request.begin();
+        if (!requestId) return;
         const owner = opening.owner();
         setSendingFor(owner);
         const outcome = await ownedGuardianSend<GuardianProducerAnswer>({ confirmEligible, onSettled }, childName, owner,

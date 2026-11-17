@@ -18,6 +18,8 @@ import { mayEditRecord } from '../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
+import { recentProcedures } from '../../../../utils/recordHeadings';
+import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
 
 const Procedures = () => {
     const navigate = useNavigate();
@@ -30,6 +32,12 @@ const Procedures = () => {
     // The record's practice context: its own procedures under a named practice; the empty state speaks for the whole record.
     const practiceView = useRecordPracticeView(proceduresList, recordPracticeId);
     useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedProcedure(null); });
+    // The patient's page has Last 12 months and History tabs; the first counts what the Procedures heading counts.
+    const viewerIsPatientSide = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
+    const [tab, setTab] = useState<RecordTab>('current');
+    const { recent } = recentProcedures(practiceView.shown, Date.now());
+    const older = practiceView.shown.filter((procedure) => !recent.includes(procedure));
+    const listed = !viewerIsPatientSide ? practiceView.shown : tab === 'current' ? recent : older;
 
     useFhirProcedureBroadcast();
     useFhirProcedureTargetedBroadcast({
@@ -136,9 +144,22 @@ const Procedures = () => {
                 ) : (
                     <ScrollableTab>
                         <RecordPracticeNote view={practiceView} />
-                        {practiceView.shown.length !== 0 && (
+                        {viewerIsPatientSide && practiceView.shown.length !== 0 && (
+                            <RecordTabs
+                                tab={tab}
+                                onChange={setTab}
+                                label="Which procedures to show"
+                                currentLabel="Last 12 months"
+                                currentCount={recent.length}
+                                historyCount={older.length}
+                            />
+                        )}
+                        {viewerIsPatientSide && listed.length === 0 && practiceView.shown.length !== 0 && (
+                            <p className="text-sm text-secondary">{tab === 'current' ? 'No procedures in the last 12 months.' : 'No older procedures recorded.'}</p>
+                        )}
+                        {listed.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {practiceView.shown.map((procedure: Procedure) => {
+                                {listed.map((procedure: Procedure) => {
                                     const displayTitle = getProcedureDisplay(procedure);
                                     const category = procedure.category ? formatFhirCodeableConcept(procedure.category) : '';
 

@@ -145,7 +145,7 @@ const EditMedicationDispensePage: React.FC = () => {
                 });
             }
 
-            setSuccess(`Medicine dispensed ${isNew ? 'added' : 'saved'}.`);
+            setSuccess(`Medicine supplied ${isNew ? 'added' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} medication dispense:`, err);
@@ -250,7 +250,7 @@ const EditMedicationDispensePage: React.FC = () => {
                         <ArchiveConfirmModal
                             open={archive.isOpen}
                             onOpenChange={(o) => { if (!o) archive.close(); }}
-                            resourceLabel="medicine dispensed"
+                            resourceLabel="medicine supplied"
                             submitting={archive.submitting}
                             error={archive.error}
                             onConfirm={async (reason, note) => {

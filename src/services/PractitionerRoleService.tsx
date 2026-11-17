@@ -209,14 +209,15 @@ export const usePractitionerRoleService = () => {
         return { ...rest, id: roleId, active: true };
     }, [get]);
 
-    /** `expectIncludedSeat`: the screen showed this seat as the free included one; the server refuses if it no longer is. */
+    /** `expectIncludedSeat`: the screen showed this seat as the free included one; the server refuses if it no longer is.
+     * `applyPaidSeat`: assigns the seat already paid for at checkout, which the server applies once and only to an unchanged role. */
     const updatePractitionerRole = useCallback(async (
         practitionerRole: PractitionerRole,
-        options: { expectIncludedSeat?: boolean; expectedVersion?: string; organizationId?: string; transport?: SaveTransport } = {},
+        options: { expectIncludedSeat?: boolean; applyPaidSeat?: boolean; expectedVersion?: string; organizationId?: string; transport?: SaveTransport } = {},
     ): Promise<PractitionerRole> => {
         options.transport?.admit();
         if (options.expectedVersion !== undefined && !/^[A-Za-z0-9.-]{1,64}$/.test(options.expectedVersion)) throw new ClinicianSeatResultUnconfirmed();
-        const query = options.expectIncludedSeat ? '?expectSeat=included' : '';
+        const query = options.applyPaidSeat ? '?paidSeat=apply' : options.expectIncludedSeat ? '?expectSeat=included' : '';
         const url = `${API_URL}/PractitionerRole/${practitionerRole.id}${query}`;
         if (!options.expectedVersion) {
             for (let sent = 1; ; sent++) {

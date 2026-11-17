@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
 import type { Encounter, Patient } from 'fhir/r4';
-import { MapPin } from 'lucide-react';
+import { Loader2, MapPin } from 'lucide-react';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
 import { Card } from '../../../components/ui/card';
 import { usePatientSnapshot } from '../../../hooks/usePatientSnapshot';
@@ -70,7 +70,10 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
     }
   };
 
-  const busy = actions.busyKey === item.key;
+  const finishing = actions.finishingKey === item.key;
+  const busy = actions.busyKey === item.key || finishing;
+  const offeredActions = availableActions(item.status, 'provider', false, true, video);
+  const starting = busy && offeredActions.some((action) => action.kind === 'start');
 
   return (
     <Card flush className="gap-0 overflow-hidden">
@@ -96,12 +99,15 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
 
       {/* action bar */}
       <div className="flex gap-2.5 flex-wrap p-4 bg-sunken border-b border-line">
-        {availableActions(item.status, 'provider', false, true, video).map((a) => (
+        {offeredActions.map((a) => (
           <button key={a.kind} type="button" disabled={busy} onClick={() => run(a)} className={`${BTN_CLASS[a.variant]} ${busy ? 'opacity-60 cursor-wait' : ''}`}>
-            {a.label}
+            {starting && a.kind === 'start' ? <><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />Starting…</>
+              : finishing && a.kind === 'finish' ? <><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />Finishing…</> : a.label}
           </button>
         ))}
         {waitingNote && <p className="ak-field-help self-center">{waitingNote}</p>}
+        {starting && <p role="status" className="ak-field-help self-center">Starting the visit…</p>}
+        {finishing && <p role="status" className="ak-field-help self-center">Finishing the visit…</p>}
       </div>
 
       {/* body */}

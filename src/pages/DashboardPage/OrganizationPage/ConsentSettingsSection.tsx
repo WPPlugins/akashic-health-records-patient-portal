@@ -25,11 +25,13 @@ import { isSaveRetired, outcomeUnknown, useSaveScope, type SaveTransport } from 
 import { HttpError } from '../../../services/HttpService.tsx';
 import { olderThan } from '../../../utils/versionOrder';
 import {
+    legacyAgreementSaveHeld,
     noteAgreementSaveAnswer,
     recordUnconfirmedAgreementSave,
     settleUnconfirmedAgreementSave,
     unconfirmedAgreementSave,
 } from '../../../utils/unconfirmedAgreementSaves';
+import { LEGACY_HOLD_MESSAGE } from '../../../utils/stackScopedStorage';
 
 // The org admin's consent settings. Mounted on OrganizationPage behind canManageOrganization
 // (Admin-only, same as the other admin-only org settings cards there), in the org-settings-section
@@ -231,6 +233,10 @@ const AgreementEditor = ({
     };
 
     const handleSave = async () => {
+        if (legacyAgreementSaveHeld(organizationId, instrument)) {
+            setError(LEGACY_HOLD_MESSAGE);
+            return;
+        }
         const release = claimBusy();
         if (!release) return;
         const operation = scope.start();

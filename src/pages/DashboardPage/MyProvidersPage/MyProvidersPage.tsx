@@ -7,6 +7,7 @@ import { AppSpinner } from "../../../components";
 import { EmptyState } from "../../../components/ui/empty-state.tsx";
 import { Alert, AlertDescription, AlertTitle } from "../../../components/ui/alert.tsx";
 import { Hospital } from "lucide-react";
+import { FindPractice } from './FindPractice';
 
 /**
  * The query parameter that opens one practice.
@@ -55,6 +56,7 @@ export const MyProvidersPage = () => {
           The practices involved in your care, and the people you can reach at each one
         </p>
       </div>
+      <FindPractice />
       {loading ? (
         <div className="flex justify-center items-center py-20">
           <AppSpinner />

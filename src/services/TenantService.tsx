@@ -99,6 +99,8 @@ export const useTenantService = () => {
             if (body?.sandbox === false) return { kind: 'production' };
             return { kind: 'unknown' };
         } catch (error) {
+            // Sandbox refusal can mean an unreadable live standing check; it is not proof of a missing invitation.
+            if (environment.inSandboxMode) return { kind: 'unknown' };
             if (!isNoMembershipRefusal(error)) return { kind: 'unknown' };
             const { getValidToken, wpOrganization } = auth.current;
             const token = await (async () => getValidToken?.())().catch(() => null);
@@ -120,31 +122,24 @@ const TenantContext = createContext<TenantAnswer | undefined>(undefined);
 
 export const TenantServiceProvider = ({ children }: { children: ReactNode }) => {
     const { fetchTenant } = useTenantService();
-    const { currentUser } = useAuthServiceContext();
-    const [answer, setAnswer] = useState<TenantAnswer>({ kind: 'unknown', settled: !currentUser });
+    const { isLoggedIn, credentialEpoch, wpOrganization } = useAuthServiceContext();
+    const userKey = isLoggedIn && credentialEpoch ? JSON.stringify([credentialEpoch, wpOrganization.current?.id ?? null]) : null;
+    const [answer, setAnswer] = useState<TenantAnswer & { scope: string | null }>({ scope: userKey, kind: 'unknown', settled: !userKey });
     const [attempt, setAttempt] = useState(0);
     const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
-    /*
-     * GATED ON THE SIGNED-IN IDENTITY, the same way CapabilityService gates `/my-capabilities` on
-     * `currentUser` - see its header. This provider mounts at the app root, above the login page, so an
-     * unconditional fetch-on-mount asks `getValidToken` for a token that does not exist: that ends in
-     * `logout()` and a `window.location.href` change, which is a reload loop for every signed-out
-     * visitor. `fhir.id` is the identity every caller class carries; `cognito.sub` is the fallback for
-     * the moment a session is authenticated a beat before its FHIR resource has resolved.
-     */
-    const userKey = currentUser?.fhir?.id ?? currentUser?.cognito?.sub ?? null;
+    // A committed sign-in can ask beside profile loading. Without it, an anonymous page must not refresh credentials.
 
     useEffect(() => {
         if (!userKey) {
             // No signed-in identity to ask on behalf of - stay `unknown` rather than asking, and rather
             // than guessing.
-            setAnswer({ kind: 'unknown', settled: true });
+            setAnswer({ scope: userKey, kind: 'unknown', settled: true });
             return;
         }
 
         let live = true;
-        setAnswer({ kind: 'unknown', settled: false });
+        setAnswer({ scope: userKey, kind: 'unknown', settled: false });
         void (async () => {
             /*
              * CAUGHT HERE TOO, and it is not belt-and-braces. `fetchTenant` catches what the request
@@ -160,14 +155,14 @@ export const TenantServiceProvider = ({ children }: { children: ReactNode }) => 
                 next = { kind: 'unknown' };
             }
             if (!live) return;
-            setAnswer({ ...next, settled: true });
+            setAnswer({ ...next, scope: userKey, settled: true });
             if (!next.noAccess) return;
             // A member who has just joined can be refused once while the gateway catches up with the join,
             // so a refusal is asked again once, quietly; an admitted answer then replaces the no-access screen.
             await new Promise((resolve) => setTimeout(resolve, tenantRecheckTiming.confirmMs));
             if (!live) return;
             const again = await fetchTenant().catch((): TenantAnswer => ({ kind: 'unknown' }));
-            if (live && isAdmitted(again)) setAnswer({ ...again, settled: true });
+            if (live && isAdmitted(again)) setAnswer({ ...again, scope: userKey, settled: true });
         })();
         return () => {
             live = false;
@@ -191,7 +186,7 @@ export const TenantServiceProvider = ({ children }: { children: ReactNode }) => 
                 if (!live) return;
                 if (!first.noAccess) {
                     // A later admitted answer lifts a refusal already on screen.
-                    if (isAdmitted(first)) setAnswer((current) => (current.noAccess ? { ...first, settled: true } : current));
+                    if (isAdmitted(first)) setAnswer((current) => (current.noAccess ? { ...first, scope: userKey, settled: true } : current));
                     return;
                 }
                 // CONFIRMED BEFORE IT SWITCHES: a transient authorizer deny must not lock an active member out
@@ -200,8 +195,8 @@ export const TenantServiceProvider = ({ children }: { children: ReactNode }) => 
                 if (!live) return;
                 const second = await fetchTenant();
                 if (!live) return;
-                if (second.noAccess) setAnswer({ ...second, settled: true });
-                else if (isAdmitted(second)) setAnswer((current) => (current.noAccess ? { ...second, settled: true } : current));
+                if (second.noAccess) setAnswer({ ...second, scope: userKey, settled: true });
+                else if (isAdmitted(second)) setAnswer((current) => (current.noAccess ? { ...second, scope: userKey, settled: true } : current));
             })().catch(() => undefined);
         };
         window.addEventListener(GATEWAY_REFUSED_EVENT, recheck);
@@ -211,7 +206,11 @@ export const TenantServiceProvider = ({ children }: { children: ReactNode }) => 
         };
     }, [userKey, fetchTenant]);
 
-    const value = useMemo(() => ({ ...answer, retry }), [answer, retry]);
+    const value = useMemo(() => {
+        const { scope, ...current } = answer;
+        // The first render for another session or practice cannot use the preceding access answer.
+        return { ...(scope === userKey ? current : { kind: 'unknown' as const, settled: !userKey }), retry };
+    }, [answer, retry, userKey]);
     return <TenantContext.Provider value={value}>{children}</TenantContext.Provider>;
 };
 

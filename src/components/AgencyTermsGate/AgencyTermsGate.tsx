@@ -1,3 +1,4 @@
+import { PortalLink } from '../PortalDeparture/PortalLink';
 import React, { useCallback, useEffect, useState } from 'react';
 import { FileSignature } from 'lucide-react';
 import { useAuthServiceContext } from '../../services';
@@ -109,14 +110,14 @@ export const AgencyTermsGate: React.FC = () => {
             </button>
           )}
           {(cause === 'checking' || cause.kind !== 'terms-owed') && (
-            <a
+            <PortalLink
               className={(shut ? 'btn btn-blue' : 'btn btn-blue-ghost') + ' text-center'}
-              href={environment.contractorsConsoleUrl}
+              href={environment.contractorsConsoleUrl} audience="contractor"
               target="_blank"
               rel="noopener noreferrer"
             >
               Open the contractors console
-            </a>
+            </PortalLink>
           )}
           <button type="button" className="btn btn-blue-ghost" onClick={() => window.location.reload()}>
             Try again

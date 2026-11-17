@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Condition } from 'fhir/r4';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
+import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
 import { isSaveRetired, isSaveTimedOut, outcomeUnknown, SaveRetiredError, type SaveOperation, type SaveTransport } from '../../../../../utils/saveOperation';
 import { describeServerRefusal } from '../../../../../utils/serverRefusalMessage';
 import {
@@ -10,34 +11,14 @@ import type { SelfReportSource } from '../../../../../utils/selfReport';
 
 const newOperationId = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `op-${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
-/**
- * Where this content came from, as the clinician states it. Nothing is chosen for them: an unanswered question keeps
- * the ordinary save, which records no authorship.
- */
-export const ConditionSourceQuestion = ({ value, onChange, editing, disabled }: {
+/** Where this condition came from, as the clinician states it (OwnEntryQuestion). */
+export const ConditionSourceQuestion = (props: {
     value: ConditionSource | undefined;
     onChange: (value: ConditionSource) => void;
     editing: boolean;
     disabled?: boolean;
 }) => (
-    <fieldset className="mb-4 rounded-md border border-border p-3" data-testid="condition-source">
-        <legend className="px-1 text-sm font-semibold">{editing ? 'Is this change your own entry?' : 'Is this your own entry?'}</legend>
-        {(['my-own-entry', 'from-elsewhere'] as const).map((option) => (
-            <label key={option} className="flex items-center gap-2 text-sm">
-                <input type="radio" name="condition-source" value={option} checked={value === option}
-                       onChange={() => onChange(option)} disabled={disabled}/>
-                {option === 'my-own-entry'
-                    ? (editing ? 'Yes, I made this change myself, here' : 'Yes, I am recording this myself, here')
-                    : 'No, it came from another record or person'}
-            </label>
-        ))}
-        {editing && value === undefined && (
-            <p className="mt-1 text-xs text-muted-foreground">
-                Saving without an answer records an ordinary update: this stops counting as your own entry, and its
-                content classification ends.
-            </p>
-        )}
-    </fieldset>
+    <OwnEntryQuestion name="condition-source" {...props}/>
 );
 
 /**

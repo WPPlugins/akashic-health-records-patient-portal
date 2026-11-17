@@ -15,7 +15,7 @@ const ClinicianSeatIncludes = ({ seated, entitlements }: {
     if (!seated || !entitlements) return null;
     const names = PER_CLINICIAN.filter((addOn) => addOn.held(entitlements)).map((addOn) => addOn.name);
     if (names.length === 0) return null;
-    return <p className="text-sm text-muted-foreground">Included with this seat: {names.join(', ')}.</p>;
+    return <p className="text-sm text-muted-foreground">Available with this seat: {names.join(', ')}.</p>;
 };
 
 export default ClinicianSeatIncludes;

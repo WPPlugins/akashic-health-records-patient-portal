@@ -75,7 +75,17 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
     const isQuestion = type !== 'display' && type !== 'group';
     const isChoice = isChoiceFieldType(fieldTypeKey);
     const needsCode = clinical && isQuestion && !code;
-    const complete = label.trim() !== '' && !needsCode && (!isChoice || choices.some((choice) => choice.trim() !== ''));
+    const missing = label.trim() === ''
+        ? 'Type a field label to add this field.'
+        : isChoice && !choices.some((choice) => choice.trim() !== '') ? 'Type at least one answer choice to add this field.' : undefined;
+    const complete = !missing && !needsCode;
+
+    // A standard question picked from the catalogue keeps the wording, help and required state the author typed.
+    const withAuthorWording = (selection: LoincSelection): LoincSelection => {
+        const text = label.trim();
+        if (!text) return selection;
+        return { ...selection, item: { ...selection.item, text, required, ...(help.trim() ? { help: help.trim() } : {}) } };
+    };
 
     const add = () => {
         if (!complete) return;
@@ -86,7 +96,7 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
         <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
             <DialogContent className="ak-dialog max-w-none flex flex-col gap-0 p-0">
                 <DialogHeader className="ak-overlay__header border-b border-border">
-                    <DialogTitle>{step === 'review' ? 'Review selected LOINC panel' : step === 'manual' ? 'Choose a standard field' : 'Add field'}</DialogTitle>
+                    <DialogTitle>{step === 'review' ? 'Review selected questions' : step === 'manual' ? 'Choose a standard field' : 'Add field'}</DialogTitle>
                     <DialogDescription>
                         {formTitle} &middot; New field{destination ? ` in ${destination}` : ''}
                     </DialogDescription>
@@ -141,7 +151,9 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
 
                         {code && (
                             <div className="flex flex-wrap items-center gap-2">
-                                <p className="ak-body">Standard definition: {code.display} &middot; LOINC {code.code}</p>
+                                <div className="ak-body">Standard question: {code.display}
+                                    <details className="ak-field-help"><summary>Code details</summary>LOINC {code.code}</details>
+                                </div>
                                 <button type="button" className="btn btn-blue-ghost-sm" onClick={() => { setCode(undefined); setUnit(undefined); }}>
                                     Remove
                                 </button>
@@ -152,8 +164,8 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
                             <div className="ak-notice flex flex-col gap-2">
                                 <h3 className="ak-section-title">Find the right standard field</h3>
                                 <p className="ak-body">
-                                    Get suggestions for the answer format and matching LOINC definition, or choose one
-                                    yourself. Nothing is added until you review and confirm.
+                                    Get suggestions for the answer format and a standard question, or choose one
+                                    yourself. Review your choice before adding it.
                                 </p>
                                 <div className="flex flex-wrap gap-2">
                                     <button type="button" className="btn btn-blue" disabled={label.trim() === ''} onClick={() => setAssisting(true)}>
@@ -170,7 +182,9 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
                     </div>
                 ) : step === 'review' && reviewing ? (
                     <div className="ak-overlay__body flex max-h-[60vh] min-h-0 flex-col gap-4 overflow-y-auto">
-                        <p className="ak-notice">{reviewing.item.text} · LOINC {reviewing.item.code?.[0]?.code}</p>
+                        <div className="ak-notice">{reviewing.item.text}
+                            <details className="ak-field-help"><summary>Code details</summary>LOINC {reviewing.item.code?.[0]?.code}</details>
+                        </div>
                         <SelectControl label="Insert into"
                                        className="w-full"
                                        value={insertInto}
@@ -201,7 +215,7 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
                                          reviewPanels
                                          onSelectItem={(selection: LoincSelection) => {
                                              if (selection.type !== 'group') {
-                                                 onImport(selection, true);
+                                                 onImport(withAuthorWording(selection), true);
                                                  return;
                                              }
                                              setReviewing(selection);
@@ -228,9 +242,12 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
                             Back
                         </button>
                     ) : (
-                        <button type="button" className="btn btn-blue" disabled={!complete} onClick={add}>
-                            Add field
-                        </button>
+                        <>
+                            {missing && <p className="ak-field-help mr-auto self-center">{missing}</p>}
+                            <button type="button" className="btn btn-blue" disabled={!complete} onClick={add}>
+                                Add field
+                            </button>
+                        </>
                     )}
                 </DialogFooter>}
             </DialogContent>
@@ -238,9 +255,11 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
             {assisting && (
                 <FieldTypeAssist fieldLabel={label.trim()}
                                  onAccept={(match) => {
-                                     // Every list presentation carries an item control, so a list answer takes the first one
-                                     // rather than none: otherwise a coded list question stayed Short text.
-                                     const suggested = NAMED_FIELD_TYPES.find((named) => named.type === match.answerType && !named.itemControl)
+                                     // A coded list answer fits the Yes / no or list field the author already chose. Otherwise
+                                     // a list takes the first list presentation, since every one carries an item control.
+                                     const keepsType = match.answerType === 'choice' && (fieldTypeKey === 'boolean' || isChoice);
+                                     const suggested = keepsType ? undefined
+                                         : NAMED_FIELD_TYPES.find((named) => named.type === match.answerType && !named.itemControl)
                                          ?? NAMED_FIELD_TYPES.find((named) => named.type === match.answerType);
                                      if (suggested) setFieldTypeKey(suggested.key);
                                      setCode({ system: 'http://loinc.org', code: match.code, display: match.display });

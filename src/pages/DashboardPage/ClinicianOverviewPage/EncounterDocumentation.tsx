@@ -74,10 +74,18 @@ const DocumentationBody: React.FC<Props & { lead: VisitNoteLead }> = ({ patient,
 
   // Swap during render, not in an effect: an effect commits one frame late, and that frame would show the
   // previous encounter's tab under this one. Same reasoning as the draft swap in PatientNotes.
+  // Who may write the clinical note is read after the visit opens, so the tab is chosen again the first time the
+  // lead is confirmed: otherwise the lead returning to a visit always lands on Private. A later re-check that
+  // flips the answer for a moment keeps the tab they are on.
   const [tabOwner, setTabOwner] = useState(encounterId);
+  const [leadSeen, setLeadSeen] = useState(mayWriteClinical);
   if (tabOwner !== encounterId) {
     setTabOwner(encounterId);
+    setLeadSeen(mayWriteClinical);
     setModeState(mayWriteClinical ? readTabMemory(encounterId) ?? 'public' : 'private');
+  } else if (mayWriteClinical && !leadSeen) {
+    setLeadSeen(true);
+    setModeState(readTabMemory(encounterId) ?? 'public');
   }
 
   const setMode = (next: Mode) => {
@@ -147,7 +155,7 @@ const DocumentationBody: React.FC<Props & { lead: VisitNoteLead }> = ({ patient,
 
       {/* LOUD mode banner — safety: the provider must never be unsure what they're writing to */}
       <p className={isPublic || isCarePlan ? 'ahr-note-band ahr-note-band--public' : 'ahr-note-band ahr-note-band--private'}>
-        {isPublic || isCarePlan ? <><Globe className="w-3.5 h-3.5" />Visible in patient's record</> : <><Lock className="w-3.5 h-3.5" />Private — only your practice sees this</>}
+        {isPublic || isCarePlan ? <><Globe className="w-3.5 h-3.5" />Visible in patient's record</> : <><Lock className="w-3.5 h-3.5" />Private — the patient doesn’t see this</>}
       </p>
 
       {/* Says WHY there is one tab here, once, quietly. Without it the missing clinical tab reads as a
@@ -161,8 +169,8 @@ const DocumentationBody: React.FC<Props & { lead: VisitNoteLead }> = ({ patient,
       {!mayWriteClinical && lead.state === 'ready' && (
         <p className="ak-field-help m-0 border-b border-line px-3 py-1.5">
           {hostless
-            ? 'This visit has no lead clinician, so its visit note can’t be written here. Your notes here are private to you.'
-            : 'Only the lead clinician for this visit can write its visit note. Your notes here are private to you.'}
+            ? 'This visit has no lead clinician, so its visit note can’t be written here. You can still add a private note.'
+            : 'Only the lead clinician for this visit can write its visit note. You can still add a private note.'}
         </p>
       )}
 

@@ -45,6 +45,14 @@ export type PatientRecordSection = {
  * are first. Alphabetical would open on "Care plans" and bury "Test results" in the middle.
  */
 export const PATIENT_RECORD_SECTIONS: PatientRecordSection[] = [
+  // Visits as their own section: both rows open the patient's Visits page,
+  // the same page the Visits heading on My Visits & Results opens.
+  {
+    id: "visits",
+    label: "Visits",
+    owns: ["encounters", "episodes-of-care"],
+    keywords: ["visit", "appointment", "check-up", "checkup", "course of care", "treatment", "therapy"],
+  },
   // RETIRED 2026-08-26 Spencer: *"fold in the two leftovers then retire those two."*
   //
   // `Visits` held `encounters` and `episodes-of-care`. Every visit is now a row in the stream that
@@ -62,12 +70,6 @@ export const PATIENT_RECORD_SECTIONS: PatientRecordSection[] = [
       "media",
       "body-structures",
     ],
-    // CLAIMED, NOT OFFERED. These were folded in here when `Visits` was retired, and offering them
-    // as rows put "Visits" and "Courses of care" underneath a heading that says "Test results" - on
-    // the record page and, once the drawer was built from these sections, in the drawer too. They are
-    // the flat lists the stream replaced: a visit is a row on the record index that opens onto what
-    // it produced, so that index is where a patient meets one. The routes stay mounted.
-    alsoClaims: ["encounters", "episodes-of-care"],
     keywords: ["blood test", "lab", "labs", "bloods", "x-ray", "xray", "scan", "mri", "ct", "ultrasound", "imaging", "reading", "blood pressure", "weight"],
   },
   {

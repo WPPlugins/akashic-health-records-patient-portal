@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Flex, FlexItem } from '../components/ui/flex';
 import { DismissibleAlert } from '../components/ui/dismissible-alert';
 import { Modal } from '../components/ui/wp-modal-shim';
@@ -19,6 +19,8 @@ import { defaultHoursRows } from '../utils/defaultHoursRows';
 import { useClinicianSeatCreate } from '../hooks/useClinicianSeatCreate';
 import { SavedClinicianSeatActions } from '../components/ClinicianSeat/SavedClinicianSeatActions';
 import { isSaveRetired } from '../utils/saveOperation';
+import { useSeatAfterPayment } from '../hooks/useSeatAfterPayment';
+import { isBillingLimitRefusal } from '../utils/billingLimitRefusal';
 
 interface PractitionerRoleModalProps {
     isOpen: boolean;
@@ -106,6 +108,8 @@ export const PractitionerRoleModal: React.FC<PractitionerRoleModalProps> = ({
         }
     }, [practitionerRole, init]);
 
+    // A new role refused for checkout, whose seat is confirmed here once that checkout is paid.
+    const heldForPayment = useRef(false);
     const onSubmit = async (data: Record<string, unknown>, mode: 'check' | 'resume' = 'resume') => {
         const owner = seatCreation.beginSave();
         let closeScheduled = false;
@@ -159,6 +163,7 @@ export const PractitionerRoleModal: React.FC<PractitionerRoleModalProps> = ({
             }, 1500);
         } catch (error: unknown) {
             if (!owner.belongs() || isSaveRetired(error)) return;
+            if (isNew && isBillingLimitRefusal(error)) heldForPayment.current = true;
             const message = describeWriteFailure(error, `Failed to ${isNew ? 'create' : 'update'} staff role`);
             setError(message); onError?.(message);
         } finally {
@@ -166,6 +171,8 @@ export const PractitionerRoleModal: React.FC<PractitionerRoleModalProps> = ({
             if (!closeScheduled) owner.retire();
         }
     };
+
+    useSeatAfterPayment(() => heldForPayment.current, () => { heldForPayment.current = false; }, setProgress);
 
     const checkSavedRole = async () => {
         const owner = seatCreation.beginSave();

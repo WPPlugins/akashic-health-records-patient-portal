@@ -145,10 +145,9 @@ const SetupBanner = ({
   );
 };
 
-const UrgentBanner = ({ notice, canMessage }: { notice: UrgentNotice; canMessage: boolean }) => {
+const UrgentBanner = ({ notice, canMessage, onOpenTask }: { notice: UrgentNotice; canMessage: boolean; onOpenTask: (taskId: string) => void }) => {
   const navigate = useNavigate();
   const { openBookAppointment } = useBookAppointmentDialog();
-  const [openTaskId, setOpenTaskId] = useState<string>();
   const primary = notice.primaryAction;
 
   return (
@@ -186,7 +185,7 @@ const UrgentBanner = ({ notice, canMessage }: { notice: UrgentNotice; canMessage
               primary.opens === "book-appointment"
                 ? openBookAppointment()
                 : primary.opens === "task" && primary.taskId
-                  ? setOpenTaskId(primary.taskId)
+                  ? onOpenTask(primary.taskId)
                   : navigate(primary.to ?? "/dashboard/home")
             }
           >
@@ -213,12 +212,6 @@ const UrgentBanner = ({ notice, canMessage }: { notice: UrgentNotice; canMessage
         )}
       </div>
     </section>
-
-    <PatientTaskDialog
-      open={!!openTaskId}
-      onOpenChange={(next) => !next && setOpenTaskId(undefined)}
-      taskId={openTaskId}
-    />
     </>
   );
 };
@@ -226,6 +219,20 @@ const UrgentBanner = ({ notice, canMessage }: { notice: UrgentNotice; canMessage
 /** The slot. One occupant, chosen by `chooseBannerOccupant` - never by two components each deciding. */
 // `canMessage` is false for a signed-in 12-17 patient: messaging is 18+, so no message action shows.
 export const PatientHomeBanner = ({ canMessage = true }: { canMessage?: boolean } = {}) => {
+  // Held above the occupant: sending the urgent form ends the notice, and the open form with its
+  // "saved" message must not close with it.
+  const [openTaskId, setOpenTaskId] = useState<string>();
+  const taskDialog = (
+    <PatientTaskDialog
+      open={!!openTaskId}
+      onOpenChange={(next) => !next && setOpenTaskId(undefined)}
+      taskId={openTaskId}
+    />
+  );
+  return <><BannerSlot canMessage={canMessage} onOpenTask={setOpenTaskId} />{taskDialog}</>;
+};
+
+const BannerSlot = ({ canMessage, onOpenTask }: { canMessage: boolean; onOpenTask: (taskId: string) => void }) => {
   // The three approved triggers, read from records the product already holds.
   const urgent = usePatientUrgentNotice();
 
@@ -246,7 +253,7 @@ export const PatientHomeBanner = ({ canMessage = true }: { canMessage?: boolean 
 
   const occupant = chooseBannerOccupant(urgent, summary, offer);
 
-  if (occupant.kind === "urgent") return <UrgentBanner notice={occupant.notice} canMessage={canMessage} />;
+  if (occupant.kind === "urgent") return <UrgentBanner notice={occupant.notice} canMessage={canMessage} onOpenTask={onOpenTask} />;
   if (occupant.kind === "records-offer") {
     // Put off, or with no account to key that to, the slot falls back to what it would otherwise hold.
     const otherwise = chooseBannerOccupant(undefined, summary);

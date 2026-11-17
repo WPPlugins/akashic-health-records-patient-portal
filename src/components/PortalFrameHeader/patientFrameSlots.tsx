@@ -201,11 +201,6 @@ export const PatientFrameContact = () => {
  * users they don't always understand the hamburger menu concept... I've seen it first hand."*
  * So the two practice actions keep their icon at every width and shed only their LABEL below `sm`.
  *
- * AND THEY GET NO VISIBLE CAPTION UNDER THE ICON - settled, 2026-08-24. A caption would eat the row
- * the icons were meant to save, which would put the phone number back on the chopping block. They
- * carry `aria-label` AND `title` instead: zero pixels, and a screen reader still names them while a
- * long-press shows the name. The `aria-label` matches the visible text exactly, so the accessible
- * name is the SAME string at both widths rather than changing as the viewport moves.
  */
 export const PatientFrameUtilities = () => {
   const navigate = useNavigate();
@@ -252,6 +247,7 @@ export const PatientFrameUtilities = () => {
         <span className="ahr-header-glyph">
           <CalendarPlus aria-hidden="true" />
         </span>
+        <span className="sm:hidden">Book</span>
         <span className="hidden sm:inline">Schedule appointment</span>
       </button>
       )}
@@ -267,23 +263,10 @@ export const PatientFrameUtilities = () => {
           title="Messages"
           onClick={() => navigate("/dashboard/messages")}
         >
-          {/* THE COUNT SITS BESIDE THE WORD, NOT ON THE GLYPH - above 640px, where there is a word.
-
-              It was tried on the glyph at every width and Spencer measured it on the running mount:
-              *"It either needs to fit over the top right corner of the icon like in the icon only version
-              or else move it to the right of the button text. To the right of the button text is probably
-              the best since you'd have to make it substantially smaller to fit over the messages icon
-              correctly."* ⇒ A corner badge on a 16px glyph has to shrink past the point where the numeral
-              is readable. Beside the label it is the full standard badge at its ruled size.
-
-              Below 640px there IS no word - the button is an icon-only square - so the corner treatment
-              is still the right one and still what renders. The badge is a direct child of the button so
-              that one element can be both, positioned against the button at mobile (which is then the
-              icon's own box) and set inline above it. */}
           <span className="ahr-header-glyph">
             <MessagesSquare aria-hidden="true" />
           </span>
-          <span className="hidden sm:inline">Messages</span>
+          <span>Messages</span>
           {inboxUnread > 0 && (
             <span className="ahr-count-badge">{inboxUnread}</span>
           )}

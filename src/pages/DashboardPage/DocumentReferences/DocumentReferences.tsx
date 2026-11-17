@@ -1,3 +1,6 @@
+import { OwnEntryQuestion } from '../../../components/ui/own-entry-question';
+import { useOwnEntryAnswer } from '../../../hooks/useOwnEntryAnswer';
+import { OWN_ENTRY_PRODUCERS } from '../../../utils/conditionContentClass';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "../../../components/ui/empty-state";
 import { DocumentReference } from "fhir/r4";
@@ -30,7 +33,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "../../../components/ui/sheet";
-import { FormProvider, useForm } from "react-hook-form";
+import { FormProvider, useForm, type FieldValues } from "react-hook-form";
 import { DocumentReferenceModal } from "../../../modals";
 import { useAuthServiceContext, useDocumentReferenceServiceContext, usePatientServiceContext } from "../../../services";
 import { Organization, Practitioner } from "fhir/r4";
@@ -45,9 +48,10 @@ import { useMyProxies } from "../../../hooks/useMyProxies";
 import { describeProxyCannotAddToRecord, mayCompleteFormsAsProxy, proxyStanding } from "../../../utils/proxyFormAuthority";
 import { practiceDocumentAddedBy, practiceDocumentAuthors } from "./practiceDocumentAuthor";
 import { isArchived } from '../../../utils/archivedResource';
-import { filingOwnerOf, useDocumentFiling, type FilingTarget } from '../../../services/DocumentFilingService';
+import { documentAnswersRequest, filingOwnerOf, useDocumentFiling, type FilingTarget } from '../../../services/DocumentFilingService';
 import { useSaveScope } from '../../../utils/saveOperation';
 import { OutstandingFilings } from './OutstandingFilings';
+import { newDocumentValues } from '../../../utils/newDocumentValues';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../contexts/RecordPracticeContext';
 
 // TWO READERS, ONE COMPONENT, AND THE COPY HAS TO KNOW WHICH IT IS TALKING TO.
@@ -125,7 +129,7 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
   // Set once this opening's archive request has been handed to the service, so a change of access is never
   // described as having stopped it.
   const archiveSentRef = useRef(false);
-  const formMethods = useForm();
+  const formMethods = useForm<FieldValues>({ defaultValues: newDocumentValues() });
   const { createDocumentReference, transformToFhirDocumentReference, archiveDocumentReference, updateDocumentReference, filings } = useDocumentReferenceServiceContext();
   /*
    * THE DOCUMENT IS CAPTURED WHEN DELETE IS PRESSED, not read when Archive is confirmed.
@@ -282,6 +286,10 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
     : patientState?.id ? { kind: 'create', purpose: 'document', patientId: patientState.id } : undefined), [readerIsPatientSide, isRoot, patientState?.id]);
   const addFiling = useDocumentFiling(addFilingTarget, openCreateSheet ? addFilingOpening : -1, filings, filingOwnerOf({ currentUser, wpOrganization }));
   const addOwner = filingOwnerOf({ currentUser, wpOrganization });
+  const ownEntry = useOwnEntryAnswer(openCreateSheet && !isRoot ? `${scopeKey}:${addFilingOpening}` : undefined,
+    undefined, true, OWN_ENTRY_PRODUCERS.DocumentReference);
+  const requestAnswer = documentAnswersRequest(formMethods.watch('context.related'));
+  const entrySource = !isRoot && patientState && !requestAnswer ? ownEntry.source : undefined;
   const addSaves = useSaveScope(`${addOwner.viewer}|${addOwner.practice}|${scopeKey}|${openCreateSheet}|${addFilingOpening}`);
   const createSheetOpenRef = useRef(openCreateSheet);
   createSheetOpenRef.current = openCreateSheet;
@@ -356,7 +364,7 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
   // The sheet keeps one form for the page, so every Add starts from an empty one however the last closed.
   const addDocument = () => {
     if (noStandingAdd) return;
-    formMethods.reset({});
+    formMethods.reset(newDocumentValues());
     setAddFilingOpening((opening) => opening + 1);
     setOpenCreateSheet(true);
   };
@@ -440,7 +448,7 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
         <SheetContent side="right" className="ak-panel gap-0 sm:max-w-none">
           <SheetHeader className="ak-overlay__header">
             <SheetTitle className="flex items-center gap-3">
-              <FileText /> Document Details
+              <FileText /> Add document
             </SheetTitle>
           </SheetHeader>
           <div className="ak-overlay__body flex-1">
@@ -480,9 +488,10 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
                   const fhirDoc: DocumentReference = isRoot
                     ? { ...transformed, status: "current", type: { text: data.title }, author: practiceDocumentAuthors(currentUser?.fhir as Practitioner | undefined, wpOrganization.current as Organization) }
                     : transformed;
-                  const created = await operation.step(() => createDocumentReference(fhirDoc, { filingId: addFiling.filingId(), transport: operation.transport }), true);
+                  const created = await operation.step(() => createDocumentReference(fhirDoc, { filingId: addFiling.filingId(), transport: operation.transport, source: entrySource }), true);
                   if (!sameAdd()) return;
-                  formMethods.reset();
+                  ownEntry.clear();
+                  formMethods.reset(newDocumentValues());
                   setOpenCreateSheet(false);
                   if (!created) {
                     toast.success(SAVED_WITHHELD_MESSAGE);
@@ -499,6 +508,8 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
                   setAddNotice(addNoticeFor(err));
                 }
               })}>
+                {!isRoot && patientState && !requestAnswer && ownEntry.asks && <OwnEntryQuestion name="document-source" value={ownEntry.source} onChange={ownEntry.setSource}
+                  editing={false} disabled={cannotAdd} />}
                 <FhirDocumentReference
                   elevated={false}
                   disabled={false}
@@ -572,9 +583,10 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
             const authorInfo = getAuthorInfo(doc);
             const contentCount = getContentCount(doc);
             const hasSecurity = hasSecurityLabels(doc);
-            const displayTitle = isRoot
-              ? doc.type?.text || doc.description || "Untitled"
-              : doc.description || doc.type?.text || "Untitled";
+            // A document with no description is named by its type, then its file, so no row reads "Untitled".
+            const typeName = doc.type?.text || doc.type?.coding?.find(code => code.display)?.display;
+            const fileName = doc.content?.find(content => content.attachment?.title)?.attachment.title;
+            const displayTitle = (isRoot ? typeName || doc.description : doc.description || typeName) || fileName || "Document";
             const dateLabel = formatDateForDisplay(doc.date || doc.meta?.lastUpdated || "");
 
             // The practice's row, as the deck draws it: the title over one line saying what the file
@@ -636,14 +648,14 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
                         <FileText className="h-4 w-4 text-blue-500" />
                       </div>
                       <span className="text-base font-semibold truncate">{displayTitle}</span>
-                      {doc.status && (() => {
+                      {/* Current is the normal state, so only a replaced or mistaken document carries a label. */}
+                      {doc.status && doc.status !== "current" && (() => {
                         const s = doc.status;
                         const cls =
-                          s === "current"          ? "bg-emerald-100 text-emerald-700" :
                           s === "superseded"       ? "bg-yellow-100 text-yellow-700"   :
                           s === "entered-in-error" ? "bg-red-100 text-red-700"         :
                                                      "bg-gray-100 text-gray-600";
-                        const label = s === "current" ? "Current" : s === "superseded" ? "Superseded" : s === "entered-in-error" ? "Error" : s;
+                        const label = s === "superseded" ? "Replaced" : s === "entered-in-error" ? "Added by mistake" : s;
                         return (
                           <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${cls}`}>
                             {label}
@@ -785,7 +797,6 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
             if (admission.kind === 'go') return undefined;
             return admission.kind === 'refused' ? admission.message : 'This view changed, so nothing was saved.';
           }}
-          title="Document Details"
           onClose={() => {
             if (!admitted()) return;
             editSessionRef.current = null;

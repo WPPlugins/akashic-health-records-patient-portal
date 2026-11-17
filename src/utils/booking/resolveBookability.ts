@@ -119,19 +119,15 @@ export function resolveBookability(
     });
     const band3 = evaluateScheduleYieldsTimes(schedule, ctx.accessors, ctx.now);
 
-    // A block offering NO self-bookable service at all cannot be booked by anyone, whatever the criteria.
-    // evaluateScheduleMatch can't answer this: it only consults services when criteria.service is set, so an
-    // empty-criteria match (which is how "is this provider bookable at all?" is asked) would otherwise report
-    // a service-less block as bookable - a false green inside the very thing built to eliminate false greens.
-    //
-    // It lives HERE rather than in evaluateScheduleMatch on purpose: matchSchedules answers "does this block
-    // match these criteria" and is consumed by the patient flow's option lists, where changing this would be a
-    // behaviour change. resolveBookability answers the strictly narrower "can a patient book this block".
-    // bookableFrom(resolveBookability(...)) ⊆ matchSchedules(...), deliberately.
+    // A listed service can be staff-only. Keep its self-booking reason instead of reporting a missing service.
+    const withheldService = ctx.accessors.withheldServices?.(schedule)
+      .find((service) => !criteria.service || service.id === criteria.service);
+    const matchBlockers = band2.blockers.map((code) =>
+      code === 'BLOCK_DOES_NOT_OFFER_SERVICE' && withheldService ? withheldService.blocker : code);
     const offersNoService = ctx.accessors.selfBookableServices(schedule).length === 0;
     const serviceBlockers: BookabilityBlocker[] =
       offersNoService && !band2.blockers.includes('BLOCK_DOES_NOT_OFFER_SERVICE')
-        ? ['BLOCK_DOES_NOT_OFFER_SERVICE']
+        ? [withheldService?.blocker ?? 'BLOCK_DOES_NOT_OFFER_SERVICE']
         : [];
 
     // - the org and service telehealth gates. These are NOT matching questions (unlike the
@@ -158,7 +154,7 @@ export function resolveBookability(
 
     const blockers = sortBlockers([
       ...band1.blockers,
-      ...band2.blockers,
+      ...matchBlockers,
       ...serviceBlockers,
       ...telehealthBlockers,
       ...band3.blockers,

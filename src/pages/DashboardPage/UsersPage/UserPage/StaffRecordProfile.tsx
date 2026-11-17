@@ -1,3 +1,4 @@
+import { StaffSandboxModeSetting } from '../../../../components/SandboxMode/StaffSandboxModeSetting';
 import { FhirPractitionerDisplay } from '../../../../components/FhirPractitionerDisplay/FhirPractitionerDisplay';
 import { usePractitionerServiceContext, useStaffPermissionServiceContext } from '../../../../services';
 import UserEditPractitionerProfilePage from './UserEditPractitionerProfilePage/UserEditPractitionerProfilePage';
@@ -8,17 +9,17 @@ const StaffRecordProfile = () => {
     const { canManage } = useStaffPermissionServiceContext();
     const { practitionerState } = usePractitionerServiceContext();
 
-    if (canManage('staff')) return <UserEditPractitionerProfilePage />;
+    if (canManage('staff')) return <><StaffSandboxModeSetting roles={practitionerState?.roles ?? []} practitionerId={practitionerState?.practitioner.id ?? ''} /><UserEditPractitionerProfilePage /></>;
     if (!practitionerState?.practitioner) return null;
 
     return (
-        <FhirPractitionerDisplay
+        <><StaffSandboxModeSetting roles={practitionerState.roles} practitionerId={practitionerState.practitioner.id ?? ''} /><FhirPractitionerDisplay
             practitioner={practitionerState.practitioner}
             roles={practitionerState.roles}
             showRoles
             asModal={false}
             showPatientActions={false}
-        />
+        /></>
     );
 };
 
