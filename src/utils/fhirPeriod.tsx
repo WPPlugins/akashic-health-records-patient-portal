@@ -22,7 +22,7 @@ export const formatFhirPeriod = (period: Period | undefined | null, separator: s
     }
 
     if (start && end) {
-        return `${start}${separator}${end}`;
+        return start === end ? start : `${start}${separator}${end}`;
     }
 
     if (start) {

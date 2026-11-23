@@ -18,6 +18,7 @@ import {
     usePractitionerRoleServiceContext
 } from '../../services';
 import { formatFhirHumanName } from '../../utils/fhirHumanName.tsx';
+import type { VisitDiagnosisCreation } from '../../utils/encounterDiagnosisLink';
 
 interface ReferenceTypeOption {
     name: string;
@@ -32,9 +33,12 @@ interface FhirReferenceCollectionProps {
     getReferenceList: (referenceType: string) => FhirResource[];
     disabled?: boolean;
     required?: boolean;
+    typeRequiredMessage?: string;
     readonly?: boolean;
     multiple?: boolean;
+    keepLastRow?: boolean;
     enableInlineActions?: boolean;
+    visitDiagnosis?: VisitDiagnosisCreation;
 }
 
 const FhirReferenceCollection: React.FC<FhirReferenceCollectionProps> = ({
@@ -45,9 +49,12 @@ const FhirReferenceCollection: React.FC<FhirReferenceCollectionProps> = ({
                                                                              getReferenceList,
                                                                              disabled = false,
                                                                              required = false,
+                                                                             typeRequiredMessage,
                                                                              readonly = false,
                                                                              multiple = true,
-                                                                             enableInlineActions = true
+                                                                             keepLastRow = false,
+                                                                             enableInlineActions = true,
+                                                                             visitDiagnosis
                                                                          }) => {
     const { setValue, watch } = useFormContext();
     const { selectedPractitionerRole } = useAuthServiceContext();
@@ -79,6 +86,11 @@ const FhirReferenceCollection: React.FC<FhirReferenceCollectionProps> = ({
     };
 
     const removeReference = (index: number) => {
+        if (keepLastRow && references.fields.length === 1) {
+            setValue(`${context}.${index}.reference`, null, { shouldDirty: true });
+            setValue(`${context}.${index}.referenceType`, '', { shouldDirty: true, shouldTouch: true });
+            return;
+        }
         references.remove(index);
     };
 
@@ -195,6 +207,7 @@ const FhirReferenceCollection: React.FC<FhirReferenceCollectionProps> = ({
                                               context={`${context}.${index}.referenceType`}
                                               label="Reference Type"
                                               options={referenceTypes}
+                                              requiredMessage={typeRequiredMessage}
                                               required={required}
                                               disabled={disabled}
                                               onChange={(referenceType: string) => {
@@ -249,6 +262,7 @@ const FhirReferenceCollection: React.FC<FhirReferenceCollectionProps> = ({
                                                                    label={`Select ${currentReferenceType}`}
                                                                    referenceType={currentReferenceType}
                                                                    referenceList={getReferenceList(currentReferenceType)}
+                                                                   visitDiagnosis={visitDiagnosis}
                                                                    enableInlineActions={enableInlineActions}
                                                                    required={required}
                                                                    disabled={disabled}/>

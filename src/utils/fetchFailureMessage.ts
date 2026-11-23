@@ -328,6 +328,19 @@ export const describeWriteFailure = (error: unknown, context: string): string =>
     return relayable ? `${context}:\n${relayable}` : `${context}. Please try again.`;
 };
 
+const UNKNOWN_FHIR_CODE = /\bUnknown code\s+['"]https?:\/\/[^#'"\s]+#[^'"\r\n]+['"]/i;
+const UNKNOWN_CONDITION_KIND = /\bUnknown code\s+['"]https?:\/\/[^#'"\s]+\/observation-category#/i;
+
+export const describeConditionWriteFailure = (error: unknown, context: string): string => {
+    const failure = error as { status?: unknown; message?: unknown } | null | undefined;
+    if (failure?.status === 400 && typeof failure.message === 'string' && UNKNOWN_FHIR_CODE.test(failure.message)) {
+        return UNKNOWN_CONDITION_KIND.test(failure.message)
+            ? 'Choose a kind of problem from the list. Nothing was saved.'
+            : 'One of the selected codes could not be saved. Choose a replacement from the list.';
+    }
+    return describeWriteFailure(error, context);
+};
+
 const GENERIC_SERVER_ERROR = /^internal server error\.?$/i;
 
 /**

@@ -15,7 +15,7 @@ import { AppSpinner, FhirConditionDisplay, ScrollableTab } from '../../../../com
 import { ResourceListStatus } from '../../../../components/ui/resource-list-status';
 import { useFhirConditionBroadcast, useFhirConditions, useFhirConditionTargetedBroadcast, useRequestRecordCorrection } from '../../../../hooks';
 import { isConditionRecordedByCareTeam, resolveConditionAuthorReference } from '../../../../utils/messaging/requestCorrection';
-import { formatFhirCodeableConcept, getCodeableConceptDisplay } from '../../../../utils/fhirCodeableConcept.tsx';
+import { formatFhirCodeableConcept } from '../../../../utils/fhirCodeableConcept.tsx';
 import { useAuthServiceContext, useConditionServiceContext } from '../../../../services';
 import { mayEditRecord } from '../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../utils/seatStanding';
@@ -25,9 +25,13 @@ import { formatFhirDateTimeForDisplay } from '../../../../utils/fhirDateTimeDisp
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 import { twinKindWords } from '../../../../utils/conditionKind';
 import { isFromAnotherHealthSystem } from '../../../../utils/personalRecordSource';
-import { conditionRows, isCurrent } from '../../../../utils/patientHealthSummary';
-import { groupConditionRecords } from '../../../../utils/conditionDisplayGroups';
+import { isCurrent } from '../../../../utils/patientHealthSummary';
+import { groupConditionConcepts, groupConditionRecords } from '../../../../utils/conditionDisplayGroups';
 import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
+
+import { visitLine } from '../../../../utils/visitLine';
+
+export { visitLine };
 
 const Conditions = () => {
     const { standing: recordStanding } = useChartRecordStanding();
@@ -60,8 +64,7 @@ const Conditions = () => {
         setShowDisplayModal(true);
     };
 
-    const editCondition = (event: React.MouseEvent, condition: Condition) => {
-        event.stopPropagation();
+    const editCondition = (condition: Condition) => {
         navigate(condition.id as string, { relative: 'route' });
     };
 
@@ -104,9 +107,13 @@ const Conditions = () => {
 
     // The patient's page has Current and History tabs; Current counts what the Conditions heading counts.
     const [tab, setTab] = useState<RecordTab>('current');
-    const currentConditions = practiceView.shown.filter(isCurrent);
-    const pastConditions = practiceView.shown.filter((condition) => !isCurrent(condition));
-    const listed = !viewerIsPatientSide ? practiceView.shown : tab === 'current' ? currentConditions : pastConditions;
+    const currentHeadings = viewerIsPatientSide
+        ? groupConditionConcepts(groupConditionRecords(practiceView.shown.filter(isCurrent))) : [];
+    const pastHeadings = viewerIsPatientSide
+        ? groupConditionConcepts(groupConditionRecords(practiceView.shown.filter((condition) => !isCurrent(condition)))) : [];
+    const headings = viewerIsPatientSide
+        ? (tab === 'current' ? currentHeadings : pastHeadings)
+        : groupConditionConcepts(groupImportedCopies(practiceView.shown));
 
     const { requestCorrection, error: correctionError, recovery: correctionRecovery } = useRequestRecordCorrection(
         selectedCondition ? resolveConditionAuthorReference(selectedCondition) : undefined);
@@ -131,6 +138,45 @@ const Conditions = () => {
             return `Recorded: ${formatFhirDateTimeForDisplay(condition.recordedDate)}`;
         }
         return '';
+    };
+
+    const renderCondition = (condition: Condition, recordNumber?: number) => {
+        const displayTitle = getConditionDisplay(condition);
+        const statusInfo = getConditionStatusInfo(condition);
+        // Imported rows already include their onset in the title. The recorded date can distinguish copies with no onset.
+        const dateInfo = isFromAnotherHealthSystem(condition) && (!recordNumber || condition.onsetDateTime)
+            ? '' : getConditionDateInfo(condition);
+        const kindInfo = twinKindWords(condition, practiceView.shown, (each) => formatFhirCodeableConcept(each.code));
+        return (
+            <Item key={condition.id} className="flex min-w-0 items-center gap-2">
+                <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-1 py-2 text-left hover:bg-line-soft focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink"
+                    aria-label={recordNumber ? `${displayTitle}, record ${recordNumber}` : undefined}
+                    onClick={() => viewCondition(condition)}
+                >
+                    <Icon icon={info} size={24} style={{
+                        flexShrink: 0,
+                        color: statusInfo.isActive ? 'var(--danger)' : statusInfo.isResolved ? '#00a32a' : undefined,
+                    }} />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                        <Text style={{ fontWeight: 500 }}>{displayTitle}</Text>
+                        {dateInfo && <Text variant="muted" style={{ display: 'block' }}>{dateInfo}</Text>}
+                        {condition.encounter?.display && (
+                            <Text variant="muted" style={{ display: 'block' }}>{visitLine(condition.encounter.display)}</Text>
+                        )}
+                        {kindInfo && <Text variant="muted" style={{ display: 'block' }}>{kindInfo}</Text>}
+                        <Text variant="muted" style={{ display: 'block' }}><SourcePractice resource={condition} /></Text>
+                    </span>
+                </button>
+                {mayEditRow(condition) && (
+                    <button type="button" className="btn btn-blue-ghost-sm shrink-0" onClick={() => editCondition(condition)}>
+                        <Pencil />
+                        Edit
+                    </button>
+                )}
+            </Item>
+        );
     };
 
     return (
@@ -185,81 +231,27 @@ const Conditions = () => {
                                 tab={tab}
                                 onChange={setTab}
                                 label="Which conditions to show"
-                                currentCount={conditionRows(currentConditions).length}
-                                historyCount={groupConditionRecords(pastConditions).length}
+                                currentCount={currentHeadings.length}
+                                historyCount={pastHeadings.length}
                             />
                         )}
-                        {viewerIsPatientSide && listed.length === 0 && practiceView.shown.length !== 0 && (
+                        {viewerIsPatientSide && headings.length === 0 && practiceView.shown.length !== 0 && (
                             <p className="text-sm text-secondary">{tab === 'current' ? 'No current conditions recorded.' : 'No past conditions recorded.'}</p>
                         )}
-                        {listed.length !== 0 && (
+                        {headings.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
-                                {(viewerIsPatientSide ? groupConditionRecords(listed) : groupImportedCopies(listed)).map((copies: Condition[]) => {
-                                    const condition = copies[0];
-                                    const displayTitle = getConditionDisplay(condition);
-                                    const statusInfo = getConditionStatusInfo(condition);
-                                    // A record from another health system has its dates in its source details below; not said twice.
-                                    const dateInfo = isFromAnotherHealthSystem(condition) ? '' : getConditionDateInfo(condition);
-                                    const kindInfo = twinKindWords(condition, practiceView.shown, (each) => formatFhirCodeableConcept(each.code) || getCodeableConceptDisplay(each.code));
-
+                                {headings.map((records) => {
+                                    if (records.length === 1) return renderCondition(records[0]);
+                                    const name = records.map(record => formatFhirCodeableConcept(record.code)).find(Boolean) || 'Condition';
                                     return (
-                                        <Item key={condition.id}
-                                              onClick={() => viewCondition(condition)}>
-                                            <Flex>
-                                                <FlexItem>
-                                                    <Icon icon={info}
-                                                          size={24}
-                                                          style={{
-                                                              marginRight: 12,
-                                                              color: statusInfo.isActive ? 'var(--danger)' : statusInfo.isResolved ? '#00a32a' : undefined
-                                                          }} />
-                                                </FlexItem>
-                                                <FlexBlock>
-                                                    <Flex align="center" justify="space-between">
-                                                        {/* A long name wraps rather than pushing Edit past the edge of a phone screen. */}
-                                                        <FlexItem style={{ minWidth: 0, flex: '1 1 auto', overflowWrap: 'anywhere' }}>
-                                                            <Text style={{ fontWeight: 500 }}>
-                                                                {displayTitle}
-                                                            </Text>
-                                                            {dateInfo && (
-                                                                <Text variant="muted" style={{ display: 'block' }}>
-                                                                    {dateInfo}
-                                                                </Text>
-                                                            )}
-                                                            {/* The visit is often all that tells two same-named records apart. */}
-                                                            {condition.encounter?.display && (
-                                                                <Text variant="muted" style={{ display: 'block' }}>Visit: {condition.encounter.display}</Text>
-                                                            )}
-                                                            {kindInfo && <Text variant="muted" style={{ display: 'block' }}>{kindInfo}</Text>}
-                                                            <Text variant="muted" style={{ display: 'block' }}><SourcePractice resource={condition} /></Text>
-                                                            {/* Exact copies sent by one health system share this row; each stored record still opens on its own. */}
-                                                            {copies.length > 1 && (
-                                                                <span className="flex flex-wrap items-center gap-2 mt-1">
-                                                                    <Text variant="muted">{copies.length} identical records from this health system.</Text>
-                                                                    {copies.map((copy, index) => (
-                                                                        <button key={copy.id} type="button" className="btn btn-blue-ghost-sm"
-                                                                            onClick={(event: React.MouseEvent) => { event.stopPropagation(); viewCondition(copy); }}>
-                                                                            Open record {index + 1}
-                                                                        </button>
-                                                                    ))}
-                                                                </span>
-                                                            )}
-                                                        </FlexItem>
-                                                        {mayEditRow(condition) && (
-                                                            <FlexItem style={{ flexShrink: 0 }}>
-                                                                <button
-                                                                    type="button"
-                                                                    className="btn btn-blue-ghost-sm"
-                                                                    onClick={(event: React.MouseEvent) => editCondition(event, condition)}
-                                                                >
-                                                                    <Pencil />
-                                                                    Edit
-                                                                </button>
-                                                            </FlexItem>
-                                                        )}
-                                                    </Flex>
-                                                </FlexBlock>
-                                            </Flex>
+                                        <Item key={records[0].id}>
+                                            <h3 className="font-medium [overflow-wrap:anywhere]">{name}</h3>
+                                            <details>
+                                                <summary className="min-h-[44px] cursor-pointer py-2.5">{records.length} records</summary>
+                                                <ItemGroup isSeparated size="small">
+                                                    {records.map((record, index) => renderCondition(record, index + 1))}
+                                                </ItemGroup>
+                                            </details>
                                         </Item>
                                     );
                                 })}
@@ -280,6 +272,7 @@ const Conditions = () => {
                     onRequestCorrection={mayRequestCorrection ? handleRequestCorrection : undefined}
                     correctionError={correctionError}
                     correctionRecovery={correctionRecovery}
+                    forPatient={viewerIsPatientSide}
                 />
             )}
         </div>

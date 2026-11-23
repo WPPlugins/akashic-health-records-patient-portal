@@ -2,7 +2,6 @@ import { useRef, useSyncExternalStore } from 'react';
 import type { Organization } from 'fhir/r4';
 import { useAuthServiceContext } from '../../../services/AuthService.tsx';
 import { useRefreshSessionOrganization } from '../../../hooks/useRefreshSessionOrganization';
-import { mayHaveBeenWritten } from '../../../utils/fetchFailureMessage';
 import { isSaveRetired, outcomeUnknown, useSaveScope, type SaveTransport } from '../../../utils/saveOperation';
 import { olderThan } from '../../../utils/versionOrder';
 import { hasLostAnswer, noteLostAnswer, onLostAnswerChange, onViewerChange, settleLostAnswers, startRead, writeThroughViewer } from '../../../utils/writeThroughHold';
@@ -35,8 +34,12 @@ const routes = new Set<string>();
 // Which section's save lost its answer on a route, so its siblings say the hold is another's.
 const lostBy = new Map<string, string>();
 class RouteUnsettled extends Error {}
+const saveOutcomeUnknown = (error: unknown): boolean => {
+    const failure = error as { status?: unknown; body?: { code?: unknown } } | null;
+    return outcomeUnknown(error) || (failure?.status === 503 && failure.body?.code === 'OUTCOME_UNKNOWN');
+};
 // An answer from the server that refused the write: nothing of it landed.
-const refusal = (error: unknown) => typeof (error as { status?: unknown } | null)?.status === 'number' && !mayHaveBeenWritten(error);
+const refusal = (error: unknown) => typeof (error as { status?: unknown } | null)?.status === 'number' && !saveOutcomeUnknown(error);
 
 /**
  * One billing default's saves, owned by the practice on screen and the person signed in. A switch of either, or the
@@ -93,7 +96,7 @@ export const useBillingDefaultSave = (route: string, field: string, onRetired: (
             if (isSaveRetired(error) || !operation.belongs()) return { outcome: 'retired' };
             if (error instanceof RouteUnsettled) return { outcome: 'held' };
             // Unknown only once it was sent: one stopped before that went nowhere.
-            return outcomeUnknown(error) && hasLostAnswer(owner) ? { outcome: 'unconfirmed' } : { outcome: 'refused', error };
+            return saveOutcomeUnknown(error) && hasLostAnswer(owner) ? { outcome: 'unconfirmed' } : { outcome: 'refused', error };
         } finally {
             operation.retire();
         }

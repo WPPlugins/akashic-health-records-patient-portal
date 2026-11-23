@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Organization } from 'fhir/r4';
+import { LockKeyhole } from 'lucide-react';
 import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
 import { Popover, PopoverContent, PopoverTrigger } from '../../../../components/ui/popover';
 import { Spinner } from '../../../../components/ui/spinner';
@@ -13,7 +14,12 @@ import {
     type StaffPermissionScope,
     type StaffPermissionSection,
 } from '../../../../utils/staffAccess.ts';
-import { getWorkspaceDisplay } from '../../../../utils/staffRoleCatalog.ts';
+import {
+    getOrgRoleByCode,
+    getWorkspaceDisplay,
+    SNOMED_CT_SYSTEM,
+    STAFF_ORGANIZATION_ROLE_SYSTEM,
+} from '../../../../utils/staffRoleCatalog.ts';
 import { peopleLeftWithNothingToOpen } from '../../../../utils/staff/practitionerInvitationAccess';
 import {
     MATRIX_SECTIONS,
@@ -57,16 +63,19 @@ const LEVEL_LABEL: Record<StaffPermissionLevel, string> = { none: 'None', view: 
 const CAPABILITY_LABEL: Record<StaffPermissionLevel, string> = { none: 'No', view: 'No', manage: 'Yes' };
 const SCOPE_LABEL: Record<StaffPermissionScope, string> = { own: 'only their own', all: "everyone's" };
 const WORKSPACE_KEY = 'practitioner-workspace';
+const isAdministrativeStaff = ({ coding }: Pick<RoleRow, 'coding'>): boolean =>
+    coding.system === SNOMED_CT_SYSTEM && coding.code?.trim() === '224608005';
 
-const roleName = (row: RoleRow) => row.coding.display || row.coding.code || 'Organization-defined role';
-
-// The level a permission shows, drawn by RolePermissionsPage.css: a fill in the matrix, a coloured
-// word on a phone card. Required access with nothing above it is its own tone, as the deck's locked
-// cells are. Only the matrix fill marks it: on a phone card a granted level is a blue word, required or not.
-type Tone = StaffPermissionLevel | 'required';
-
-const cellTone = (level: StaffPermissionLevel, required: boolean, layout: 'cell' | 'line' = 'cell'): Tone =>
-    (required && layout === 'cell' ? 'required' : level);
+const roleName = ({ coding }: RoleRow): string => {
+    const code = coding.code?.trim() ?? '';
+    if (!coding.system || coding.system === STAFF_ORGANIZATION_ROLE_SYSTEM) {
+        if (code === 'healthcare-administrator') return 'Practice administrator';
+        const catalogName = getOrgRoleByCode(code)?.display;
+        if (catalogName) return catalogName;
+    }
+    if (isAdministrativeStaff({ coding })) return 'Administrative staff';
+    return coding.display?.trim() || (code ? `Role ${code}` : 'Organization-defined role');
+};
 
 type PermissionCellProps = {
     layout: 'cell' | 'line';
@@ -76,7 +85,8 @@ type PermissionCellProps = {
     ariaLabel: string;
     value: string;
     detail?: string;
-    tone: Tone;
+    level: StaffPermissionLevel;
+    required?: boolean;
     options: Option[];
     current: string;
     scope?: { current: StaffPermissionScope; onChoose: (scope: StaffPermissionScope) => void };
@@ -85,29 +95,34 @@ type PermissionCellProps = {
     onChoose: (value: string) => void;
 };
 
-// One permission: a matrix cell on a laptop, a line of a role card on a phone (admin-v2 "Role
-// permissions on a phone"). Required access with nothing above it is plain text; anything editable
-// opens a picker anchored to it, as admin-v2 "Edit a permission in place" shows.
-const PermissionCell = ({ layout, label, title, description, ariaLabel, value, detail, tone, options, current, scope, note, status, onChoose }: PermissionCellProps) => {
+const PermissionCell = ({ layout, label, title, description, ariaLabel, value, detail, level, required = false, options, current, scope, note, status, onChoose }: PermissionCellProps) => {
     const [open, setOpen] = useState(false);
     const pickerId = useId();
     // A locked level can still carry a scope to choose, as HR's required Manage does.
     const editable = options.filter((o) => !o.disabled).length > 1 || Boolean(scope);
     const saving = status?.state === 'saving';
+    const accessibleLabel = required ? `${ariaLabel}, required minimum` : ariaLabel;
     // Ink goes on a span inside the control, never on the button: the root's `button { color }` rule
     // is an id selector and outranks any class on the button itself.
     const body = (
-        <span className={layout === 'cell' ? `role-permissions__level role-permissions__level--${tone}` : `role-permissions__word role-permissions__word--${tone}`}>
-            <span>{value}</span>
-            {detail && <span className="role-permissions__scope">{detail}</span>}
-            {saving && <span className="role-permissions__scope">Saving…</span>}
-            {status?.state === 'saved' && <span className="role-permissions__scope">Saved</span>}
-        </span>
+        <>
+            {layout === 'line' && <span className="ak-row__name">{label}</span>}
+            <span className={layout === 'cell' ? `role-permissions__level role-permissions__level--${level}` : `role-permissions__word role-permissions__word--${level}`}>
+                <span className="role-permissions__value">
+                    {value}
+                    {required && <LockKeyhole size={12} className="shrink-0" aria-hidden="true" />}
+                    {required && !editable && <span className="sr-only">, required minimum</span>}
+                </span>
+                {detail && <span className="role-permissions__scope">{detail}</span>}
+                {saving && <span className="role-permissions__scope">Saving…</span>}
+                {status?.state === 'saved' && <span className="role-permissions__scope">Saved</span>}
+            </span>
+        </>
     );
     const picker = editable && (
         <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
-                <button type="button" className="role-permissions__control" aria-label={ariaLabel} disabled={saving}>
+                <button type="button" className="role-permissions__control" aria-label={accessibleLabel} disabled={saving}>
                     {body}
                 </button>
             </PopoverTrigger>
@@ -126,7 +141,10 @@ const PermissionCell = ({ layout, label, title, description, ariaLabel, value, d
                             aria-checked={option.value === current}
                             className="ak-menu__item"
                             aria-labelledby={option.detail ? `${pickerId}-${option.value}-label` : undefined}
-                            aria-describedby={option.detail ? `${pickerId}-${option.value}` : undefined}
+                            aria-describedby={[
+                                option.detail && `${pickerId}-${option.value}`,
+                                option.disabled && `${pickerId}-${option.value}-minimum`,
+                            ].filter(Boolean).join(' ') || undefined}
                             onClick={() => {
                                 setOpen(false);
                                 if (option.value !== current) onChoose(option.value);
@@ -135,7 +153,7 @@ const PermissionCell = ({ layout, label, title, description, ariaLabel, value, d
                             <span className="flex flex-col">
                                 <span id={`${pickerId}-${option.value}-label`}>{option.label}</span>
                                 {option.detail && <span id={`${pickerId}-${option.value}`} className="ak-field-help">{option.detail}</span>}
-                                {option.disabled && <span className="ak-field-help">Required for this role</span>}
+                                {option.disabled && <span id={`${pickerId}-${option.value}-minimum`} className="ak-field-help">Below the required minimum</span>}
                             </span>
                         </button>
                     ))}
@@ -171,12 +189,11 @@ const PermissionCell = ({ layout, label, title, description, ariaLabel, value, d
     if (layout === 'line') {
         return (
             <li className="ak-row role-permissions__line">
-                <span className="ak-row__name">{label}</span>
-                {picker || <span className="role-permissions__control" aria-label={ariaLabel}>{body}</span>}
+                {picker || <div className="role-permissions__read-only">{body}</div>}
             </li>
         );
     }
-    if (!picker) return <td aria-label={ariaLabel}>{body}</td>;
+    if (!picker) return <td aria-label={accessibleLabel}>{body}</td>;
     return <td>{picker}</td>;
 };
 
@@ -305,7 +322,8 @@ const RolePermissionsPage = () => {
                             ariaLabel={`${section.label} for ${name}: ${text}`}
                             value={text}
                             detail={showScope ? SCOPE_LABEL[scope] : undefined}
-                            tone={cellTone(level, required, layout)}
+                            level={level}
+                            required={required}
                             options={levelOptions(section.key, floor)}
                             current={level}
                             scope={showScope && !roleSchedulesScopeIsFixed(row.coding) ? {
@@ -328,7 +346,7 @@ const RolePermissionsPage = () => {
                     description="Prepare patients, mark them ready, and open the day's schedule."
                     ariaLabel={`Practitioner workspace for ${name}: ${workspaceOpen ? 'Access' : 'None'}`}
                     value={workspaceOpen ? 'Access' : 'None'}
-                    tone={cellTone(workspaceOpen ? 'view' : 'none', false)}
+                    level={workspaceOpen ? 'view' : 'none'}
                     options={[{ value: 'no', label: 'None' }, { value: 'yes', label: 'Access' }]}
                     current={workspaceOpen ? 'yes' : 'no'}
                     note="A user without a clinician seat can prepare patients, but cannot open the “seeing patients” section."
@@ -339,8 +357,11 @@ const RolePermissionsPage = () => {
         );
     };
 
-    const who = (row: RoleRow) =>
-        `${row.people} ${row.people === 1 ? 'person' : 'people'}${row.workspace ? ` · ${getWorkspaceDisplay(row.workspace)}` : ''}`;
+    const who = (row: RoleRow) => [
+        `${row.people} ${row.people === 1 ? 'person' : 'people'}`,
+        row.workspace ? getWorkspaceDisplay(row.workspace) : undefined,
+        isAdministrativeStaff(row) && row.workspace !== 'Receptionist' ? 'May include Receptionist' : undefined,
+    ].filter(Boolean).join(' · ');
 
     return (
         <div className="role-permissions">
@@ -384,6 +405,15 @@ const RolePermissionsPage = () => {
                 );
             })}
 
+            <ul className="ak-legend role-permissions__legend" aria-label="Permission legend">
+                <li className="flex items-center gap-2"><span aria-hidden="true" className="role-permissions__swatch role-permissions__level--manage" />Manage access allows changes</li>
+                <li className="flex items-center gap-2"><span aria-hidden="true" className="role-permissions__swatch role-permissions__level--view" />View access allows reading</li>
+                <li className="flex items-center gap-2"><span aria-hidden="true" className="role-permissions__swatch role-permissions__level--none" />None means no access</li>
+                <li className="flex items-center gap-2"><LockKeyhole size={12} className="shrink-0" aria-hidden="true" />A lock marks the required minimum</li>
+            </ul>
+            <p className="ak-page-title__sub">These permissions do not grant access to patient records.</p>
+            <p className="ak-page-title__sub">A staff assignment can include several roles. Each entry shows how many people hold that role.</p>
+
             {loadingPractitioners && rows.length === 0 ? (
                 <div className="flex min-h-44 items-center justify-center">
                     <Spinner />
@@ -426,15 +456,6 @@ const RolePermissionsPage = () => {
                 </div>
             )}
 
-            {!phone && (
-                <div className="ak-legend role-permissions__legend">
-                    <span className="flex items-center gap-2"><span aria-hidden className="role-permissions__swatch role-permissions__level--manage" />Manage — may change it</span>
-                    <span className="flex items-center gap-2"><span aria-hidden className="role-permissions__swatch role-permissions__level--view" />View — read only</span>
-                    <span className="flex items-center gap-2"><span aria-hidden className="role-permissions__swatch role-permissions__level--none" />None — the section is not offered</span>
-                    <span className="flex items-center gap-2"><span aria-hidden className="role-permissions__swatch role-permissions__level--required" />Required access — cannot be reduced</span>
-                </div>
-            )}
-            <p className="ak-page-title__sub">These permissions do not grant access to patient records.</p>
             </div>
         </div>
     );

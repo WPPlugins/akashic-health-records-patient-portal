@@ -44,11 +44,11 @@ const owesInvitation = (outcome: Outcome | undefined) => (outcome?.kind === 'don
 // opening in which a retry was refused before the route took it, so that opening offers no further retry.
 type Unresolved = { declaration: StaffGuardianDeclaration; adultName: string; stalledIn?: number };
 
-const UNCONFIRMED = 'This could not be confirmed. Try again; the same declaration is sent, so it is never recorded twice.';
+const UNCONFIRMED = 'We are not sure this was recorded. Try again. It will not be recorded twice.';
 // A refusal of the retry says nothing about the earlier attempt, which stays this request's to settle later.
-const STALLED = 'Whether the earlier attempt was recorded is still unconfirmed, and nothing new was saved. You can close this; reopen it when you can act for this patient again to check the same declaration.';
-const INVITATION_UNCONFIRMED = 'Whether the invitation email was sent could not be confirmed. Send it again; the same declaration is sent, so nothing is recorded twice.';
-const INVITATION_STALLED = 'The guardian stays recorded, and whether the invitation email was sent is still unconfirmed. You can close this; reopen it when you can act for this patient again to send it.';
+const STALLED = 'We are not sure the earlier attempt was recorded. Nothing new was saved. Close this, and open it again when you can act for this patient to check.';
+const INVITATION_UNCONFIRMED = 'We are not sure the invitation email was sent. Send it again. Nothing will be recorded twice.';
+const INVITATION_STALLED = 'The guardian is recorded. We are not sure the invitation email was sent. Close this, and open it again when you can act for this patient to send it.';
 
 const bodyOf = (error: unknown): Record<string, unknown> =>
     (error instanceof HttpError && error.body && typeof error.body === 'object' ? error.body as Record<string, unknown> : {});
@@ -267,7 +267,7 @@ export const RecordGuardianDialog = ({
     const doneText = done?.status === 'recorded'
         ? `Recorded. ${doneName} is ${childName}'s guardian.`
         : done?.invitation === 'pending'
-            ? `Recorded. ${doneName} becomes ${childName}'s guardian once they accept. Sending their invitation email could not be confirmed, or is still pending. Send it again; the same declaration is sent, so nothing is recorded twice.`
+            ? `Recorded. ${doneName} becomes ${childName}'s guardian once they accept. We are not sure their invitation email was sent. Send it again. Nothing will be recorded twice.`
             : `Sent. ${doneName} becomes ${childName}'s guardian once they accept the invitation in their account.`;
     // Retrying an unanswered declaration sends that declaration, as it was sent.
     const retryUnresolved = () => { if (unresolved) void transmit(unresolved.declaration, unresolved.adultName); };
@@ -318,7 +318,7 @@ export const RecordGuardianDialog = ({
                             <p role="status" className="text-sm" data-testid="guardian-already-recorded">
                                 A guardian declaration by {doneName} for {childName} is already on record. It stays as it was recorded, and nothing new was saved.
                                 {outcome.invitation === 'queued' && ' Their invitation email has been queued.'}
-                                {outcome.invitation === 'pending' && ' Sending their invitation email could not be confirmed, or is still pending.'}
+                                {outcome.invitation === 'pending' && ' We are not sure their invitation email was sent.'}
                             </p>
                             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
                             {resendInvitation}

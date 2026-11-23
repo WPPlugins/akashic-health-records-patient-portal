@@ -11,12 +11,17 @@ import {
 import { HttpError } from "../../../services/HttpService.tsx";
 import { useRereadOnReturn } from "../../../hooks/useRereadOnReturn";
 import { DISPLAY_APPOINTMENT_TASK_STATUSES } from "../../../utils/appointmentTasks";
+import { isDeskTaskStatusUnconfirmed, isDiagnosticOrderTask, isFrontDeskWorkspace, matchesDeskDiagnosticRelease,
+  unconfirmDeskTaskStatus } from "../../../utils/deskDiagnosticTasks";
+import { LAB_RELEASED_EVENT, LAB_RETURNED_EVENT } from "../../../utils/diagnosticOrderQueue";
 import { runWithConcurrencyLimit } from "../../../utils/runWithConcurrencyLimit";
 import { holdBroadcastTask } from "./receptionistAppointmentBroadcast";
 
 type ReceptionistAppointmentSupport = {
   appointmentTasksById: Record<string, Task[]>;
-  patientTaskTotalsById: Record<string, { completed: number; total: number }>;
+  patientTaskTotalsById: Record<string, { completed: number; total: number; unconfirmed?: true }>;
+  /** Every task the board counts for each patient, so a card can list what the count stands for. */
+  patientTasksById: Record<string, Task[]>;
   taskErrorsByAppointmentId: Record<string, string>;
   loading: boolean;
   refresh: () => Promise<void>;
@@ -29,6 +34,7 @@ const TASKS_UNAVAILABLE_MESSAGE = "We could not load tasks for this appointment.
 const TASK_READS_AT_ONCE = 3;
 // The server could not check, or saw the check move, which says nothing about the agreements.
 const STANDING_NOT_DECIDED = new Set(["CLINICAL_STANDING_UNAVAILABLE", "CLINICAL_STANDING_CHANGED"]);
+const showDeskTask = (task: Task) => DISPLAY_APPOINTMENT_TASK_STATUSES.has(task.status) || isDeskTaskStatusUnconfirmed(task);
 
 const codeOf = (error: HttpError): unknown => (error.body as { code?: unknown } | undefined)?.code;
 
@@ -40,6 +46,23 @@ export const isTaskReadRefused = (error: unknown): boolean => error instanceof H
 const taskReadFailure = (error: unknown): string => {
   if (!isTaskReadRefused(error)) return TASKS_UNAVAILABLE_MESSAGE;
   return codeOf(error as HttpError) === "CONSENT_REQUIRED" ? TASKS_CONSENT_MESSAGE : TASKS_REFUSED_MESSAGE;
+};
+
+/**
+ * The patient's tasks that are not tied to this visit, unfinished first. The board counts every task the patient
+ * has, so a card that lists only this visit's would contradict the row it was opened from.
+ */
+export const otherPatientTasks = (
+  appointment: Appointment | undefined,
+  patientTasksById: Record<string, Task[]>,
+  appointmentTasks: Task[],
+): Task[] => {
+  const patientId = appointment ? getAppointmentPatientId(appointment) : undefined;
+  if (!patientId) return [];
+  const here = new Set(appointmentTasks.map((task) => task.id));
+  return (patientTasksById[patientId] ?? [])
+    .filter((task) => !here.has(task.id))
+    .sort((a, b) => Number(a.status === "completed") - Number(b.status === "completed"));
 };
 
 export type ReceptionistPatientAppointments = {
@@ -59,20 +82,32 @@ export const getAppointmentPatientId = (appointment: Appointment): string | unde
 export const useReceptionistAppointmentSupport = (
   appointments: Appointment[],
 ): ReceptionistAppointmentSupport => {
-  const { fetchTasks } = useTaskServiceContext();
+  const { fetchTasks, fetchTask } = useTaskServiceContext();
+  const detailRead = useRef(fetchTask);
+  detailRead.current = fetchTask;
   const { unpackBundle } = useFhirServiceContext();
-  const { currentUser, wpOrganization } = useAuthServiceContext();
-  const owner = `${currentUser?.cognito?.sub ?? ""}|${wpOrganization.current?.id ?? ""}`;
+  const auth = useAuthServiceContext();
+  const { currentUser, wpOrganization } = auth;
+  const frontDesk = isFrontDeskWorkspace(auth);
+  const owner = `${currentUser?.cognito?.sub ?? ""}|${wpOrganization.current?.id ?? ""}|${frontDesk}`;
   const liveOwner = useRef(owner);
   liveOwner.current = owner;
   const [resultOwner, setResultOwner] = useState(owner);
   const [appointmentTasksById, setAppointmentTasksById] = useState<Record<string, Task[]>>({});
-  const [patientTaskTotalsById, setPatientTaskTotalsById] = useState<Record<string, { completed: number; total: number }>>({});
+  const [patientTasksById, setPatientTasksById] = useState<Record<string, Task[]>>({});
+  const taskSnapshot = useRef(patientTasksById);
+  taskSnapshot.current = resultOwner === owner ? patientTasksById : {};
+  const patientTaskTotalsById = useMemo(() => Object.fromEntries(Object.entries(patientTasksById).map(([id, tasks]) => [
+    id, { total: tasks.length, completed: tasks.filter(task => task.status === "completed").length,
+      ...(tasks.some(isDeskTaskStatusUnconfirmed) ? { unconfirmed: true as const } : {}) },
+  ])), [patientTasksById]);
   const [taskErrorsByAppointmentId, setTaskErrorsByAppointmentId] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const appointmentsRef = useRef(appointments);
   appointmentsRef.current = appointments;
   const requestSequenceRef = useRef(0);
+  const releaseUpdates = useRef(new Map<string, Task>());
+  const pendingReleaseReads = useRef(new Map<string, symbol>());
   const appointmentsKey = useMemo(() => appointments
     .map(appointment => `${appointment.id || ""}:${getAppointmentPatientId(appointment) || ""}:${appointment.status || ""}`)
     .sort().join("|"), [appointments]);
@@ -80,12 +115,14 @@ export const useReceptionistAppointmentSupport = (
   const refresh = useCallback(async () => {
     if (owner !== liveOwner.current) return;
     const requestSequence = ++requestSequenceRef.current;
+    releaseUpdates.current.clear();
+    pendingReleaseReads.current.clear();
     const currentAppointments = appointmentsRef.current.filter(
       (appointment): appointment is Appointment & { id: string } => Boolean(appointment.id),
     );
     if (currentAppointments.length === 0) {
       setAppointmentTasksById({});
-      setPatientTaskTotalsById({});
+      setPatientTasksById({});
       setTaskErrorsByAppointmentId({});
       setResultOwner(owner);
       setLoading(false);
@@ -105,44 +142,38 @@ export const useReceptionistAppointmentSupport = (
       appointmentsByPatient.set(patientId, patientAppointments);
     });
 
-    type PatientResult = { patientId: string; appointmentTasks: Record<string, Task[]>; taskTotals?: { completed: number; total: number } };
+    type PatientResult = { patientId: string; tasks: Task[] };
     const readPatient = async ([patientId, patientAppointments]: [string, Array<Appointment & { id: string }>]): Promise<PatientResult> => {
-        const appointmentTasks: Record<string, Task[]> = Object.fromEntries(
-          patientAppointments.map(appointment => [appointment.id, [] as Task[]]),
-        );
         try {
           // Task search needs only the patient id; its server enforces access without a clinical or demographics pre-read.
           const tasks = unpackBundle(await fetchTasks({ resourceType: "Patient", id: patientId })) as Task[];
-          const displayed = tasks.filter(task => DISPLAY_APPOINTMENT_TASK_STATUSES.has(task.status));
-          displayed.forEach(task => {
-            const resolved = resolveTaskAppointment(task, patientAppointments);
-            if (resolved?.id && appointmentTasks[resolved.id]) appointmentTasks[resolved.id].push(task);
-          });
-          return { patientId, appointmentTasks, taskTotals: {
-            total: displayed.length,
-            completed: displayed.filter(task => task.status === "completed").length,
-          } };
+          return { patientId, tasks };
         } catch (error) {
           const failure = taskReadFailure(error);
           patientAppointments.forEach(appointment => {
             taskErrors[appointment.id] = failure;
           });
-          return { patientId, appointmentTasks, taskTotals: undefined };
+          return { patientId, tasks: [] };
         }
     };
     const patientResults: PatientResult[] = [];
     await runWithConcurrencyLimit(Array.from(appointmentsByPatient.entries()), TASK_READS_AT_ONCE,
       async (entry) => { patientResults.push(await readPatient(entry)); });
     if (requestSequence !== requestSequenceRef.current || owner !== liveOwner.current) return;
-    const nextAppointmentTasks: Record<string, Task[]> = {};
-    const nextPatientTaskTotals: Record<string, { completed: number; total: number }> = {};
-    patientResults.forEach(result => {
-      Object.assign(nextAppointmentTasks, result.appointmentTasks);
-      if (result.taskTotals) nextPatientTaskTotals[result.patientId] = result.taskTotals;
+    const nextAppointmentTasks: Record<string, Task[]> = Object.fromEntries(currentAppointments.map(appointment => [appointment.id, []]));
+    const nextPatientTasks: Record<string, Task[]> = {};
+    patientResults.forEach(({ patientId, tasks }) => {
+      const patientAppointments = appointmentsByPatient.get(patientId) ?? [];
+      if (patientAppointments.some(appointment => taskErrors[appointment.id])) return;
+      const displayed = tasks.map(task => releaseUpdates.current.get(task.id ?? "") ?? task).filter(showDeskTask);
+      nextPatientTasks[patientId] = displayed;
+      displayed.forEach(task => {
+        const resolved = resolveTaskAppointment(task, patientAppointments);
+        if (resolved?.id && nextAppointmentTasks[resolved.id]) nextAppointmentTasks[resolved.id].push(task);
+      });
     });
-    currentAppointments.forEach(appointment => { nextAppointmentTasks[appointment.id] ??= []; });
     setAppointmentTasksById(nextAppointmentTasks);
-    setPatientTaskTotalsById(nextPatientTaskTotals);
+    setPatientTasksById(nextPatientTasks);
     setTaskErrorsByAppointmentId(taskErrors);
     setResultOwner(owner);
     setLoading(false);
@@ -159,17 +190,46 @@ export const useReceptionistAppointmentSupport = (
   useEffect(() => {
     const events = ["created", "updated", "deleted"].map((action) => `com.akashichealthrecords.fhir.task.${action}`);
     const onTask = (cloudEvent: unknown) => {
-      holdBroadcastTask(cloudEvent);
+      const task = (cloudEvent as { data?: Task })?.data;
+      if (!frontDesk || !task || !isDiagnosticOrderTask(task)) holdBroadcastTask(cloudEvent);
       void refresh();
     };
     events.forEach((name) => subscribe(name, onTask));
-    return () => events.forEach((name) => unsubscribe(name, onTask));
-  }, [refresh, subscribe, unsubscribe]);
+    const onRelease = (notice: unknown) => {
+      if (!frontDesk || owner !== liveOwner.current) return;
+      const requestSequence = requestSequenceRef.current;
+      Object.entries(taskSnapshot.current).forEach(([patientId, tasks]) => tasks.forEach(task => {
+        const id = task.id;
+        if (!id || !matchesDeskDiagnosticRelease(notice, task)) return;
+        const request = Symbol();
+        pendingReleaseReads.current.set(id, request);
+        void detailRead.current(id, { fresh: true }).catch(() => unconfirmDeskTaskStatus(task)).then(updated => {
+          if (owner !== liveOwner.current || requestSequence !== requestSequenceRef.current || pendingReleaseReads.current.get(id) !== request) return;
+          pendingReleaseReads.current.delete(id);
+          if (updated.id !== id || updated.for?.reference !== task.for?.reference) return;
+          releaseUpdates.current.set(id, updated);
+          const replace = (rows: Task[]) => rows.map(row => row.id === id ? updated : row).filter(showDeskTask);
+          setPatientTasksById(previous => previous[patientId] ? { ...previous, [patientId]: replace(previous[patientId]) } : previous);
+          setAppointmentTasksById(previous => Object.fromEntries(Object.entries(previous).map(([appointmentId, rows]) => [
+            appointmentId, rows.some(row => row.id === id) ? replace(rows) : rows,
+          ])));
+        });
+      }));
+    };
+    subscribe(LAB_RELEASED_EVENT, onRelease);
+    subscribe(LAB_RETURNED_EVENT, onRelease);
+    return () => {
+      events.forEach((name) => unsubscribe(name, onTask));
+      unsubscribe(LAB_RELEASED_EVENT, onRelease);
+      unsubscribe(LAB_RETURNED_EVENT, onRelease);
+    };
+  }, [frontDesk, owner, refresh, subscribe, unsubscribe]);
 
   const current = resultOwner === owner;
   return {
     appointmentTasksById: current ? appointmentTasksById : {},
     patientTaskTotalsById: current ? patientTaskTotalsById : {},
+    patientTasksById: current ? patientTasksById : {},
     taskErrorsByAppointmentId: current ? taskErrorsByAppointmentId : {},
     loading: loading || !current,
     refresh,

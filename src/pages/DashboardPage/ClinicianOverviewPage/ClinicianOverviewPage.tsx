@@ -17,6 +17,7 @@ import { useOpenEncounterActions } from './useOpenEncounterActions';
 import { EncounterQueue, supportModeLabel } from './EncounterQueue';
 import { QueueCountCards } from './QueueCountCards';
 import { OverviewEmptyState } from './OverviewEmptyState';
+import { ReadyToStartRows } from './ReadyToStartRows';
 import { EncounterFocusPanel } from './EncounterFocusPanel';
 import { SupportFocusPanel } from './SupportFocusPanel';
 import { RoomingDayPanel } from './RoomingDayPanel';
@@ -244,6 +245,8 @@ const ClinicianOverviewPage: React.FC = () => {
 
   const [selectedKey, setSelectedKey] = useState<string | undefined>(() => readOpenVisit(location.state) ? RETURNING_TO_VISIT : undefined);
   const [patient, setPatient] = useState<Patient | undefined>();
+  const [failedPatientId, setFailedPatientId] = useState<string>();
+  const [patientReadAttempt, setPatientReadAttempt] = useState(0);
   const patientToken = useRef(0);
   // PURE VIEW STATE - whether the queue is railed to 64px to give the visit room. Spencer, 2026-08-05:
   // *"we don't want simply expanding the queue to end the encounter OR put it on leave, that's silly.
@@ -340,18 +343,26 @@ const ClinicianOverviewPage: React.FC = () => {
   // row at all is a real state ( nag opens a days-old visit that is not on today's board), and
   // reading only from `selected` left that case with no patient, so the workspace showed "Patient" and the
   // note hook had nothing to link to.
-  const patientIdInView = selected?.patientId
-    ?? (openEncounter && selectedKey === openEncounter.item.key ? openEncounter.item.patientId : undefined);
+  const patientIdInView = openEncounter && selectedKey === openEncounter.item.key
+    ? openEncounter.item.patientId
+    : selected?.patientId;
 
   // Resolve the patient object for the focus panel / workspace (age/sex + snapshot).
   useEffect(() => {
+    const token = ++patientToken.current;
     if (!patientIdInView) { setPatient(undefined); return; }
     if (patient?.id === patientIdInView) return; // already the right one - e.g. the draft opener fetched it
-    const token = ++patientToken.current;
-    fetchPatient(patientIdInView)
-      .then((p) => { if (token === patientToken.current) setPatient(p); })
-      .catch(() => { if (token === patientToken.current) setPatient(undefined); });
-  }, [patientIdInView, patient?.id, fetchPatient]);
+    setFailedPatientId(undefined);
+    void fetchPatient(patientIdInView).then(
+      (p) => {
+        if (token !== patientToken.current) return;
+        if (p?.id === patientIdInView) setPatient(p);
+        else setFailedPatientId(patientIdInView);
+      },
+      () => { if (token === patientToken.current) setFailedPatientId(patientIdInView); },
+    );
+    return () => { patientToken.current += 1; };
+  }, [patientIdInView, patient?.id, fetchPatient, patientReadAttempt]);
 
   // The patient read last is kept until the next one settles, so for that while it is the previous row's. A panel is
   // handed only the patient its selected row names: never A's chart, age or vitals capture under B's heading.
@@ -617,6 +628,7 @@ const ClinicianOverviewPage: React.FC = () => {
               : countCards
               ? <QueueCountCards
                   items={queue}
+                  now={now.getTime()}
                   tier={tier}
                   selectedKey={selectedKey}
                   onSelect={selectPatient}
@@ -628,6 +640,7 @@ const ClinicianOverviewPage: React.FC = () => {
                 />
               : <EncounterQueue
                   items={queue}
+                  now={now.getTime()}
                   selectedKey={selectedKey}
                   /* §4.3 - clicking ANY patient hands the panel back. The selection never
  moved, so this restores the chart the practitioner was already looking at.
@@ -706,10 +719,19 @@ const ClinicianOverviewPage: React.FC = () => {
               : showWorkspace && openEncounter
               ? <EncounterWorkspace
                   item={openEncounter.item}
-                  patient={patient}
+                  patient={patient?.id === openEncounter.item.patientId ? patient : undefined}
+                  patientRead={!patient?.id || patient.id !== openEncounter.item.patientId
+                    ? failedPatientId === openEncounter.item.patientId ? 'failed' : 'loading'
+                    : undefined}
+                  onRetryPatient={() => {
+                    setFailedPatientId(undefined);
+                    setPatientReadAttempt(attempt => attempt + 1);
+                  }}
                   encounter={openEncounter.encounter}
                   onFinish={openActions.finish}
+                  finishNoteNotice={openActions.finishNoteNotice}
                   onSetOnLeave={openActions.setOnLeave}
+                  onBringBackIn={openActions.bringBackIn}
                   onReopen={openActions.reopen}
                   busy={openActions.busy}
                 />
@@ -734,7 +756,23 @@ const ClinicianOverviewPage: React.FC = () => {
                       rooming={roomsInUse}
                     />
                 : countCards
-                  ? <OverviewEmptyState loading={loading} items={queue} tier={tier} work={owedWork.work} onOpenOwed={(id) => { visitOpenings.renew(); setOwedPanel(id); }} />
+                  ? <OverviewEmptyState
+                      loading={loading}
+                      items={queue}
+                      tier={tier}
+                      work={owedWork.work}
+                      onOpenOwed={(id) => { visitOpenings.renew(); setOwedPanel(id); }}
+                      readyRows={<ReadyToStartRows
+                        items={queue}
+                        now={now.getTime()}
+                        tier={tier}
+                        rooming={roomsInUse}
+                        onSelect={selectPatient}
+                        taskCountByRowKey={taskCountByRowKey}
+                        patientNames={queuePatientNames}
+                        virtualLocationId={virtualLocationId}
+                      />}
+                    />
                   : <FocusPanelPlaceholder loading={loading} queueCount={queue.length} practice={tier === 'support'} />}
           </div>
         </div>

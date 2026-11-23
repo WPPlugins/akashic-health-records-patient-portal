@@ -1,5 +1,6 @@
 import { PortalLink } from './PortalLink';
 import { SquareArrowRight } from "lucide-react";
+import { useOptionalAuthServiceContext } from "../../services/AuthService";
 
 /**
  * LEAVING FOR ANOTHER PRACTICE'S PORTAL, drawn the one way Spencer settled.
@@ -20,8 +21,18 @@ import { SquareArrowRight } from "lucide-react";
  * switcher and the practices list both hand a patient the same door at the same moment, and the second
  * copy of a settled treatment is where the drift starts.
  */
-export const PortalDepartureCard = ({ portalUrl }: { portalUrl: string }) => (
-  <div className="flex flex-col gap-2.5 rounded-lg border border-warning/30 bg-amber-soft px-3 py-2.5">
+export const PortalDepartureCard = ({ portalUrl }: { portalUrl: string }) => {
+  const actingAs = useOptionalAuthServiceContext()?.actingAs;
+  const panel = "flex flex-col gap-2.5 rounded-lg border border-warning/30 bg-amber-soft px-3 py-2.5";
+  if (actingAs) return (
+    <div className={panel}>
+      <p className="text-[12px] leading-snug text-muted-foreground">
+        To open this practice’s portal, choose Exit at the top of the page to return to your account.
+      </p>
+    </div>
+  );
+  return (
+  <div className={panel}>
     <span className="text-[12px] leading-snug text-muted-foreground">
       Continue with the same account at{" "}
       {/* The address wraps as a unit. Broken across a line as "patient-" / "portal" it reads as two
@@ -53,6 +64,7 @@ export const PortalDepartureCard = ({ portalUrl }: { portalUrl: string }) => (
       <span className="sr-only">(opens in a new tab)</span>
     </PortalLink>
   </div>
-);
+  );
+};
 
 export default PortalDepartureCard;

@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "./patientPageLabels";
 import { createPortal } from "react-dom";
 import { assetUrl } from '../../utils/assetUrl';
 import { Spinner } from "../../components/ui/spinner";
@@ -6,10 +7,11 @@ import type { CustomSelectOption } from "../../components/ui/custom-select-contr
 import { useNavigate, useLocation, Link } from "react-router-dom";
 import { MyVisitInvitations } from "../../components/VisitInvitation/MyVisitInvitations.tsx";
 import DuplicateMatchPrompt from "../../components/dashboard/DuplicateMatchPrompt.tsx";
+import { patientAccountLabel } from "../../utils/patientAccountLabel";
 import PracticeInvitationNotice from "../../components/PracticeInvitationNotice/PracticeInvitationNotice.tsx";
 import ClinicianInvitationNotice from "../../components/ClinicianInvitationNotice/ClinicianInvitationNotice.tsx";
 import { LogOutConfirmation } from "../../components/LogOutConfirmation/LogOutConfirmation.tsx";
-import { MY_PROFILE_PATH, PatientNavProvider, type SidebarMenuItem } from "./patientNav.tsx";
+import { MY_PROFILE_PATH, PATIENT_PROFILE_GROUP_LABEL, PatientNavProvider, type SidebarMenuItem } from "./patientNav.tsx";
 import {
   FAMILY_HISTORY_PATH,
   PATIENT_RECORD_GROUP_IDS,
@@ -58,6 +60,7 @@ import VerifiedIdentityBadge from "../../components/VerifiedIdentityBadge/Verifi
 import ActingAsBanner from "../../components/ActAs/ActingAsBanner.tsx";
 import OutstandingAgreements from "../../components/OrgAgreements/OutstandingAgreements.tsx";
 import { useHelpsSomeoneOnOrglessHost } from "../../hooks/useHelpsSomeoneOnOrglessHost";
+import { useCurrentBillingAccess } from "../../hooks/useCurrentBillingAccess";
 import { familyOpensOnOrglessPortal, ownBillsOpenOnOrglessPortal, shownOnOrglessPortal } from "../../utils/orglessPortalNav";
 import RelatedPersonInvitationNotice from "../../components/RelatedPersonInvitationNotice/RelatedPersonInvitationNotice.tsx";
 import CollaborationTeamInvitationNotice from "../../components/CollaborationTeamInvitationNotice/CollaborationTeamInvitationNotice.tsx";
@@ -72,6 +75,11 @@ import { useStaffMessagesBadge } from "../../hooks/useStaffMessagesBadge";
 import { usePatientInboxUnread } from "../../components/PatientInbox/patientInboxContext";
 import { useFormSubmissionNotificationContext } from "../../services/FormSubmissionNotificationService.tsx";
 import { useCapabilityServiceContext } from "../../services/CapabilityService.tsx";
+import { useBillingClaimsNavigation } from "./BillingPage/useBillingClaimsAccess";
+import { billingInsuranceLink, useBillingInsuranceAccess } from "./BillingPage/useBillingInsuranceAccess";
+import { useInsuranceBillingSettingsAccess } from "./BillingPage/useInsuranceBillingSettingsAccess";
+import { useInsuranceClearinghouseAccess } from "./BillingPage/useInsuranceClearinghouseAccess";
+import { usePayerEnrollmentOrganization } from "./BillingPage/usePayerEnrollmentOrganization";
 import { formatFhirHumanName } from "../../utils/fhirHumanName.tsx";
 import {
   CalendarCheck2,
@@ -238,9 +246,8 @@ type BreadcrumbConfigItem = {
 // array this file builds. Nothing about it changed; see that file for why a second hand-written
 // list would be both drift-prone and an adolescent-filtering hole.
 
-// The patient's words for a crumb staff read differently; the deck's crumbs say "My Profile".
 const PATIENT_CRUMB_LABELS: Record<string, string> = {
-  "/dashboard/profile": "My Profile",
+  [MY_PROFILE_PATH]: PATIENT_PROFILE_GROUP_LABEL,
 };
 
 const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
@@ -249,27 +256,19 @@ const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
     "/dashboard/home/task/:id": { label: "Task Details", parent: "/dashboard/home" },
     "/dashboard": { label: "Dashboard", parent: null },
 
-    "/dashboard/patient": { label: "My Visits & Results", parent: "/dashboard" },
-    "/dashboard/patient/profile": { label: "My details", parent: "/dashboard/patient" },
+    "/dashboard/patient": { label: PATIENT_PAGE_LABELS["my-records"], parent: "/dashboard" },
+    "/dashboard/patient/profile": { label: PATIENT_PAGE_LABELS.profile, parent: "/dashboard/patient" },
     "/dashboard/patient/related-persons": { label: "Family & caregivers", parent: "/dashboard/patient" },
     // Spencer, 2026-08-25: Tasks is its OWN destination, so the crumb hangs off the dashboard rather
     // than off the record. It read `Dashboard › My visits & results › Tasks`, which told a patient they
     // were inside the record when they were not - he read exactly that and believed it.
-    "/dashboard/patient/tasks": { label: "My Tasks", parent: "/dashboard" },
+    "/dashboard/patient/tasks": { label: PATIENT_PAGE_LABELS.tasks, parent: "/dashboard" },
     "/dashboard/patient/tasks/:taskId": { label: "Task Details", parent: "/dashboard/patient/tasks" },
     // Two destinations of their own in the approved nav, so they are named here rather than left to
     // the fallback, which title-cases the path segment and produced "Care Provision" - a phrase that
     // appears nowhere a patient can see.
-    "/dashboard/patient/medications": { label: "Medicines", parent: "/dashboard" },
-    "/dashboard/patient/care-provision": { label: "Care plans", parent: "/dashboard" },
-    // Goals is NOT named here. It is a record destination, so `patientRecordBreadcrumbs()` below
-    // already supplies it from the same table the drawer renders - which is the point: a destination
-    // named twice can be called one thing in the navigation and another in the trail.
-    //
-    // The line that used to sit here asked for `parent: "/dashboard"` and never got it: the record
-    // spread comes AFTER this point in the same object literal, so the generator was already winning
-    // and Goals already hung off the record. Removing it changes no trail; it removes a second name
-    // and a comment that described an intent the code did not carry.
+    "/dashboard/patient/medications": { label: PATIENT_PAGE_LABELS.medicines, parent: "/dashboard" },
+    "/dashboard/patient/care-provision": { label: PATIENT_PAGE_LABELS["care-plans"], parent: "/dashboard" },
     // Every destination inside the record, generated from the SAME table the drawer renders, so a
     // leaf cannot be named one thing in the navigation and another in the breadcrumb. Each hangs
     // directly off the record - see patientRecordNav.tsx for why the intermediate crumb had to go.
@@ -280,10 +279,10 @@ const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
     // Medications and Care plans & goals do above. Left to the record table it read
     // `Dashboard › My Visits & Results › Insurance` - the same sentence Spencer read on Tasks and
     // believed, which is why that ruling exists.
-    "/dashboard/patient/insurance": { label: "Insurance", parent: "/dashboard" },
+    "/dashboard/patient/insurance": { label: PATIENT_PAGE_LABELS.insurance, parent: "/dashboard" },
     // Adding and editing open as an overlay over the list, so their addresses crumb as the list.
-    "/dashboard/patient/insurance/new": { label: "Insurance", parent: "/dashboard" },
-    "/dashboard/patient/insurance/:coverageId": { label: "Insurance", parent: "/dashboard" },
+    "/dashboard/patient/insurance/new": { label: PATIENT_PAGE_LABELS.insurance, parent: "/dashboard" },
+    "/dashboard/patient/insurance/:coverageId": { label: PATIENT_PAGE_LABELS.insurance, parent: "/dashboard" },
     "/dashboard/my-invoices": { label: "Bills & payments", parent: "/dashboard" },
 
     // The desk's board is its dashboard: the receptionist frames read "Dashboard" alone, as billing's do.
@@ -305,6 +304,8 @@ const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
     // payments crumb used to name the overview as its parent, which had no entry, so the trail stopped.
     "/dashboard/billing/overview": { label: "Dashboard", parent: null },
     "/dashboard/billing/invoices": { label: "Invoices", parent: "/dashboard" },
+    "/dashboard/billing/claims": { label: "Claims", parent: "/dashboard" },
+    [billingInsuranceLink.to]: { label: billingInsuranceLink.label, parent: "/dashboard" },
     "/dashboard/billing/pricing": { label: "Pricing options", parent: "/dashboard" },
     "/dashboard/billing/payments": { label: "Payments setup", parent: "/dashboard" },
     "/dashboard/billing/export": { label: "Export", parent: "/dashboard" },
@@ -322,9 +323,7 @@ const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
   "/dashboard/fax-settings": { label: "Faxing", parent: "/dashboard" },
     "/dashboard/support": { label: "Support", parent: "/dashboard" },
     "/dashboard/support/:ticketId": { label: "Ticket Details", parent: "/dashboard/support" },
-    // The patient's own, on its own pair of routes. Named "Support" rather than "Help & support" so
-    // the trail matches the heading on the page it leads to.
-    "/dashboard/my-support": { label: "Support", parent: "/dashboard" },
+    "/dashboard/my-support": { label: PATIENT_PAGE_LABELS["my-support"], parent: "/dashboard" },
     "/dashboard/my-support/:ticketId": { label: "Ticket Details", parent: "/dashboard/my-support" },
     "/dashboard/staff-messages": { label: "Messages", parent: "/dashboard" },
     "/dashboard/staff-collaboration-teams": { label: "Collaboration Teams", parent: "/dashboard" },
@@ -540,6 +539,10 @@ const DashboardPage = () => {
     refresh: refreshFormSubmissions,
   } = useFormSubmissionNotificationContext();
   const { mayCall } = useCapabilityServiceContext();
+  const payerEnrollment = usePayerEnrollmentOrganization();
+  const clearinghouseAccess = useInsuranceClearinghouseAccess();
+  const canEditInsuranceBilling = useInsuranceBillingSettingsAccess();
+  const showBillingSettings = Boolean(canEditInsuranceBilling || payerEnrollment || clearinghouseAccess?.canEdit);
 
   useFhirFormSubmissionBroadcast();
 
@@ -643,19 +646,26 @@ const DashboardPage = () => {
         : "";
 
     let currentRoute = findMatchingRoute(currentPath);
+    // A form at ".../new" crumbs as its list, then "Add".
+    const addingTo = !currentRoute && currentPath.endsWith("/new") ? findMatchingRoute(currentPath.slice(0, -"/new".length)) : null;
+    if (addingTo) currentRoute = addingTo;
     while (currentRoute) {
       const config = breadcrumbConfig[currentRoute];
       const isStaffDetail = currentRoute === STAFF_DETAIL_ROUTE;
       items.unshift({
         path: isStaffDetail && urlStaffId ? `/dashboard/staff/${urlStaffId}` : config.to ?? currentRoute,
-        label: isStaffDetail && loadedStaffName
+        label: patientAccountLabel(isStaffDetail && loadedStaffName
           ? loadedStaffName
           : currentRoute === "/dashboard/diagnostic-orders"
             ? diagnosticsQueueLabel(activeUserRole).heading
-            : (!isStaffExperience() && PATIENT_CRUMB_LABELS[currentRoute]) || config.label,
+            : (!isStaffExperience() && PATIENT_CRUMB_LABELS[currentRoute]) || config.label, actingAs),
         isCurrent: items.length === 0,
       });
       currentRoute = config.parent ? findMatchingRoute(config.parent) : null;
+    }
+    if (addingTo && items.length) {
+      items.forEach((item) => { item.isCurrent = false; });
+      items.push({ path: currentPath, label: "Add", isCurrent: true });
     }
 
     if (items.length === 0) {
@@ -710,7 +720,7 @@ const DashboardPage = () => {
                   .join(" ")
               : "";
           if (parentLabel) {
-            items.push({ path: currentPath, label: parentLabel, isCurrent: true });
+            items.push({ path: currentPath, label: patientAccountLabel(parentLabel, actingAs), isCurrent: true });
           }
         }
       }
@@ -865,6 +875,8 @@ const DashboardPage = () => {
   // was three workspaces short and disagreed about a fourth. See that file for what it cost.
 
   const activeUserRole = activeWorkspace ?? selectedWorkspace ?? userRole;
+  const billingClaimsEnabled = useBillingClaimsNavigation(activeUserRole === USER_ROLES.ADMIN || activeUserRole === USER_ROLES.BILLING);
+  const { organizationId: billingInsurancePractice } = useBillingInsuranceAccess();
 
   // The Messages badge is the Inbox tab's unread; the practitioner page has no Inbox tab. Only the staff portal
   // shows it, so only there does it read colleague conversations: the patient's home never asks for staff.
@@ -1023,6 +1035,15 @@ const DashboardPage = () => {
     if (navIsDrawer) setIsExpanded(false);
   };
 
+  // Any change of page closes the drawer, whatever started it (a row, the profile link, the assistant). The one
+  // exception is a group row that also opens a page: it is expanding, so the drawer stays open on that page.
+  const keepDrawerOpenAt = useRef<string>();
+  useEffect(() => {
+    const keep = keepDrawerOpenAt.current === location.pathname;
+    keepDrawerOpenAt.current = undefined;
+    if (!keep) setIsExpanded(false);
+  }, [location.pathname]);
+
   const handleWorkspaceViewChange = (newValue: { selectedItem: CustomSelectOption }) => {
     const nextWorkspace = newValue.selectedItem.value as StaffWorkspace | undefined;
 
@@ -1090,11 +1111,24 @@ const DashboardPage = () => {
   // the parent: the inversion the server-side work flagged as worse than the gap it closes.
   const hide18PlusFeatures = isAdolescentSelf(currentUser);
   const helpsSomeone = useHelpsSomeoneOnOrglessHost();
+  const billingAccess = useCurrentBillingAccess();
+  const sharedBills = Boolean(actingAs && billingAccess.answered && billingAccess.canView);
+  const delegatedAppointments = Boolean(actingAs && !actingAs.scope);
 
   // The drawer's order, from the approved navigation deck. Kept as a list of ids rather than by
   // moving blocks around the array below: the order is a design decision and belongs somewhere a
   // reader can check against the deck in one glance. Anything not named here keeps its place after
   // the named rows, so a new item appears rather than silently jumping to the front.
+  const profileDestination = useMemo<SidebarMenuItem>(() => ({
+    id: "profile-edit",
+    label: patientAccountLabel(PATIENT_PAGE_LABELS.profile, actingAs),
+    icon: <UserRound className="size-5" />,
+    to: MY_PROFILE_PATH,
+    activeMatch: "prefix",
+    activePaths: [MY_PROFILE_PATH],
+    onClick: () => navigate(MY_PROFILE_PATH),
+  }), [actingAs, navigate]);
+
   const patientMenuItems = useMemo<SidebarMenuItem[]>(
     () => ([
       {
@@ -1133,7 +1167,7 @@ const DashboardPage = () => {
       },
       {
         id: "my-records",
-        label: "My Visits & Results",
+        label: patientAccountLabel(PATIENT_PAGE_LABELS["my-records"], actingAs),
         icon: <ClipboardPlus className="size-5" />,
         activeMatch: "prefix",
         /**
@@ -1148,8 +1182,6 @@ const DashboardPage = () => {
         to: "/dashboard/patient",
         onClick: () => navigate("/dashboard/patient"),
         activePaths: ["/dashboard/patient"],
-        // Family health history lives under My Profile, per the approved deck, as does My record activity.
-        exceptPaths: [FAMILY_HISTORY_PATH],
         /* THE RECORD IS ONE ROW. The approved navigation deck, 2026-08-28: *"The record is ONE ROW:
            the stream, its facets and the Now lens."* Its 33 destinations were children here; they are
            now reached from inside the record itself, which already renders them as "Browse your
@@ -1169,7 +1201,7 @@ const DashboardPage = () => {
  patient believe they were on the record when they were on their tasks. */
       {
         id: "tasks",
-        label: "My Tasks",
+        label: PATIENT_PAGE_LABELS.tasks,
         icon: <ListTodo className="size-5" />,
         to: "/dashboard/patient/tasks",
         activeMatch: "prefix",
@@ -1181,7 +1213,7 @@ const DashboardPage = () => {
  has an approved design yet, and a row that dead-ends is worse than a row not offered. */
       {
         id: "medications",
-        label: "Medications",
+        label: PATIENT_PAGE_LABELS.medicines,
         icon: <PillBottle className="size-5" />,
         to: "/dashboard/patient/medications",
         activeMatch: "prefix",
@@ -1196,7 +1228,7 @@ const DashboardPage = () => {
    because nobody had decided whether it was one thing. It is not. */
       {
         id: "care-plans",
-        label: "Care plans",
+        label: PATIENT_PAGE_LABELS["care-plans"],
         icon: <ClipboardPlus className="size-5" />,
         to: "/dashboard/patient/care-provision",
         activeMatch: "prefix",
@@ -1210,7 +1242,7 @@ const DashboardPage = () => {
         // word "Goals" appeared nowhere a patient could click. A finished destination with no door
         // is indistinguishable from an unbuilt one.
         id: "goals",
-        label: "Goals",
+        label: PATIENT_PAGE_LABELS.goals,
         icon: <Goal className="size-5" />,
         to: "/dashboard/patient/care-provision/goals",
         activeMatch: "prefix",
@@ -1219,7 +1251,7 @@ const DashboardPage = () => {
       },
       {
         id: "providers",
-        label: "My practices",
+        label: patientAccountLabel("My practices", actingAs),
         icon: <Hospital className="size-5" />,
         to: "/dashboard/providers",
         activeMatch: "prefix",
@@ -1260,7 +1292,7 @@ const DashboardPage = () => {
         ? ([
             {
               id: "my-support",
-              label: "Help & support",
+              label: PATIENT_PAGE_LABELS["my-support"],
               icon: <LifeBuoy className="size-5" />,
               to: "/dashboard/my-support",
               activeMatch: "prefix",
@@ -1287,64 +1319,46 @@ const DashboardPage = () => {
  * proofing state, and it is reached exactly the same way. Putting this inside the patient-only
  * block would give the person most likely to need it no way in.
  */
-      /* The one group in the patient's drawer, from the approved navigation deck: *"One group, My
- Profile, led by a child that carries the profile page, because a parent row is a toggle and
- never navigates."* So the parent carries NO `to` - "Edit my profile" is the child that opens
- the page the parent used to. Settings moved in here from its own top-level row.
- Settings and the two record leaves are patient-only; this array is shared with
- RelatedPerson, which is why the children are built conditionally rather than inline. */
-      {
+      userRole === USER_ROLES.PATIENT ? {
         id: "profile",
-        label: "My Profile",
+        label: PATIENT_PROFILE_GROUP_LABEL,
         icon: <UserRound className="size-5" />,
         children: [
+          profileDestination,
           {
-            id: "profile-edit",
-            label: "Edit my profile",
-            icon: <UserRound className="size-5" />,
-            to: MY_PROFILE_PATH,
+            id: "family-history",
+            label: PATIENT_PAGE_LABELS["family-history"],
+            icon: <UsersRound className="size-5" />,
+            to: FAMILY_HISTORY_PATH,
             activeMatch: "prefix",
-            activePaths: [MY_PROFILE_PATH],
-            onClick: () => navigate(MY_PROFILE_PATH),
+            onClick: () => navigate(FAMILY_HISTORY_PATH),
           },
-          ...(userRole === USER_ROLES.PATIENT
-            ? ([
-                {
-                  id: "family-history",
-                  label: "Family health history",
-                  icon: <UsersRound className="size-5" />,
-                  to: FAMILY_HISTORY_PATH,
-                  activeMatch: "prefix",
-                  onClick: () => navigate(FAMILY_HISTORY_PATH),
-                },
-                {
-                  id: "viewed-records",
-                  label: "My record activity",
-                  icon: <Eye className="size-5" />,
-                  to: "/dashboard/my-history",
-                  activeMatch: "prefix",
-                  onClick: () => navigate("/dashboard/my-history"),
-                },
-                {
-                  id: "records-connections",
-                  label: "Records from other health systems",
-                  icon: <Link2 className="size-5" />,
-                  to: "/dashboard/my-records/connections",
-                  activeMatch: "prefix",
-                  onClick: () => navigate("/dashboard/my-records/connections"),
-                },
-                {
-                  id: "settings",
-                  label: "Settings",
-                  icon: <Settings className="size-5" />,
-                  to: "/dashboard/settings",
-                  activeMatch: "prefix",
-                  onClick: () => navigate("/dashboard/settings"),
-                },
-              ] as SidebarMenuItem[])
-            : []),
+          {
+            id: "viewed-records",
+            label: patientAccountLabel(PATIENT_PAGE_LABELS["my-history"], actingAs),
+            icon: <Eye className="size-5" />,
+            to: "/dashboard/my-history",
+            activeMatch: "prefix",
+            onClick: () => navigate("/dashboard/my-history"),
+          },
+          {
+            id: "records-connections",
+            label: "Records from other health systems",
+            icon: <Link2 className="size-5" />,
+            to: "/dashboard/my-records/connections",
+            activeMatch: "prefix",
+            onClick: () => navigate("/dashboard/my-records/connections"),
+          },
+          {
+            id: "settings",
+            label: "Settings",
+            icon: <Settings className="size-5" />,
+            to: "/dashboard/settings",
+            activeMatch: "prefix",
+            onClick: () => navigate("/dashboard/settings"),
+          },
         ],
-      },
+      } : { ...profileDestination, id: "profile" },
       {
         id: "logout",
         label: "Sign Out",
@@ -1356,10 +1370,13 @@ const DashboardPage = () => {
       },
     ] satisfies SidebarMenuItem[])
       .filter((item) => !hide18PlusFeatures || !ADOLESCENT_18_PLUS_NAV_IDS.has(item.id))
-      .filter((item) => !isOrglessPatientsHost() || shownOnOrglessPortal(item.id, familyOpensOnOrglessPortal(userRole === USER_ROLES.PATIENT, helpsSomeone), ownBillsOpenOnOrglessPortal(userRole === USER_ROLES.PATIENT, !!actingAs)))
+      .filter((item) => !isOrglessPatientsHost() || shownOnOrglessPortal(
+        item.id, familyOpensOnOrglessPortal(userRole === USER_ROLES.PATIENT, helpsSomeone),
+        ownBillsOpenOnOrglessPortal(userRole === USER_ROLES.PATIENT, !!actingAs), { sharedBills, delegatedAppointments },
+      ))
       .filter((item) => !actingAs?.scope || SCOPED_SWITCH_IN[actingAs.scope].navIds.has(item.id))
       .sort(byPatientNavOrder),
-    [navigate, patientUnreadMessages, isOnMessagesPage, userRole, USER_ROLES, hide18PlusFeatures, actingAs, helpsSomeone],
+    [navigate, patientUnreadMessages, isOnMessagesPage, userRole, USER_ROLES, hide18PlusFeatures, actingAs, helpsSomeone, profileDestination, sharedBills, delegatedAppointments],
   );
 
   const adminMenuItems = useMemo<SidebarMenuItem[]>(() => {
@@ -1408,7 +1425,7 @@ const DashboardPage = () => {
           activeMatch: "prefix",
           onClick: () => handleNavigateToMessages("/dashboard/staff-messages"),
           unreadCount: staffMessagesUnread,
-          showUnread: staffMessagesUnread > 0 || staffAwaitingIncomplete,
+          showUnread: staffMessagesUnread > 0 || Boolean(staffAwaitingIncomplete),
           unreadIncomplete: staffAwaitingIncomplete,
         },
       );
@@ -1622,7 +1639,7 @@ const DashboardPage = () => {
         activeMatch: "prefix",
         onClick: () => handleNavigateToMessages("/dashboard/staff-messages"),
         unreadCount: staffMessagesUnread,
-        showUnread: staffMessagesUnread > 0 || staffAwaitingIncomplete,
+        showUnread: staffMessagesUnread > 0 || Boolean(staffAwaitingIncomplete),
         unreadIncomplete: staffAwaitingIncomplete,
       });
     }
@@ -1704,7 +1721,7 @@ const DashboardPage = () => {
         activeMatch: "prefix",
         onClick: () => handleNavigateToMessages("/dashboard/staff-messages"),
         unreadCount: staffMessagesUnread,
-        showUnread: staffMessagesUnread > 0 || staffAwaitingIncomplete,
+        showUnread: staffMessagesUnread > 0 || Boolean(staffAwaitingIncomplete),
         unreadIncomplete: staffAwaitingIncomplete,
       });
     }
@@ -1748,7 +1765,7 @@ const DashboardPage = () => {
         activeMatch: "prefix",
         onClick: () => handleNavigateToMessages("/dashboard/staff-messages"),
         unreadCount: staffMessagesUnread,
-        showUnread: staffMessagesUnread > 0 || staffAwaitingIncomplete,
+        showUnread: staffMessagesUnread > 0 || Boolean(staffAwaitingIncomplete),
         unreadIncomplete: staffAwaitingIncomplete,
       });
     }
@@ -1794,6 +1811,26 @@ const DashboardPage = () => {
       });
     }
 
+    const claimsItem: SidebarMenuItem = {
+      id: "billing-claims",
+      label: "Claims",
+      icon: <FileText className="size-5" />,
+      to: "/dashboard/billing/claims",
+      activeMatch: "prefix",
+      onClick: () => navigate("/dashboard/billing/claims"),
+    };
+    if (billingClaimsEnabled && activeUserRole === USER_ROLES.ADMIN) items.push(claimsItem);
+    if (showBillingSettings) {
+      items.push({
+        id: "admin-billing-settings",
+        label: "Billing settings",
+        icon: <Receipt className="size-5" />,
+        to: "/dashboard/billing/pricing?tab=settings",
+        activeMatch: "prefix",
+        onClick: () => navigate("/dashboard/billing/pricing?tab=settings"),
+      });
+    }
+
     if (activeUserRole === USER_ROLES.BILLING) {
       items.push({
         id: "billing-overview",
@@ -1811,6 +1848,14 @@ const DashboardPage = () => {
         activeMatch: "prefix",
         onClick: () => navigate("/dashboard/billing/invoices"),
       });
+      if (billingClaimsEnabled) items.push(claimsItem);
+      if (billingInsurancePractice) {
+        items.push({
+          ...billingInsuranceLink,
+          icon: <ShieldCheck className="size-5" />,
+          onClick: () => navigate(billingInsuranceLink.to),
+        });
+      }
       items.push({
         id: "billing-pricing",
         label: "Pricing options",
@@ -1850,7 +1895,7 @@ const DashboardPage = () => {
         activeMatch: "prefix",
         onClick: () => handleNavigateToMessages("/dashboard/staff-messages"),
         unreadCount: staffMessagesUnread,
-        showUnread: staffMessagesUnread > 0 || staffAwaitingIncomplete,
+        showUnread: staffMessagesUnread > 0 || Boolean(staffAwaitingIncomplete),
         unreadIncomplete: staffAwaitingIncomplete,
       });
     }
@@ -1903,7 +1948,7 @@ const DashboardPage = () => {
           ...(isMessages
             ? {
                 unreadCount: staffMessagesUnread,
-                showUnread: staffMessagesUnread > 0 || staffAwaitingIncomplete,
+                showUnread: staffMessagesUnread > 0 || Boolean(staffAwaitingIncomplete),
                 unreadIncomplete: staffAwaitingIncomplete,
               }
             : {}),
@@ -1936,7 +1981,7 @@ const DashboardPage = () => {
             },
             {
               id: "organization-forms",
-              label: "Website forms",
+              label: "Forms",
               icon: <FileText className="size-5" />,
               to: "/dashboard/questionnaires",
               activeMatch: "prefix",
@@ -1987,7 +2032,7 @@ const DashboardPage = () => {
           activeMatch: "prefix",
           onClick: () => handleNavigateToMessages("/dashboard/staff-messages"),
           unreadCount: staffMessagesUnread,
-          showUnread: staffMessagesUnread > 0 || staffAwaitingIncomplete,
+          showUnread: staffMessagesUnread > 0 || Boolean(staffAwaitingIncomplete),
           unreadIncomplete: staffAwaitingIncomplete,
         },
         // - "Form Submissions" IS GONE FROM ADMIN, and it moved by MOVING NOTHING: the
@@ -2113,6 +2158,9 @@ const DashboardPage = () => {
     USER_ROLES.HR,
     canViewStaffSection,
     canManageStaffSection,
+    billingClaimsEnabled,
+    billingInsurancePractice,
+    showBillingSettings,
     currentOrganization,
   ]);
 
@@ -2176,6 +2224,12 @@ const DashboardPage = () => {
     return currentUser?.cognito?.username || "User";
   };
 
+  // Switched in, the shortcut opens the patient's profile, so it names them; photo and badge are the caregiver's own.
+  const actingName = actingAs ? actingAs.subjectName?.trim() || "the person you help" : "";
+  const navMe = actingAs
+    ? { name: actingName, photo: undefined, ownBadge: false, label: "View profile", aria: `View the profile of ${actingName}` }
+    : { name: getUserDisplayName(), photo: hasOwnPhoto ? imageUrl : undefined, ownBadge: true, label: "Edit Profile", aria: "View your profile" };
+
   const hasActiveDescendant = (item: SidebarMenuItem): boolean => {
     if (!item.children?.length) return false;
 
@@ -2204,7 +2258,7 @@ const DashboardPage = () => {
       isLogout,
       children,
     } = item;
-    const count = showUnread ? navCount(unreadCount ?? 0, Boolean(unreadIncomplete)) : null;
+    const count = showUnread ? navCount(unreadCount ?? 0, unreadIncomplete ?? false) : null;
 
     const hasChildren = !!children?.length;
     const isExpandedGroup = expandedNavIds.includes(id);
@@ -2250,6 +2304,7 @@ const DashboardPage = () => {
               // The LEAF branch below still closes, and must: choosing a destination and then having
               // to dismiss the menu yourself is the opposite complaint.
               toggleNavGroup(id);
+              keepDrawerOpenAt.current = to;
               if (onClick) onClick();
               return;
             }
@@ -2431,8 +2486,8 @@ const DashboardPage = () => {
                 <Link
                   to="/dashboard/profile"
                   className="flex justify-center py-2"
-                  aria-label="Your profile"
-                  title={getUserDisplayName()}
+                  aria-label={actingAs ? navMe.aria : "Your profile"}
+                  title={navMe.name}
                 >
                   {/*
                     * Collapsed rail: there is no name to sit beside, so the marker rides the avatar's
@@ -2440,10 +2495,12 @@ const DashboardPage = () => {
                     * mark rather than smudging into the photo behind it.
                     */}
                   <span className="relative inline-flex shrink-0">
-                    <NavMeAvatar photo={hasOwnPhoto ? imageUrl : undefined} name={getUserDisplayName()} />
-                    <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-background ring-2 ring-background flex">
-                      <VerifiedIdentityBadge />
-                    </span>
+                    <NavMeAvatar photo={navMe.photo} name={navMe.name} />
+                    {navMe.ownBadge && (
+                      <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-background ring-2 ring-background flex">
+                        <VerifiedIdentityBadge />
+                      </span>
+                    )}
                   </span>
                 </Link>
               </div>
@@ -2453,21 +2510,26 @@ const DashboardPage = () => {
               <Link
                 to="/dashboard/profile"
                 className="flex gap-3 p-2 flex-1 min-w-0 rounded"
-                aria-label="View your profile"
+                aria-label={navMe.aria}
+                // Already on Profile the page does not change, so a plain click closes the drawer here too; a
+                // modified click opens a new tab and leaves this one as it is.
+                onClick={(event) => {
+                  if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) closeDrawerAfterNavigating();
+                }}
               >
-                <NavMeAvatar photo={hasOwnPhoto ? imageUrl : undefined} name={getUserDisplayName()} />
+                <NavMeAvatar photo={navMe.photo} name={navMe.name} />
                 <div className="text-start w-full min-w-0">
                   {/*
                     * The name keeps `truncate` and the badge is `shrink-0`, so a long name is
                     * ellipsised rather than pushing the verification marker out of the sidebar.
                     */}
                   <p className="ahr-nav-me__name mb-0 flex items-center gap-1 min-w-0">
-                    <span className="truncate">{getUserDisplayName()}</span>
-                    <VerifiedIdentityBadge />
+                    <span className="truncate">{navMe.name}</span>
+                    {navMe.ownBadge && <VerifiedIdentityBadge />}
                   </p>
                   <p className="ahr-nav-me__link mb-0 flex items-center gap-1 whitespace-nowrap">
-                    <Pencil className="w-3 h-3 shrink-0" strokeWidth={1.75} />
-                    Edit Profile
+                    {navMe.ownBadge && <Pencil className="w-3 h-3 shrink-0" strokeWidth={1.75} />}
+                    {navMe.label}
                   </p>
                 </div>
               </Link>
@@ -2785,7 +2847,7 @@ const DashboardPage = () => {
             render it twice. */}
         <MyVisitInvitations className="mb-4" />
         {/* Identity matches belong in the shell shared by patient and staff routes. */}
-        {agreementGateStatus === 'outstanding' || agreementGateStatus === 'unknown'
+        {actingAs || agreementGateStatus === 'outstanding' || agreementGateStatus === 'unknown'
           ? null
           : <DuplicateMatchPrompt />}
         {/* CARD 501 — a practice is asking to add your account, and only you can say yes.

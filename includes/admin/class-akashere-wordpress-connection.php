@@ -40,7 +40,8 @@ class AKASHERE_WordPress_Connection {
         $pending = get_option(self::PENDING);
         $current = AKASHERE_Installation::get_installation_id();
         if (!is_array($pending)) {
-            if (AKASHERE_Installation::looks_like_handover_code($current) || 0 === strpos($current, 'practice-connected:')) {
+            // A connected id may have been revoked; the server checks its current owner before accepting a new code.
+            if (AKASHERE_Installation::looks_like_handover_code($current)) {
                 wp_send_json_error(array('message' => 'This website is already connected to a practice. Contact Akashic support to move it.'), 409);
             }
             if (!preg_match('/^[0-9A-HJKMNP-TV-Z]{20}$/', $canonical)) {

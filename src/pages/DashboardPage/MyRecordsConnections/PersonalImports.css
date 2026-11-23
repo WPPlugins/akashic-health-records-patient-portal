@@ -35,3 +35,24 @@
     flex-shrink: 0;
     margin-top: 0.2rem;
 }
+/* Each kind of record is its own target: one per row on a phone, a wrapping grid on wider screens. */
+#akashic-health-records-patient-portal-root .personal-imports__kinds {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(14rem, 100%), 1fr));
+    gap: 0.25rem 1.5rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+#akashic-health-records-patient-portal-root .personal-imports__kinds > legend {
+    padding: 0;
+    margin-bottom: 0.25rem;
+}
+#akashic-health-records-patient-portal-root .personal-imports__kind {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-block-size: 2.75rem;
+    cursor: pointer;
+}

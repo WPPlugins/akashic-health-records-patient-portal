@@ -1,4 +1,6 @@
-import type { Location, Reference, Schedule } from 'fhir/r4';
+import type { HealthcareService, Location, PractitionerRole, Reference, Schedule } from 'fhir/r4';
+import { resolveServiceTelehealthEligible } from '../config/serviceTelehealthEligible';
+import { VIDEO_VISIT_LABEL } from './appointmentLocation';
 
 // S4 - whether a schedule block is opted INTO video, and how that is written.
 //
@@ -30,6 +32,20 @@ export const scheduleOffersVideo = (
     return (schedule?.actor ?? []).some(
         (ref) => ref.reference === `Location/${virtualLocationId}`,
     );
+};
+
+/**
+ * Whether a block can be booked at the Location chosen for the visit. Video needs the virtual Location named on
+ * the block, as the server checks; a block naming no site serves every physical site but never video.
+ */
+export const blockServesLocation = (
+    schedule: Schedule | undefined,
+    blockLocationIds: readonly (string | undefined)[],
+    chosenLocationId: string,
+    virtualLocationId: string | undefined,
+): boolean => {
+    if (virtualLocationId && chosenLocationId === virtualLocationId) return scheduleOffersVideo(schedule, virtualLocationId);
+    return blockLocationIds.length === 0 || blockLocationIds.includes(chosenLocationId);
 };
 
 /**
@@ -85,9 +101,23 @@ export const offerableLocationOptions = <T extends { id: string }>(
     return options.filter((option) => option.id !== virtualLocationId);
 };
 
-/** What a patient sees for the virtual Location: the deck draws telehealth as a place called this. */
-export const VIDEO_VISIT_LABEL = 'Video visit';
+/**
+ * A video visit needs practice approval, the virtual Location on the block, and role eligibility for the chosen service.
+ */
+export const blockTakesVideo = (
+    schedule: Schedule,
+    virtualLocationId: string | undefined,
+    role: PractitionerRole | undefined,
+    serviceId: string | undefined,
+    service: HealthcareService | undefined,
+    practiceVideoEnabled: boolean,
+): boolean => {
+    if (!practiceVideoEnabled || !scheduleOffersVideo(schedule, virtualLocationId)) return false;
+    if (!serviceId) return true;
+    return service !== undefined && resolveServiceTelehealthEligible(service, role);
+};
 
+/** What a patient sees for the virtual Location: the deck draws telehealth as a place called this. */
 /**
  * The patient picker's site options with the virtual Location shown as a video visit, first.
  *

@@ -181,6 +181,7 @@ export default {
         warning: "var(--warning)",
         "blue-soft": "var(--blue-soft)",
         "green-soft": "var(--green-soft)",
+        "green-line": "var(--green-line)",
         "amber-soft": "var(--amber-soft)",
         "red-soft": "var(--red-soft)",
         info: "var(--info)",

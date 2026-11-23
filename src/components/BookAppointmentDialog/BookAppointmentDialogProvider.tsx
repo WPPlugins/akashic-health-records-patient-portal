@@ -110,7 +110,7 @@ const BookingBody = ({ onClose, onBooked, organization }: { onClose: () => void;
       <div className="p-6">
         <Alert variant="info">
           <AlertDescription data-testid="proxy-cannot-book">
-            {describeProxyCannotBook(actingAs.subjectName)}
+            {describeProxyCannotBook(actingAs.subjectName, proxyTier)}
           </AlertDescription>
         </Alert>
       </div>
@@ -170,7 +170,7 @@ export const BookAppointmentDialogProvider = ({ children }: { children: ReactNod
         <DialogContent className="w-[512px] p-0">
           <DialogTitle className="sr-only">Book Appointment</DialogTitle>
           <DialogDescription className="sr-only">
-            Select a practitioner, appointment type, date, and time.
+            Start by telling us why you need an appointment.
           </DialogDescription>
           <div className="h-full overflow-y-auto thin-scrollbar">
             {open && <BookingBody onClose={close} onBooked={onBooked} organization={organization} />}

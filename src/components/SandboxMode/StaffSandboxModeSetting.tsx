@@ -14,6 +14,7 @@ export function StaffSandboxModeSetting({ roles, practitionerId, compact = false
     const organizationId = auth.wpOrganization?.current?.id ?? '';
     const held = staffRolesAtPractice(roles, organizationId);
     const mode = staffSandboxMode(held);
+    const label = compact ? 'Practice with sample patients' : 'Sandbox Mode';
     const mayEdit = !environment.inSandboxMode && canManageStaffSandbox(staffRolesAtPractice(auth.practitionerRoles, organizationId));
     const [pending, setPending] = useState(false);
     const [message, setMessage] = useState('');
@@ -40,7 +41,7 @@ export function StaffSandboxModeSetting({ roles, practitionerId, compact = false
             if (auth.currentUser?.fhir?.id === practitionerId) saved.forEach(role => auth.upsertCurrentUserPractitionerRole(role));
             window.dispatchEvent(new Event(SANDBOX_ACCESS_CHANGED));
             setMessage(answers.some(answer => answer.status === 'rejected')
-                ? 'Not every role was confirmed. Reload to check before trying again.' : 'Sandbox Mode saved.');
+                ? 'Not every role was confirmed. Reload to check before trying again.' : compact ? 'Saved.' : 'Sandbox Mode saved.');
         } catch {
             if (operation.belongs()) setMessage('The change could not be confirmed. Reload to check before trying again.');
         } finally { if (operation.belongs()) setPending(false); operation.retire(); }
@@ -48,9 +49,9 @@ export function StaffSandboxModeSetting({ roles, practitionerId, compact = false
     if (!organizationId || !held.length) return null;
     return <div role="presentation" className={compact ? 'text-sm' : 'ak-card space-y-2'} onClick={event => event.stopPropagation()}
         onKeyDown={event => event.stopPropagation()}>
-        <span>Sandbox Mode: </span>
+        <span>{label}: </span>
         {mayEdit && !mode.locked ? <button type="button" role="switch" aria-checked={mode.enabled}
-            aria-label="Sandbox Mode" disabled={pending} onClick={() => void change()} className="btn btn-blue-ghost">
+            aria-label={label} disabled={pending} onClick={() => void change()} className="btn btn-blue-ghost">
             {pending ? 'Saving…' : mode.enabled ? 'Enabled' : 'Disabled'}
         </button> : <strong>{mode.enabled ? 'Enabled' : 'Disabled'}</strong>}
         {!compact && <p className="ak-field-help">Sandbox Mode: lets this person practice with made-up patients.</p>}

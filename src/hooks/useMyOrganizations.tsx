@@ -7,6 +7,7 @@ import { sortEntryOrgFirst } from "../utils/patientOrganizations";
 import { isPayerOrganization } from "../utils/organizationType";
 import { PRACTICES_CHANGED_EVENT, type PracticesChanged, useRereadOnReturn } from "./useRereadOnReturn";
 import { useViewerScope } from "./useViewerScope";
+import { onRecordAuthorizationAnswer } from "../utils/recordAuthorizationAnswers";
 
 const ORGANIZATION_UPDATED = "com.akashichealthrecords.fhir.organization.updated";
 
@@ -82,6 +83,7 @@ export const useMyOrganizations = ({ enabled = true, rereadOnReturn = false }: {
   // a row answer only if no whole list or read of that row started after it has landed. `scopeEpoch` drops
   // every answer begun for another viewer.
   const scopeEpoch = useRef(0);
+  const loadedScope = useRef(scope);
   const clock = useRef(0);
   const listLanded = useRef(0);
   const rowLanded = useRef(new Map<string, number>());
@@ -177,6 +179,7 @@ export const useMyOrganizations = ({ enabled = true, rereadOnReturn = false }: {
 
   // A new viewer starts from nothing: answers begun for the last one are dropped and its rows cleared.
   useEffect(() => {
+    loadedScope.current = scope;
     scopeEpoch.current += 1;
     listLanded.current = 0;
     rowLanded.current = new Map();
@@ -217,7 +220,11 @@ export const useMyOrganizations = ({ enabled = true, rereadOnReturn = false }: {
       admit();
     };
     window.addEventListener(PRACTICES_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(PRACTICES_CHANGED_EVENT, onChanged);
+    const stop = onRecordAuthorizationAnswer(admit);
+    return () => {
+      window.removeEventListener(PRACTICES_CHANGED_EVENT, onChanged);
+      stop();
+    };
   }, [watching, refresh, scope]);
 
   // A hidden page is not read on the timer and spends none of its reads; coming back reads once and the wait resumes.
@@ -301,9 +308,15 @@ export const useMyOrganizations = ({ enabled = true, rereadOnReturn = false }: {
   // `retry` is `load` under a name that says what a caller wants it for. A card that could not be read
   // offers a Try again, and without this it would have nothing to call - the alternative is every caller
   // building its own fetch, which is a second source of truth for the same list.
-  return {
-    organizations, loading, error, retry: load, retryOrganization, retryingIds,
-    freshness: unsettled && freshness === "current" ? "unsettled" : freshness,
+  const scopeIsCurrent = loadedScope.current === scope;
+  return useMemo(() => ({
+    organizations: scopeIsCurrent ? organizations : [],
+    loading: scopeIsCurrent ? loading : enabled,
+    error: scopeIsCurrent ? error : null,
+    retry: load,
+    retryOrganization,
+    retryingIds: scopeIsCurrent ? retryingIds : [],
+    freshness: !scopeIsCurrent ? "current" : unsettled && freshness === "current" ? "unsettled" : freshness,
     checkAgain,
-  };
+  }), [scopeIsCurrent, organizations, loading, enabled, error, load, retryOrganization, retryingIds, unsettled, freshness, checkAgain]);
 };

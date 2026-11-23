@@ -5,6 +5,7 @@ import { FhirCodeableConceptDisplay } from "../../utils/fhirCodeableConcept";
 import { FhirReferenceDisplay } from "../../utils/fhirReference";
 import { FhirAnnotationDisplay } from "../../utils/fhirAnnotation";
 import { FhirPeriodDisplay } from "../../utils/fhirPeriod";
+import { DESK_TASK_STATUS_UNCONFIRMED, isDeskTaskStatusUnconfirmed } from "../../utils/deskDiagnosticTasks";
 import { formatDate } from "../../utils/dateUtils";
 import { SheetBody, SheetHeader } from "../ui/sheet";
 import { formatDateForDisplay } from "../../lib/utils";
@@ -140,8 +141,10 @@ export const FhirTaskDisplay: React.FC<FhirTaskDisplayProps> = ({
   // / D5 - was a hand-rolled pill: a local STATUS_STYLES record of hardcoded hex pairs
   // applied as an INLINE STYLE, with the raw FHIR code as the text. Colour-only, non-token, and one
   // of twelve near-identical copies. <StatusBadge> carries the shared word plus D5's colour AND shape.
-  const renderStatusPill = (status: string | undefined): React.ReactNode => (
-    <StatusBadge status={status} />
+  const renderStatusPill = (): React.ReactNode => (
+    isDeskTaskStatusUnconfirmed(task)
+      ? <span className="text-sm">{DESK_TASK_STATUS_UNCONFIRMED}</span>
+      : <StatusBadge status={task.status} />
   );
 
   return (
@@ -172,8 +175,8 @@ export const FhirTaskDisplay: React.FC<FhirTaskDisplayProps> = ({
               <div className="grid grid-cols-2 gap-3 w-full">
                 <div className="flex flex-col space-y-1 items-start">
                   <span className="text-secondary text-xs">Status</span>
-                  {task.status ? (
-                    renderStatusPill(task.status)
+                  {task.status || isDeskTaskStatusUnconfirmed(task) ? (
+                    renderStatusPill()
                   ) : (
                     <span className="text-sm">
                       No status recorded
@@ -223,7 +226,7 @@ export const FhirTaskDisplay: React.FC<FhirTaskDisplayProps> = ({
                   <FieldGroup>
                     <Field
                       label="Task Status"
-                      value={renderStatusPill(task.status)}
+                      value={renderStatusPill()}
                       path="status"
                     />
                     <Field

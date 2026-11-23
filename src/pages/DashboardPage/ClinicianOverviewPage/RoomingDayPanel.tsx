@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { Encounter } from 'fhir/r4';
-import { availableActions, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
+import { availableActions, encounterHasRoom, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
 import { useEncounterActions } from './useEncounterActions';
 import { fmtTime, groupQueueByBucket, queueBucketsFor, QueueTaskLine } from './EncounterQueue';
 import { BTN_CLASS } from './queueItemDisplay';
@@ -29,7 +29,7 @@ export const RoomingDayPanel: React.FC<Props> = ({
   const actions = useEncounterActions({ onChanged, onEnter });
   const [rooming, setRooming] = useState<QueueItem | undefined>();
   const buckets = useMemo(() => queueBucketsFor('support', roomsInUse).filter((b) => b.key === 'to-room' || b.key === 'roomed'), [roomsInUse]);
-  const byBucket = useMemo(() => groupQueueByBucket(items, queueBucketsFor('support'), 'support'), [items]);
+  const byBucket = useMemo(() => groupQueueByBucket(items, queueBucketsFor('support', roomsInUse), 'support', undefined, roomsInUse), [items, roomsInUse]);
 
   if (loading && items.length === 0) return null;
   const nameOf = (item: QueueItem): string =>
@@ -41,7 +41,8 @@ export const RoomingDayPanel: React.FC<Props> = ({
       case 'room': setRooming(item); return;
       case 'mark-ready': actions.markReady(item); return;
       case 'open-chart':
-      case 'preview': actions.openChart(item); return;
+      case 'preview': actions.openPatientChart(item); return;
+      case 'view-encounter': actions.openPatientChart(item, item.encounter?.id); return;
     }
   };
 
@@ -71,7 +72,7 @@ export const RoomingDayPanel: React.FC<Props> = ({
                         <QueueTaskLine count={taskCountByRowKey[item.key]} />
                       </span>
                       <span className="flex flex-wrap gap-2 w-full pl-[76px] sm:w-auto sm:pl-0">
-                        {availableActions(item.status, 'support', Boolean(item.room), roomsInUse).map((a) => (
+                        {availableActions(item.status, 'support', encounterHasRoom(item.encounter), roomsInUse).map((a) => (
                           <button
                             key={a.kind}
                             type="button"

@@ -15,6 +15,8 @@ import {
     AlertDialogCancel,
 } from '../../../components/ui/alert-dialog';
 import { RadioGroup, RadioGroupItem } from '../../../components/ui/radio-group';
+import type { StaffPaymentMethod } from '../../../utils/paymentModel';
+import StaffPaymentMethodField from './StaffPaymentMethodField';
 
 export type InvoiceStatusAction = 'void' | 'paid';
 
@@ -36,7 +38,7 @@ export type InvoiceStatusModalProps = {
     error?: string;
     // The remaining balance Mark as paid records, already formatted.
     paidAmount?: string;
-    onConfirm: (status: InvoiceConfirmedStatus) => void;
+    onConfirm: (status: InvoiceConfirmedStatus, method?: StaffPaymentMethod) => void;
 };
 
 const InvoiceStatusModal = ({
@@ -49,21 +51,28 @@ const InvoiceStatusModal = ({
     onConfirm,
 }: InvoiceStatusModalProps) => {
     const [reason, setReason] = useState<VoidReason | undefined>();
+    const [method, setMethod] = useState<StaffPaymentMethod>();
     const isVoid = action === 'void';
     const invalid = isVoid && !reason;
+    // The dialog stays on screen while it animates closed; nothing in it may act once it is closing.
+    const locked = submitting || !open;
 
     // Clear any reason chosen for a previous invoice each time the modal (re)opens, so a stale pick never
     // carries forward onto a different invoice.
     useEffect(() => {
-        if (open) setReason(undefined);
+        if (open) {
+            setReason(undefined);
+            setMethod(undefined);
+        }
     }, [open]);
 
     const handleConfirm = () => {
+        if (locked) return;
         if (isVoid) {
             if (reason) onConfirm(reason);
             return;
         }
-        onConfirm('balanced');
+        onConfirm('balanced', method);
     };
 
     return (
@@ -80,12 +89,12 @@ const InvoiceStatusModal = ({
                     </AlertDialogDescription>
                 </AlertDialogHeader>
 
-                {isVoid && (
+                {isVoid ? (
                     <RadioGroup
                         value={reason}
                         onValueChange={(value) => setReason(value as VoidReason)}
                         className="flex flex-col gap-2"
-                        disabled={submitting}
+                        disabled={locked}
                     >
                         {VOID_REASONS.map((r) => (
                             <div key={r.value} className="flex items-center gap-2">
@@ -96,18 +105,18 @@ const InvoiceStatusModal = ({
                             </div>
                         ))}
                     </RadioGroup>
-                )}
+                ) : <StaffPaymentMethodField value={method} disabled={locked} onChange={setMethod} />}
 
                 {error && <div className="ak-notice ak-notice--error">{error}</div>}
 
                 <AlertDialogFooter>
-                    <AlertDialogCancel className="btn btn-amber" disabled={submitting}>
+                    <AlertDialogCancel className="btn btn-amber" disabled={locked}>
                         {isVoid ? 'Leave it open' : 'Not paid yet'}
                     </AlertDialogCancel>
                     <button
                         type="button"
                         className={isVoid ? 'btn btn-red' : 'btn btn-green'}
-                        disabled={invalid || submitting}
+                        disabled={invalid || locked}
                         onClick={handleConfirm}
                     >
                         {submitting ? (isVoid ? 'Voiding…' : 'Recording…') : isVoid ? 'Void' : 'Record full payment'}

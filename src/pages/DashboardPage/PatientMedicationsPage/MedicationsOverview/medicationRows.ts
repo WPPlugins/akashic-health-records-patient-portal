@@ -72,7 +72,7 @@ const pastTense = (schedule: string | undefined, past: boolean) =>
 const groupOf = (meaning: Exclude<MedicationMeaning, { group: "hidden" }>) => meaning.group;
 const labelOf = (meaning: MedicationMeaning) => ("label" in meaning ? meaning.label : "");
 
-const requestRow = (request: MedicationRequest, index: number, today: string): MedicationRow | null => {
+const requestRow = (request: MedicationRequest, index: number, today: string, subject?: string): MedicationRow | null => {
   const meaning = requestMeaningOn(request, today);
   if (meaning.group === "hidden") return null;
 
@@ -84,7 +84,7 @@ const requestRow = (request: MedicationRequest, index: number, today: string): M
   const written = !visit && request.authoredOn ? `written ${formatDate(request.authoredOn)}` : "";
   // The requester is who is named on the order, never taken as who stopped or proposed it.
   const provenance = meaning.group === "current"
-    ? [prescriber ? `Prescribed by ${prescriber}` : "Prescribed for you", visit && `visit on ${visit}`, written].filter(Boolean).join(" · ")
+    ? [prescriber ? `Prescribed by ${prescriber}` : `Prescribed for ${subject ?? "you"}`, visit && `visit on ${visit}`, written].filter(Boolean).join(" · ")
     : [labelOf(meaning), prescriber && `named on the order: ${prescriber}`, written].filter(Boolean).join(" · ");
 
   return {
@@ -104,7 +104,7 @@ const requestRow = (request: MedicationRequest, index: number, today: string): M
   };
 };
 
-const statementRow = (statement: MedicationStatement, index: number): MedicationRow | null => {
+const statementRow = (statement: MedicationStatement, index: number, subject?: string): MedicationRow | null => {
   const meaning = statementMeaning(statement);
   if (meaning.group === "hidden") return null;
 
@@ -116,19 +116,20 @@ const statementRow = (statement: MedicationStatement, index: number): Medication
   const recordedOn = formatDate(statement.dateAsserted);
   const reason = statement.statusReason?.[0]?.text?.trim() || statement.note?.[0]?.text?.trim();
   const who = source.who === "patient"
-    ? "You"
+    ? subject ?? "You"
     : source.who === "helper"
-      ? source.name || "Someone caring for you"
+      ? source.name || (subject ? `someone caring for ${subject}` : "Someone caring for you")
       : source.who === "clinician"
         ? source.name || "A clinician"
         : undefined;
+  const addedThis = subject ? `Added by ${who}` : `${who} added this`;
 
   // Who reported it and when it was asserted, never who stopped it or when; a past row keeps its recorded reason.
   const provenance = meaning.group === "current"
-    ? [who ? (own ? `${who} added this` : `Recorded by ${who}`) : "Source not recorded", added].filter(Boolean).join(" · ")
+    ? [who ? (own ? addedThis : `Recorded by ${who}`) : "Source not recorded", added].filter(Boolean).join(" · ")
     : [
         labelOf(meaning),
-        who ? `reported by ${source.who === "patient" ? "you" : who}` : "source not recorded",
+        who ? `reported by ${source.who === "patient" && !subject ? "you" : who}` : "source not recorded",
         recordedOn && `recorded ${recordedOn}`,
       ].filter(Boolean).join(" · ") + (reason && past ? ` - ${reason}` : "");
 
@@ -136,7 +137,7 @@ const statementRow = (statement: MedicationStatement, index: number): Medication
     record: statement,
     id: statement.id ? `MedicationStatement/${statement.id}` : `MedicationStatement#unidentified-${index}`,
     path: statement.id ? `medication-statements/${statement.id}` : undefined,
-    name: medicationNameOf(statement) ?? (own ? "A medicine you added" : "A medicine"),
+    name: medicationNameOf(statement) ?? (own ? subject ? `A medicine added by ${who}` : "A medicine you added" : "A medicine"),
     schedule: pastTense(statement.dosage?.[0]?.text?.trim(), past),
     provenance,
     ...(isFromAnotherHealthSystem(statement) ? {} : { organization: createdAtOrganization(statement).name }),
@@ -157,10 +158,11 @@ export const buildMedicationLists = (
   requests: readonly MedicationRequest[] | undefined,
   statements: readonly MedicationStatement[] | undefined,
   today: string = todayKey(),
+  subject?: string,
 ): MedicationLists => {
   const rows = [
-    ...(requests ?? []).map((request, index) => requestRow(request, index, today)),
-    ...(statements ?? []).map(statementRow),
+    ...(requests ?? []).map((request, index) => requestRow(request, index, today, subject)),
+    ...(statements ?? []).map((statement, index) => statementRow(statement, index, subject)),
   ].filter((row): row is MedicationRow => row !== null);
   const current = rows.filter((row) => row.group === "current");
   const reported = current.filter((row) => row.kind === "reported-use");
@@ -196,9 +198,13 @@ export const groupByMedicine = (rows: readonly MedicationRow[]): MedicationGroup
 
 /** "4 · 2 prescribed, 2 you added" - the count line beside the heading, by where each current row came from. */
 // An active prescription at another health system is listed in its own section, so "None" alone would deny it.
-export const currentSummary = ({ current, elsewhere, prescribedCount, ownCount, helperCount, clinicianCount, unsourcedCount }: MedicationLists): string =>
-  current.length === 0 ? (elsewhere.length > 0 ? `${elsewhere.length} · all from another health system, listed below` : "None") : `${current.length} · ${prescribedCount} prescribed, ${ownCount} you added`
-  + (helperCount > 0 ? `, ${helperCount} added by someone caring for you` : "")
+export const currentSummary = (
+  { current, elsewhere, prescribedCount, ownCount, helperCount, clinicianCount, unsourcedCount }: MedicationLists,
+  subject?: string,
+): string =>
+  current.length === 0 ? (elsewhere.length > 0 ? `${elsewhere.length} · all from another health system, listed below` : "None")
+    : `${current.length} · ${prescribedCount} prescribed, ${ownCount} ${subject ? `added by ${subject}` : "you added"}`
+  + (helperCount > 0 ? `, ${helperCount} added by someone caring for ${subject ?? "you"}` : "")
   + (clinicianCount > 0 ? `, ${clinicianCount} recorded by a clinician` : "")
   + (unsourcedCount > 0 ? `, ${unsourcedCount} with no recorded source` : "");
 

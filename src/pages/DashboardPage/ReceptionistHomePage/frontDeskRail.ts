@@ -2,6 +2,11 @@ import type { Communication, CommunicationRequest, Reference } from 'fhir/r4';
 import type { FormSubmission } from '../../../services/FormSubmissionsService';
 import { submissionFormLabel } from '../FormSubmissionsPage/formLabel';
 import type { RailMessage } from './FrontDeskRailColumn';
+import { isEncounterRoomThreadRequest } from '../../../utils/messaging/roomThread';
+import { messagePreview, type ThreadMessageReadState } from '../../../utils/messaging/messagePreview';
+import { FRONT_DESK_POOL_KEY, getThreadPoolKey } from '../../../utils/messaging/poolThread';
+import { isDismissedBy } from '../../../utils/messageDismissal';
+import type { StaffPass } from '../../../utils/messaging/threadPasses';
 
 /**
  * - the rail's two rules: which threads are OWED a reply, and which roles the "On today" filter
@@ -41,9 +46,8 @@ export const latestMessageIn = (messages: readonly Communication[]): Communicati
  * "latest" is the last word spoken, those are the same test - which is why this reads the newest message
  * rather than scanning for a reply after some marker.
  *
- * A thread with NO messages falls back to who OPENED it, and that direction matters: a patient who
- * started a conversation and whose first words have not arrived as a `Communication` yet is still owed an
- * answer. Treating an empty thread as answered would hide exactly the newest request.
+ * An ordinary conversation without message rows uses the sender of its request. A video visit creates
+ * its thread when people join the room, so only a message from the visit can make it owe a reply.
  */
 export const threadAwaitsOurReply = (
   request: CommunicationRequest,
@@ -51,6 +55,7 @@ export const threadAwaitsOurReply = (
   isOurs: (reference?: string) => boolean,
 ): boolean => {
   const latest = latestMessageIn(messages);
+  if (!latest && isEncounterRoomThreadRequest(request)) return false;
   const speaker: Reference | undefined = latest?.sender ?? request.sender;
   // An unattributable last word counts as OWED. The alternative - assuming we answered - silently
   // drops a real thread off the only surface that lists it, and the failure directions are not
@@ -75,8 +80,7 @@ export const threadAwaitsOurReply = (
  * the thread for free: it is a different `Communication`, it carries no dismissal, and the answer flips
  * back on its own. There is no marker to expire and no state that can go stale.
  *
- * **An empty thread cannot be dismissed**, and that is correct rather than an omission - there is no
- * message to mark, and a thread whose first words have not arrived yet is exactly the newest request.
+ * Dismissal requires a message to mark. An ordinary patient request can still await a reply before such a message arrives.
  */
 export const threadNeedsMyReply = (
   request: CommunicationRequest,
@@ -85,6 +89,73 @@ export const threadNeedsMyReply = (
   isDismissedByMe: (message: Communication | undefined) => boolean,
 ): boolean =>
   threadAwaitsOurReply(request, messages, isOurs) && !isDismissedByMe(latestMessageIn(messages));
+
+/**
+ * Whether this thread is owed a reply by me now: the rail's own decision for one thread. A front-desk thread whose
+ * latest message was passed to a clinician is theirs, not the desk's.
+ */
+export const threadOwedToMe = (
+  request: CommunicationRequest,
+  messages: readonly Communication[],
+  isOurs: (reference?: string) => boolean,
+  isDismissedByMe: (message: Communication | undefined) => boolean,
+  staffPasses?: readonly StaffPass[],
+): boolean => {
+  if (!threadNeedsMyReply(request, messages, isOurs, isDismissedByMe)) return false;
+  if (!staffPasses?.length || getThreadPoolKey(request) !== FRONT_DESK_POOL_KEY) return true;
+  const latest = latestMessageIn(messages);
+  const messageAt = Date.parse((latest ? latest.sent : request.authoredOn) ?? '');
+  return !staffPasses.some(({ messageId, passedAt }) => {
+    // Only passes recorded before the message ID was stored use the old timestamp.
+    if (messageId === undefined) return Date.parse(passedAt) >= messageAt;
+    return latest ? latest.id === messageId : messageId === null;
+  });
+};
+
+export interface ReplyRail {
+  items: RailMessage[];
+  pending: boolean;
+}
+
+interface ReplyThreadRead {
+  messages: readonly Communication[];
+  state?: ThreadMessageReadState;
+  unread: boolean;
+  staffPasses?: readonly StaffPass[];
+}
+
+export const buildReplyRail = (
+  requests: readonly CommunicationRequest[],
+  readThread: (request: CommunicationRequest) => ReplyThreadRead,
+  identify: (request: CommunicationRequest) => Pick<RailMessage, 'name' | 'reference'>,
+  isOurs: (reference?: string) => boolean,
+  isDismissedByMe: (message: Communication | undefined) => boolean,
+): ReplyRail => {
+  let pending = false;
+  const items = requests.flatMap((request) => {
+    const { messages, state = 'pending', unread, staffPasses } = readThread(request);
+    // Only a complete read can show the thread does not need us; any other read leaves the count open.
+    if (state !== 'complete') pending = true;
+    if (!threadOwedToMe(request, messages, isOurs, isDismissedByMe, staffPasses)) return [];
+    const latest = latestMessageIn(messages);
+    const message = messagePreview(request, messages, state);
+    if (message === undefined) return [];
+
+    const { name, reference } = identify(request);
+    const timestamp = (latest && timeOf(latest)) || Date.parse(request.authoredOn || request.meta?.lastUpdated || '') || 0;
+    return [{
+      id: request.id || `${name}-${timestamp}`,
+      name,
+      reference,
+      message,
+      unread,
+      timestamp,
+      latestMessageId: latest?.id,
+    }];
+  });
+  items.sort((a, b) => Number(b.unread) - Number(a.unread) || b.timestamp - a.timestamp || a.name.localeCompare(b.name));
+  return { items, pending };
+};
 
 const PATIENT_SIDE_PREFIXES = ['Patient/', 'RelatedPerson/'];
 
@@ -100,6 +171,18 @@ export const isStaffSide = (reference?: string): boolean =>
 export const isSelf = (currentStaffReference: string | undefined) =>
   (reference?: string): boolean =>
     Boolean(reference) && reference === currentStaffReference;
+
+/**
+ * Whether a staff member owes a reply on one of their own conversations. A front desk conversation passed
+ * to them is theirs to read only: the desk answers it, so it is never counted as awaiting their reply.
+ */
+export const owesMyReply = (
+  request: CommunicationRequest,
+  messages: readonly Communication[],
+  selfReference: string | undefined,
+): boolean =>
+  getThreadPoolKey(request) !== FRONT_DESK_POOL_KEY
+  && threadNeedsMyReply(request, messages, isSelf(selfReference), (message) => isDismissedBy(message, selfReference));
 
 /** "3 patients awaiting reply" - the header states the fact. Singular at one. */
 /**
@@ -138,6 +221,14 @@ export interface RoleFilterOption {
   count: number;
 }
 
+type ScheduledPerson = { id: string; practitionerId: string };
+
+const scheduledPersonKey = ({ id, practitionerId }: ScheduledPerson): string =>
+  practitionerId ? `Practitioner/${practitionerId}` : `Shift/${id}`;
+
+export const countScheduledPeople = (roster: readonly ScheduledPerson[]): number =>
+  new Set(roster.map(scheduledPersonKey)).size;
+
 /**
  * The role filter's options, DERIVED FROM TODAY'S ROTA.
  *
@@ -146,19 +237,21 @@ export interface RoleFilterOption {
  * filters to an empty list reads as "nobody is in today" rather than "that role is not on the rota".
  * The counts sit in the option text so that is self-evident before you pick one.
  */
-export const roleFilterOptions = (roles: readonly string[]): RoleFilterOption[] => {
-  const counts = new Map<string, number>();
-  for (const role of roles) {
-    const key = role.trim();
-    if (!key) continue;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+export const roleFilterOptions = (roster: readonly (ScheduledPerson & { role: string })[]): RoleFilterOption[] => {
+  const peopleByRole = new Map<string, Set<string>>();
+  for (const item of roster) {
+    const role = item.role.trim();
+    if (!role) continue;
+    const people = peopleByRole.get(role) ?? new Set<string>();
+    people.add(scheduledPersonKey(item));
+    peopleByRole.set(role, people);
   }
 
   return [
-    { label: 'All roles', count: roles.length },
-    ...[...counts.entries()]
+    { label: 'All roles', count: countScheduledPeople(roster) },
+    ...[...peopleByRole.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([role, count]) => ({ role, label: `${role} (${count})`, count })),
+      .map(([role, people]) => ({ role, label: `${role} (${people.size})`, count: people.size })),
   ];
 };
 
@@ -182,7 +275,6 @@ export const formatRelativeAge = (timestamp: number, now = Date.now()) => {
 /** Newest first; the submitter's own name leads, and the form it came from carries the preview. */
 export const buildFormSubmissionItems = (
   submissions: readonly FormSubmission[],
-  now = Date.now(),
 ): RailMessage[] =>
   [...submissions]
     .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
@@ -193,7 +285,7 @@ export const buildFormSubmissionItems = (
         id: submission.submissionId,
         name: submission.submitterContact?.name?.trim() || "Anonymous",
         message: preview ? `${form} — ${preview}` : form,
-        age: formatRelativeAge(Date.parse(submission.createdAt) || 0, now),
+        timestamp: Date.parse(submission.createdAt) || 0,
         unread: false,
       };
     });

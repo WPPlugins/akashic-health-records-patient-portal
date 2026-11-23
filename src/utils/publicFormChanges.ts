@@ -60,6 +60,9 @@ const differences = (live: Placed, draft: Placed, byId: Map<string, Placed>): st
     if ((was.text ?? '') !== (now.text ?? '')) details.push(`Wording was "${labelOf(was)}"`);
     if (was.type !== now.type) details.push(`Answer type ${was.type} is now ${now.type}`);
     if (!!was.required !== !!now.required) details.push(now.required ? 'Now required' : 'No longer required');
+    if (!!was.hidden !== !!now.hidden) details.push(now.hidden ? 'Now hidden' : 'Now visible');
+    if (!same(was.urlParameter, now.urlParameter)) details.push(now.urlParameter ? 'URL parameter changed' : 'URL parameter removed');
+    if (!same(was.startingAnswer, now.startingAnswer)) details.push('Initial answer changed');
     if (!same(was.answerOption, now.answerOption)) {
         const labels = choices(now);
         if (!labels.length) details.push('Choices removed');

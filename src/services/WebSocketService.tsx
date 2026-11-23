@@ -4,6 +4,7 @@ import { useHttpService } from './HttpService';
 import { environment } from '../environments/environment.ts';
 import { usePatientServiceContext } from './PatientService.tsx';
 import { HEARTBEAT_SECONDS } from './presenceConstants';
+import { FRONT_DESK_TASK_QUERY, isFrontDeskWorkspace } from '../utils/deskDiagnosticTasks';
 
 const WS_URL = environment.websocketApi;
 
@@ -17,7 +18,8 @@ interface WebSocketContextType {
 }
 
 export const useWebSocketService = () => {
-    const { currentUser, wpOrganization, userRole, USER_ROLES } = useAuthServiceContext();
+    const { currentUser, wpOrganization, userRole, USER_ROLES, selectedWorkspace } = useAuthServiceContext();
+    const frontDesk = isFrontDeskWorkspace({ selectedWorkspace, userRole });
     const { post } = useHttpService();
     const { patientState } = usePatientServiceContext();
     const ws = useRef<WebSocket | null>(null);
@@ -55,6 +57,7 @@ export const useWebSocketService = () => {
         patientState?.id ?? '',
         wpOrganization.current?.id ?? '',
         userRole ?? '',
+        frontDesk,
     ].join('|');
 
     /**
@@ -62,8 +65,8 @@ export const useWebSocketService = () => {
  * objects from the deps without this would close over whatever they were on the render that last
  * changed the key - a stale-closure bug that shows up as a socket opened for the previous patient.
  */
-    const latest = useRef({ currentUser, patientState, wpOrganization, userRole });
-    latest.current = { currentUser, patientState, wpOrganization, userRole };
+    const latest = useRef({ currentUser, patientState, wpOrganization, userRole, frontDesk });
+    latest.current = { currentUser, patientState, wpOrganization, userRole, frontDesk };
 
     const subscribe = useCallback((channel: string, callback: (data: any) => void) => {
         if (!channels.current.has(channel)) {
@@ -146,7 +149,8 @@ export const useWebSocketService = () => {
             // the identity + org the server verified at mint time, so no other query params are needed.
             let ticket: string | undefined;
             try {
-                const res = await post<{ ticket: string }>(`${environment.apiUrl}/ws-ticket`, {});
+                const query = live.frontDesk ? `?${FRONT_DESK_TASK_QUERY}` : '';
+                const res = await post<{ ticket: string }>(`${environment.apiUrl}/ws-ticket${query}`, {});
                 ticket = res?.ticket;
             } catch (error) {
                 console.error('Failed to obtain WebSocket handshake ticket', error);
@@ -155,7 +159,7 @@ export const useWebSocketService = () => {
             if (!ticket) {
                 return;
             }
-            if (token !== creation.current) {
+            if (token !== creation.current || live.frontDesk !== latest.current.frontDesk) {
                 return;
             }
             ws.current = new WebSocket(`${WS_URL}?ticket=${encodeURIComponent(ticket)}`);
@@ -172,6 +176,7 @@ export const useWebSocketService = () => {
             };
 
             ws.current.onmessage = (event) => {
+                if (live.frontDesk !== latest.current.frontDesk) return;
                 try {
                     const { action, data } = JSON.parse(event.data);
 

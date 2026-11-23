@@ -35,6 +35,7 @@ interface DocumentReferenceModalProps {
     onSuccess?: (documentReference: DocumentReference) => void;
     onError?: (error: string) => void;
     title?: string;
+    visitContext?: { patientName: string; when?: string };
     isRoot?: boolean;
     /** Read at the moment of writing, so a submit still validating when access is lost writes nothing. */
     mayWrite?: () => boolean;
@@ -54,6 +55,7 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
                                                                                   onSuccess,
                                                                                   onError,
                                                                                   title,
+                                                                                  visitContext,
                                                                                   isRoot = false,
                                                                                   mayWrite,
                                                                                   confirmWrite,
@@ -256,13 +258,18 @@ export const DocumentReferenceModal: React.FC<DocumentReferenceModalProps> = ({
                             onClick={handleSubmit(onSubmit, onInvalid)}
                             disabled={submitting}
                         >
-                            {isNew ? 'Create' : 'Update'}
+                            {isNew ? (visitContext ? 'Save document' : 'Create') : 'Update'}
                         </button>
                     </FlexItem>
                     )}
                 </Flex>
             ]}
         >
+            {visitContext && (
+                <p className="mb-4 text-sm text-muted-foreground">
+                    {visitContext.patientName}{visitContext.when ? ` · Visit on ${visitContext.when}` : ''}
+                </p>
+            )}
             <FormProvider {...methods}>
                 <form>
                     {archived && isArchived(shown) && <ArchivedNotice resource={shown} />}

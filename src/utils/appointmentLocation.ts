@@ -1,5 +1,8 @@
-import { Appointment, Location } from "fhir/r4";
+import type { Appointment, Location, Reference } from "fhir/r4";
 import { isVirtualLocation } from "./roomLocation";
+
+export const APPOINTMENT_LOCATION_NOT_LISTED = "Location not listed";
+export const APPOINTMENT_LOCATION_CHECKING = "Checking location…";
 
 // FHIR R4 has no `Appointment.location` element - the site rides in `participant[].actor` as a
 // `Location/<id>` reference, next to the Practitioner, PractitionerRole and Patient actors. The
@@ -10,6 +13,8 @@ import { isVirtualLocation } from "./roomLocation";
 // This matters beyond tidiness now that a telehealth visit IS a Location: showing the
 // org there would tell a patient booked into a Video Visit to attend a physical building.
 
+export const VIDEO_VISIT_LABEL = "Video visit";
+
 /** The `Location/...` participant on an appointment, if it has one. */
 const findLocationParticipant = (appointment: Appointment) =>
   appointment.participant?.find((participant) =>
@@ -19,25 +24,26 @@ const findLocationParticipant = (appointment: Appointment) =>
     participant.actor?.reference?.startsWith("Location/"),
   );
 
-/**
- * The name to show in an appointment's location slot.
- *
- * Falls back to `organizationName` when the appointment names no location - appointments booked
- * before locations were captured have no Location participant, and the owning organization is the
- * best "where" we have for them. A Location participant with no usable display falls back the same
- * way: a blank where the site should be reads as deliberate, which is worse than naming the org.
- */
+/** Patient-facing label for a location reference and its matching record, when available. */
+export const getAppointmentLocationDisplay = (
+  locationRef: Reference | undefined,
+  locations: readonly Location[] = [],
+): string | undefined => {
+  const id = locationRef?.reference?.split("/")[1];
+  const location = id ? locations.find((candidate) => candidate.id === id) : undefined;
+  if (location && isVirtualLocation(location)) return VIDEO_VISIT_LABEL;
+
+  const display = locationRef?.display?.trim();
+  // Older appointments can be displayed before the matching Location record is available.
+  if (!location && display && /^video visits?$/i.test(display)) return VIDEO_VISIT_LABEL;
+  return display || location?.name?.trim() || undefined;
+};
+
+/** Names the appointment's location, falling back to its practice when needed. */
 export const getAppointmentLocationName = (
   appointment: Appointment,
   organizationName: string | undefined,
   locations: readonly Location[] = [],
-): string => {
-  const participant = findLocationParticipant(appointment);
-  // A virtual Location's name is the admin's label for it; the visit itself is a video visit.
-  const id = participant?.actor?.reference?.split("/")[1];
-  const location = id ? locations.find((candidate) => candidate.id === id) : undefined;
-  if (location && isVirtualLocation(location)) return "Video visit";
-  const locationDisplay = participant?.actor?.display?.trim();
-
-  return locationDisplay || organizationName?.trim() || "";
-};
+): string => getAppointmentLocationDisplay(findLocationParticipant(appointment)?.actor, locations)
+  ?? organizationName?.trim()
+  ?? "";

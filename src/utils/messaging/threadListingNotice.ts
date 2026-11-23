@@ -8,15 +8,13 @@ export interface ThreadListingRankInput {
     state: ThreadListingState;
     /** The current acting-as refusal. Staff have no helper grant to refuse, so this is patient-only. */
     refused?: boolean;
-    /** A no-practice helper's own grant: 'pending' while it is read, 'unknown' when it could not be. */
-    helperGrantState?: 'pending' | 'unknown';
 }
 
-export const rankThreadListing = ({ state, refused, helperGrantState }: ThreadListingRankInput): ThreadListingRank => {
+export const rankThreadListing = ({ state, refused }: ThreadListingRankInput): ThreadListingRank => {
     if (refused) return 'refused';
-    if (helperGrantState === 'pending' || state === 'pending') return 'pending';
+    if (state === 'pending') return 'pending';
     if (state === 'unknown') return 'unknown';
-    if (state === 'failed' || helperGrantState === 'unknown') return 'failed';
+    if (state === 'failed') return 'failed';
     if (state === 'partial') return 'partial';
     return 'complete';
 };

@@ -1,8 +1,11 @@
+import { DEFAULT_SLOT_INCREMENT_MINUTES, slotStartTimes, windowEndOnDay } from '../config/scheduleSlotIncrement';
+
 export interface BookingBlock {
   scheduleId: string;
   practitionerRoleId: string;
   locationRef?: { reference?: string; display?: string };
   serviceRef?: { id: string; display: string };
+  slotIncrement?: number;
 }
 
 export interface AvailabilityWindow {
@@ -16,7 +19,13 @@ export interface TaggedAvailabilityWindow extends AvailabilityWindow {
 
 export interface UnionAvailability {
   events: TaggedAvailabilityWindow[];
-  resolveBlockForSlot: (dateStr: string, startTimeHHmm: string) => BookingBlock | undefined;
+  resolveBlockForSlot: (dateStr: string, startTimeHHmm: string, bounds: StartBounds) => BookingBlock | undefined;
+}
+
+export interface StartBounds {
+  durationMinutes: number;
+  earliest: Date;
+  latest?: Date;
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -49,23 +58,41 @@ export function buildUnionAvailability(
     })),
   );
 
-  // Resolver function that finds the block whose window contains the given slot
-  const resolveBlockForSlot = (dateStr: string, startTimeHHmm: string): BookingBlock | undefined => {
-    // Build the slot instant in ISO format (timezone-naive local time)
-    const slotInstant = new Date(`${dateStr}T${startTimeHHmm}:00`);
-
-    // Find the tagged event where slot >= start && slot < end
-    const matchingEvent = events.find((e) => {
-      const windowStart = new Date(e.start);
-      const windowEnd = new Date(e.end);
-      return slotInstant >= windowStart && slotInstant < windowEnd;
-    });
-
-    return matchingEvent?.block;
-  };
+  // The block whose own window offered the time, so the label, review and booking name the schedule that offered it.
+  const resolveBlockForSlot = (dateStr: string, startTimeHHmm: string, bounds: StartBounds): BookingBlock | undefined =>
+    events.find((window) => windowStarts(window, dateStr, bounds).includes(startTimeHHmm))?.block;
 
   return {
     events,
     resolveBlockForSlot,
   };
+}
+
+/**
+ * The times one window offers on a day: on its own block's grid, with the whole visit inside the window and the
+ * time within the booking bounds. The date list, the Time list and the booked block all read this one rule.
+ */
+export function windowStarts(
+  window: AvailabilityWindow & { block: Pick<BookingBlock, 'slotIncrement'> },
+  dateStr: string,
+  bounds: StartBounds,
+): string[] {
+  const opens = localIso(new Date(window.start));
+  const closes = localIso(new Date(window.end));
+  if (opens.slice(0, 10) !== dateStr) return [];
+  const opensAt = new Date(window.start).getTime();
+  const closesAt = new Date(window.end).getTime();
+  const to = windowEndOnDay(dateStr, closes.slice(0, 10), closes.slice(11, 16));
+  return slotStartTimes(opens.slice(11, 16), to, window.block.slotIncrement ?? DEFAULT_SLOT_INCREMENT_MINUTES).filter((slot) => {
+    const at = new Date(`${dateStr}T${slot}:00`).getTime();
+    return at >= opensAt && at + bounds.durationMinutes * 60_000 <= closesAt
+      && at >= bounds.earliest.getTime() && (!bounds.latest || at <= bounds.latest.getTime());
+  });
+}
+
+/** Whether this block can offer any start under the same rules as the patient date list. */
+export function blockHasOnlineStart(events: AvailabilityWindow[], slotIncrement: number, bounds: StartBounds): boolean {
+  return events.some((event) => splitAtLocalMidnight(event).some((window) =>
+    windowStarts({ ...window, block: { slotIncrement } }, localIso(new Date(window.start)).slice(0, 10), bounds).length > 0,
+  ));
 }

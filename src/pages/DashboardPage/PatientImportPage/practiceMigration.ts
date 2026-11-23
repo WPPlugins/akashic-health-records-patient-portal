@@ -99,6 +99,7 @@ const patients = (count: number) => `${count} ${count === 1 ? 'patient' : 'patie
 
 /** Where an import stands. A settled run is said to be finished alone only when it left nothing out. */
 export function migrationStateLabel(status: MigrationStatus): string {
+    if (status.state === 'roster-review' && status.roster?.reviewed) return 'Getting ready to bring in records';
     if (status.state !== 'settled') return STATE_LABELS[status.state];
     const { failed, heldForAccess, unsupported, foreign } = status.counts;
     const gaps = [

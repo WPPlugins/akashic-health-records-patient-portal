@@ -7,13 +7,15 @@ import EditPractitionerProfile from './EditProfilePage/EditPractitionerProfile/E
 import ProofingBanner from '../../../components/ProofingBanner/ProofingBanner.tsx';
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import { useMyProxies } from '../../../hooks/useMyProxies';
+import { patientAccountLabel } from '../../../utils/patientAccountLabel';
+import { PATIENT_PAGE_LABELS } from '../patientPageLabels';
 import { describeProxyCannotEditProfile, mayEditProfileAsProxy, proxyStanding } from '../../../utils/proxyFormAuthority';
 
 const ProfilePage = () => {
     const { currentUser, practitionerRoles, isLoading, actingAs } = useAuthServiceContext();
     const { patientState } = usePatientServiceContext();
     // Only a patient sign-in fetches this list; for anyone else it is empty.
-    const { proxies, listAnswered } = useMyProxies();
+    const { proxies, listAnswered, error: proxyListError } = useMyProxies();
 
     if (isLoading) {
         return (
@@ -36,6 +38,8 @@ const ProfilePage = () => {
             />
         );
     }
+
+    const title = patientAccountLabel(PATIENT_PAGE_LABELS.profile, actingAs);
 
     if (currentUser.fhir.resourceType === 'Patient') {
         /*
@@ -67,6 +71,11 @@ const ProfilePage = () => {
              * with a 403. The same sections render with no Edit control and no photo card.
              */
             const careTier = proxyStanding(proxies, actingAs.relatedPersonId, listAnswered);
+            // Until this helper's own link has answered, the profile shows without edit controls,
+            // so a helper who may not edit is never offered them. A failed read keeps the open fallback below.
+            if (careTier === undefined && !listAnswered && !proxyListError) {
+                return <FhirPatientDisplay patient={patientState} asModal={false} pageTitle={title} readOnly />;
+            }
             if (!mayEditProfileAsProxy(careTier)) {
                 return (
                     <div className="space-y-3">
@@ -75,7 +84,7 @@ const ProfilePage = () => {
                                 {describeProxyCannotEditProfile(actingAs.subjectName)}
                             </span>
                         </DismissibleAlert>
-                        <FhirPatientDisplay patient={patientState} asModal={false} readOnly />
+                        <FhirPatientDisplay patient={patientState} asModal={false} pageTitle={title} readOnly />
                     </div>
                 );
             }
@@ -84,6 +93,7 @@ const ProfilePage = () => {
                 <FhirPatientDisplay
                     patient={patientState}
                     asModal={false}
+                    pageTitle={title}
                     showEditButton={false}
                 />
             );
@@ -93,6 +103,7 @@ const ProfilePage = () => {
             <FhirPatientDisplay
                 patient={(patientState ?? currentUser.fhir) as Patient}
                 asModal={false}
+                pageTitle={title}
                 showEditButton={false}
             />
         );
@@ -101,6 +112,7 @@ const ProfilePage = () => {
     if (currentUser.fhir.resourceType === 'RelatedPerson') {
         return (
             <div className="space-y-3">
+                <h1 className="ahr-view-title">{title}</h1>
                 <ProofingBanner />
                 <FhirRelatedPersonDisplay
                     relatedPerson={currentUser.fhir as RelatedPerson}

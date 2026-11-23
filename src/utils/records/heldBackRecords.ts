@@ -1,4 +1,5 @@
 import type { FhirResource } from "fhir/r4";
+import { mixedAllergyName } from "../allergyPlaceholder";
 
 /** What a held-back record is, in the words the chart uses for one of its kind. */
 const TYPE_WORD: Record<string, string> = {
@@ -27,6 +28,8 @@ const day = (value: unknown): string | undefined => (typeof value === "string" &
 export function recordName(resource: FhirResource): string | undefined {
   const r = resource as unknown as Record<string, unknown>;
   switch (resource.resourceType) {
+    case "AllergyIntolerance":
+      return mixedAllergyName(resource) ?? said(resource.code);
     case "Immunization":
       return said(r.vaccineCode as Concept);
     case "MedicationRequest":

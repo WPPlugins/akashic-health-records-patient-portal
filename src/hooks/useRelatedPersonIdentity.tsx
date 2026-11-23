@@ -1,7 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { ContactPoint, HumanName } from 'fhir/r4';
 import { useRelatedPersonServiceContext } from '../services';
 import type { ProofingStatusValue } from '../services/ProofingService.tsx';
+import type { RelatedPersonIdentity } from '../services/RelatedPersonService.tsx';
+import { onViewerChange, viewerEpoch } from '../utils/writeThroughHold';
+import { useRereadWhileInvited } from './useRereadWhileInvited';
+import { useRereadOnReturn } from './useRereadOnReturn';
 
 export interface UseRelatedPersonIdentityResult {
     name?: HumanName[];
@@ -25,46 +29,72 @@ export interface UseRelatedPersonIdentityResult {
 // home-patient link) rather than throwing - callers should treat `{ name: undefined, contact:
 // undefined }` as "unavailable" and fall back to something else they already have (e.g. the
 // relationship label), never render `NaN`/blank demographics.
-export const useRelatedPersonIdentity = (id: string | undefined | null, localName?: HumanName[]): UseRelatedPersonIdentityResult => {
+export const useRelatedPersonIdentity = (
+    id: string | undefined | null,
+    localName?: HumanName[],
+    { followFirstSignIn = false, confirmedJoins, rereadOnReturn = false }: {
+        followFirstSignIn?: boolean;
+        confirmedJoins?: Map<string, boolean>;
+        /** Read again when the person comes back to the page, so a verification finished meanwhile shows. */
+        rereadOnReturn?: boolean;
+    } = {},
+): UseRelatedPersonIdentityResult => {
     const { fetchRelatedPersonIdentity } = useRelatedPersonServiceContext();
-    // Every answer is stamped with the id it was read for. Until the answer for THIS id arrives the
-    // hook says it is loading, so switching from one person to another can never show the first
-    // person's name or verification under the second, nor let a late first answer land on the second.
+    const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
     const [answer, setAnswer] = useState<IdentityAnswer | null>(null);
+    const current = answer && answer.id === id && answer.viewer === viewer ? answer : null;
+    const joined = id ? confirmedJoins?.get(id) ?? current?.joined : undefined;
+    const publish = useCallback((identity: RelatedPersonIdentity) => {
+        if (!id || viewer !== viewerEpoch()) return;
+        if (confirmedJoins && typeof identity?.joined === 'boolean' && confirmedJoins.get(id) !== true) {
+            confirmedJoins.set(id, identity.joined);
+        }
+        setAnswer({ ...identity, id, viewer, failed: false });
+    }, [id, viewer, confirmedJoins]);
 
+    // A return reruns the read below, so it keeps that read's abort and checks: a reply for an earlier
+    // link is dropped, and the answer on screen stays until the new one lands. While the first-sign-in
+    // reread below is following this link, its read on return carries the same answer, so this one waits.
+    const followingSignIn = followFirstSignIn && joined === false;
+    const [returns, setReturns] = useState(0);
+    useRereadOnReturn(useCallback(() => setReturns((count) => count + 1), []), rereadOnReturn && Boolean(id) && !followingSignIn);
     useEffect(() => {
-        if (!id) return;
-        let cancelled = false;
+        if (!id || viewer !== viewerEpoch()) return;
+        const controller = new AbortController();
+        const stillCurrent = () => !controller.signal.aborted && viewer === viewerEpoch();
 
-        fetchRelatedPersonIdentity(id)
+        fetchRelatedPersonIdentity(id, controller.signal)
             .then((identity) => {
-                if (cancelled) return;
-                setAnswer({ id, name: identity?.name, contact: identity?.contact, proofingStatus: identity?.proofingStatus, joined: identity?.joined, failed: false });
+                if (stillCurrent()) publish(identity);
             })
             .catch((error: unknown) => {
-                if (cancelled) return;
+                if (!stillCurrent()) return;
                 console.error('Failed to load related person identity:', error);
-                setAnswer({ id, failed: true });
+                setAnswer(previous => previous?.id === id && previous.viewer === viewer ? previous : { id, viewer, failed: true });
             });
 
-        return () => {
-            cancelled = true;
-        };
-    }, [id, fetchRelatedPersonIdentity]);
+        return () => controller.abort();
+    }, [id, viewer, fetchRelatedPersonIdentity, publish, returns]);
+
+    // A new account can sign in without changing its already-active RelatedPerson link.
+    useRereadWhileInvited(followingSignIn, async (stillCurrent, signal) => {
+        if (!id || viewer !== viewerEpoch()) return;
+        const identity = await fetchRelatedPersonIdentity(id, signal);
+        if (stillCurrent() && viewer === viewerEpoch() && typeof identity?.joined === 'boolean') {
+            publish(identity);
+        }
+    });
 
     const savedName = localName?.some(name => name.text?.trim() || name.family?.trim() || name.given?.some(part => part.trim()))
         ? localName : undefined;
     if (!id) return { loading: false, failed: false };
-    if (!answer || answer.id !== id) return { name: savedName, loading: true, failed: false };
-    return { name: savedName ?? answer.name, contact: answer.contact, proofingStatus: answer.proofingStatus, joined: answer.joined, loading: false, failed: answer.failed };
+    if (!current) return { name: savedName, joined, loading: true, failed: false };
+    return { name: savedName ?? current.name, contact: current.contact, proofingStatus: current.proofingStatus, joined, loading: false, failed: current.failed };
 };
 
-interface IdentityAnswer {
+interface IdentityAnswer extends RelatedPersonIdentity {
     id: string;
-    name?: HumanName[];
-    contact?: ContactPoint[];
-    proofingStatus?: ProofingStatusValue;
-    joined?: boolean;
+    viewer: number;
     failed: boolean;
 }
 

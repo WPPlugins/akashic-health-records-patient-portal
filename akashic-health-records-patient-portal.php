@@ -4,7 +4,7 @@
  * Plugin Name: Akashic Health Records Patient Portal
  * Plugin URI: https://akashic.health
  * Description: Patient and staff portals for appointments, health records, forms, and messaging through Akashic.
- * Version: 1.1.6
+ * Version: 1.1.7
  * Requires at least: 6.6
  * Requires PHP: 7.4
  * Author: Code Monkeys LLC
@@ -16,7 +16,7 @@
 
 defined('ABSPATH') || exit;
 
-define('AKASHERE_VERSION', '1.1.6');
+define('AKASHERE_VERSION', '1.1.7');
 define('AKASHERE_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AKASHERE_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AKASHERE_PLUGIN_BASENAME', plugin_basename(__FILE__));

@@ -1,4 +1,5 @@
 import type { Communication } from 'fhir/r4';
+import { onBehalfOf } from './messaging/sentOnBehalfBy';
 
 export interface ThreadSummary {
   preview: string;
@@ -36,12 +37,17 @@ const textOf = (c: Communication): string => c.payload?.find((p) => p.contentStr
 // `unnamedAuthor` is a reference the row itself does not name (withheld, unreadable or still loading): a message
 // it sent is previewed without the stored display, so the line under the row cannot name whom the row withholds.
 // Matched by reference only; every other author keeps their name.
-export interface PreviewOptions { othersUnnamed?: boolean; unnamedAuthor?: string }
+// `helperRef` is the reader's own RelatedPerson while switched in: a message stamped as theirs is "You", as in the thread.
+export interface PreviewOptions { othersUnnamed?: boolean; unnamedAuthor?: string; helperRef?: string }
 
 const previewOf = (last: Communication | undefined, selfRef?: string | null, options?: PreviewOptions): string => {
   if (!last) return '';
   const author = last.sender?.reference;
-  const senderName = selfRef && author === selfRef
+  // A caregiver writes as the patient, so only the patient's own rows tell them apart; staff rows keep their naming.
+  const helper = selfRef && author === selfRef ? onBehalfOf(last) : undefined;
+  const senderName = helper
+    ? (options?.helperRef && helper.helperReference === options.helperRef ? 'You' : helper.helperName)
+    : selfRef && author === selfRef
     ? 'You'
     : options?.othersUnnamed || (options?.unnamedAuthor && author === options.unnamedAuthor)
       ? undefined

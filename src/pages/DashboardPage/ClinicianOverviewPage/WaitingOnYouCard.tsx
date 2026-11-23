@@ -39,7 +39,8 @@ export const WaitingOnYouCard: React.FC<Props> = ({ work, openRowId, onOpenRow, 
     // an answer that was never coming and rendered nothing at all. An unreadable source renders the
     // card and is NAMED on it - the reader learns their list is incomplete, which is the one thing they
     // can act on.
-    const incomplete = work.unreadable.length > 0 || work.partial.length > 0;
+    // A refusal that blocks the all-clear leaves the list unchecked, so it reads as incomplete too.
+    const incomplete = work.unreadable.length > 0 || work.partial.length > 0 || (work.refused.length > 0 && !work.nothingOwed);
     if (work.rows.length === 0 && !work.nothingOwed && !incomplete) return null;
 
     if (compact) {
@@ -77,6 +78,8 @@ export const WaitingOnYouCard: React.FC<Props> = ({ work, openRowId, onOpenRow, 
                 ? `At least ${total} waiting on you — ${work.unreadable.join(' and ')} could not be checked`
                 : work.partial.length > 0
                 ? `At least ${total} waiting on you — ${work.partial.join(' and ')} could only be partly checked`
+                : incomplete
+                ? `At least ${total} waiting on you`
                 : `${total} waiting on you${deadline ? ` — ${deadline}` : ''}`;
 
         // The rail has no room for the notice, so the refusal travels in the sentence the button already speaks.
@@ -87,9 +90,10 @@ export const WaitingOnYouCard: React.FC<Props> = ({ work, openRowId, onOpenRow, 
         return (
             <button
                 type="button"
-                onClick={() => { if (!work.nothingOwed) onOpenRow(work.rows[0]?.id ?? 'notes'); }}
+                // Opens only a list that has something in it; with no rows the sentence is all there is to read.
+                onClick={() => { if (work.rows[0]) onOpenRow(work.rows[0].id); }}
                 disabled={closed}
-                aria-disabled={work.nothingOwed || undefined}
+                aria-disabled={work.rows.length === 0 || undefined}
                 title={said}
                 aria-label={said}
                 className="ak-card mb-4 flex min-h-[44px] w-full flex-col items-center justify-center gap-0.5 disabled:cursor-default aria-disabled:cursor-default"

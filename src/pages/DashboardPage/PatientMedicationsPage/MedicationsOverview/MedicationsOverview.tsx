@@ -13,7 +13,9 @@ import { Button } from "../../../../components/ui/button";
 import { Skeleton } from "../../../../components/ui/skeleton";
 import { relayServerFailure } from "../../../../utils/fetchFailureMessage";
 import { usePracticeToday } from "../../../../hooks/usePracticeToday";
+import { useAuthServiceContext } from "../../../../services/AuthService";
 import { buildMedicationLists, currentSummary, fillByLine, groupByMedicine, type MedicationRow } from "./medicationRows";
+import { caregiverRecordSubject } from "../../../../utils/caregiverRecordSubject";
 import { RecordPracticeNote, recordPracticeId, useRecordPractice, useRecordPracticeView, useRetireOnPracticeChange } from "../../../../contexts/RecordPracticeContext";
 import { isFromAnotherHealthSystem } from "../../../../utils/personalRecordSource";
 import "./MedicationsOverview.css";
@@ -33,6 +35,8 @@ const FillByLine = ({ row }: { row: MedicationRow }) => {
 
 const MedicationsOverview = () => {
   const navigate = useNavigate();
+  const { actingAs } = useAuthServiceContext();
+  const subject = caregiverRecordSubject(actingAs);
   const requests = useFhirMedicationRequests();
   const statements = useFhirMedicationStatements();
   const { scope, practice } = useRecordPractice();
@@ -59,10 +63,14 @@ const MedicationsOverview = () => {
   const wholeRecord = buildMedicationLists(
     requests.medicationRequestsList,
     statements.medicationStatementsList,
+    undefined,
+    subject,
   );
   const lists = buildMedicationLists(
     practiceView.shown.filter(isRequest),
     practiceView.shown.filter(isStatement),
+    undefined,
+    subject,
   );
   const allRows = [...lists.current, ...lists.elsewhere, ...lists.other, ...lists.past];
   const selected = opening?.scope === scopeKey && !failure && requests.answered && statements.answered
@@ -73,7 +81,7 @@ const MedicationsOverview = () => {
   useEffect(() => { if (opening && !selected) setOpening(null); }, [opening, selected]);
 
   const rowButton = (row: MedicationRow) => (
-    <MedicationCard key={row.id} record={row.record} onOpen={() => setOpening({ row, scope: scopeKey })} />
+    <MedicationCard key={row.id} record={row.record} subject={subject} onOpen={() => setOpening({ row, scope: scopeKey })} />
   );
   const rows = (items: MedicationRow[], sourceNamed = false) => {
     const native = items.filter(row => !isFromAnotherHealthSystem(row.record));
@@ -103,7 +111,7 @@ const MedicationsOverview = () => {
       <span className="ak-meds__plus" aria-hidden>
         <Plus />
       </span>
-      Add a medicine you take
+      {subject ? `Add a medicine ${subject} takes` : "Add a medicine you take"}
     </button>
   );
 
@@ -111,7 +119,7 @@ const MedicationsOverview = () => {
     return (
       <EmptyState
         icon={Pill}
-        title={refused ? "Medicines are not available to you" : "We could not load your medicines"}
+        title={refused ? "Medicines are not available to you" : subject ? `We could not load medicines for ${subject}` : "We could not load your medicines"}
         description={refused ? failure : relayServerFailure(failure, "Please try again in a moment.")}
       />
     );
@@ -144,7 +152,7 @@ const MedicationsOverview = () => {
         <div className="ak-section-head ak-meds__h3">
           <h2 className="ak-section-title">Current</h2>
           {/* A count or "None" is said only once both reads answered in full. */}
-          {!loading && !incomplete && <span className="ak-section-head__count">{currentSummary(lists)}</span>}
+          {!loading && !incomplete && <span className="ak-section-head__count">{currentSummary(lists, subject)}</span>}
         </div>
         <div>
           <RecordPracticeNote view={practiceView} />
@@ -161,10 +169,10 @@ const MedicationsOverview = () => {
             <EmptyState
               size="compact"
               className="ak-card ak-meds__empty"
-              title={anyRecorded ? "No current prescriptions or reported use found" : "Nothing on your list yet"}
+              title={anyRecorded ? "No current prescriptions or medicines recorded" : subject ? `No medicines listed for ${subject} yet` : "Nothing on your list yet"}
               description={anyRecorded
-                ? "Your other medicine records are under History."
-                : "Add anything you take, including what you bought yourself."}
+                ? (subject ? `${subject}'s other medicine records are under History.` : "Your other medicine records are under History.")
+                : subject ? `Include any medicines ${subject} takes without a prescription.` : "Add anything you take, including what you bought yourself."}
             />
           )}
           {addButton}
@@ -205,7 +213,7 @@ const MedicationsOverview = () => {
         <h2 className="ak-section-title ak-meds__h3">What is not on this page</h2>
         <div className="ak-meds__aside">
           <div>
-            <b>Medicines given to you at a visit</b>
+            <b>{subject ? `Medicines given to ${subject} at a visit` : "Medicines given to you at a visit"}</b>
             <span>An injection, a drip, a dose in the room</span>
             <button type="button" className="ak-link ak-meds__link" onClick={() => navigate("/dashboard/patient")}>
               Inside the visit that gave it · My Visits &amp; Results
@@ -220,12 +228,12 @@ const MedicationsOverview = () => {
           </div>
         </div>
 
-        <h2 className="ak-section-title ak-meds__h3">If you stop taking a medication</h2>
+        <h2 className="ak-section-title ak-meds__h3">{subject ? `If ${subject} stops taking a medicine` : "If you stop taking a medication"}</h2>
         <div className="ak-meds__aside">
           <div>
-            <span>Tell your practice, so your record and your prescriptions stay right.</span>
+            <span>{subject ? "Tell their practice, so the record and prescriptions stay right." : "Tell your practice, so your record and your prescriptions stay right."}</span>
             <button type="button" className="ak-link ak-meds__link" onClick={() => navigate("/dashboard/messages?desk=1")}>
-              Message your practice
+              {subject ? "Message the practice" : "Message your practice"}
             </button>
           </div>
         </div>
@@ -235,7 +243,7 @@ const MedicationsOverview = () => {
           {selected.path && <Button variant="outline" onClick={() => navigate(selected.path as string)}>Open full record</Button>}
           {isRequest(selected.record)
             ? <FhirMedicationRequestDisplay medicationRequest={selected.record} details={details} isOpen onClose={() => setOpening(null)} />
-            : <FhirMedicationStatementDisplay medicationStatement={selected.record} details={details} isOpen onClose={() => setOpening(null)} />}
+            : <FhirMedicationStatementDisplay medicationStatement={selected.record} details={details} viewerIsPatient={!subject} isOpen onClose={() => setOpening(null)} />}
         </SheetContent>
       </Sheet>}
     </div>

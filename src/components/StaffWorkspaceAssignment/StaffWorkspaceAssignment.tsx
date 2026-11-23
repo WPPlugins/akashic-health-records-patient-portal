@@ -364,7 +364,7 @@ const StaffWorkspaceAssignment = ({
                 <>
                     <Spacer margin="4" />
                     <DismissibleAlert status="info">
-                        The Permission-based workspace starts with Profile only. Other sections are added through Role Permissions for this staff member&apos;s organization roles.
+                        Staff tools includes Profile. Other sections depend on the access you set for this person&apos;s roles in Role permissions.
                     </DismissibleAlert>
                 </>
             )}

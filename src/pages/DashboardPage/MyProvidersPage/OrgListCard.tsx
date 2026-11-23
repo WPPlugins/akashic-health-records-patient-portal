@@ -62,6 +62,7 @@ export const PracticeMark = ({ organization, size }: { organization: Organizatio
 
 export const OrgListCard = ({
   organization,
+  isProxyView = false,
   isEntryOrg,
   onRetry,
   retrying = false,
@@ -69,6 +70,7 @@ export const OrgListCard = ({
   onToggle,
 }: {
   organization: Organization;
+  isProxyView?: boolean;
   isEntryOrg: boolean;
   /** Re-reads this practice when it could not be read. Absent means there is no way to retry. */
   onRetry?: () => void;
@@ -79,6 +81,7 @@ export const OrgListCard = ({
   onToggle?: () => void;
 }) => {
   const { openBookAppointment } = useBookAppointmentDialog();
+  const careTeamLabel = isProxyView ? "the care team at this practice" : "your care team at this practice";
   const address = organization.address?.[0]
     ? formatSingleAddress(organization.address[0])
     : "";
@@ -124,7 +127,7 @@ export const OrgListCard = ({
         <div className="ahr-practice-row">
           <PracticeMark organization={organization} />
           <div className="ahr-practice-id">
-            <p className="ak-card__title ak-card__title--lead ahr-practice-name">{name || "One of your practices"}</p>
+            <p className="ak-card__title ak-card__title--lead ahr-practice-name">{name || (isProxyView ? "A practice on the patient’s record" : "One of your practices")}</p>
             {rowLine && <p className="ak-card__description ahr-practice-line">{rowLine}</p>}
           </div>
           {isEntryOrg && <span className="ak-pill ak-pill--ok">You&rsquo;re here</span>}
@@ -232,7 +235,7 @@ export const OrgListCard = ({
             </p>
           )}
           <p className="ak-card__description ahr-practice-more">
-            {isOpen ? "Showing your internal care team here" : "Expand to see your internal care team here"}
+            {isOpen ? `Showing ${careTeamLabel}` : `Expand to see ${careTeamLabel}`}
           </p>
         </div>
         {/* The deck's list draws the badge at the row's end, before its chevron (frame "Belonging to

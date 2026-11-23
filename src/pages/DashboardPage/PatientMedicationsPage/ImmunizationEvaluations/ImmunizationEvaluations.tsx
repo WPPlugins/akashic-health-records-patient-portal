@@ -27,6 +27,7 @@ import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireO
 const ImmunizationEvaluations = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const viewerIsPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const seatStanding = useSeatStanding();
     const { getImmunizationEvaluationDisplay } = useImmunizationEvaluationServiceContext();
     const { loading, error, clearError, immunizationEvaluationsList, attempted } = useFhirImmunizationEvaluations();
@@ -147,8 +148,8 @@ const ImmunizationEvaluations = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel="vaccine dose checks"
-                emptyMessage="No vaccine dose checks found."
+                resourceLabel={viewerIsPatient ? "vaccine dose reviews" : "vaccine dose checks"}
+                emptyMessage={viewerIsPatient ? "No vaccine dose reviews yet." : "No vaccine dose checks found."}
                 onDismissError={clearError}
             />
 

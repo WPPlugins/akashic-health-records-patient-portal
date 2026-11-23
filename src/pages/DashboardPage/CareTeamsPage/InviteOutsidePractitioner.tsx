@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { HttpError } from "../../../services/HttpService";
 import { mayHaveBeenWritten } from "../../../utils/fetchFailureMessage";
@@ -23,6 +23,7 @@ import type {
 
 interface InviteOutsidePractitionerProps {
   teamId: string;
+  members?: ReadonlyArray<Pick<TeamMembership, "memberRef" | "state">>;
   /** True when the OWNING PATIENT is inviting; false when a team practitioner is referring. */
   patientInitiated: boolean;
   resolveInvitee: (query: ResolveInviteeQuery) => Promise<ResolveInviteeResponse>;
@@ -77,6 +78,7 @@ const alreadyInvited = (err: unknown): boolean =>
 
 export const InviteOutsidePractitioner = ({
   teamId,
+  members,
   patientInitiated,
   resolveInvitee,
   inviteMember,
@@ -86,6 +88,13 @@ export const InviteOutsidePractitioner = ({
 }: InviteOutsidePractitionerProps) => {
   const [typed, setTyped] = useState(initialQuery ?? "");
   const [npi, setNpi] = useState("");
+  // A lookup by NPI has no address to send the invitation to, so that one is asked for instead.
+  const [inviteeEmail, setInviteeEmail] = useState("");
+  // The value the shown result answers. The invite goes to it, never to whatever the box holds now.
+  const [lookedUp, setLookedUp] = useState("");
+  // Each lookup is numbered, and editing the box retires the one in flight, so a late answer is dropped.
+  const lookupSeq = useRef(0);
+  const [looking, setLooking] = useState(false);
   const [resolved, setResolved] = useState<ResolveInviteeResponse | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -100,27 +109,41 @@ export const InviteOutsidePractitioner = ({
       setResolved(null);
       return;
     }
-    setBusy(true);
+    const mine = ++lookupSeq.current;
+    const asked = typed;
+    setLooking(true);
     setError(null);
+    setResolved(null);
+    setNpi("");
+    setInviteeEmail("");
     try {
       const result = await resolveInvitee(query);
+      if (mine !== lookupSeq.current) return;
+      setLookedUp(asked);
       setResolved(result);
       // Carry a typed NPI straight through, so the external branch does not ask for it twice.
       if (!result.found && query.npi) setNpi(query.npi);
     } catch {
-      setError("Could not look up that practitioner. Please try again.");
+      if (mine === lookupSeq.current) setError("Could not look up that practitioner. Please try again.");
     } finally {
-      setBusy(false);
+      if (mine === lookupSeq.current) setLooking(false);
     }
   };
 
   const isExternal = resolved !== null && !resolved.found;
+  const alreadyOnTeam = resolved?.found && members?.some(
+    (member) => member.memberRef === resolved.memberRef && member.state === "active",
+  );
+  const canInvite = resolved !== null && !alreadyOnTeam;
+  const lookedUpByNpi = buildResolveInviteeQuery(lookedUp)?.npi !== undefined;
+  const sendTo = lookedUpByNpi ? inviteeEmail : lookedUp;
   // The patient's agreement gates only the patient's own invite; a practitioner referring
   // authorizes nothing - the patient does that at approval.
   const canSend =
-    resolved !== null &&
+    canInvite &&
     (patientInitiated ? agreed : true) &&
-    (!isExternal || buildResolveInviteeQuery(npi)?.npi !== undefined || /^\d{10}$/.test(npi.replace(/\D/g, "")));
+    (!isExternal || ((buildResolveInviteeQuery(npi)?.npi !== undefined || /^\d{10}$/.test(npi.replace(/\D/g, "")))
+      && buildResolveInviteeQuery(sendTo)?.email !== undefined));
 
   const send = async () => {
     if (!resolved || !canSend) return;
@@ -136,11 +159,13 @@ export const InviteOutsidePractitioner = ({
         });
       } else {
         await inviteExternalPractitioner(
-          buildExternalInviteRequest({ teamId, email: typed, npi, authorization }),
+          buildExternalInviteRequest({ teamId, email: sendTo, npi, authorization }),
         );
       }
       setTyped("");
+      setLookedUp("");
       setNpi("");
+      setInviteeEmail("");
       setResolved(null);
       setAgreed(false);
       await onInvited();
@@ -177,7 +202,16 @@ export const InviteOutsidePractitioner = ({
           <Input
             id="invitee-lookup"
             value={typed}
-            onChange={(e) => { setTyped(e.target.value); setResolved(null); setAgreed(false); }}
+            onChange={(e) => {
+              lookupSeq.current++;
+              setLooking(false);
+              setTyped(e.target.value);
+              setResolved(null);
+              setLookedUp("");
+              setNpi("");
+              setInviteeEmail("");
+              setAgreed(false);
+            }}
             placeholder="name@practice.com or 1234567890"
           />
           {/* THE SAME HOUSE ESCAPE THE SEND CONTROL BELOW ALREADY TAKES, applied to the control
@@ -191,7 +225,7 @@ export const InviteOutsidePractitioner = ({
               grants nothing), so it must not draw as loudly as `Send invite`. Kept on Button rather
               than a plain button element for the same reason the send control is - the two differ
               by 5px of height, and here the neighbour is the Input this control sits against. */}
-          <Button type="button" className="btn btn-blue-ghost" disabled={busy} onClick={() => void lookUp()}>
+          <Button type="button" className="btn btn-blue-ghost" disabled={busy || looking} onClick={() => void lookUp()}>
             <Search size={14} /> Look up
           </Button>
         </div>
@@ -204,28 +238,42 @@ export const InviteOutsidePractitioner = ({
           Found on Akashic: <span className="font-bold">{resolved.name ?? "this practitioner"}</span>
         </p>
       )}
+      {alreadyOnTeam && <p className="text-sm">Already on this team.</p>}
 
       {isExternal && (
         <div className="space-y-2">
           {/* `found: false` also covers accounts hidden from this caller, so the copy cannot assert
               whether the practitioner has an Akashic account. */}
           <p className="text-sm">
-            We will email them an invitation to join this collaboration team — it is free for them.
+            {lookedUpByNpi ? "Enter their email address to send an invite." : "Enter their NPI to send an invite."}
           </p>
-          <div className="space-y-1">
-            <Label htmlFor="invitee-npi">Their NPI</Label>
-            <Input
-              id="invitee-npi"
-              value={npi}
-              onChange={(e) => setNpi(e.target.value)}
-              placeholder="1234567890"
-            />
-            <p className="text-xs">We check this against the national practitioner registry before sending.</p>
-          </div>
+          {lookedUpByNpi ? (
+            <div className="space-y-1">
+              <Label htmlFor="invitee-email">Their email address</Label>
+              <Input
+                id="invitee-email"
+                type="email"
+                value={inviteeEmail}
+                onChange={(e) => setInviteeEmail(e.target.value)}
+                placeholder="name@practice.com"
+              />
+            </div>
+          ) : (
+            <div className="space-y-1">
+              <Label htmlFor="invitee-npi">Their NPI</Label>
+              <Input
+                id="invitee-npi"
+                value={npi}
+                onChange={(e) => setNpi(e.target.value)}
+                placeholder="1234567890"
+              />
+            </div>
+          )}
+          <p className="text-xs">We check the NPI with the national practitioner registry before sending. Joining is free for them.</p>
         </div>
       )}
 
-      {resolved !== null && patientInitiated && (
+      {canInvite && patientInitiated && (
         <div className="space-y-2 rounded border p-3 text-sm">
           <p className="font-bold">What you are agreeing to</p>
           <ul className="space-y-1">
@@ -254,7 +302,7 @@ export const InviteOutsidePractitioner = ({
           practitioner tab that same footer control prints these very words, "Send invite". Matching
           it is what makes one action name look like itself on both tabs. Keep it on Button rather
           than a plain button element: the two differ by 5px of height, and the neighbour is a Button. */}
-      {resolved !== null && (
+      {canInvite && (
         <Button className="btn btn-blue" type="button" disabled={!canSend || busy} onClick={() => void send()}>
           {busy ? "Sending…" : "Send invite"}
         </Button>

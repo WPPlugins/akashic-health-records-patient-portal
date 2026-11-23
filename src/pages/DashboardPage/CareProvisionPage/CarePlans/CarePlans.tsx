@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { CarePlan } from "fhir/r4";
@@ -127,7 +128,7 @@ const CarePlans = () => {
     <div>
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
-          <h2 className="font-bold text-xl">Care Plans</h2>
+          <h2 className="font-bold text-xl">{viewerIsPatient ? PATIENT_PAGE_LABELS["care-plans"] : "Care Plans"}</h2>
           <p className="text-sm">
             {viewerIsPatient
               ? 'View your care plans shared by your care team.'
@@ -184,7 +185,7 @@ const CarePlans = () => {
       ) : !loading && carePlansList.length === 0 ? (
         <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
-          <p className="text-lg font-bold">No Care Plan found</p>
+          <p className="text-lg font-bold">{viewerIsPatient ? "No care plans yet" : "No Care Plan found"}</p>
           <p>
             {viewerIsPatient
               ? 'You do not have a care plan yet. Your care team will add one here when it is created.'

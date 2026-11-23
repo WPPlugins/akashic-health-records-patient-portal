@@ -1,5 +1,13 @@
 import type { Coverage } from 'fhir/r4';
 
+export const isNoPayerType = (code?: string): boolean => code === 'SELF' || code === 'UNINSURED';
+
+export function hasMixedPayerType(type: Coverage['type']): boolean {
+    const codings = type?.coding ?? [];
+    return codings.some(coding => isNoPayerType(coding.code))
+        && codings.some(coding => Boolean(coding.code) && !isNoPayerType(coding.code));
+}
+
 // No health insurance at all.
 export const isUninsuredCoverage = (coverage: Coverage): boolean =>
     coverage.type?.coding?.[0]?.code === 'UNINSURED';

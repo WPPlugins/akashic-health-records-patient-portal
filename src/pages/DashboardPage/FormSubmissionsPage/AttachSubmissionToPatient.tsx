@@ -10,7 +10,7 @@ import {
 import { usePatientServiceContext, useFhirServiceContext } from '../../../services';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 import { formatDate } from '../../../utils/dateUtils';
-import { formatPhoneNumber } from '../../../utils/phoneNumber';
+import { formatPhoneNumber, writtenPhoneValue } from '../../../utils/phoneNumber';
 import { attachedPatientLabel } from './attachedPatientLabel';
 import { operationStatusToast } from '../../../components/OperationStatusToast/OperationStatusToast.tsx';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
@@ -52,7 +52,7 @@ const patientLabel = (patient: Patient): string =>
 
 /** Enough to tell two people with the same name apart, and nothing more than the list already shows. */
 const patientDetail = (patient: Patient): string =>
-    [formatDate(patient.birthDate), formatPhoneNumber(patient.telecom?.find((t) => t.system === 'phone')?.value ?? '')]
+    [formatDate(patient.birthDate), formatPhoneNumber(writtenPhoneValue(patient.telecom?.find((t) => t.system === 'phone')) ?? '')]
         .filter(Boolean)
         .join(' · ');
 

@@ -12,9 +12,11 @@ import { Input } from "../ui/input.tsx";
 import { SquareArrowRightEnter } from "../ui/square-arrow-right-enter.tsx";
 import { useSetupNudge } from "./useSetupNudge.ts";
 import "./AssistantPanel.css";
-import { SupportTicketForm } from "./SupportTicketForm.tsx";
+import { SupportTicketForm, type SupportTicketState } from "./SupportTicketForm.tsx";
+import type { SupportTicketOutcome, SupportTicketRequest } from "./supportTicketRequest.ts";
 import { PatientSupportTicketForm } from "./PatientSupportTicketForm.tsx";
 import { isPatientExperience } from "../../utils/mountContext.ts";
+import { doorFor } from "../../pages/DashboardPage/HomePage/patientHomeDoors";
 import { assistantSubject, useAssistantConversation, type AssistantConversation, type Turn } from "./useAssistantConversation.ts";
 import { useAssistantSetupHints } from "./useAssistantSetupHints";
 import { forThisViewer, ownedRead } from "../../utils/ownedRead";
@@ -76,11 +78,11 @@ export interface AssistantPanelProps {
   /** Held by the mount so the conversation outlives a closed panel; alone, the panel keeps its own. */
   store?: AssistantConversation;
   /** A page's help request and prefill reference; consumed once and never over an open draft. */
-  ticketRequest?: { reference: string; opening: string };
+  ticketRequest?: Pick<SupportTicketRequest, "reference" | "opening">;
   /** The viewer and practice the request was made for; a reference filled in for one is dropped when it changes. */
   requestOwner?: string;
-  /** Reports a filled form or preserved draft so the mount stops holding the request. */
-  onTicketRequestTaken?: (outcome: "filled" | "existing-draft", opening: string) => void;
+  /** Reports what the panel opened so the mount stops holding the request. */
+  onTicketRequestTaken?: (outcome: Exclude<SupportTicketOutcome, "refused">, opening: string) => void;
 }
 
 export const AssistantPanel = ({
@@ -115,33 +117,33 @@ export const AssistantPanel = ({
   const { nudge, probe: probeSetup } = useSetupNudge();
 
   // A conversation belongs to its page; the mount holds it so closing the panel keeps it.
-  const local = useAssistantConversation(assistantSubject(location));
+  const local = useAssistantConversation(assistantSubject(location), requestOwner);
   const { conversation, update, isLive } = store ?? local;
-  const { turns, draft, asking, showingTicket } = conversation;
+  const { turns, draft, asking, showingTicket, supportTicket } = conversation;
   const setDraft = (value: string) => update(() => ({ draft: value }));
   const setShowingTicket = (value: boolean) => update(() => ({ showingTicket: value }));
 
   // An open draft may hold unsent words, so a request never replaces it; either outcome consumes the request.
-  const [recovery, setRecovery] = useState<{ reference: string; owner?: string } | undefined>();
-  const recoveryReference = recovery?.reference;
   const requestedOpening = ticketRequest?.opening;
   useEffect(() => {
     if (!ticketRequest) return;
-    const filled = !showingTicket;
-    if (filled) {
-      setRecovery({ reference: ticketRequest.reference, owner: requestOwner });
+    if (supportTicket?.reference) {
       setShowingTicket(true);
+      onTicketRequestTaken?.("existing-receipt", ticketRequest.opening);
+      return;
     }
-    onTicketRequestTaken?.(filled ? "filled" : "existing-draft", ticketRequest.opening);
+    const hasDraft = Boolean(showingTicket || supportTicket?.subject || supportTicket?.body);
+    const reference = ticketRequest.reference;
+    update(() => ({
+      showingTicket: true,
+      supportTicket: hasDraft ? supportTicket : reference ? {
+        subject: "Help with an invitation that is on hold",
+        body: `Reference: ${reference}\n\n`,
+      } : undefined,
+    }));
+    onTicketRequestTaken?.(hasDraft ? "existing-draft" : "filled", ticketRequest.opening);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one take per opening, read as it arrives
   }, [requestedOpening]);
-  // A filled-in reference belongs to the viewer and practice it was asked for: on a change it goes, with its form.
-  useEffect(() => {
-    if (!recovery || recovery.owner === requestOwner) return;
-    setRecovery(undefined);
-    setShowingTicket(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on a change of owner only
-  }, [requestOwner]);
 
   const { currentOrganization, currentUser } = useAuthServiceContext();
   const practiceName = currentOrganization?.name?.trim() ?? "";
@@ -179,7 +181,8 @@ export const AssistantPanel = ({
         const setupHints = await readSetupHints(request);
         request.admit();
         const practiceSetupSteps = canManage("organization") ? readPracticeSetupHints(currentOrganization?.id) : undefined;
-        return ask({ question, page: routeOf(location.pathname + location.hash), setupHints, practiceSetupSteps }, request);
+        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        return ask({ question, page: routeOf(location.pathname + location.hash), setupHints, practiceSetupSteps, timeZone }, request);
       }, { deadlineMs: 35000, owns: ownsQuestion, track: pending.current });
       if (!ownsQuestion()) return;
       update((current) => ({ turns: replaceLast(current.turns, { question, reply }) }), askedFor);
@@ -211,18 +214,26 @@ export const AssistantPanel = ({
        answer is the one support needs, so neither form makes the reader retype it. */
     const ticketProps = {
       onBack: () => {
-        setRecovery(undefined);
-        setShowingTicket(false);
+        update((current) => ({
+          showingTicket: false,
+          supportTicket: current.supportTicket?.reference ? undefined : current.supportTicket,
+        }));
       },
       workspace: workspaceLabel,
-      route: location.pathname + location.hash,
       lastQuestion: turns[turns.length - 1]?.question,
     };
 
     return isPatientExperience() ? (
-      <PatientSupportTicketForm {...ticketProps} />
+      <PatientSupportTicketForm {...ticketProps} pageName={doorFor(location.pathname)?.label ?? "Patient portal"} />
     ) : (
-      <SupportTicketForm {...ticketProps} recoveryReference={recoveryReference} />
+      <SupportTicketForm
+        {...ticketProps}
+        route={location.pathname + location.hash}
+        state={supportTicket ?? { subject: "", body: "" }}
+        updateTicket={(change: Partial<SupportTicketState>) => update((current) => ({
+          supportTicket: { subject: "", body: "", ...current.supportTicket, ...change },
+        }))}
+      />
     );
   }
 

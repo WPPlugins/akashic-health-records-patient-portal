@@ -8,6 +8,10 @@ export interface PaginatorConfig {
     pageSize?: number;
     searchParamName?: string;
     debounceMs?: number;
+    refreshOnReturn?: boolean;
+    preserveSearchCase?: boolean;
+    /** Keep search text in memory while filters change within this viewer's scope. */
+    privateSearchScope?: string;
 }
 
 export interface PaginatorState<T> {
@@ -27,6 +31,9 @@ export interface PaginatorState<T> {
     readFailure: SectionReadFailure | null;
     bundle: Bundle<T> | null;
     loading: boolean;
+    refreshing: boolean;
+    refreshFailed: boolean;
+    context: string;
     searchQuery: string;
     displaySearchQuery: string;
     pages: string[];
@@ -38,6 +45,8 @@ export interface PaginatorActions {
     search: (query: string) => void;
     paginate: (direction: 'prev' | 'next') => Promise<void>;
     refresh: () => Promise<void>;
+    retry: () => Promise<void>;
+    refreshCurrentPage: (context: string) => Promise<void>;
     reset: () => void;
     addItem: (item: any) => void;
     updateItem: (item: any) => void;
@@ -76,11 +85,13 @@ export const usePaginatorService = () => {
     const [bundle, setBundle] = useState<Bundle<any> | null>(null);
     const [items, setItems] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
+    const [refreshing, setRefreshing] = useState(false);
+    const [refreshFailed, setRefreshFailed] = useState(false);
     const [readFailure, setReadFailure] = useState<SectionReadFailure | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
     const [displaySearchQuery, setDisplaySearchQuery] = useState('');
     const [pages, setPages] = useState<string[]>(['']);
-    const [searchTimeout, setSearchTimeout] = useState<NodeJS.Timeout | null>(null);
+    const searchTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const [currentConfig, setCurrentConfig] = useState<PaginatorConfig>({
         pageSize: 10,
         searchParamName: 'search',
@@ -97,9 +108,10 @@ export const usePaginatorService = () => {
         items: any[],
         pages: string[],
         searchQuery: string,
-        displaySearchQuery: string
+        displaySearchQuery: string,
+        stateKey = currentStateKey,
     ) => {
-        globalPaginatorStates.set(currentStateKey, {
+        globalPaginatorStates.set(stateKey, {
             bundle,
             items,
             pages,
@@ -128,11 +140,13 @@ export const usePaginatorService = () => {
         navigate(newUrl, { replace: true });
     };
 
-    const loadPage = useCallback(async (pageParam?: string, query: string = searchQuery, updatedPages?: string[]) => {
+    const loadPage = useCallback(async (pageParam?: string, query: string = searchQuery, updatedPages?: string[], quiet = false) => {
         if (!currentFetchFunction) return null;
 
         const ticket = ++latestLoad.current;
-        setLoading(true);
+        setLoading(!quiet);
+        setRefreshing(quiet);
+        setRefreshFailed(false);
         try {
             const fetchedBundle = await currentFetchFunction(currentConfig.pageSize!, pageParam, query);
             if (ticket !== latestLoad.current) return null;
@@ -141,10 +155,10 @@ export const usePaginatorService = () => {
             setBundle(fetchedBundle);
             setItems(itemList);
             setReadFailure(null);
-            updateQueryParams(query);
+            if (!quiet && !currentConfig.privateSearchScope) updateQueryParams(query);
 
             const pagesToSave = updatedPages || pages;
-            saveToGlobalState(fetchedBundle, itemList, pagesToSave, query, query);
+            if (!currentConfig.privateSearchScope) saveToGlobalState(fetchedBundle, itemList, pagesToSave, query, query);
 
             return fetchedBundle;
         } catch (error) {
@@ -154,27 +168,40 @@ export const usePaginatorService = () => {
             // connection in the identical state, and the empty branch below then spoke for both.
             // `sectionReadFailure` is the same 401/403 test the patient's own sections use, so the
             // two cannot disagree about what a refusal is.
-            setReadFailure(sectionReadFailure(error));
+            const failure = sectionReadFailure(error);
+            if (quiet && failure === 'error') {
+                setRefreshFailed(true);
+                return null;
+            }
+            if (failure === 'denied' && currentConfig.refreshOnReturn) {
+                globalPaginatorStates.delete(currentStateKey);
+                setBundle(null);
+                setItems([]);
+            }
+            setReadFailure(failure);
             return null;
         } finally {
-            if (ticket === latestLoad.current) setLoading(false);
+            if (ticket === latestLoad.current) {
+                setLoading(false);
+                setRefreshing(false);
+            }
         }
-    }, [currentFetchFunction, currentConfig.pageSize, searchQuery, unpackBundle, pages, currentStateKey]);
+    }, [currentFetchFunction, currentConfig, searchQuery, unpackBundle, pages, currentStateKey]);
 
     const search = (value: string) => {
         setDisplaySearchQuery(value);
 
-        if (searchTimeout) {
-            clearTimeout(searchTimeout);
-        }
-
-        const timeout = setTimeout(() => {
-            setSearchQuery(value.toLowerCase());
+        clearTimeout(searchTimeout.current);
+        searchTimeout.current = setTimeout(() => {
+            const query = currentConfig.preserveSearchCase ? value.trim() : value.toLowerCase();
+            if (currentConfig.refreshOnReturn && query !== searchQuery) {
+                setBundle(null);
+                setItems([]);
+            }
+            setSearchQuery(query);
             setPages(['']);
-            loadPage(undefined, value.toLowerCase());
+            void loadPage(undefined, query, ['']);
         }, currentConfig.debounceMs);
-
-        setSearchTimeout(timeout as unknown as NodeJS.Timeout);
     };
 
     const paginate = useCallback(async (direction: 'prev' | 'next') => {
@@ -202,12 +229,30 @@ export const usePaginatorService = () => {
 
     const refresh = useCallback(async () => {
         const queryParams = new URLSearchParams(location.search);
-        const searchParam = queryParams.get(currentConfig.searchParamName!) || '';
+        const searchParam = currentConfig.refreshOnReturn || currentConfig.privateSearchScope
+            ? searchQuery : queryParams.get(currentConfig.searchParamName!) || '';
+        const keepVisible = currentConfig.refreshOnReturn && bundle !== null && !loading && !readFailure
+            && pages.length === 1 && searchParam === searchQuery;
 
         setPages(['']);
         globalPaginatorStates.delete(currentStateKey);
-        await loadPage(undefined, searchParam);
-    }, [location.search, currentConfig.searchParamName, loadPage, currentStateKey]);
+        await loadPage(undefined, searchParam, [''], keepVisible);
+    }, [location.search, currentConfig, bundle, loading, readFailure, pages, searchQuery, loadPage, currentStateKey]);
+
+    const retry = async () => {
+        if (!currentConfig.refreshOnReturn) {
+            await refresh();
+            return;
+        }
+        if (loading || readFailure !== 'error') return;
+        await loadPage(pages[pages.length - 1] || undefined, searchQuery, pages);
+    };
+
+    const refreshCurrentPage = async (context: string) => {
+        if (lastInitializedStateKey.current !== context || currentStateKey !== context
+            || !bundle || loading || refreshing || readFailure) return;
+        await loadPage(pages[pages.length - 1] || undefined, searchQuery, pages, true);
+    };
 
     const reset = () => {
         setBundle(null);
@@ -284,6 +329,13 @@ export const usePaginatorService = () => {
             debounceMs: 500,
             ...config
         };
+        const queryParams = new URLSearchParams(location.search);
+        const privateScope = finalConfig.privateSearchScope;
+        if (privateScope && queryParams.has(finalConfig.searchParamName)) {
+            queryParams.delete(finalConfig.searchParamName);
+            navigate({ pathname: location.pathname, search: queryParams.toString(), hash: location.hash },
+                { replace: true, state: location.state });
+        }
 
         const stateKey = context || location.pathname;
         const isDifferentContext = lastInitializedStateKey.current !== stateKey;
@@ -293,17 +345,26 @@ export const usePaginatorService = () => {
         }
 
         if (!isDifferentContext && lastInitializedStateKey.current !== '' && !isInvalidated) {
+            if (finalConfig.refreshOnReturn && currentFetchFunction !== fetchFunction) {
+                setCurrentFetchFunction(() => fetchFunction);
+            }
             return;
         }
 
         setCurrentConfig(finalConfig);
         setCurrentFetchFunction(() => fetchFunction);
         setCurrentStateKey(stateKey);
+        clearTimeout(searchTimeout.current);
+        setRefreshing(false);
+        setRefreshFailed(false);
 
         const isReturningFromDetail = location.state?.returningFromDetail === true;
-        const existingState = globalPaginatorStates.get(stateKey);
+        const existingState = privateScope ? undefined : globalPaginatorStates.get(stateKey);
 
         if (isReturningFromDetail && existingState) {
+            latestLoad.current += 1;
+            setLoading(false);
+            setReadFailure(null);
             setBundle(existingState.bundle);
             setItems(existingState.items);
             setPages(existingState.pages);
@@ -321,12 +382,22 @@ export const usePaginatorService = () => {
                 navigate(expectedUrl, { replace: true });
             }
         } else {
-            const queryParams = new URLSearchParams(location.search);
-            const searchParam = queryParams.get(finalConfig.searchParamName!) || '';
+            const retainPrivateSearch = privateScope && privateScope === currentConfig.privateSearchScope
+                && lastInitializedStateKey.current !== '';
+            const displayed = privateScope ? (retainPrivateSearch ? displaySearchQuery : '')
+                : queryParams.get(finalConfig.searchParamName) || '';
+            const searchParam = privateScope
+                ? (finalConfig.preserveSearchCase ? displayed.trim() : displayed.toLowerCase()) : displayed;
 
-            if (searchParam) {
+            if (finalConfig.refreshOnReturn) {
+                setBundle(null);
+                setItems([]);
+                setPages(['']);
+                setReadFailure(null);
+            }
+            if (searchParam || finalConfig.refreshOnReturn || privateScope || currentConfig.privateSearchScope) {
                 setSearchQuery(searchParam);
-                setDisplaySearchQuery(searchParam);
+                setDisplaySearchQuery(displayed);
             }
 
             globalPaginatorStates.delete(stateKey);
@@ -342,7 +413,7 @@ export const usePaginatorService = () => {
                     setBundle(fetchedBundle);
                     setItems(itemList);
                     setReadFailure(null);
-                    saveToGlobalState(fetchedBundle, itemList, [''], searchParam, searchParam);
+                    if (!privateScope) saveToGlobalState(fetchedBundle, itemList, [''], searchParam, displayed, stateKey);
                 } catch (error) {
                     if (ticket !== latestLoad.current) return;
                     console.error('Failed to load initial page:', error);
@@ -356,12 +427,15 @@ export const usePaginatorService = () => {
         }
 
         lastInitializedStateKey.current = stateKey;
-    }, []);
+    }, [location, navigate, unpackBundle, currentFetchFunction, currentConfig.privateSearchScope, displaySearchQuery]);
 
     const state: PaginatorState<any> = {
         items,
         bundle,
         loading,
+        refreshing,
+        refreshFailed,
+        context: currentStateKey,
         readFailure,
         searchQuery,
         displaySearchQuery,
@@ -374,6 +448,8 @@ export const usePaginatorService = () => {
         search,
         paginate,
         refresh,
+        retry,
+        refreshCurrentPage,
         reset,
         addItem,
         updateItem,

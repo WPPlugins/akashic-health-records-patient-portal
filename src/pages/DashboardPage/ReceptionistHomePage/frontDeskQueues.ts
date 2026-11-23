@@ -2,12 +2,14 @@ import type { Appointment } from 'fhir/r4';
 import { taskCountIndicator, type PatientTaskCount } from '../../../utils/patientTaskCount';
 import {
   AWAITING_APPROVAL_STATUSES,
+  encounterHasRoom,
   statusToBucket,
   type BucketKey,
   type QueueItem,
 } from '../ClinicianOverviewPage/encounterLifecycle';
 import { readCheckoutDone } from '../../../utils/appointmentCheckout';
 import { isToday } from './frontDeskDay';
+import { visitState } from '../../../utils/visitState';
 
 /**
  * - the four priority queues of the settled receptionist overview.
@@ -55,6 +57,8 @@ export interface FrontDeskRow {
   time: string;
   /** The muted detail line. Never carries a clinical reason - see `roomsDetail` below. */
   detail: string;
+  /** When a booked visit's late alert will come; its own line under the detail, so neither clips the other. */
+  hint?: string;
   state: { label: string; tone: StateTone };
   /**
  * The instant the elapsed column counts from, or undefined when there is nothing to measure.
@@ -63,6 +67,7 @@ export interface FrontDeskRow {
  */
   elapsedSince?: number;
   action?: { kind: FrontDeskActionKind; label: string };
+  checkingIn?: boolean;
   rail: RowRail;
   /** The patient carries an organisation flag (the authorization marker on the detail line). */
   flagged?: boolean;
@@ -81,7 +86,7 @@ export interface FrontDeskQueues {
  * the wrong person.
  */
   runningBehind?: { room?: string; waitingMinutes: number };
-  /** A visit booked for today has already left Scheduled today, so an empty section means none are left. */
+  /** A visit booked for today is outside the Scheduled today list. */
   visitedToday?: boolean;
 }
 
@@ -101,6 +106,7 @@ export interface FrontDeskInputs {
   now: number;
   patientLabel: (item: QueueItem) => string;
   practitionerLabel: (item: QueueItem) => string;
+  checkInsInProgress?: ReadonlySet<string>;
   /** Per-appointment task completion. `undefined` means NOTHING WAS ASSIGNED - distinct from 'unknown'. */
   taskSummary?: (item: QueueItem) => TaskSummary | undefined;
   /** A balance owed at checkout, already formatted (e.g. "$40 copay"). Absent when not known. */
@@ -218,6 +224,31 @@ export const allocateQueueRows = (
   return allocated;
 };
 
+/** A row drawn on two lines: a date over the time, or a hint under the detail. */
+export const isTallQueueRow = (row: Pick<FrontDeskRow, 'time' | 'hint'>): boolean => row.time.includes('\n') || Boolean(row.hint);
+
+/**
+ * The same two passes as allocateQueueRows, spent in pixels: each queue's rows cost their own height, in order,
+ * so a queue of two-line rows is given fewer of them and its cap ends between rows.
+ */
+export const allocateQueueHeights = (
+  rowHeights: Record<keyof QueueRowCounts, number[]>,
+  budgetPx: number,
+  floorRows = 2,
+): QueueRowCounts => {
+  const allocated: QueueRowCounts = { needsYou: 0, waitingRoom: 0, inRooms: 0, stillToCome: 0 };
+  let left = Math.max(0, budgetPx);
+  const take = (key: keyof QueueRowCounts, upTo: number) => {
+    while (allocated[key] < upTo && allocated[key] < rowHeights[key].length && rowHeights[key][allocated[key]] <= left) {
+      left -= rowHeights[key][allocated[key]];
+      allocated[key] += 1;
+    }
+  };
+  for (const key of FRONT_DESK_QUEUE_PRIORITY) take(key, floorRows);
+  for (const key of FRONT_DESK_QUEUE_PRIORITY) take(key, Infinity);
+  return allocated;
+};
+
 /**
  * Which appointment statuses this board is willing to SHOW.
  *
@@ -288,8 +319,12 @@ const ROOMLESS_STATE: Partial<Record<QueueItem['status'], { label: string; tone:
 export const frontDeskQueueFor = (
   item: QueueItem,
   now: number,
+  rooming = true,
 ): FrontDeskQueueKey | undefined => {
-  const bucket: BucketKey = statusToBucket(item.status, 'support', Boolean(item.room));
+  // A cancelled, missed or mistaken booking is out of live work, whatever visit record is still open; the
+  // schedule and the chart show staff that it needs checking.
+  if (item.appointment && visitState(item.appointment.status) === 'ended') return undefined;
+  const bucket: BucketKey = statusToBucket(item.status, 'support', encounterHasRoom(item.encounter), rooming);
 
   if (bucket === 'to-room') return 'waiting-room';
   if (bucket === 'roomed' || bucket === 'with-provider') return 'in-rooms';
@@ -342,6 +377,19 @@ const formatTime = (iso: string | undefined, now: number): string => {
 const formatMinutesLate = (minutes: number): string => `${minutes}m late`;
 
 /** Joined with the board's separator, dropping anything absent - never a placeholder for a missing fact. */
+// Between the start of a booked visit and its late alert, the row says when the alert comes, so a patient
+// a few minutes late is more than a time on the board. Same rule and minute as the alert itself, which only
+// covers today's visits: none is promised for a time after midnight.
+const lateAlertHint = (item: QueueItem, now: number): string | undefined => {
+  const at = startMs(item.atISO);
+  if (at === undefined || at > now || item.appointment?.status !== 'booked' || item.encounter) return undefined;
+  const alertMs = at + BOARD_LATE_MINUTES * 60000;
+  if (!isToday(item.atISO, now) || !isToday(item.atISO, alertMs)) return undefined;
+  const alertAt = new Date(alertMs)
+    .toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short' });
+  return `Late alert at ${alertAt}`;
+};
+
 const detailOf = (...parts: Array<string | undefined>) =>
   parts.filter((part): part is string => Boolean(part && part.trim())).join(' · ');
 
@@ -388,7 +436,7 @@ const taskInfo = (summary: TaskSummary | undefined) => taskCountIndicator(summar
 
 export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues => {
   const {
-    items, now, patientLabel, practitionerLabel,
+    items, now, patientLabel, practitionerLabel, checkInsInProgress,
     taskSummary = () => undefined,
     balanceLabel = () => undefined,
     flagLabel = () => undefined,
@@ -403,8 +451,11 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
   let longestRoomedWait: { room?: string; waitingMinutes: number } | undefined;
 
   for (const item of items) {
-    const queue = frontDeskQueueFor(item, now);
     const booked = item.appointment?.status;
+    const appointmentId = item.appointment?.id;
+    const checkingIn = Boolean(appointmentId && checkInsInProgress?.has(appointmentId)
+      && booked === 'booked' && item.status === 'scheduled');
+    const queue = checkingIn ? 'waiting-room' : frontDeskQueueFor(item, now, rooming);
     if (
       queue !== 'still-to-come' && isToday(item.atISO, now) &&
       booked && !UNSCHEDULED_APPOINTMENT_STATUSES.has(booked) && !AWAITING_APPROVAL_STATUSES.has(booked)
@@ -415,7 +466,9 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
 
     const patientName = patientLabel(item);
     const practitioner = practitionerLabel(item);
-    const summary = taskSummary(item);
+    const tasks = taskInfo(taskSummary(item));
+    // Outstanding work uses the status column. Keep the total in the detail only if the status names work due here.
+    const taskProgressInDetail = tasks?.outstanding && !tasks.dueHereLabel ? undefined : tasks?.label;
     // Appended to whatever the row's detail line already says, so a flag can never displace the fact
     // the row exists for. `detailOf` drops it when there is none.
     const flag = flagLabel(item);
@@ -428,6 +481,17 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
       flagged: Boolean(flag),
       item,
     };
+
+    if (checkingIn) {
+      queues.waitingRoom.unshift({
+        ...base,
+        detail: detailOf(practitioner, tasks?.label, flag),
+        state: { label: 'Checking in…', tone: 'plain' },
+        checkingIn: true,
+        rail: 'none',
+      });
+      continue;
+    }
 
     if (queue === 'in-rooms') {
       const state = IN_ROOM_STATE[item.status] ?? { label: 'in a room', tone: 'plain' as StateTone };
@@ -444,7 +508,7 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
         queues.waitingRoom.push({
           ...base,
           queue: 'waiting-room',
-          detail: detailOf(practitioner, taskInfo(summary)?.label, flag),
+          detail: detailOf(practitioner, tasks?.label, flag),
           state: ROOMLESS_STATE[item.status] ?? state,
           elapsedSince: since,
           rail: 'in-encounter',
@@ -478,7 +542,6 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
       // An incomplete task list is an EXCEPTION and rises to the state column, in amber as drawn; a complete
       // one is information and rides the detail line. Reconciles the spec's §3.0 ("every row that names a
       // patient carries the count, amber while incomplete") with §4.3 ("only exceptions earn colour").
-      const tasks = taskInfo(summary);
       // OUTSTANDING WORK IS THE EXCEPTION AND TAKES THE STATE COLUMN; a settled count is information
       // and rides the detail line. And "due by this visit" outranks the wait itself: a patient sitting
       // 40 minutes with nothing owed is a queue problem, while one who still owes the intake for the
@@ -498,9 +561,7 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
 
       queues.waitingRoom.push({
         ...base,
-        // The whole picture ALWAYS rides the detail line, even when the state column is shouting about
-        // this visit's share of it - the person at the desk needs both numbers, which is the ruling.
-        detail: detailOf(practitioner, tasks?.label, flag),
+        detail: detailOf(practitioner, taskProgressInDetail, flag),
         state,
         elapsedSince: since,
         action: tasks?.outstanding
@@ -512,7 +573,6 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
     }
 
     if (queue === 'still-to-come') {
-      const tasks = taskInfo(summary);
       // Owed agreements stop check-in, so the desk sorts them out before the patient arrives: the visit is
       // listed under Needs attention rather than counted as nothing needing the desk.
       if (flag) {
@@ -520,6 +580,7 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
           ...base,
           queue: 'needs-you',
           detail: detailOf(practitioner, tasks?.label),
+          hint: lateAlertHint(item, now),
           state: { label: flag, tone: 'warn' },
           action: tasks?.outstanding ? { kind: 'send', label: 'Send' } : undefined,
           rail: 'none',
@@ -528,7 +589,8 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
       }
       queues.stillToCome.push({
         ...base,
-        detail: detailOf(practitioner, tasks?.label),
+        detail: detailOf(practitioner, taskProgressInDetail),
+        hint: lateAlertHint(item, now),
         state: tasks?.outstanding
           ? {
               label: tasks.dueHereLabel ?? tasks.label,
@@ -550,8 +612,8 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
       const balance = balanceLabel(item);
       queues.needsYou.push({
         ...base,
-        detail: detailOf('finished', balance, flag),
-        state: { label: 'Checkout', tone: 'good' },
+        detail: detailOf('visit finished', balance, flag),
+        state: { label: 'ready to check out', tone: 'good' },
         elapsedSince: startMs(item.encounter?.period?.end),
         action: { kind: 'check-out', label: 'Check out' },
         rail: 'checkout',
@@ -571,11 +633,15 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
       );
       // Request-only arrives `proposed`: the patient asked for this time, so the desk confirms a request.
       const requested = item.appointment?.status === 'proposed';
+      const requestedAt = startMs(item.atISO);
+      const timePassed = !awaitingPlacement && requestedAt !== undefined && requestedAt <= now;
       queues.needsYou.push({
         ...base,
         detail: detailOf(requested ? 'requested' : 'self-booked', practitioner, flag),
         state: {
-          label: awaitingPlacement ? 'needs placing' : requested ? 'needs confirming' : 'needs approval',
+          label: awaitingPlacement ? 'needs placing'
+            : timePassed ? 'requested time has passed'
+              : requested ? 'needs confirming' : 'needs approval',
           tone: 'warn',
         },
         action: { kind: 'review', label: 'Review' },

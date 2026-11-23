@@ -73,6 +73,7 @@ export interface ShareItemResult {
 export type RoomPublicationState = 'known' | 'pending' | 'refused';
 
 export interface CreateSessionResult extends VideoSessionRecord {
+    practiceName?: string;
     chime: ChimeJoinInfo;
     /** When the meeting was created, as the push announcing it says. Absent from an older server. */
     createdAt?: string;
@@ -153,6 +154,7 @@ export interface RemoveParticipantResult {
 export interface AvailableSession {
     sessionId: string;
     context: VideoContext;
+    practiceName?: string;
     /** When the meeting was created. Orders two offers: pushes and lookups arrive in any order, and the
  * newer meeting must win. Absent from an older server, where the latest arrival wins as before. */
     createdAt?: string;

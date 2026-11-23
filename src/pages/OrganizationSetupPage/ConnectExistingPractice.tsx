@@ -3,7 +3,10 @@ import { connectWordPressPractice, readWordPressConnectionStatus } from '../../u
 import { InputControl } from '../../components/ui/input-control';
 import { DismissibleAlert } from '../../components/ui/dismissible-alert';
 
-export default function ConnectExistingPractice({ onBusyChange }: { onBusyChange?: (busy: boolean) => void } = {}) {
+export default function ConnectExistingPractice({ onBusyChange, onCheckConnection }: {
+    onBusyChange?: (busy: boolean) => void;
+    onCheckConnection?: () => Promise<void>;
+} = {}) {
     const [code, setCode] = useState('');
     const [pending, setPending] = useState<boolean>();
     const [error, setError] = useState<string>();
@@ -39,6 +42,11 @@ export default function ConnectExistingPractice({ onBusyChange }: { onBusyChange
         submitting.current = false;
     };
     return <form onSubmit={connect} className="space-y-3">
+        {onCheckConnection && <div className="space-y-3">
+            <p>We could not load this website’s practice.</p>
+            <p>If its owner disconnected this website, use a new connection code below.</p>
+            <button type="button" className="btn btn-blue-ghost" disabled={busy} onClick={() => void onCheckConnection()}>Check connection</button>
+        </div>}
         <p>Keep your existing practice. Sign in at your practice’s Akashic address as an administrator, then open Admin → Practice account → Connect WordPress to create a connection code.</p>
         <p>This connects this website to the same practice. It does not create another account, practice or subscription.</p>
         {error && <DismissibleAlert status="error">{error}</DismissibleAlert>}

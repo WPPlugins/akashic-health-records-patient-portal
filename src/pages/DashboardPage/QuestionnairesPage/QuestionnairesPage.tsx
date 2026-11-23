@@ -583,7 +583,7 @@ const QuestionnairesPage = ({ allowPatientAssignment = false }: QuestionnairesPa
                                     ? 'Select from templates available to this practice.'
                                     : 'No saved templates are available to this practice yet.',
                                 () => setCreateStep('templates'), templateList.length === 0)}
-                            {createChoice('Import from LOINC', 'Search standardized questionnaires, preview, then import.', addFromLoinc)}
+                            {createChoice('Add standard questions', 'Find standard questions, preview them, then add them.', addFromLoinc)}
                         </div>
                     )}
                 </div>

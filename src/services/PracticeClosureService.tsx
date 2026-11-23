@@ -37,6 +37,7 @@ export interface ClosureRead {
   active: boolean;
   closure: ClosureRecord | null;
   isOwner: boolean;
+  insuranceRefund?: 'pending' | 'failed' | 'unavailable';
   preview?: {
     practiceName: string;
     futureAppointments: number;
@@ -128,7 +129,19 @@ export const usePracticeClosureService = () => {
     [send],
   );
 
-  return { readClosure, closePractice, reopenPractice };
+  const retryInsuranceRefund = useCallback(
+    (organizationId: string, options?: ClosureSendOptions) =>
+      send(`${API_URL}/Organization/${organizationId}/close`, { refundAction: 'retry' }, options),
+    [send],
+  );
+
+  const checkInsuranceRefund = useCallback(
+    (organizationId: string, options?: ClosureSendOptions) =>
+      send(`${API_URL}/Organization/${organizationId}/close`, { refundAction: 'check' }, options),
+    [send],
+  );
+
+  return { readClosure, closePractice, reopenPractice, retryInsuranceRefund, checkInsuranceRefund };
 };
 
 /** Where a closure stands; a refusal stays a refusal, never an empty answer. */

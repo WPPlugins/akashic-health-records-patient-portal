@@ -88,7 +88,7 @@ export const SubscriptionRowItem: React.FC<Props & { confirmingPurchase?: boolea
                     the utility layer cannot beat, and later in the file - so this line rendered as
                     ordinary body copy. The weight applied and the colour did not, on one of the two
                     sentences about money on this screen. A span is not on that list. */}
-                {row.oneTimeCents !== undefined && !row.enabled && (
+                {row.oneTimeCents !== undefined && row.oneTimeCents > 0 && !row.enabled && (
                     <span className="mt-1 block text-sm font-medium text-warning dark:text-amber-500">
                         A one-time {formatMoney(row.oneTimeCents)} carrier registration is charged
                         on its own invoice when SMS is turned on, unless your current registration is already paid for.

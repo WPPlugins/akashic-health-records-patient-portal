@@ -42,3 +42,36 @@ export const formatDurationLabel = (minutes: number): string => {
     if (mins === 0) return h;
     return h + ' ' + m;
 };
+
+// A service editor's visit length: '' follows the practice default, a quick-pick's minutes, or 'custom' with its own.
+export interface VisitLengthValues { visitLength: string; visitLengthMinutes: string }
+
+export const visitLengthValuesOf = (service?: HealthcareService): VisitLengthValues => {
+    const existing = getServiceDefaultDurationMinutes(service);
+    if (!existing) return { visitLength: '', visitLengthMinutes: '' };
+    return DURATION_QUICK_PICK_MINUTES.includes(existing)
+        ? { visitLength: String(existing), visitLengthMinutes: '' }
+        : { visitLength: 'custom', visitLengthMinutes: String(existing) };
+};
+
+export const VISIT_LENGTH_MINUTES_REQUIRED = 'Enter the visit length as a whole number of minutes.';
+
+// Whole minutes of one or more; anything else is not a visit length.
+export const isVisitLengthMinutes = (value: string): boolean => /^\d+$/.test(value.trim()) && Number(value) >= 1;
+
+// The minutes chosen, or undefined to follow the practice default.
+export const visitLengthMinutesOf = ({ visitLength, visitLengthMinutes }: VisitLengthValues): number | undefined => {
+    if (visitLength === '') return undefined;
+    if (visitLength !== 'custom') return Number(visitLength);
+    return isVisitLengthMinutes(visitLengthMinutes) ? Number(visitLengthMinutes) : undefined;
+};
+
+// The service with only its own visit length replaced; every other extension is kept. A list that held one and is
+// now empty is sent empty, since the server keeps a service's extensions when the list is left out.
+export const applyServiceDefaultDuration = (service: HealthcareService, minutes: number | undefined): HealthcareService => {
+    const others = (service.extension ?? []).filter((extension) => extension.url !== SERVICE_DEFAULT_DURATION_EXTENSION_URL);
+    const extension = minutes && minutes > 0
+        ? [...others, { url: SERVICE_DEFAULT_DURATION_EXTENSION_URL, valueInteger: minutes }]
+        : others;
+    return { ...service, extension: extension.length || service.extension ? extension : undefined };
+};

@@ -10,6 +10,8 @@ import { doorQuantity } from "./patientHomeDoorCounts.ts";
 import { usePatientHomeDoorCounts } from "./usePatientHomeDoorCounts.ts";
 import { usePracticeSwitcher } from "../../../components/PracticeSwitcher/PracticeSwitcherProvider";
 import { RecordImportLink } from '../RecordsPage/RecordImportLink';
+import { useAuthServiceContext } from "../../../services";
+import { patientAccountLabel } from "../../../utils/patientAccountLabel";
 
 /**
  * "Everything else" - the named doors at the bottom of the patient home., design spec §7.
@@ -61,6 +63,7 @@ const Door = ({ door, value, quantity }: { door: ResolvedDoor; value?: string; q
 };
 
 export const EverythingElse = () => {
+  const { actingAs } = useAuthServiceContext();
   const navItems = usePatientNav();
   const doors = useMemo(() => resolvePatientHomeDoors(navItems), [navItems]);
   // READ FROM THE SHARED PROVIDER, never counted here. It is the same list the summary band and the
@@ -96,7 +99,7 @@ export const EverythingElse = () => {
         {doors.map((door) => (
           <Door
             key={door.id}
-            door={door}
+            door={actingAs ? { ...door, label: patientAccountLabel(door.label, actingAs) } : door}
             value={door.id === "billing" ? billingValue : undefined}
             quantity={doorQuantity(door.id, counts)}
           />

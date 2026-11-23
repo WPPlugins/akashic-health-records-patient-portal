@@ -56,6 +56,8 @@ interface FetchOptions extends RequestInit {
     bypassOrganization?: boolean;
     bypassActingAs?: boolean;
     organizationId?: string;
+    /** Expected statuses still throw without logging an API error for this request. */
+    quietErrorStatus?: number | readonly number[];
     /**
      * The operation this request belongs to (a save's `transport.admit`). Called before the request starts, again
      * after the token and proof waits - immediately before anything is sent - and before the answer is published to
@@ -90,6 +92,7 @@ interface FetchOptions extends RequestInit {
  */
 export interface ResponseWithHeaders<T> {
     data: T;
+    status: number;
     /** `null` when the header is absent, `''` when it is present and empty. Case-insensitive, per `Headers`. */
     header: (name: string) => string | null;
 }
@@ -151,7 +154,7 @@ export const useHttpService = () => {
     }, [credentialEpoch]);
 
     const fetchWithAuth = useCallback(async (url: string, options: FetchOptions = {}): Promise<Response> => {
-        const { admit, onSend, dispatch, ...requestOptions } = options;
+        const { admit, onSend, dispatch, quietErrorStatus, ...requestOptions } = options;
         admit?.();
         if (!options.bypassAuth && credentials().epoch() !== credentialEpoch) {
             throw new Error('The sign-in changed before this request began, so it was not sent.');
@@ -250,7 +253,7 @@ export const useHttpService = () => {
         return response;
     }, [getValidToken, credentialEpoch, admitAnswer]);
 
-    const handleErrorResponse = useCallback(async (response: Response): Promise<void> => {
+    const handleErrorResponse = useCallback(async (response: Response, quietErrorStatus?: FetchOptions['quietErrorStatus']): Promise<void> => {
         if (!response.ok) {
             // Handle billing limit (402) before generic error parsing
             if (response.status === 402) {
@@ -298,8 +301,12 @@ export const useHttpService = () => {
             noteGatewayRefusal(response.status, awsErrorType);
             const isAuthorizationOutcome = response.status === 401 || response.status === 403;
             const historyWaiting = isAnswerHistoryPending({ status: response.status, body: responseBody, awsErrorType });
-            const logApiError = isAuthorizationOutcome || historyWaiting ? console.debug : console.error;
-            logApiError(`API error response body (${response.status}):`, responseBody);
+            const quiet = typeof quietErrorStatus === 'number'
+                ? response.status === quietErrorStatus : quietErrorStatus?.includes(response.status);
+            if (!quiet) {
+                const logApiError = isAuthorizationOutcome || historyWaiting ? console.debug : console.error;
+                logApiError(`API error response body (${response.status}):`, responseBody);
+            }
 
             if (responseBody?.resourceType === 'OperationOutcome') {
                 const issues = responseBody.issue || [];
@@ -331,7 +338,7 @@ export const useHttpService = () => {
     }, []);
 
     const checkErrorResponse = useCallback(async (response: Response, options: FetchOptions) => {
-        try { await handleErrorResponse(response); }
+        try { await handleErrorResponse(response, options.quietErrorStatus); }
         catch (error) { await admitAnswer(options); throw error; }
     }, [handleErrorResponse, admitAnswer]);
 
@@ -469,6 +476,7 @@ export const useHttpService = () => {
         url: string,
         data?: unknown,
         options: FetchOptions = {},
+        resourceFromAnswer?: (answer: T) => unknown,
     ): Promise<ResponseWithHeaders<T>> => {
         // A response admitted under a later viewer would be held for the wrong person.
         const startedIn = startWrite();
@@ -497,8 +505,8 @@ export const useHttpService = () => {
         // An answer for an operation that has moved on is not published, even to the write-through hold.
         await admitAnswer(options);
         options.admit?.('answer');
-        holdResponse(method, url, answer, startedIn);
-        return { data: answer, header };
+        holdResponse(method, url, resourceFromAnswer ? resourceFromAnswer(answer) : answer, startedIn);
+        return { data: answer, status: response.status, header };
     }, [fetchWithAuth, checkErrorResponse, admitAnswer]);
 
     return {

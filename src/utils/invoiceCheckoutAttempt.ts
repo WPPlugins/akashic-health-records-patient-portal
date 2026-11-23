@@ -46,7 +46,7 @@ const BARE_PRE_EFFECT: ReadonlySet<string> = new Set([
 export type CheckoutAnswerScope = 'operation' | 'attempt';
 
 export type CheckoutOutcome = { scope?: CheckoutAnswerScope } & (
-    | { kind: 'ready'; operationId: string; url: string; sessionId: string; amountCents: number; currency: string; intent: CheckoutIntent; originalOperationId?: string }
+    | { kind: 'ready'; operationId: string; url: string; sessionId: string; amountCents: number; currency: string; intent: CheckoutIntent; originalOperationId?: string; merchantName?: string }
     | { kind: 'pending'; operationId?: string; code?: string }
     | { kind: 'paid'; operationId?: string }
     | { kind: 'expired'; operationId?: string }
@@ -81,6 +81,7 @@ const classifyResult = (b: Record<string, unknown>): CheckoutOutcome => {
                 currency: String(b.currency ?? 'usd'),
                 intent: b.intent === 'partial' ? 'partial' : 'full',
                 originalOperationId: typeof b.originalOperationId === 'string' ? b.originalOperationId : undefined,
+                ...(typeof b.merchantName === 'string' && b.merchantName.trim() ? { merchantName: b.merchantName.trim() } : {}),
             };
         case 'pending':
             return { kind: 'pending', operationId: b.operationId as string | undefined, code: b.code as string | undefined };

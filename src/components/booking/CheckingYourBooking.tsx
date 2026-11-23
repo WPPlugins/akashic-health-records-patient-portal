@@ -223,7 +223,7 @@ const describeStart = (appointment?: Appointment): string | undefined => {
 export function CheckingYourBooking({
   control,
   onDone,
-  bookedMessage = "Your booking is confirmed.",
+  bookedMessage,
 }: {
   control: BookingOperationControl;
   onDone?: () => void;
@@ -232,12 +232,15 @@ export function CheckingYourBooking({
   const { recovery } = control;
   if (!recovery) return null;
   const when = describeStart(recovery.appointment);
+  // A request still waiting for the practice is sent, not booked.
+  const waiting = recovery.appointment?.status === "proposed" || recovery.appointment?.status === "pending";
+  const madeMessage = bookedMessage ?? (waiting ? "Your request was sent. The practice will review it." : "Your booking is confirmed.");
   const notMadeMessage = recovery.message?.replace(/^This booking was not made\.\s*/i, "").trim();
 
   return (
     <section className="space-y-3 p-2" aria-live="polite" data-booking-recovery={recovery.phase}>
       <h3 className="text-base font-semibold">
-        {recovery.phase === "booked" ? "Booking confirmed"
+        {recovery.phase === "booked" ? (waiting ? "Request sent" : "Booking confirmed")
           : recovery.phase === "not-made" ? "This booking was not made"
             : "Checking your booking"}
       </h3>
@@ -248,7 +251,7 @@ export function CheckingYourBooking({
         </p>
       )}
       {recovery.phase === "booked" && (
-        <p className="text-sm">{when ? `${bookedMessage} ${when}.` : bookedMessage}</p>
+        <p className="text-sm">{when ? (waiting ? `${madeMessage} You asked for ${when}.` : `${madeMessage} ${when}.`) : madeMessage}</p>
       )}
       {recovery.phase === "not-made" && notMadeMessage && notMadeMessage !== "Choose a time again." && (
         <p className="text-sm text-destructive">{notMadeMessage}</p>

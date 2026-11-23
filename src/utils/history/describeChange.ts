@@ -57,6 +57,7 @@ export const describeChange = (
     action: string | undefined,
     resourceType: string | undefined,
     outcome?: string | undefined,
+    bookedAppointment?: boolean,
 ): string => {
     const label = resourceLabel(resourceType);
     const verb = (action && VERBS[action]) || UNKNOWN_VERB;
@@ -66,9 +67,30 @@ export const describeChange = (
         return `tried to ${attempted} ${label} - ${DID_NOT_GO_THROUGH}`;
     }
 
+    if (bookedAppointment && action === 'C' && resourceType === 'Appointment') return 'booked an appointment';
+
     if (label === GENERIC_RESOURCE_LABEL) {
         return (action && GENERIC_PHRASES[action]) || `changed ${GENERIC_RESOURCE_LABEL}`;
     }
 
     return `${verb} ${label}`;
+};
+
+// Records brought in from another health system. Client half of the labels in the api's personalEvidence.
+export const RECORDS_DOWNLOADED = 'Records downloaded from another health system';
+export const RECORD_ADDED_FROM_IMPORT = 'Record added from another health system';
+export const RECORD_CONNECTION_SWITCHED_OFF = 'Record connection switched off';
+
+/** The phrase for an import row, or null when the row is not one or did not go through. */
+export const describeImport = (
+    entityName: string | undefined,
+    action: string | undefined,
+    resourceType: string | undefined,
+    outcome?: string | undefined,
+): string | null => {
+    if (outcome !== undefined && outcome !== '0') return null;
+    if (entityName === RECORDS_DOWNLOADED) return 'downloaded your records from another health system';
+    if (entityName === RECORD_ADDED_FROM_IMPORT) return `${describeChange(action, resourceType)} from another health system`;
+    if (entityName === RECORD_CONNECTION_SWITCHED_OFF) return 'switched off a record connection to another health system';
+    return null;
 };

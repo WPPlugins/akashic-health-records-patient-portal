@@ -31,14 +31,16 @@ export type PaymentSessionStatus = {
     operationId?: string;
 };
 
+export type PaymentRefundStatus = { status: 'ready'; refundedCents: number; currency: string } | { status: 'unknown' };
+type PatientPaymentReadiness = { directPatientPaymentsEnabled?: boolean; onlinePaymentReady?: boolean };
+
 // The caller's operation admits each request after its token and proof waits, and cancels it once retired.
 const owned = (transport?: SaveTransport) => (transport ? { admit: transport.admit, signal: transport.signal } : {});
 
 export const usePaymentService = () => {
     const { get, post } = useHttpService();
-    // One in-flight checkout request per operation: a same-turn double click (the button disables, but a
-    // stray second event can still race it) is serialized here rather than opening two requests.
-    const inFlight = useRef(new Map<string, Promise<CheckoutOutcome>>());
+    // Share a live checkout request for a double click. A retired transport may still be waiting for credentials.
+    const inFlight = useRef(new Map<string, { promise: Promise<CheckoutOutcome>; signal?: AbortSignal }>());
 
     // POST {fhirBaseApi}/payment/checkout - see invoiceCheckoutAttempt.ts for the request/typed-result
     // shapes. Always sends the full original request (operationId, intent, the expected balance shown
@@ -56,7 +58,7 @@ export const usePaymentService = () => {
             cancelUrl: string;
         }, transport?: SaveTransport, practiceId?: string): Promise<CheckoutOutcome> => {
             const running = inFlight.current.get(params.operationId);
-            if (running) return running;
+            if (running && !running.signal?.aborted) return running.promise;
             const call = (async () => {
                 try {
                     const res = await post<unknown>(`${API_URL}/payment/checkout`, buildCheckoutRequestBody(params),
@@ -66,9 +68,10 @@ export const usePaymentService = () => {
                     return classifyCheckoutFailure(err);
                 }
             })();
-            inFlight.current.set(params.operationId, call);
+            const entry = { promise: call, signal: transport?.signal };
+            inFlight.current.set(params.operationId, entry);
             void call.finally(() => {
-                if (inFlight.current.get(params.operationId) === call) inFlight.current.delete(params.operationId);
+                if (inFlight.current.get(params.operationId) === entry) inFlight.current.delete(params.operationId);
             });
             return call;
         },
@@ -88,7 +91,21 @@ export const usePaymentService = () => {
         [get],
     );
 
-    return { createCheckout, getPaymentSessionStatus };
+    const getPaymentRefundStatus = useCallback(
+        (sessionId: string, transport?: SaveTransport, practiceId?: string) =>
+            get<PaymentRefundStatus>(`${API_URL}/payment/session/${encodeURIComponent(sessionId)}?view=refunds`,
+                { ...owned(transport), ...(practiceId ? { organizationId: practiceId } : {}) }),
+        [get],
+    );
+
+    const getPaymentReadiness = useCallback(
+        (practiceId: string, transport: SaveTransport) =>
+            get<PatientPaymentReadiness>(`${environment.apiUrl}/Stripe/patient-entitlements`,
+                { ...owned(transport), organizationId: practiceId }),
+        [get],
+    );
+
+    return { createCheckout, getPaymentSessionStatus, getPaymentRefundStatus, getPaymentReadiness };
 };
 
 const PaymentServiceContext = createContext<ReturnType<typeof usePaymentService> | undefined>(undefined);

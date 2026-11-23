@@ -23,6 +23,7 @@ import { isSaveRetired, outcomeUnknown, useSaveScope, TIMED_OUT_MAY_HAVE_SAVED, 
 import { encounterContext } from '../../../services/video/videoContract';
 import { HttpError } from '../../../services/HttpService';
 import { prepareVisitLine } from '../../../utils/prepareVisit';
+import { chartFromBoard } from './openVisitState';
 import { knownVisitRecords, rememberVisitRecords } from '../../../utils/knownVisitRecords';
 import { startInView, type AnchorView } from '../../../hooks/anchorView/anchorView';
 import { settleVisitStartOperation, visitStartOperation, VisitStartScopeUnconfirmedError, type VisitStartCustody, type VisitStartScope } from '../../../utils/visitStartOperation';
@@ -70,6 +71,12 @@ const resendOnceIfUnread = async <T,>(send: () => Promise<T>, signal: AbortSigna
 export const UNCONFIRMED_VISIT_RETRY = 'This visit may already have started, but it is not showing yet.'
   + ' Start it again anyway? Choose Cancel to wait a moment and check again.';
 
+export interface PrepareVideoNotice {
+  key: string;
+  patientId: string;
+  line: ReturnType<typeof prepareVisitLine>;
+}
+
 interface EncounterActionsOptions {
   /**
  * (B47) - receives the encounter that was just WRITTEN, when there is one. The board cannot
@@ -78,11 +85,12 @@ interface EncounterActionsOptions {
  */
   onChanged?: (writtenEncounter?: Encounter) => void;
   onEnter: (encounter: Encounter, item: QueueItem) => void;
+  onPrepareNotice?: (notice: PrepareVideoNotice | undefined) => void;
   /** The original view the panel showed before Start, when one opened for this visit. */
   view?: AnchorView;
 }
 
-export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActionsOptions) => {
+export const useEncounterActions = ({ onChanged, onEnter, onPrepareNotice, view }: EncounterActionsOptions) => {
   const navigate = useNavigate();
   const notes = useEncounterNotesContext();
   const { createEncounter, prepareVisit, changeEncounter, fetchEncounters, readVisitStartScope } = useEncounterServiceContext();
@@ -102,6 +110,7 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
   // retires it, so nothing it was waiting on is sent, entered or reported afterwards.
   const scope = useSaveScope((wpOrganization?.current as Organization | null | undefined)?.id ?? 'board', () => {
     setBusyKey(undefined);
+    onPrepareNotice?.(undefined);
     setFinishingKey(undefined);
     setConfirmingFinish(undefined);
     setEndingCall(false);
@@ -142,11 +151,11 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
         } else {
           // Made on the visit as stored, so what it gained since the board read it (a room, a diagnosis) stays.
           // Inside an original view the start first freezes what was shown, then names it under its own operation.
-          const named = await operation.step(() => startInView(view, existingId, undefined, operation.transport.signal));
+          const startEvidence = startInView(view, existingId, undefined, operation.transport.signal);
           const started = await operation.step(() => resendOnceIfUnread(() => changeEncounter(existingId, moveEncounter(
             ['planned', 'arrived', 'triaged', 'onleave'], 'in-progress',
             (current) => ({ period: { ...current.period, start: current.period?.start ?? new Date().toISOString() } }),
-          ), { transport: operation.transport, ...named }), operation.transport.signal), true);
+          ), { transport: operation.transport, startEvidence }), operation.transport.signal), true);
           enterEncounter(started, item);
           startedEncounter = started;
         }
@@ -312,13 +321,12 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
     }
   }, [findExistingEncounter, enterEncounter, wpOrganization, currentUser, createEncounter, onChanged, scope]);
 
-  const prepareAgain = useRef<(item: QueueItem, options?: { adopt?: boolean }) => Promise<void>>(async () => undefined);
-
   // Opens a video visit's workspace without starting it: the server starts it once clinician and patient are both
   // present in the video. The server proves the record belongs to the booking that is open now, and the workspace opens
   // only with the record it returns: a row's cached record is never entered without that answer. Every other answer is
   // said and enters nothing; trying again, or using an earlier preparation for this booking, is the person's choice.
   const prepareVideo = useCallback(async (item: QueueItem, options?: { adopt?: boolean }) => {
+    onPrepareNotice?.(undefined);
     if (!item.appointment?.id) return prepareUnbooked(item);
     // The row's own record, and any an earlier answer named, are sent so the server reads them by id: a search that
     // misses one cannot let the visit be prepared beside it. The row's record is never entered without the answer.
@@ -363,17 +371,12 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
     } finally {
       if (operation.belongs()) {
         setBusyKey(undefined);
-        onChanged?.(prepared);
+        if (prepared) onChanged?.(prepared);
       }
     }
     if (!line || !operation.belongs()) return;
-    if (!line.next) {
-      window.alert(line.message);
-      return;
-    }
-    if (window.confirm(line.message)) await prepareAgain.current(item, { adopt: line.next === 'adopt' });
-  }, [prepareUnbooked, enterEncounter, wpOrganization, currentUser, prepareVisit, onChanged, scope]);
-  useEffect(() => { prepareAgain.current = prepareVideo; }, [prepareVideo]);
+    onPrepareNotice?.({ key: item.key, patientId: item.patientId, line });
+  }, [prepareUnbooked, enterEncounter, wpOrganization, currentUser, prepareVisit, onChanged, onPrepareNotice, scope]);
 
   const resume = useCallback((item: QueueItem) => {
     if (item.encounter?.id) enterEncounter(item.encounter, item);
@@ -400,7 +403,7 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to reopen encounter', err);
-      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'Could not reopen the encounter. Please try again.');
+      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'We could not reopen the visit. Try again.');
     } finally {
       if (operation.belongs()) {
         setBusyKey(undefined);
@@ -409,11 +412,19 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
     }
   }, [changeEncounter, enterEncounter, onChanged, scope]);
 
-  // Open the chart: encounter mode if an encounter exists, otherwise the plain patient chart.
+  const openPatientChart = useCallback((item: QueueItem, encounterId?: string) => {
+    const patient = `patients/${encodeURIComponent(item.patientId)}/profile`;
+    const active = item.encounter?.status === 'in-progress' || item.encounter?.status === 'onleave';
+    const visitId = encounterId ?? (active ? item.encounter?.id : undefined);
+    navigate(visitId ? `/dashboard/encounters/${encodeURIComponent(visitId)}/${patient}` : `/dashboard/${patient}`,
+      { state: chartFromBoard(item.patientId) });
+  }, [navigate]);
+
+  // The documenting clinician can enter the encounter from the focus panel.
   const openChart = useCallback((item: QueueItem) => {
     if (item.encounter?.id) { enterEncounter(item.encounter, item); return; }
-    navigate(`/dashboard/patients/${item.patientId}`);
-  }, [enterEncounter, navigate]);
+    openPatientChart(item);
+  }, [enterEncounter, openPatientChart]);
 
   // A status-only decision, made on the visit as stored rather than the row's copy (see EncounterChange).
   // A Finish asks to hear when its appointment is left to the server; only its own operation may say so.
@@ -435,7 +446,7 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to update the encounter', err);
-      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'Could not update the encounter. Please try again.');
+      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'We could not update the visit. Try again.');
     } finally {
       if (operation.belongs()) {
         setBusyKey(undefined);
@@ -479,7 +490,7 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
       console.error('Failed to bring the encounter back in', err);
       // Do NOT enter on failure: entering would park the outgoing encounter while this one stayed
       // `onleave`, leaving the practitioner in a workspace for a visit the server still calls parked.
-      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'Could not update the encounter. Please try again.');
+      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'We could not update the visit. Try again.');
     } finally {
       if (operation.belongs()) {
         setBusyKey(undefined);
@@ -509,7 +520,7 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
       } catch (err) {
         if (!operation.belongs()) return;
         console.error('Failed to end the video visit before finishing', err);
-        window.alert('Could not end the video visit, so the encounter was not finished. Please try again.');
+        window.alert('We could not end the video call, so the visit was not finished. Try again.');
         return;
       } finally {
         if (operation.belongs()) {
@@ -577,5 +588,5 @@ export const useEncounterActions = ({ onChanged, onEnter, view }: EncounterActio
   [decide]);
   const markReady = useCallback((item: QueueItem) => decide(item, moveEncounter(['planned', 'arrived'], 'triaged')), [decide]);
 
-  return { busyKey, finishingKey, start, prepareVideo, isVideoVisit, resume, reopen, openChart, setOnLeave, bringBackIn, finish, liveFinish, roomPatient, markReady };
+  return { busyKey, finishingKey, start, prepareVideo, isVideoVisit, resume, reopen, openChart, openPatientChart, setOnLeave, bringBackIn, finish, liveFinish, roomPatient, markReady };
 };

@@ -30,10 +30,12 @@ const DiagnosisPicker = ({
   value,
   onChange,
   disabled = false,
+  systemVersion,
 }: {
   value: IValueSet | null;
   onChange: (diagnosis: IValueSet | null) => void;
   disabled?: boolean;
+  systemVersion?: string;
 }) => {
   const { searchValueSetWithStatus, valueSetUrls } = useValueSetServiceContext();
   const [query, setQuery] = useState("");
@@ -49,7 +51,9 @@ const DiagnosisPicker = ({
     const currentId = ++searchIdRef.current;
     setState({ status: "searching" });
     const timer = setTimeout(async () => {
-      const outcome = await searchValueSetWithStatus(valueSetUrls.icd10cmDiagnosis, trimmed);
+      const outcome = await (systemVersion
+        ? searchValueSetWithStatus(valueSetUrls.icd10cmDiagnosis, trimmed, systemVersion)
+        : searchValueSetWithStatus(valueSetUrls.icd10cmDiagnosis, trimmed));
       // Race guard: a slower earlier request must not overwrite a later one's answer.
       if (currentId !== searchIdRef.current) return;
       if (outcome.outcome === "unavailable") {
@@ -62,8 +66,11 @@ const DiagnosisPicker = ({
           : { status: "none" },
       );
     }, DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [query, searchValueSetWithStatus, valueSetUrls.icd10cmDiagnosis]);
+    return () => {
+      clearTimeout(timer);
+      searchIdRef.current += 1;
+    };
+  }, [query, searchValueSetWithStatus, systemVersion, valueSetUrls.icd10cmDiagnosis]);
 
   const choose = (diagnosis: IValueSet) => {
     searchIdRef.current += 1;
@@ -90,7 +97,7 @@ const DiagnosisPicker = ({
         value={query}
         disabled={disabled}
         placeholder="Search a diagnosis, e.g. dental caries or K02.9"
-        aria-label="Search for a diagnosis"
+        aria-label={systemVersion ? "Search ICD-10-CM billing diagnoses" : "Search for a diagnosis"}
         onChange={(event) => setQuery(event.target.value)}
       />
       {state.status === "searching" && (
@@ -100,14 +107,17 @@ const DiagnosisPicker = ({
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>
-            The diagnosis lookup is unavailable, so no codes can be searched right now. This is not a
-            search that found nothing. The order can still be placed with the reason written below.
+            {systemVersion
+              ? "The ICD-10-CM lookup is unavailable. You can save the visit diagnosis without a billing code."
+              : "The diagnosis lookup is unavailable, so no codes can be searched right now. This is not a search that found nothing. The order can still be placed with the reason written below."}
           </AlertDescription>
         </Alert>
       )}
       {state.status === "none" && (
         <p className="text-sm text-muted-foreground">
-          No diagnosis matched that. Check the spelling, or describe the reason below.
+          {systemVersion
+            ? "No ICD-10-CM diagnosis matched that search."
+            : "No diagnosis matched that. Check the spelling, or describe the reason below."}
         </p>
       )}
       {state.status === "results" && (

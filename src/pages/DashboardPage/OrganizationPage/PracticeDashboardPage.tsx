@@ -1,6 +1,6 @@
 import { PortalLink } from '../../../components/PortalDeparture/PortalLink';
 import type { PracticeOperability } from "../../../services/OrganizationOwnerService";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useDirtyGuard } from "../../../hooks/useDirtyReport";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -82,6 +82,8 @@ import ConfirmPracticeOwner from "./ConfirmPracticeOwner";
 import { getStaffCreationBlockers } from "../../../utils/organizationSetup";
 import { useOwnerCandidates } from "../../../components/OrganizationOwnerNotice/useOwnerCandidates";
 import { useAuthServiceContext } from "../../../services/AuthService";
+import { useCapabilityServiceContext } from "../../../services/CapabilityService";
+import { frontDeskActionGrants } from "../../../components/PortalFrameHeader/frontDeskHeaderAction";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName";
 import { useFhirPractitioners } from "../../../hooks";
 import { getOrganizationRoleCodes, STAFF_WORKSPACES } from "../../../utils/staffRoleCatalog";
@@ -103,8 +105,7 @@ import { environment } from "../../../environments/environment";
 import { PracticeMark } from "../MyProvidersPage/OrgListCard";
 import "./PracticeDashboardPage.css";
 
-// "role-limited" is scope, not a fault: drawn neutral and never counted as needing attention.
-type CapabilityStatus = "working" | "needs-setup" | "needs-attention" | "role-limited";
+type CapabilityStatus = "working" | "needs-setup" | "needs-attention" | "role-limited" | "optional";
 
 type Capability = {
   id: string;
@@ -115,6 +116,8 @@ type Capability = {
   statusLabel: string;
   onOpen?: () => void;
 };
+
+const capabilityNeedsAttention = ({ status }: Capability) => status === "needs-setup" || status === "needs-attention";
 
 type ManageCard = {
   id: string;
@@ -161,6 +164,7 @@ type PracticeDashboardPageProps = {
   onRetryStatus: () => void;
   primaryLocation?: Location;
   canManageOrganization: boolean;
+  canOpenPaymentsSetup: boolean;
   /** staff: view; a door to the staff directory is offered only to someone who may read it. */
   canViewStaff?: boolean;
   /** staff: manage; only then can the owner picker read staff role standing. */
@@ -332,6 +336,7 @@ const PracticeDashboardPage = ({
   onRetryStatus,
   primaryLocation,
   canManageOrganization,
+  canOpenPaymentsSetup,
   canViewStaff = true,
   canManageStaff = false,
   onSandboxRestored,
@@ -429,8 +434,7 @@ const PracticeDashboardPage = ({
     requestCloseOverlay();
   });
 
-  // From the Services door the categories sheet also leads to the services themselves, where each is edited and
-  // turned on or off for booking. An unsaved category choice gets the same discard choice as any other way out.
+  // Leaving the category setup for the Services page still checks for an unsaved category choice.
   const openServicesList = () => {
     const to = "/dashboard/organization/healthcare-services";
     if (overlayDirty.isDirty()) {
@@ -504,6 +508,7 @@ const PracticeDashboardPage = ({
       : guideView;
   // On the WordPress client the guide outlives the essentials until both portal pages exist (admin-v2 notes :47).
   const { availableWorkspaces, currentUser, selectedPractitionerRole, getValidToken } = useAuthServiceContext();
+  const { mayCall } = useCapabilityServiceContext();
   const [sitePages, setSitePages] = useState<Record<PortalPageType, PortalPageState>>();
   const pagesStage = operatingScope !== "receiving" && !isHostedMount();
   const readSitePages = pagesStage && !(getPatientPortalUrl(organization) && getStaffPortalUrl(organization)) && portalPagesReadable();
@@ -595,20 +600,37 @@ const PracticeDashboardPage = ({
     ? { locations: locationsCount, people: peopleCount, seats: clinicianSeatCount }
     : undefined;
   const services = typeof servicesCount === "number" ? servicesCount : undefined;
-  const canBookOnline = Boolean(counts && services !== undefined && counts.locations > 0 && services > 0 && counts.seats > 0);
+  const offers = clinicians.serviceOffers;
+  const onlineServices = offers?.online.size ?? 0;
+  const needsSchedule = offers?.withoutSchedule.size ?? 0;
+  const needsServiceSetup = offers && (needsSchedule > 0 || offers.staff.size === 0);
+  const staffOnly = onlineServices === 0 && Boolean(offers?.staff.size) && needsSchedule === 0;
+  const onlineDetail = `${onlineServices} ${onlineServices === 1 ? "service" : "services"} available online.`;
+  const scheduleDetail = needsSchedule === 1
+    ? "1 active service needs a bookable schedule."
+    : `${needsSchedule} active services need a bookable schedule.`;
+  let bookingDetail = blocked ? `${blocked}.` : clinicians.loading ? "Checking which services patients can book." : "Service availability could not be verified.";
+  if (offers) {
+    if (needsSchedule) bookingDetail = `${onlineDetail} ${scheduleDetail}`;
+    else if (onlineServices) bookingDetail = `${onlineDetail} ${BOOKING_MODE_LABEL[getOrganizationPolicyFlags(organization ?? undefined).bookingMode]}.`;
+    else if (staffOnly) bookingDetail = "Staff can book these services for patients.";
+    else if (services === 0) bookingDetail = "Add a service and include it on a clinician’s schedule.";
+    else bookingDetail = "Turn on a service and include it on a clinician’s schedule.";
+  }
   const referralsReady = Boolean(npi) && referralPolicy.destination !== undefined;
   const messagingReady = counts ? counts.people > 0 : undefined;
   const retryIf = (count: ListCount, what: string) =>
     count === "failed" ? { what, run: onRetryStatus } : undefined;
 
+  const openPaymentsSetup = canOpenPaymentsSetup ? () => navigate("/dashboard/billing/payments") : undefined;
   const allCapabilities: Capability[] = [
     {
       id: "video",
       icon: <Video />,
       title: "Run video visits",
-      detail: videoCard.detail,
-      status: videoCard.status,
-      statusLabel: videoCard.statusLabel,
+      detail: telehealthEnabled ? videoCard.detail : `Optional. ${videoCard.detail}`,
+      status: telehealthEnabled ? videoCard.status : "optional",
+      statusLabel: telehealthEnabled ? videoCard.statusLabel : "Off",
       onOpen: canManageOrganization ? () => openOverlay("booking-reminders") : undefined,
     },
     {
@@ -616,11 +638,11 @@ const PracticeDashboardPage = ({
       icon: <CreditCard />,
       title: "Take payments from patients",
       detail: paymentsConnected
-        ? "Stripe is connected. Review payment settings in Billing › Payments setup."
-        : "To let patients pay online, connect Stripe in Billing › Payments setup. You can also collect payment at the desk.",
-      status: paymentsConnected ? "working" : "needs-setup",
-      statusLabel: paymentsConnected ? "Connected" : "Check payment setup",
-      onOpen: canManageOrganization ? () => navigate("/dashboard/billing/payments") : undefined,
+        ? "Stripe is connected for online payments."
+        : "Online payments are optional. You can collect payment at the desk.",
+      status: paymentsConnected ? "working" : "optional",
+      statusLabel: paymentsConnected ? "Connected" : "Not connected",
+      onOpen: openPaymentsSetup,
     },
     {
       id: "reminders",
@@ -628,13 +650,13 @@ const PracticeDashboardPage = ({
       title: "Remind patients about appointments",
       // Reminder texts wait on the SMS add-on and the platform number, not on carrier registration.
       detail: !remindersOn
-        ? "Reminders are off. Choose when to send them, such as a day before the visit."
+        ? "Reminders are optional and are off. Choose when to send them, such as a day before the visit."
         : textReminders
         ? "Email and text reminders are ready."
         : smsAddOn === true
           ? "Email ready. Text reminders are not available yet."
           : smsAddOn === false ? "Email ready. Add the SMS add-on to send text reminders." : "Email reminders are ready.",
-      status: remindersOn ? "working" : "needs-setup",
+      status: remindersOn ? "working" : "optional",
       statusLabel: !remindersOn ? "Off" : textReminders ? "Working" : "Email working",
       onOpen: canManageOrganization ? () => openOverlay("booking-reminders") : undefined,
     },
@@ -642,10 +664,13 @@ const PracticeDashboardPage = ({
       id: "booking",
       icon: <CalendarDays />,
       title: "Take appointments online",
-      detail: counts && services !== undefined ? `${counts.seats} ${counts.seats === 1 ? "clinician" : "clinicians"} · ${counts.locations} ${counts.locations === 1 ? "location" : "locations"} · ${services} ${services === 1 ? "service" : "services"}. ${BOOKING_MODE_LABEL[getOrganizationPolicyFlags(organization ?? undefined).bookingMode]}.` : blocked ? `${blocked}.` : "Couldn't load clinicians, locations and services.",
-      status: !counts || services === undefined ? "needs-attention" : canBookOnline ? "working" : "needs-setup",
-      statusLabel: !counts || services === undefined ? "Status unavailable" : canBookOnline ? "Working" : "Needs setup",
-      onOpen: canManageOrganization ? () => openOverlay("booking-reminders") : undefined,
+      detail: bookingDetail,
+      status: !offers || (onlineServices > 0 && needsSchedule > 0) ? "needs-attention"
+        : onlineServices > 0 ? "working" : staffOnly ? "optional" : "needs-setup",
+      statusLabel: !offers ? (clinicians.loading ? "Checking" : "Status unavailable")
+        : onlineServices > 0 ? (needsSchedule > 0 ? "Some services need setup" : "Working")
+        : staffOnly ? "Staff booking only" : "Needs setup",
+      onOpen: canManageOrganization ? (needsServiceSetup ? openServicesList : () => openOverlay("booking-reminders")) : undefined,
     },
     {
       id: "portal",
@@ -720,10 +745,15 @@ const PracticeDashboardPage = ({
   const overlayCopy = activeOverlay === "setup-services" && practiceCategoryCodes(organization).length > 0
     ? { ...OVERLAY_COPY["setup-services"], subtitle: "review your practice categories" }
     : activeOverlay ? OVERLAY_COPY[activeOverlay] : undefined;
-  const needingAttention = capabilities.filter((c) => c.status === "needs-setup" || c.status === "needs-attention").length;
-  const workingCount = capabilities.filter((c) => c.status === "working").length;
-
+  const needsServiceCategoryReview = canManageOrganization && !servicesReviewed;
   const allManageCards: ManageCard[] = [
+    ...(openPaymentsSetup ? [{
+      id: "payments",
+      icon: <CreditCard />,
+      title: "Payments setup",
+      detail: "Opens the Payments setup page for online patient payments.",
+      onOpen: openPaymentsSetup,
+    }] : []),
     {
       id: "clinician-readiness",
       icon: <CalendarCheck2 />,
@@ -752,11 +782,8 @@ const PracticeDashboardPage = ({
       id: "services",
       icon: <ClipboardPlus />,
       title: "Services",
-      detail: "Practice service categories",
-      // The categories the setup step saved: not the clinical services under them.
-      // Opened from here it is not a numbered setup step, so no earlier step's number carries over.
-      // A viewer reads the services themselves on the view-guarded list.
-      onOpen: canManageOrganization
+      detail: needsServiceCategoryReview ? "Practice service categories" : "Names, prices and booking settings",
+      onOpen: needsServiceCategoryReview
         ? () => { setStepPosition({ number: 0, total: 0 }); openOverlay("setup-services"); }
         : () => navigate("healthcare-services", { relative: "route" }),
     },
@@ -793,7 +820,7 @@ const PracticeDashboardPage = ({
       id: "lab-imaging-setup",
       icon: <FlaskConical />,
       title: "Lab and imaging setup",
-      detail: "Labs, reading practices and your test catalogue",
+      detail: "Labs, reading providers, and your test catalog",
       onOpen: () => navigate("diagnostics", { relative: "route" }),
     }] : []),
     {
@@ -808,14 +835,23 @@ const PracticeDashboardPage = ({
   ];
   const manageCards = allManageCards.filter((c) => !hidesUntilOperating(operatingScope, c.id));
 
-  // The deck lists what still needs doing first; each group keeps its own order.
+  // Feature settings that need action stay first. The checklist supplies the overall setup status.
   const orderedCapabilities = [
-    ...capabilities.filter((c) => c.status === "needs-setup" || c.status === "needs-attention"),
-    ...capabilities.filter((c) => c.status === "working" || c.status === "role-limited"),
+    ...capabilities.filter(capabilityNeedsAttention),
+    ...capabilities.filter((c) => !capabilityNeedsAttention(c)),
   ];
-  const statusUnavailable = setup === "complete" && statusRead === "failed";
-  const verdict = setup === "complete" && statusRead === "ready"
-    ? needingAttention > 0 ? `${needingAttention} need attention` : "All working"
+  const setupComplete = canManageOrganization && setup === "complete" && statusRead === "ready"
+    && address === "claimed" && !confirmOwner && !shut;
+  // The dashboard is behind the staff access and practice-closure gates.
+  const registrationWorkspace = setupComplete && viewerIsOwner && operatingScope !== "receiving"
+    ? [STAFF_WORKSPACES.RECEPTIONIST, STAFF_WORKSPACES.PRACTITIONER].find((workspace) =>
+      availableWorkspaces.includes(workspace) && frontDeskActionGrants({
+        isPatientViewer: false,
+        closedToStaff: false,
+        deskWorkspace: true,
+        isReceptionist: workspace === STAFF_WORKSPACES.RECEPTIONIST,
+        mayCall,
+      }).register)
     : undefined;
   const sandboxStep = organization && showsSandboxStep(organization, canManageOrganization)
     ? <PracticeSandboxStep organization={organization} />
@@ -864,36 +900,23 @@ const PracticeDashboardPage = ({
         )}
         <div className="practice-dashboard__identity">
           <h1 className="ak-page-title">{name}</h1>
-          <p className={`practice-dashboard__meta${verdict ? " practice-dashboard__meta--verdict" : ""}`}>
-            <span className="practice-dashboard__meta-full">
-              {counts && (
-                <>
-                  {operatingScope === "receiving"
-                    ? `${counts.people} ${counts.people === 1 ? "person" : "people"} `
-                    : `${counts.locations} ${counts.locations === 1 ? "location" : "locations"} · ${counts.people} ${counts.people === 1 ? "person" : "people"} · ${counts.seats} clinician ${counts.seats === 1 ? "seat" : "seats"} `}·{" "}
-                </>
-              )}
-              {today}
-            </span>
-            {verdict && <span className="practice-dashboard__meta-short">{verdict}</span>}
+          <p className="practice-dashboard__meta">
+            {counts && (
+              <>
+                {operatingScope === "receiving"
+                  ? `${counts.people} ${counts.people === 1 ? "person" : "people"} `
+                  : `${counts.locations} ${counts.locations === 1 ? "location" : "locations"} · ${counts.people} ${counts.people === 1 ? "person" : "people"} · ${counts.seats} clinician ${counts.seats === 1 ? "seat" : "seats"} `}·{" "}
+              </>
+            )}
+            {today}
           </p>
+          {setupComplete && <p className="practice-dashboard__setup-complete">Practice setup complete</p>}
+          {registrationWorkspace && (
+            <p className="text-sm text-muted-foreground">
+              To add a patient, choose {registrationWorkspace} in the workspace menu, then select Register.
+            </p>
+          )}
         </div>
-        {statusUnavailable && (
-          <div className="practice-dashboard__summary">
-            <div className="practice-dashboard__attention practice-dashboard__attention--error">
-              <TriangleAlert aria-hidden />
-              Status unavailable
-            </div>
-          </div>
-        )}
-        {verdict && (
-          <div className="practice-dashboard__summary">
-            <div className={`practice-dashboard__attention${needingAttention > 0 ? "" : " practice-dashboard__attention--ok"}`}>
-              {verdict}
-            </div>
-            <div className="practice-dashboard__working">{workingCount} of {capabilities.length} working</div>
-          </div>
-        )}
       </div>
 
       <div className="ak-page-body">
@@ -990,18 +1013,11 @@ const PracticeDashboardPage = ({
           onOpenStep={openSetupStep}
           patientPagesStep={pagesStage ? (
             <PatientPagesDoor
-              pagesReady={Boolean(getPatientPortalUrl(organization) && getStaffPortalUrl(organization))}
+              pagesReady={!portalPagesPending}
               onOpen={() => openOverlay("portal-pages")}
             />
           ) : undefined}
           optionalStep={operatingScope === "receiving" ? undefined : <>
-            <div className="practice-setup__next">
-              <p>Online payments · {paymentsConnected ? "Connected" : "optional"}</p>
-              <p className="ak-field-help">{paymentsConnected
-                ? "Stripe is connected. You can review your payment settings at any time."
-                : "To let patients pay online, connect Stripe before sending your first invoice. You can also collect payment at the desk."}</p>
-              <Link className="btn btn-blue-ghost" to="/dashboard/billing/payments">Open payments setup</Link>
-            </div>
             {!routingChosen && canManageOrganization && (
               <div className="practice-setup__next">
                 <p>Where should incoming referrals go?</p>
@@ -1017,7 +1033,7 @@ const PracticeDashboardPage = ({
         />
       )}
       {!confirmOwner && setup === "pages" && address === "claimed" && (
-        <PortalPagesPending essentials={setupSteps.length} onOpen={() => openOverlay("portal-pages")} />
+        <PortalPagesPending onOpen={() => openOverlay("portal-pages")} />
       )}
       {setup === "checking" && address === "claimed" && (
         <div className="practice-dashboard__checking">
@@ -1025,19 +1041,9 @@ const PracticeDashboardPage = ({
           Checking your practice setup
         </div>
       )}
-      {!confirmOwner && setup === "complete" && sandboxStep && (
-        <section className="ak-card ak-card--panel ak-card--rule practice-setup" aria-label="Practice setup">
-          <div className="ak-card__title">Practice setup complete</div>
-          <div className="ak-progress practice-setup__meter" role="progressbar" aria-label="Setup progress" aria-valuemin={0} aria-valuemax={1} aria-valuenow={1}>
-            <span className="ak-progress__fill" style={{ "--ak-progress-value": "100%" } as CSSProperties} />
-          </div>
-          {sandboxStep}
-        </section>
-      )}
-      {/* With the guide gone, this is the only line that still says where Sandbox Mode lives. */}
-      {!confirmOwner && setup === "complete" && !sandboxStep && sandboxWayBack && operatingScope !== "receiving" && (
+      {!confirmOwner && setup === "complete" && (sandboxStep || (sandboxWayBack && operatingScope !== "receiving")) && (
         <section className="ak-card ak-card--panel ak-card--rule practice-setup" aria-label="Sandbox Mode">
-          {sandboxWayBack}
+          {sandboxStep ?? sandboxWayBack}
         </section>
       )}
 
@@ -1095,7 +1101,7 @@ const PracticeDashboardPage = ({
                     type="button"
                     disabled={!c.onOpen}
                     onClick={c.onOpen}
-                    className={`ak-card practice-dashboard__ability practice-dashboard__ability--${c.status}${c.status === "working" || c.status === "role-limited" ? "" : " ak-card--edge ak-card--open"}`}
+                    className={`ak-card practice-dashboard__ability practice-dashboard__ability--${c.status}${capabilityNeedsAttention(c) ? " ak-card--edge ak-card--open" : ""}`}
                   >
                     <span className="practice-dashboard__ability-icon" aria-hidden>{c.icon}</span>
                     <span className="flex min-w-0 flex-col">
@@ -1313,16 +1319,7 @@ const PracticeDashboardPage = ({
             <IdentityPanel variant="contact-step" onDirtyChange={overlayDirty.report} onContactSaved={closeOverlay} onSaveFailedChange={setStepNotSaved} />
           )}
           {activeOverlay === "setup-services" && (
-            <>
-              {stepPosition.number === 0 && (
-                <PracticeDoor icon={<ClipboardPlus />} title="Your services"
-                  detail={services === undefined
-                    ? "Edit a service or turn it off for booking"
-                    : `Edit a service or turn it off for booking · ${services === 1 ? "1 service" : `${services} services`}`}
-                  onOpen={openServicesList} />
-              )}
-              <PracticeCategoriesStep onDirtyChange={overlayDirty.report} onDone={closeOverlay} />
-            </>
+            <PracticeCategoriesStep onDirtyChange={overlayDirty.report} onDone={closeOverlay} onOpenServices={openServicesList} />
           )}
           </div>
           <OverlayFooter />

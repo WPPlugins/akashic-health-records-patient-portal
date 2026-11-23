@@ -34,6 +34,7 @@ import { getFhirPhotoUrl } from "../../utils/fhirPhoto.ts";
 import { formatFhirHumanName } from "../../utils/fhirHumanName.tsx";
 import { categorizePatientAppointments, isAppointmentHappeningNow } from "../../utils/patientAppointmentCategorization.ts";
 import PatientAppointmentDialog from "../appointments/PatientAppointmentDialog.tsx";
+import { isAwaitingPractice } from "../../utils/appointmentAwaitingPractice.ts";
 import AppointmentTaskList from "../appointments/AppointmentTaskList.tsx";
 import { tasksByAppointmentId } from "../../utils/appointmentTasks.ts";
 import doctorImage from "../../../assets/doctor1.jpg";
@@ -256,7 +257,7 @@ const AppointmentCard = () => {
         <DialogContent className="p-0">
           <DialogTitle className="sr-only">Book Appointment</DialogTitle>
           <DialogDescription className="sr-only">
-            Select a practitioner, appointment type, date, and time.
+            Start by telling us why you need an appointment.
           </DialogDescription>
           <div className="h-full overflow-y-auto thin-scrollbar">
             <PatientBookAppointment
@@ -412,7 +413,7 @@ const AppointmentCard = () => {
                           happening. ⭐ Reuses the existing badge rather than inventing a treatment — the
                           colour decisions are settled elsewhere and this needs none of them. */}
                       <p className="text-sage-ink bg-green-soft text-sm px-2 py-1 rounded">
-                        {isAppointmentHappeningNow(appointment)
+                        {isAppointmentHappeningNow(appointment) && !isAwaitingPractice(appointment)
                           ? 'Happening now'
                           : getDaysDifference(appointment?.start)}
                       </p>
@@ -505,7 +506,6 @@ const AppointmentCard = () => {
         practitionerName={
           openedAppointment ? getPractitionerName(openedAppointment.participant) : undefined
         }
-        organizationName={organization?.name}
       />
     </div>
   );

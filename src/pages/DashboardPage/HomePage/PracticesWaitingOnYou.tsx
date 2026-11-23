@@ -7,7 +7,7 @@ import { useOrganizationServiceContext } from "../../../services/OrganizationSer
 import { formatCustomTaskDueDate } from "../../../services/TaskService.tsx";
 import { isUnreadableOrganization } from "../../../utils/patientOrganizations.ts";
 import { taskName } from "../../../utils/taskName.ts";
-import { agreementsUnknown, practicesWaitingOnYou, type PracticeWaitingOnYou } from "./pendingPracticeWork.ts";
+import { agreementsUnknown, alsoInMyPractices, practicesWaitingOnYou, type PracticeWaitingOnYou } from "./pendingPracticeWork.ts";
 import { PRACTICES_CHANGED_EVENT, type PracticesChanged, useRereadOnReturn } from "../../../hooks/useRereadOnReturn.ts";
 import { useViewerScope } from "../../../hooks/useViewerScope.ts";
 import { useAuthServiceContext } from "../../../services/AuthService.tsx";
@@ -73,6 +73,7 @@ export const PracticesWaitingOnYouList = ({
         {items.map(({ organization, tasks, visits }) => {
           const name = organization.name?.trim() || "A practice";
           const degraded = isUnreadableOrganization(organization) || agreementsUnknown(organization);
+          const listed = alsoInMyPractices(organization);
           return (
             <div key={organization.id} className="ak-card w-full space-y-2">
               <span className="ak-card__title ak-card__title--lead block">{name}</span>
@@ -82,6 +83,8 @@ export const PracticesWaitingOnYouList = ({
               <span className="ak-card__description block">
                 {agreementsUnknown(organization)
                   ? "We could not check which agreements this practice still needs from you."
+                  : listed
+                    ? "This practice still has agreements to review."
                   : actingFor
                     ? name + " has not been given access to " + actingFor + "\u2019s record yet."
                     : checkAgain?.failed && !checkAgain.checking
@@ -113,8 +116,8 @@ export const PracticesWaitingOnYouList = ({
                   ))}
                 </ul>
               )}
-              <ReadNotice read={tasksRead} what="forms" />
-              <ReadNotice read={visitsRead} what="visits" />
+              {!listed && <ReadNotice read={tasksRead} what="forms" />}
+              {!listed && <ReadNotice read={visitsRead} what="visits" />}
               {/* The switch into someone else's record stays on this site, and an assist-only helper may not
                   answer, so no link sends a helper off to answer for them. */}
               {actingFor ? (
@@ -186,7 +189,7 @@ const PracticesWaitingOnYou = () => {
     }
     setDiscovery((current) =>
       current.status === "ready" ? { ...current, checking: true, checkFailed: false } : { status: "loading" });
-    fetchPendingPractices()
+    fetchPendingPractices({ includeListedPractices: true })
       .then((practices) => {
         if (!active) return;
         const ids = practices.map((practice) => practice.id ?? "");
@@ -224,7 +227,7 @@ const PracticesWaitingOnYou = () => {
     return () => window.clearTimeout(timer);
   }, [settled, practices.length, checksLeft, autoChecks, retryDiscovery]);
   // The patient's own reads, asked only when a practice is waiting.
-  const waiting = practices.length > 0;
+  const waiting = practices.some(practice => !alsoInMyPractices(practice));
   const tasks = useFhirTasks({ autoLoad: waiting });
   const appointments = useFhirAppointments({ autoLoad: waiting });
 

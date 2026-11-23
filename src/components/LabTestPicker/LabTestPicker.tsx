@@ -5,6 +5,7 @@ import { Input } from "../ui/input.tsx";
 import { Alert, AlertDescription } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
 import { useDiagnosticCatalogue } from "../../hooks/useDiagnosticCatalogue.ts";
+import { cbcFallbackMatches } from "../../utils/cbcFallbackMatches";
 
 /**
  * Choosing what to order.
@@ -48,21 +49,23 @@ const LabTestPicker = ({
   onChoose,
   disabled = false,
   kind,
+  initialQuery = "",
 }: {
   onChoose: (choice: LabTestChoice) => void;
   disabled?: boolean;
   /** What the order is FOR. Passed to the search so the list is that kind only. */
   kind?: string;
+  initialQuery?: string;
 }) => {
   const { searchLoincCodesWithStatus } = useValueSetServiceContext();
   const { orderables } = useDiagnosticCatalogue();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [state, setState] = useState<SearchState>({ status: "idle" });
   const searchIdRef = useRef(0);
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (trimmed.length < MIN_SEARCH_CHARS) {
+    if (disabled || trimmed.length < MIN_SEARCH_CHARS) {
       setState({ status: "idle" });
       return;
     }
@@ -79,9 +82,10 @@ const LabTestPicker = ({
         setState({ status: "unavailable" });
         return;
       }
+      const results = outcome.filteredByKind ? outcome.results : cbcFallbackMatches(trimmed, outcome.results);
       setState(
-        outcome.results.length > 0
-          ? { status: "results", results: outcome.results, filteredByKind: outcome.filteredByKind }
+        results.length > 0
+          ? { status: "results", results, filteredByKind: outcome.filteredByKind }
           : { status: "none" },
       );
     }, DEBOUNCE_MS);
@@ -90,7 +94,7 @@ const LabTestPicker = ({
       clearTimeout(timer);
       searchIdRef.current += 1;
     };
-  }, [query, kind, searchLoincCodesWithStatus]);
+  }, [query, kind, disabled, searchLoincCodesWithStatus]);
 
   const benchMatches = useMemo(() => {
     if (!kind) return [];
@@ -143,8 +147,8 @@ const LabTestPicker = ({
       <Input
         value={query}
         disabled={disabled}
-        placeholder="Search for a test, e.g. CBC or hemoglobin A1c"
-        aria-label="Search for a test"
+        placeholder={kind === "imaging" ? "Search for an imaging study, e.g. knee X-ray" : "Search for a test, e.g. CBC or hemoglobin A1c"}
+        aria-label={kind === "imaging" ? "Search for an imaging study" : "Search for a test"}
         onChange={(event) => setQuery(event.target.value)}
       />
 
@@ -199,8 +203,8 @@ const LabTestPicker = ({
           as laboratory work. */}
       {state.status === "results" && kind && !state.filteredByKind && (
         <p className="text-sm text-amber-ink">
-          This search could not be limited to {kind === "imaging" ? "imaging" : "lab tests"}.
-          Check each result before ordering.
+          These results may include some that are not {kind === "imaging" ? "imaging" : "lab tests"}.
+          Check each one before ordering.
         </p>
       )}
 

@@ -24,9 +24,12 @@ import { getTaskMeasurement } from '../../utils/measurementTask';
 import {
     answerScopeFor,
     getTaskDocumentRequest,
+    isTransientRequestedUpload,
     KEPT_ANSWER_LABEL,
     NOTHING_SAVED_YET,
     pendingAnswerFor,
+    pendingAnswerMark,
+    pendingAnswerUpload,
     SAVED_NOT_SETTLED,
     SEND_UNCONFIRMED,
 } from '../../utils/documentRequestTask';
@@ -243,7 +246,31 @@ export const CustomTaskDetails = ({
             const settled = await settleDocumentRequestTask(task, { transport, scope });
             if (!settled) throw new Error(NOTHING_SAVED_YET);
             return settled;
-        }, () => setPendingAnswer(pendingAnswerFor(scope)));
+        }, () => {
+            const pending = pendingAnswerFor(scope);
+            setPendingAnswer(pending);
+            if (!pending) setAttachment(undefined);
+        });
+    };
+
+    const keptMark = pendingAnswer === 'unknown' ? pendingAnswerMark(answerScope) : undefined;
+    const keptUpload = pendingAnswerUpload(answerScope, keptMark);
+    const mayRetryFile = Boolean(documentRequest && keptMark?.startsWith('unknown:') && keptUpload?.openedVersion
+        && keptUpload.openedVersion === task.meta?.versionId && isTransientRequestedUpload(keptUpload.attachment.url));
+
+    const handleRetryFile = async () => {
+        if (submitting || !mayRetryFile || !keptMark || !keptUpload) return;
+        const scope = answerScope;
+        await runTaskUpdate('complete', (transport) => completeDocumentRequestTask(task, keptUpload.attachment, {
+            transport,
+            scope,
+            retryMark: keptMark,
+            onSaved: (message) => toast.success(message),
+        }), () => {
+            const pending = pendingAnswerFor(scope);
+            setPendingAnswer(pending);
+            if (!pending) setAttachment(undefined);
+        });
     };
 
     const handleLogReading = async () => {
@@ -470,6 +497,11 @@ export const CustomTaskDetails = ({
                             <p>
                                 {pendingAnswer === 'saved' ? SAVED_NOT_SETTLED : SEND_UNCONFIRMED}
                             </p>
+                            {mayRetryFile && (
+                                <button type="button" className="btn btn-blue-ghost-sm" onClick={() => { void handleRetryFile(); }} disabled={submitting}>
+                                    Send the same file again
+                                </button>
+                            )}
                         </div>
                     )}
 

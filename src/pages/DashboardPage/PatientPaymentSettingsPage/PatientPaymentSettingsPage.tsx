@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useReducer, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AlertCircle, Check, CheckCircle2, Copy, Loader2 } from 'lucide-react';
 import './PatientPaymentSettingsPage.css';
 import { useAuthServiceContext } from '../../../services/AuthService.tsx';
@@ -31,6 +32,8 @@ import { relayServerFailure } from '../../../utils/fetchFailureMessage';
 import { describeReadiness, type ReadinessView } from './paymentReadinessCopy';
 import { stripeKeyPlaceholders } from '../../../utils/stripePublishableKey';
 import { useCapabilityServiceContext } from '../../../services/CapabilityService.tsx';
+import { getPractitionerRoleWorkspaces, STAFF_WORKSPACES } from '../../../utils/staffRoleCatalog';
+import { heldPractitionerRoles } from '../../../utils/heldPractitionerRoles';
 import { isSaveRetired, TIMED_OUT_MAY_HAVE_SAVED, useSaveScope } from '../../../utils/saveOperation';
 import { holdSettingsWrite, nextSettingsAttempt, recordSettingsAttempt, settingsWriteHolder, useUnresolvedSettingsWrite, watchSettingsWrite } from '../../../utils/unresolvedSettingsWrite';
 
@@ -73,20 +76,55 @@ const abbreviateKey = (key: string): string => {
         : key;
 };
 
-// One sentence for the missing add-on, whether the page finds it before the form or the server refuses a
+// One notice for the missing add-on, whether the page finds it before the form or the server refuses a
 // save for it. The server's refusal carries only a code (payments_addon_required, 403) and no message, so
 // the generic denial path would call it a permission problem when it is a subscription one.
-const ADDON_REQUIRED_MESSAGE =
-    "Direct patient payments are not enabled in your organization's subscription. Contact an administrator to add this feature.";
+const ADDON_REQUIRED_MESSAGE = 'Direct patient payments are off for this practice.';
 
 const isAddonRequired = (error: unknown): boolean =>
     (error as { body?: { error?: unknown } } | null | undefined)?.body?.error === 'payments_addon_required';
 
 const PatientPaymentSettingsPage = () => {
-    const { currentOrganization, setWpOrganization } = useAuthServiceContext();
+    const {
+        currentOrganization, setWpOrganization, availableWorkspaces, activateWorkspace, selectedWorkspace,
+        practitionerRoles, getCognitoGroup,
+    } = useAuthServiceContext();
     const { updatePaymentSettings, readPaymentReadiness } = useOrganizationServiceContext();
     // Gate the whole key-config form on the Direct Patient Payments subscription add-on.
     const { entitlements, entitlementsUnavailable, refreshBilling, isLoading: billingLoading } = useBillingContext();
+    const [, refreshAdminNotice] = useReducer((revision: number) => revision + 1, 0);
+    const canOpenAdminSubscription = () => Boolean(currentOrganization?.id)
+        && availableWorkspaces?.includes(STAFF_WORKSPACES.ADMIN)
+        && heldPractitionerRoles(practitionerRoles).some((role) =>
+            role.organization?.reference === `Organization/${currentOrganization?.id}`
+            && getPractitionerRoleWorkspaces(role, getCognitoGroup(role)).includes(STAFF_WORKSPACES.ADMIN));
+    const addonRequiredNotice = (
+        <span>
+            {ADDON_REQUIRED_MESSAGE}{' '}
+            {canOpenAdminSubscription() ? (
+                <>
+                    Turn them on in Subscription in your Admin workspace.{' '}
+                    <Link
+                        className="underline"
+                        to="/dashboard/subscription"
+                        onClick={(event) => {
+                            if (!canOpenAdminSubscription()) {
+                                event.preventDefault();
+                                refreshAdminNotice();
+                                return;
+                            }
+                            if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey
+                                && selectedWorkspace !== STAFF_WORKSPACES.ADMIN) {
+                                activateWorkspace(STAFF_WORKSPACES.ADMIN);
+                            }
+                        }}
+                    >
+                        Open Subscription
+                    </Link>
+                </>
+            ) : 'Ask a practice administrator to turn them on in Subscription.'}
+        </span>
+    );
 
     const [gatewayId, setGatewayId] = useState('');
     const [publishableKey, setPublishableKey] = useState('');
@@ -304,7 +342,7 @@ const PatientPaymentSettingsPage = () => {
     if (billingLoading) {
         return (
             <div className="ak-page-body">
-                <h1 className="ak-page-title">Patient Payment Settings</h1>
+                <h1 className="ak-page-title">Payments setup</h1>
                 <div className="ak-status-line mt-6">
                     <Loader2 className="size-4 animate-spin" />
                     Loading…
@@ -327,7 +365,7 @@ const PatientPaymentSettingsPage = () => {
     if (entitlementsUnavailable === 'denied') {
         return (
             <div className="ak-page-body">
-                <h1 className="ak-page-title">Patient Payment Settings</h1>
+                <h1 className="ak-page-title">Payments setup</h1>
                 <div className="ak-notice mt-4">
                     <AlertCircle className="size-4 shrink-0" />
                     <span>
@@ -348,7 +386,7 @@ const PatientPaymentSettingsPage = () => {
     if (entitlementsUnavailable === 'failed') {
         return (
             <div className="ak-page-body">
-                <h1 className="ak-page-title">Patient Payment Settings</h1>
+                <h1 className="ak-page-title">Payments setup</h1>
                 <div className="ak-notice mt-4">
                     <AlertCircle className="size-4 shrink-0" />
                     <div>
@@ -365,18 +403,17 @@ const PatientPaymentSettingsPage = () => {
         );
     }
 
-    // Add-on not present on the org's subscription: gate the key form. The PM is not an admin, so this
-    // is the "contact an administrator" variant (no Upgrade button) - mirrors BillingLimitModal's tone.
+    // Add-on not present on the org's subscription: gate the key form.
     // Reached only once the read SUCCEEDED, so it is now a statement the page has earned.
     // An unconfirmed change still has to be settled, and removing the keys never needs the add-on (the server does
     // not gate its remove flow on it), so the hold and a disconnect stay offered here.
     if (!entitlements?.directPatientPaymentsEnabled) {
         return (
             <div className="ak-page-body">
-                <h1 className="ak-page-title">Patient Payment Settings</h1>
+                <h1 className="ak-page-title">Payments setup</h1>
                 <div className="ak-notice mt-4">
                     <AlertCircle className="size-4 shrink-0" />
-                    <span>{ADDON_REQUIRED_MESSAGE}</span>
+                    {addonRequiredNotice}
                 </div>
                 {unresolved && (
                     <Alert className="mt-4">
@@ -402,7 +439,7 @@ const PatientPaymentSettingsPage = () => {
         <div className="ak-page-body billing-payments-setup">
             <div className="mb-4">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <h1 className="ak-page-title">Patient Payment Settings</h1>
+                    <h1 className="ak-page-title">Payments setup</h1>
                     <span
                         className={`ak-status-line whitespace-nowrap${readinessCopy.tone === 'neutral' ? '' : ` ak-status-line--${readinessCopy.tone}`}`}
                         data-testid="payment-readiness"
@@ -456,7 +493,7 @@ const PatientPaymentSettingsPage = () => {
             {saveError && (
                 <Alert variant="destructive" className="mb-4">
                     <AlertCircle />
-                    <AlertDescription>{saveError}</AlertDescription>
+                    <AlertDescription>{saveError === ADDON_REQUIRED_MESSAGE ? addonRequiredNotice : saveError}</AlertDescription>
                 </Alert>
             )}
 
@@ -483,6 +520,27 @@ const PatientPaymentSettingsPage = () => {
                         </SelectContent>
                     </Select>
                 </div>
+
+                {gatewayId === 'stripe' && (
+                    <ol className="ak-field-help list-decimal space-y-2 pl-5">
+                        <li>
+                            Copy the publishable and secret keys into the fields below. This site uses {environment.production
+                                ? 'live keys (pk_live_ and sk_live_) to accept real payments'
+                                : 'test keys (pk_test_ and sk_test_) from a Stripe sandbox to simulate payments'}.
+                            {' '}<a className="ak-link" href="https://dashboard.stripe.com/apikeys" target="_blank" rel="noreferrer">Open Stripe API keys</a>
+                        </li>
+                        <li>
+                            In the same Stripe account and mode, create an event destination for <strong>Your account</strong>.
+                            Choose <strong>Snapshot</strong> and select <code>checkout.session.completed</code>.
+                            Choose <strong>Webhook endpoint</strong> and paste the webhook URL from this page.
+                            {' '}<a className="ak-link" href="https://dashboard.stripe.com/webhooks" target="_blank" rel="noreferrer">Open Stripe Workbench Webhooks</a>
+                        </li>
+                        <li>
+                            Open the new webhook in Stripe, reveal its signing secret (starts with <code>whsec_</code>),
+                            and paste it into <strong>Webhook signing secret</strong> below.
+                        </li>
+                    </ol>
+                )}
 
                 <div className="flex flex-col gap-1.5">
                     <Label htmlFor="payment-publishable-key">Publishable key</Label>
@@ -555,10 +613,6 @@ const PatientPaymentSettingsPage = () => {
                             {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
                         </Button>
                     </div>
-                    <p className="ak-field-help">
-                        Add this as a webhook endpoint in your Stripe dashboard, then paste the signing
-                        secret above.
-                    </p>
                 </div>
 
                 <div className="flex items-center gap-3">

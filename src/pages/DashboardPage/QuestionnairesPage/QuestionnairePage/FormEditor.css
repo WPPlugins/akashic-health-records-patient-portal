@@ -1,0 +1,146 @@
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-name {
+    width: min(100%, 34rem);
+    margin-block: 4px;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
+    align-items: start;
+    gap: 24px;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-canvas {
+    min-width: 0;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-sidebar {
+    position: sticky;
+    top: 16px;
+    min-width: 0;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-sidebar [role="tablist"] {
+    display: flex;
+    margin: 0;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-sidebar [role="tab"] {
+    flex: 1;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-sidebar-body {
+    padding: 16px;
+    max-height: calc(100dvh - 150px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+#akashic-health-records-patient-portal-root :is(.ak-form-editor, .ak-editor-sheet) .ak-editor-palette {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+#akashic-health-records-patient-portal-root :is(.ak-form-editor, .ak-editor-sheet) .ak-editor-field-group > summary {
+    cursor: pointer;
+    color: var(--ink-strong);
+    padding-block: 8px;
+}
+
+#akashic-health-records-patient-portal-root :is(.ak-form-editor, .ak-editor-sheet) .ak-editor-tiles {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding-top: 8px;
+}
+
+#akashic-health-records-patient-portal-root :is(.ak-form-editor, .ak-editor-sheet) .ak-editor-tile {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 80px;
+    height: auto;
+    padding: 12px 8px;
+    white-space: normal;
+    line-height: 1.4;
+    text-align: center;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    touch-action: none;
+}
+
+#akashic-health-records-patient-portal-root :is(.ak-form-editor, .ak-editor-sheet) .ak-editor-tile:hover {
+    border-color: var(--primary);
+    background: var(--blue-soft);
+}
+
+#akashic-health-records-patient-portal-root :is(.ak-form-editor, .ak-editor-sheet) .ak-editor-tile.is-dragging {
+    opacity: 0.5;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ahr-q-col--draggable {
+    padding-top: 36px;
+    cursor: auto;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-field-tools {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ahr-q-col--draggable:hover > .ak-editor-field-tools,
+#akashic-health-records-patient-portal-root .ak-form-editor .ahr-q-col--draggable:focus-within > .ak-editor-field-tools {
+    opacity: 1;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-grip {
+    cursor: grab;
+    touch-action: none;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-field-menu {
+    padding-inline: 8px;
+}
+
+#akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-drop-before::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -4px;
+    height: 3px;
+    background: var(--primary);
+    pointer-events: none;
+}
+
+@media (max-width: 639px) {
+    #akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-layout {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-field-tools {
+        opacity: 1;
+    }
+
+    #akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-grip,
+    #akashic-health-records-patient-portal-root .ak-form-editor .ak-editor-field-menu {
+        min-width: 44px;
+        min-height: 44px;
+    }
+
+    #akashic-health-records-patient-portal-root .ak-form-editor .ahr-q-col--draggable {
+        padding-top: 48px;
+    }
+}

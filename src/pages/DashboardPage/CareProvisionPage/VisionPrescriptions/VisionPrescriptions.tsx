@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { VisionPrescription } from "fhir/r4";
@@ -100,7 +101,7 @@ const VisionPrescriptions = () => {
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
           <h2 className="font-bold text-xl">
-            {isPatientOrProxy ? "Glasses & contacts" : "Vision prescriptions"}
+            {isPatientOrProxy ? PATIENT_PAGE_LABELS["vision-prescriptions"] : "Vision prescriptions"}
           </h2>
           <p className="text-sm">
             Manage vision prescriptions, lens specifications, and corrective

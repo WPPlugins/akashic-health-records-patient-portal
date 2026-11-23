@@ -30,6 +30,7 @@ export interface BillingEntitlements {
     eVisitEnabled: boolean;
     /** Absent on a patient read the server did not answer for: not known, never false. */
     directPatientPaymentsEnabled?: boolean;
+    insuranceBillingEnabled?: boolean;
     /** Patient reads only: whether the practice has a payment account connected. Absent when not known. */
     onlinePaymentReady?: boolean;
     /**
@@ -270,6 +271,7 @@ interface BillingContextValue {
  * false-assertion class this codebase keeps paying for.
  */
     smsTransactionalConfigured: boolean | undefined;
+    smsPurchaseAvailable?: boolean;
     smsRegistrationApproved: boolean | undefined;
     /** What the org holds today, per add-on key. The rows show current state from this. */
     addOns: Partial<Record<string, number>> | null;
@@ -372,6 +374,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const [billingLimitError, setBillingLimitError] = useState<BillingLimitError | null>(null);
     // - THREE states, and the third is the point. See the context type.
     const [smsTransactionalConfigured, setSmsTransactionalConfigured] = useState<boolean | undefined>(undefined);
+    const [smsPurchaseAvailable, setSmsPurchaseAvailable] = useState<boolean | undefined>(undefined);
     const [smsRegistrationApproved, setSmsRegistrationApproved] = useState<boolean | undefined>(undefined);
     const [isLoading, setIsLoading] = useState(true);
 
@@ -485,6 +488,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setBillingMode(null);
         setSubscriptionPayer(null);
         setSmsTransactionalConfigured(undefined);
+        setSmsPurchaseAvailable(undefined);
         setSmsRegistrationApproved(undefined);
         setBillingChecked(false);
         setSeatStanding(null);
@@ -631,7 +635,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                     addOns?: Partial<Record<string, number>>;
                     dunning?: SubscriptionDunning;
                     paidSeats?: PaidSeat[] | null;
-                    notifications?: { smsTransactionalConfigured?: boolean; smsCarrierRegistration?: { approved?: boolean } };
+                    notifications?: { smsTransactionalConfigured?: boolean; smsPurchaseAvailable?: boolean; smsCarrierRegistration?: { approved?: boolean } };
                 }>(`${environment.apiUrl}/Stripe/entitlements`, transport));
 
                 if (!mayPublish()) return retired;
@@ -671,6 +675,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 // not shipped this field yet has said nothing, and the dialog must then say nothing
                 // rather than warn a receptionist about a channel it never measured.
                 setSmsTransactionalConfigured(response.notifications?.smsTransactionalConfigured);
+                setSmsPurchaseAvailable(response.notifications?.smsPurchaseAvailable);
                 setSmsRegistrationApproved(response.notifications?.smsCarrierRegistration?.approved);
                 return {
                     kind: 'answered',
@@ -771,6 +776,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
             dunning: current ? dunning : null,
             paidSeats: current ? paidSeats : null,
             smsTransactionalConfigured: current ? smsTransactionalConfigured : undefined,
+            smsPurchaseAvailable: current ? smsPurchaseAvailable : undefined,
             smsRegistrationApproved: current ? smsRegistrationApproved : undefined,
             usage: current ? usage : null,
             billingStatus: current ? billingStatus : null,

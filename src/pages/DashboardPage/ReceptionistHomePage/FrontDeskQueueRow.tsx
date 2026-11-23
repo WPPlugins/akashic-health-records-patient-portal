@@ -1,3 +1,4 @@
+import { isTallQueueRow } from './frontDeskQueues';
 import type { Attachment } from 'fhir/r4';
 import { formatElapsedSince, type FrontDeskRow } from './frontDeskQueues';
 import { PatientMark } from './PatientMark.tsx';
@@ -27,6 +28,7 @@ export const FrontDeskQueueRow = ({ row, now, onOpen, photo }: FrontDeskQueueRow
     'ahr-fd-row',
     `ahr-fd-row--${row.rail}`,
     row.flagged ? 'ahr-fd-row--flagged' : '',
+    isTallQueueRow(row) ? 'ahr-fd-row--tall' : '',
   ].filter(Boolean).join(' ');
 
   return (
@@ -48,12 +50,19 @@ export const FrontDeskQueueRow = ({ row, now, onOpen, photo }: FrontDeskQueueRow
 
       <div className="ahr-fd-row__name">
         <span className="ahr-fd-row__mark">
-          <PatientMark name={row.patientName} photo={photo} />
+          <PatientMark name={row.patientName} photo={photo} patientId={row.patientId} />
         </span>
         <span className="ahr-fd-row__who ak-row__name">{row.patientName}</span>
       </div>
 
-      <div className="ahr-fd-row__detail ak-row__detail" title={row.detail}>{row.detail}</div>
+      <div className="ahr-fd-row__detail ak-row__detail" title={[row.detail, row.hint].filter(Boolean).join(' · ')}>
+        {row.hint ? (
+          <>
+            <span className="ahr-fd-row__detail-line">{row.detail}</span>
+            <span className="ahr-fd-row__detail-line">{row.hint}</span>
+          </>
+        ) : row.detail}
+      </div>
 
       <div className={`ahr-fd-row__state ak-row__state ak-row__state--${row.state.tone}`}>{row.state.label}</div>
 

@@ -50,6 +50,7 @@ type PracticeSwitcherValue = {
   practicesFreshness?: ListFreshness;
   /** Reads the list again now, keeping what is shown. */
   checkPractices?: () => void;
+  practiceList?: ReturnType<typeof useMyOrganizations>;
 };
 
 const NO_SWITCHER: PracticeSwitcherValue = {
@@ -306,7 +307,8 @@ const PracticeSwitcherSheet = ({
 export const PracticeSwitcherProvider = ({ children }: { children: ReactNode }) => {
   const [open, setOpen] = useState(false);
   const { currentOrganization } = useAuthServiceContext();
-  const { organizations, loading, error, retry, freshness, checkAgain } = useMyOrganizations({ rereadOnReturn: true });
+  const practiceList = useMyOrganizations({ rereadOnReturn: true });
+  const { organizations, loading, error, retry, freshness, checkAgain } = practiceList;
 
   // ONE PRACTICE IS NOT A CHOICE. A failed load reports an empty list, which lands here as "no
   // switcher" rather than as a control that opens onto nothing - the safe direction for a header.
@@ -317,8 +319,8 @@ export const PracticeSwitcherProvider = ({ children }: { children: ReactNode }) 
 
   const openPracticeSwitcher = useCallback(() => setOpen(true), []);
   const value = useMemo(
-    () => ({ openPracticeSwitcher, canSwitch, practiceCount: count, practicesFreshness: freshness, checkPractices: checkAgain }),
-    [openPracticeSwitcher, canSwitch, count, freshness, checkAgain],
+    () => ({ openPracticeSwitcher, canSwitch, practiceCount: count, practicesFreshness: freshness, checkPractices: checkAgain, practiceList }),
+    [openPracticeSwitcher, canSwitch, count, freshness, checkAgain, practiceList],
   );
 
   return (

@@ -241,7 +241,7 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
     inFlight.current.add(controller);
     const admit = () => { if (inScope !== scope.current || !enabledRef.current) throw new SaveRetiredError(); };
     try {
-      const response = await get<ReferralQueueResponse>(`${environment.fhirBaseApi}/referral/queue`, {
+      const response = await get<ReferralQueueResponse>(`${environment.fhirIntakeApi}/referral/queue`, {
         admit, signal: controller.signal, organizationId: practice.current,
       });
       // A read cancelled at its deadline publishes nothing, whether or not a newer read has answered yet.

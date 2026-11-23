@@ -23,6 +23,11 @@ export const readOpenVisit = (state: unknown): OpenVisitRequest | undefined => {
     : undefined;
 };
 
+export const chartFromBoard = (patientId: string) => ({ boardChartPatient: patientId });
+
+export const isChartFromBoard = (state: unknown, patientId: string | undefined): boolean =>
+  Boolean(patientId && (state as { boardChartPatient?: unknown } | null | undefined)?.boardChartPatient === patientId);
+
 /** The encounter a record row is the visit of - a row id is `<resourceType>/<id>`. */
 export const visitEncounterId = (event: { id: string; kind: string }): string | undefined => {
   if (event.kind !== 'visit' || !event.id.startsWith('Encounter/')) return undefined;

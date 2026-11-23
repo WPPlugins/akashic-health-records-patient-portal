@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { Encounter, Patient } from 'fhir/r4';
 import { Loader2, MapPin } from 'lucide-react';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
@@ -9,7 +9,7 @@ import { SnapshotChart } from '../../../components/PatientSnapshot/SnapshotChart
 import { availableActions, NOT_CHECKED_IN_NOTE, VIDEO_STARTS_NOTE, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
 import { deriveSinceLastVisit } from './sinceLastVisit';
 import { SinceLastVisit } from './SinceLastVisitCard';
-import { useEncounterActions } from './useEncounterActions';
+import { useEncounterActions, type PrepareVideoNotice } from './useEncounterActions';
 import { useReopenReason } from './askReopenReason';
 import { BTN_CLASS, ageSex, ModalityBadge, VisitStatus } from './queueItemDisplay';
 import { FinishedVisitReference } from './EncounterChartPanel';
@@ -24,7 +24,8 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
   const viewScope = useMemo(() => (item.encounter?.id && !STARTED.has(item.encounter.status) ? { encounterId: item.encounter.id } : undefined),
     [item.encounter?.id, item.encounter?.status]);
   const { view, viewId } = useAnchorView(patient?.id, viewScope);
-  const actions = useEncounterActions({ onChanged, onEnter, view });
+  const [prepareNotice, setPrepareNotice] = useState<PrepareVideoNotice>();
+  const actions = useEncounterActions({ onChanged, onEnter, onPrepareNotice: setPrepareNotice, view });
   // Read the record again whenever the visit itself changes (finish, reopen, on-leave), or the snapshot
   // goes on showing the visit as it stood when the panel opened.
   const asOf = useMemo(() => new Date().toISOString(), [item.patientId, item.status, item.encounter?.meta?.versionId]);
@@ -74,6 +75,9 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
   const busy = actions.busyKey === item.key || finishing;
   const offeredActions = availableActions(item.status, 'provider', false, true, video);
   const starting = busy && offeredActions.some((action) => action.kind === 'start');
+  const preparing = busy && offeredActions.some((action) => action.kind === 'prepare-video');
+  const preparation = prepareNotice?.key === item.key && prepareNotice.patientId === item.patientId
+    ? prepareNotice.line : undefined;
 
   return (
     <Card flush className="gap-0 overflow-hidden">
@@ -102,12 +106,25 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
         {offeredActions.map((a) => (
           <button key={a.kind} type="button" disabled={busy} onClick={() => run(a)} className={`${BTN_CLASS[a.variant]} ${busy ? 'opacity-60 cursor-wait' : ''}`}>
             {starting && a.kind === 'start' ? <><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />Starting…</>
-              : finishing && a.kind === 'finish' ? <><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />Finishing…</> : a.label}
+              : finishing && a.kind === 'finish' ? <><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />Finishing…</>
+                : preparing && a.kind === 'prepare-video' ? <><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />Preparing…</>
+                  : preparation?.next === 'try-again' && a.kind === 'prepare-video' ? 'Try again' : a.label}
           </button>
         ))}
         {waitingNote && <p className="ak-field-help self-center">{waitingNote}</p>}
         {starting && <p role="status" className="ak-field-help self-center">Starting the visit…</p>}
         {finishing && <p role="status" className="ak-field-help self-center">Finishing the visit…</p>}
+        {preparing && <p role="status" className="ak-field-help self-center">Preparing the video visit…</p>}
+        {preparation && (
+          <div className="ak-notice ak-notice--error basis-full">
+            <p role="alert">{preparation.message}</p>
+            {preparation.next === 'adopt' && (
+              <button type="button" className="btn btn-blue-ghost mt-2" disabled={busy} onClick={() => void actions.prepareVideo(item, { adopt: true })}>
+                Use this record
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* body */}

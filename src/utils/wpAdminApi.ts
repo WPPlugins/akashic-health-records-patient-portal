@@ -104,13 +104,14 @@ const postPortalPagesAjax = async (
   params: Record<string, string> = {},
   session?: WebsiteSession,
   transport?: WebsiteTransport,
+  requireSession = false,
 ): Promise<unknown> => {
   const wpData = environment.wpData;
   const ajaxUrl: string | undefined = wpData?.wpAjaxUrl;
   const nonce: string | undefined = wpData?.wpNonce;
-  const asSession = getMountContext() === 'staff';
+  const asSession = requireSession || getMountContext() === 'staff';
 
-  if (!ajaxUrl || (asSession ? !session?.organizationId : !nonce)) {
+  if (!ajaxUrl || (asSession && !session?.organizationId) || ((!asSession || requireSession) && !nonce)) {
     throw new Error(
       asSession
         ? 'This page cannot reach your website. Reload the page and try again.'
@@ -127,7 +128,8 @@ const postPortalPagesAjax = async (
     headers['X-Organization-ID'] = session.organizationId;
     const proof = (await dpopHeaderFor('POST', WEBSITE_PUBLISHING_AUTHORIZE_URL))[DPOP_HEADER];
     if (proof) headers['X-Akashic-Proof'] = proof;
-  } else if (nonce) {
+  }
+  if (nonce && (!asSession || requireSession)) {
     body.set('_ajax_nonce', nonce);
   }
   Object.entries(params).forEach(([key, value]) => body.set(key, value));
@@ -138,7 +140,7 @@ const postPortalPagesAjax = async (
   transport?.onSend?.();
   const response = await fetch(ajaxUrl, {
     method: 'POST',
-    credentials: asSession ? 'omit' : 'same-origin',
+    credentials: asSession && !requireSession ? 'omit' : 'same-origin',
     headers,
     body: body.toString(),
     ...(transport?.signal ? { signal: transport.signal } : {}),
@@ -156,6 +158,20 @@ const postPortalPagesAjax = async (
   // Anything else - an unreadable or cut-off body - does not say whether the request was carried out. A 2xx of
   // that kind carries no status, so a write is treated as unconfirmed; a failed status keeps its own.
   throw Object.assign(new Error(message), response.ok ? {} : { status: response.status });
+};
+
+export const syncPublicFormPicker = async (
+  installationId: string,
+  forms: { questionnaireId: string; handle: string; title?: string }[],
+  session: WebsiteSession,
+  transport: WebsiteTransport,
+): Promise<void> => {
+  const answer = await postPortalPagesAjax('akashere_sync_public_form_picker', {
+    installation_id: installationId,
+    read_floor: String(environment.wpData?.formPickerReadFloor ?? ''),
+    forms: JSON.stringify(forms),
+  }, session, transport, true) as { count?: number } | undefined;
+  if (!Number.isSafeInteger(answer?.count)) throw unreadable();
 };
 
 export const getPortalPages = async (session?: WebsiteSession, transport?: WebsiteTransport): Promise<{
@@ -256,6 +272,7 @@ export const getPublicForms = async (session?: WebsiteSession): Promise<{
 export const deletePublicForm = async (questionnaireId: string, session?: WebsiteSession): Promise<void> => {
   await postPortalPagesAjax('akashere_delete_public_form', {
     questionnaire_id: questionnaireId,
+    api_base: environment.apiUrl,
   }, session);
 };
 

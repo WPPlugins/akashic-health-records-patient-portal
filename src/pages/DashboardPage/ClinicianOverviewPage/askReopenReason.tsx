@@ -89,7 +89,7 @@ export const useReopenReason = (
                 the thing the dialog already does. */}
             <button type="button" className="btn btn-green" onClick={confirm} disabled={!answer}>
               <Activity className="w-4 h-4" />
-              Reopen encounter
+              Reopen visit
             </button>
           </DialogFooter>
         </DialogContent>

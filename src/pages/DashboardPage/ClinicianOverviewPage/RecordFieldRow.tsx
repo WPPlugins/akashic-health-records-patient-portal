@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useFormContext, useFormState } from 'react-hook-form';
 import { FhirValueSetSearch } from '../../../components';
 import UcumUnitSearch from '../../../components/UcumUnitSearch/UcumUnitSearch';
@@ -7,6 +7,7 @@ import { instantsAtWallTime, isRealDay, toLocalDateTimeInput, utcOffsetLabel, wa
 import { useValueSetServiceContext } from '../../../services';
 import type { ComposedField } from '../../../utils/composeRecordForm';
 import { NoteTermOffer } from './NoteTermOffer';
+import { doseFormUnit, pickedName } from '../../../utils/doseFormUnit';
 
 /**
  * One field in the condensed record form: a label, and the value under it.
@@ -36,7 +37,22 @@ interface Props {
 
 export const RecordFieldRow: React.FC<Props> = ({ composed, disabled, startedAtNow, unreadTime }) => {
     const { field, band } = composed;
-    const { register, watch, setValue, getFieldState } = useFormContext();
+    const { register, watch, setValue, getValues, getFieldState } = useFormContext();
+    // A supply quantity starts in the unit the chosen product comes in; the clinician can change it.
+    const suppliesProduct = field.name === 'dispenseRequest.quantity';
+    const product = suppliesProduct ? pickedName(watch('medicationCodeableConcept')) : undefined;
+    // The unit this row filled in itself. It follows the product; a unit anyone else set is left alone.
+    const automaticUnit = useRef<{ code?: string }>();
+    // Once the clinician picks a unit, even the one filled in, it is theirs and the product no longer changes it.
+    const unitChosen = useRef(false);
+    useEffect(() => {
+        if (!suppliesProduct || unitChosen.current) return;
+        const current = getValues(`${field.name}.unit`) as { code?: string } | undefined;
+        if (current?.code && current.code !== automaticUnit.current?.code) return;
+        const next = doseFormUnit(product);
+        automaticUnit.current = next;
+        if (current?.code !== next?.code) setValue(`${field.name}.unit`, next);
+    }, [field.name, getValues, product, setValue, suppliesProduct]);
     // Answered by the clinician in this proposal's form (typed, cleared, Now, or the repeated hour): the started-at-now
     // explanation was about the untouched default, so it goes once the time is theirs.
     const timeAnswered = getFieldState(field.name, useFormState({ name: field.name })).isTouched;
@@ -171,6 +187,7 @@ export const RecordFieldRow: React.FC<Props> = ({ composed, disabled, startedAtN
                             label=""
                             context={`${field.name}.unit`}
                             multiple={false}
+                            onPick={() => { unitChosen.current = true; }}
                             disabled={disabled}
                             placeholder="Unit"
                         />

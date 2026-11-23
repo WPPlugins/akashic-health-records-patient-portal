@@ -101,7 +101,7 @@ const DiagnosticsSettingsTab = ({ onSaved, onManage }: {
                 </div>
                 {neverAsked ? (
                     <p className="ak-field-help">
-                        Nothing can be added to the test catalogue until the practice performs tests or has
+                        Nothing can be added to the test catalog until the practice performs tests or has
                         imaging on site.
                     </p>
                 ) : null}
@@ -169,7 +169,7 @@ const DiagnosticsSettingsTab = ({ onSaved, onManage }: {
                 <hr className="ak-rule"/>
                 <div className="diagnostics-setup__row">
                     <div>
-                        <p className="ak-card__title">Our test catalogue</p>
+                        <p className="ak-card__title">Our test catalog</p>
                         <p className="ak-body">
                             Tests we perform, specimen requirements, entry questions and expected results.
                         </p>

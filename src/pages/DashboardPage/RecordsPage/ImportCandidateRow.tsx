@@ -39,11 +39,12 @@ const ImportCandidateRow = ({ candidate, blocked, refused, birthDate, mayDecide,
     setConfirmed([]);
   }
   const fields = { ...candidate.fields, ...edits };
+  const allergyMarker = candidate.structured && candidate.kind === "AllergyIntolerance" && isNotOnFileText(fields.text);
   // Only a free-text item can be corrected here; a structured one can only be declined, so the note names what the row offers.
   const uncertainNote = !candidate.structured
     ? "Say whether the original records this as present or not: choose Correct."
-    : candidate.kind === "AllergyIntolerance" && isNotOnFileText(fields.text)
-      ? "The other health system has no allergies on file. This is not an allergy, so it cannot be added. Choose Decline."
+    : allergyMarker
+      ? "Check the original allergy entry with the health system that sent it. Choose Decline."
       : "The original does not say whether this is present, so it cannot be added. Choose Decline.";
   const edited = new Set(Object.keys(edits));
   const open = candidate.uncertain.filter((mark) => !edited.has(mark) && !confirmed.includes(mark));
@@ -53,6 +54,7 @@ const ImportCandidateRow = ({ candidate, blocked, refused, birthDate, mayDecide,
   const id = "import-" + candidate.candidateId;
   const facts = [KIND_LABEL[candidate.kind], isPlaceholderDate(fields.date, birthDate) ? DATE_NOT_GIVEN : shownDate(fields.date), fields.dosage, fields.value, fields.reaction].filter(Boolean).join(SEPARATOR);
   const commit = candidate.commit;
+  const committed = candidate.decision === "accepted" && commit?.state === "committed";
   // What the chart already holds from an earlier import of this source item: the same version unchanged is declined, and
   // a copy changed here is looked at, at the version it is now, before this one is added beside it.
   const prior = candidate.alreadyImported ?? [];
@@ -75,8 +77,9 @@ const ImportCandidateRow = ({ candidate, blocked, refused, birthDate, mayDecide,
     <li className="records-import-item">
       <div className="records-import-item__head">
         <span className="records-import-item__what">
-          <b>{fields.text}{fields.assertion === "absent" ? absentNote(candidate.kind) : ""}</b>
+          <b>{allergyMarker ? "Allergy entry to check" : fields.text}{fields.assertion === "absent" ? absentNote(candidate.kind) : ""}</b>
           <small>{facts}</small>
+          {allergyMarker && <small className="records-import-item__source">Source wording <q>{fields.text}</q></small>}
           {candidate.source.lines?.length ? (
             <small className="records-import-item__source">
               {candidate.source.lines.map((line) => "Page " + line.page + ", line " + line.line + ": " + quoted(line.text)).join(" ")}
@@ -109,13 +112,13 @@ const ImportCandidateRow = ({ candidate, blocked, refused, birthDate, mayDecide,
                 : "An earlier import of this item has since been changed in this chart and could not be read. Try again later."}
             </small>
           ))}
-          {candidate.priorCheck === "unknown" && (
+          {!committed && candidate.priorCheck === "unknown" && (
             <small className="records-import-item__warn">Whether this item is already in this chart could not be checked; adding it checks again.</small>
           )}
         </span>
 
         {candidate.decision === "declined" && <span className="records-import-item__done">Declined</span>}
-        {candidate.decision === "accepted" && commit?.state === "committed" && (
+        {committed && (
           <span className="records-import-item__added">
             Added to the chart{commit.refusals?.length ? " after the record service refused an earlier attempt" : ""}
           </span>

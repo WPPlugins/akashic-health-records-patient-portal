@@ -75,7 +75,7 @@ export const ProfilePhotoControl = ({
   const { fetchPatient } = usePatientServiceContext();
   // The photo as it was when the editor opened: a change is saved only while it still is.
   const openedPhoto = useRef<Patient["photo"]>(undefined);
-  const { url } = usePhotoUrl(photo);
+  const { url } = usePhotoUrl(photo, undefined, data?.id ? `Patient/${data.id}` : undefined);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);

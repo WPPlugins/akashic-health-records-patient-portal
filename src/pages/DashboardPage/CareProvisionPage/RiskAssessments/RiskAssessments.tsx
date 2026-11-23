@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { RiskAssessment } from "fhir/r4";
@@ -19,6 +20,7 @@ import { useSeatStanding } from '../../../../utils/seatStanding';
 const RiskAssessments = () => {
   const navigate = useNavigate();
   const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
   const seatStanding = useSeatStanding();
   const viewerIsPatient = useViewerIsPatient();
   const { loading, error, riskAssessmentsList } = useFhirRiskAssessments();
@@ -81,10 +83,11 @@ const RiskAssessments = () => {
     <div>
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
-          <h2 className="font-bold text-xl">Risk Assessment</h2>
+          <h2 className="font-bold text-xl">{viewerIsPatient ? PATIENT_PAGE_LABELS["risk-assessments"] : "Risk Assessment"}</h2>
           <p className="text-sm">
-            View clinical risk assessments and predictions for patient safety
-            monitoring.
+            {isPatientOrProxy
+              ? "Your care team's assessments of your health risks."
+              : "View clinical risk assessments and predictions for patient safety monitoring."}
           </p>
         </div>
         <div className="flex justify-end text-end">

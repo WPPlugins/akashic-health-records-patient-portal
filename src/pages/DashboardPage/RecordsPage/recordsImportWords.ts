@@ -135,6 +135,7 @@ const HISTORY_WORDS: Record<string, string> = {
   "record-delivery": "Delivery recorded",
   "send-request": "Marked as sent",
   "attach-intake": "Records received",
+  "finish-review": "Review finished",
   file: "Filed to the chart",
 };
 

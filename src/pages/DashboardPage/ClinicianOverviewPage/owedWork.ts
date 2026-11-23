@@ -61,6 +61,12 @@ export interface OwedWorkSources {
     scribeDrafts?: OwedScribeDraft[];
     /** Threads whose last word is not ours -. Not the unread count. */
     messagesAwaitingReply?: number;
+    /** The inbox could not be read just now. */
+    messagesUnreadable?: boolean;
+    /** This role may not read the inbox. */
+    messagesRefused?: boolean;
+    /** The inbox read finished without every thread. */
+    messagesPartial?: boolean;
     /**
  * Results this practitioner ordered that have come back and nobody has acknowledged.
  *
@@ -250,12 +256,21 @@ export const deriveOwedWork = (
         });
     }
 
-    const unreadable = sources.resultsUnreadable ? ['Results'] : [];
-    const refused = sources.resultsRefused ? ['results'] : [];
-    const partial = sources.resultsPartial && !sources.resultsUnreadable ? ['Results'] : [];
+    const unreadable = [
+        ...(sources.messagesUnreadable ? ['Messages'] : []),
+        ...(sources.resultsUnreadable ? ['Results'] : []),
+    ];
+    const refused = [
+        ...(sources.messagesRefused ? ['messages'] : []),
+        ...(sources.resultsRefused ? ['results'] : []),
+    ];
+    const partial = [
+        ...(sources.messagesPartial && !sources.messagesUnreadable && !sources.messagesRefused ? ['Messages'] : []),
+        ...(sources.resultsPartial && !sources.resultsUnreadable ? ['Results'] : []),
+    ];
 
     const everySourceAnswered = sources.scribeDrafts !== undefined
-        && messages !== undefined
+        && (messages !== undefined || sources.messagesUnreadable === true || sources.messagesRefused === true)
         && (results !== undefined || sources.resultsUnreadable === true || sources.resultsRefused === true);
 
     return {
@@ -264,6 +279,8 @@ export const deriveOwedWork = (
         partial,
         refused,
         // An unreadable source can never make the all-clear TRUE, only stop it hanging for ever.
-        nothingOwed: rows.length === 0 && everySourceAnswered && unreadable.length === 0 && partial.length === 0,
+        // An inbox this role may not read was never checked, so it cannot be part of an all-clear.
+        nothingOwed: rows.length === 0 && everySourceAnswered && unreadable.length === 0 && partial.length === 0
+            && sources.messagesRefused !== true,
     };
 };

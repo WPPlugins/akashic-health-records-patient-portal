@@ -15,7 +15,7 @@ export const CLIENT_VERSION_HEADER = 'X-Akashic-Client-Version';
 
 const API_BASES = [
     'apiUrl', 'fhirFoundationApi', 'fhirBaseApi', 'fhirIdentityApi', 'fhirClinicalApi', 'orgAuthorizationApi',
-    'fhirGuardianshipApi', 'liveFhirBaseApi', 'liveFhirFoundationApi', 'sandboxFhirFoundationApi',
+    'fhirGuardianshipApi', 'fhirIntakeApi', 'liveFhirBaseApi', 'liveFhirFoundationApi', 'sandboxFhirFoundationApi',
 ] as const;
 
 const originOf = (url: string): string | undefined => {

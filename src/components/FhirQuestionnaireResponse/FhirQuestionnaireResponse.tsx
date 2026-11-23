@@ -132,7 +132,7 @@ export const FhirQuestionnaireResponse: React.FC<FhirQuestionnaireResponseProps>
 
         try {
             const questionnaire: Questionnaire = await fetchAnsweredQuestionnaire(questionnaireResponse);
-            const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, questionnaireResponse);
+            const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, questionnaireResponse, 'recorded');
 
             responseReset(transformedQuestionnaire);
             setShowResponse(true);

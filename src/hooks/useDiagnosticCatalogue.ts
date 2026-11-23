@@ -170,7 +170,7 @@ export const useDiagnosticCatalogue = () => {
       if (viewer === viewerEpoch()) setOrderables(response?.orderables ?? []);
     } catch (err) {
       console.error("Error loading the diagnostic catalogue:", err);
-      if (viewer === viewerEpoch()) setError(relayServerFailure(err, "Could not load the test catalogue. Please try again."));
+      if (viewer === viewerEpoch()) setError(relayServerFailure(err, "Could not load the test catalog. Please try again."));
     } finally {
       if (viewer === viewerEpoch()) setLoading(false);
     }

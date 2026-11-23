@@ -111,7 +111,7 @@ export const applyImport = (rows: PairingRow[], lines: string[][]): ImportOutcom
         if (!standard) return skip("No LOINC code, and a name alone is not a match");
         if (!LOINC_SHAPE.test(standard)) return skip("Not a LOINC code");
         const row = byLoinc.get(standard);
-        if (!row) return skip("No test in your catalogue has this LOINC code");
+        if (!row) return skip("No test in your catalog has this LOINC code");
         if (filled.has(row.key) && filled.get(row.key) !== theirCode) {
             return skip("An earlier line already gave " + row.name + " a code");
         }

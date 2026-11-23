@@ -55,6 +55,7 @@ const OWNERS: Record<BookabilityBlocker, FixOwner> = {
   BLOCK_NO_HOURS: SCHEDULES,
   BLOCK_NO_PLANNING_HORIZON: SCHEDULES,
   BLOCK_HORIZON_EXPIRED: SCHEDULES,
+  BLOCK_NO_ONLINE_START: SCHEDULES,
   // TELEHEALTH'S THREE GATES, EACH OWNED BY THE SCREEN THAT ACTUALLY HOLDS ITS CONTROL. They were added
   // to the blocker union and given patient-facing copy without being given an owner here, so every one
   // of them fell through `fixOwnerFor`'s default and sent the reader to the schedule block - which holds
@@ -79,6 +80,11 @@ export interface FixGuidance {
 }
 
 export function fixGuidance(code: BookabilityBlocker, viewerCanManageSection: boolean): FixGuidance {
+  if (code === 'BLOCK_NO_ONLINE_START') {
+    return viewerCanManageSection
+      ? { actionable: true, text: 'Add longer hours in Schedules or review the visit length and online booking window.' }
+      : { actionable: false, text: 'Ask an administrator to check the schedule hours, visit length and online booking window.' };
+  }
   const owner = fixOwnerFor(code);
   return viewerCanManageSection
     ? { actionable: true, text: `Change this under ${owner.where}.` }

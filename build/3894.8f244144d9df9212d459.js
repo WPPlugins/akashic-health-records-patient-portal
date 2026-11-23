@@ -1,1 +1,0 @@
-"use strict";(globalThis.webpackChunkakashic_health_records_patient_portal=globalThis.webpackChunkakashic_health_records_patient_portal||[]).push([[3894],{93894(a,s,l){l.r(s),l.d(s,{default:()=>t});var e=l(86043),h=l(10790);const t=()=>(0,h.jsx)("div",{className:"w-full",children:(0,h.jsx)(e.sv,{})})}}]);

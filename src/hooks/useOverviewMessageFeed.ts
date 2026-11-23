@@ -11,17 +11,17 @@ import { useCommunicationManager } from './useCommunicationManager';
 import { useCapabilityServiceContext } from '../services/CapabilityService';
 import { useInboxThreads } from './useInboxThreads';
 import { formatFhirHumanName } from '../utils/fhirHumanName';
-import { counterpartyRowName, NAME_LOADING, NAME_NOT_RECORDED, unnamedAuthorOf } from '../utils/messaging/counterpartyRowName';
+import { listedCounterpartyRowName, NAME_LOADING, NAME_NOT_RECORDED, unnamedAuthorOf } from '../utils/messaging/counterpartyRowName';
 import { summarizeThread } from '../utils/threadSummary';
-import { fetchCollabTeamSummaries, type CollabTeamInput, type CollabTeamSummary } from '../utils/collabTeamSummaries';
+import { fetchCollabTeamSummaries, teamReadsGap, type CollabTeamInput, type CollabTeamSummary } from '../utils/collabTeamSummaries';
 import { buildOverviewFeed, type OverviewMessageRow, type OverviewRawRow, type OverviewThreadRef } from '../utils/overviewMessageFeed';
 import { buildCollabTeamThreadId, buildCollabTeamAsideThreadId } from '../utils/collaborationTeamThread';
 import { counterpartyReference, replyRecipientsFor } from '../utils/messaging/poolThread';
 // - the FRONT DESK's rule, imported rather than re-derived. It lives under the
 // receptionist page today because that is where it was first needed; two copies of "who owes an answer"
 // is how one surface comes to disagree with another about whether somebody is waiting.
-import { isSelf, latestMessageIn, threadNeedsMyReply } from '../pages/DashboardPage/ReceptionistHomePage/frontDeskRail';
-import { isDismissedBy, markNoReplyNeeded } from '../utils/messageDismissal';
+import { latestMessageIn, owesMyReply } from '../pages/DashboardPage/ReceptionistHomePage/frontDeskRail';
+import { markNoReplyNeeded } from '../utils/messageDismissal';
 import { namedSend, type SendOperation } from '../utils/messaging/sendOperation';
 
 export const useOverviewMessageFeed = () => {
@@ -29,6 +29,7 @@ export const useOverviewMessageFeed = () => {
   const {
     createCommunication, createCommunicationForThread, fetchCommunicationByThread,
     getCurrentUserReference, getReceiptReference, hasReadReceiptForReference, saveCommunicationBundle, participantNameRead,
+    threadListingState, communicationRequestsComplete,
   } = useCommunicationServiceContext();
   const { listTeams } = useCollaborationTeamServiceContext();
   // The team list is for clinical and patient-side roles. Every staff dashboard runs this feed, so asking
@@ -42,7 +43,17 @@ export const useOverviewMessageFeed = () => {
   const {
     patientCommunicationRequests, staffCommunicationRequests,
     getMessagesForRequest, getUnreadCountForRequest, loading: directLoading,
+    communicationDataLoaded, notPermitted, error: directError,
   } = useCommunicationManager();
+  // `loading` starts false before the first read, so the first frame would otherwise count as an empty inbox.
+  const directSettled = communicationDataLoaded || notPermitted || directError !== undefined;
+  // How the inbox read ended, so a failed or incomplete one is never taken for an empty inbox.
+  const inboxRead: 'loading' | 'complete' | 'partial' | 'failed' | 'refused' =
+    notPermitted || threadListingState === 'refused' ? 'refused'
+      : directError !== undefined || threadListingState === 'failed' ? 'failed'
+      : directLoading || !communicationDataLoaded ? 'loading'
+      : threadListingState === 'partial' || !communicationRequestsComplete ? 'partial'
+      : 'complete';
 
   const selfId = currentUser?.fhir?.id;
   const selfRef = getCurrentUserReference();
@@ -68,10 +79,7 @@ export const useOverviewMessageFeed = () => {
     const toRow = (kind: 'patient' | 'colleague') => (request: CommunicationRequest): OverviewRawRow => {
       const ref = counterparty(request);
       // Named, withheld, unread or loading - never the counterparty's id.
-      const id = extractReferenceId(ref) as string | undefined;
-      const rowName = counterpartyRowName({
-        display: ref?.display, id, resourceType: ref?.reference?.split('/')[0], read: participantNameRead(id),
-      });
+      const rowName = listedCounterpartyRowName(ref, participantNameRead);
       const name = rowName.kind === 'pending' ? NAME_LOADING : rowName.text;
       const messages = getMessagesForRequest(request) as Communication[];
       const { preview, timestamp } = summarizeThread(messages, selfRef, hasReadReceiptForReference, {
@@ -94,12 +102,7 @@ export const useOverviewMessageFeed = () => {
         // awaiting a reply as a fact about the conversation; it is no longer awaiting MINE. And it
         // comes back by itself the moment the patient writes again, because the dismissal is on the
         // message that was latest when I read it, not on the thread.
-        awaitingReply: threadNeedsMyReply(
-          request,
-          messages,
-          isSelf(selfRef ?? undefined),
-          (message) => isDismissedBy(message, selfRef ?? undefined),
-        ),
+        awaitingReply: owesMyReply(request, messages, selfRef ?? undefined),
         // What this row was built from. `dismissThread` refuses if the thread has moved past it.
         observedLatestMessageId: latestMessageIn(messages)?.id,
         threadRef,
@@ -109,14 +112,14 @@ export const useOverviewMessageFeed = () => {
       ...patientInbox.inboxThreads.map(toRow('patient')),
       ...staffInbox.inboxThreads.map(toRow('colleague')),
     ];
-  }, [patientInbox.inboxThreads, staffInbox.inboxThreads, counterparty, extractReferenceId, getMessagesForRequest, getUnreadCountForRequest, hasReadReceiptForReference, selfRef, participantNameRead]);
+  }, [patientInbox.inboxThreads, staffInbox.inboxThreads, counterparty, getMessagesForRequest, getUnreadCountForRequest, hasReadReceiptForReference, selfRef, participantNameRead]);
 
   // --- collab rows (team + aside) --------------------------------------------------------------
   const [summaries, setSummaries] = useState<CollabTeamSummary[]>([]);
   const [collabLoading, setCollabLoading] = useState(true);
-  // Some team reads failed, so owed replies may be missing from the count. Set per run: a newer run
-  // cancels an older one, so only the latest reads decide it.
-  const [collabIncomplete, setCollabIncomplete] = useState(false);
+  // Some team reads failed, or were refused, so owed replies may be missing from the count. Set per
+  // run: a newer run cancels an older one, so only the latest reads decide it.
+  const [collabIncomplete, setCollabIncomplete] = useState<boolean | 'refused'>(false);
   const [patientNames, setPatientNames] = useState<Record<string, string>>({});
   const [nonce, setNonce] = useState(0); // bump to refetch collab summaries
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
@@ -143,7 +146,7 @@ export const useOverviewMessageFeed = () => {
         });
         if (!cancelled) {
           setSummaries(result);
-          setCollabIncomplete(result.some((summary) => summary.unreadable));
+          setCollabIncomplete(teamReadsGap(result));
         }
       } catch {
         if (!cancelled) {
@@ -276,8 +279,9 @@ export const useOverviewMessageFeed = () => {
     awaitingReplyCount: feed.awaitingReplyCount,
     // Reported as a distinct state, never folded into a `0`. "Nothing awaits your reply" and "we have
     // not finished asking" are different sentences, and the owed card may only print the first.
-    loading: directLoading || collabLoading,
+    loading: directLoading || !directSettled || collabLoading,
     teamReadsIncomplete: collabIncomplete,
+    inboxRead,
     sendReply,
     dismissThread,
     refresh,

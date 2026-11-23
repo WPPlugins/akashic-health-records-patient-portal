@@ -2,6 +2,8 @@ import { recordingTarget, useFinishReserved } from '../../../services/scribe/rec
 import { OwnEntryQuestion } from '../../../components/ui/own-entry-question';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
+import { formatFhirDateTimeForDisplay } from '../../../utils/fhirDateTimeDisplay';
+import { visitWhen } from '../../../utils/visitWhen';
 import type { Encounter, Patient } from 'fhir/r4';
 import { Check, Loader2, TriangleAlert, PencilLine, Save } from 'lucide-react';
 import {
@@ -19,6 +21,7 @@ import { useOptionalAuthServiceContext } from '../../../services/AuthService';
 import { useNoteRecordProposals, type AlreadyFiled } from './useNoteRecordProposals';
 import { useFiledToEncounter } from './useFiledToEncounter';
 import { RECORD_ACTIONS } from '../../../utils/recordActions';
+import { toast } from 'sonner';
 import type { RecordProposal } from '../../../utils/recordProposals';
 import { describeWhereAddedItemsGo } from '../../../utils/describeFilingTarget';
 import { AddAnythingElse, RecordProposals } from './RecordProposals';
@@ -36,7 +39,7 @@ const SAVE_LABEL: Record<NoteSaveStatus, React.ReactNode> = {
   error: <span className="inline-flex items-center gap-1 text-destructive"><TriangleAlert className="w-3 h-3" />The note was not saved to the patient's record. Your text is still here.</span>,
   // Neither is offered again: the saved note is reviewed first, and the text and its draft stay as they are.
   conflict: <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />The saved note was changed in another window or by someone else. Your text was not saved, but it is still here.</span>,
-  unconfirmed: <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />Whether the note reached the record could not be confirmed. Your text is still here; review the saved note before saving again.</span>,
+  unconfirmed: <span className="inline-flex items-center gap-1 text-destructive font-medium"><TriangleAlert className="w-3 h-3" />We are not sure your note was saved. Your text is still here. Check the saved note before you save again.</span>,
   // An untouched note is still a draft, and the deck says so before anything is typed.
   idle: <span className="inline-flex items-center gap-1 text-ink-muted"><PencilLine className="w-3 h-3" />Draft · not in the patient's record</span>,
 };
@@ -67,9 +70,16 @@ const DRAFT_LABEL: Record<NoteDraftStatus, React.ReactNode> = {
 interface Props { patient?: Patient; encounter?: Encounter; }
 
 // The document form files to the patient the page has open, so it opens only when that is this note's patient.
-const AddDocumentFor: React.FC<{ patientId: string; onClose: () => void }> = ({ patientId, onClose }) => {
+const AddDocumentFor: React.FC<{ patient: Patient; encounter?: Encounter; onClose: () => void }> = ({ patient, encounter, onClose }) => {
   const { patientState } = usePatientServiceContext();
-  return patientState?.id === patientId ? <DocumentReferenceModal isOpen title="Add a document" onClose={onClose} /> : null;
+  if (patientState?.id !== patient.id) return null;
+  const when = encounter ? visitWhen(encounter) : undefined;
+  return <DocumentReferenceModal
+    isOpen
+    title="Add a document"
+    visitContext={{ patientName: formatFhirHumanName(patient.name), when: when ? formatFhirDateTimeForDisplay(when) : undefined }}
+    onClose={onClose}
+  />;
 };
 
 /** A user-paced retry, bounded: past this the draft is left to its retention rather than asked about again. */
@@ -103,7 +113,11 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
   const scribe = useOptionalScribeService();
   // The AI Notes add-on. Only it reads a just-saved note with a model; unknown is not entitled.
   const aiNotesEnabled = useOptionalBillingContext()?.entitlements?.aiNotesEnabled === true;
-  const canSave = !finishing && !loadFailed && (status === 'unsaved' || status === 'error');
+  // Until the saved note is read, an empty box would pass for a note not yet started.
+  const reading = Boolean(patient?.id && encounter?.id) && !loaded && !loadFailed;
+  // Nothing may edit a note whose saved text is not in hand: still reading, or the read failed.
+  const unread = reading || loadFailed;
+  const canSave = !finishing && !loadFailed && !reading && (status === 'unsaved' || status === 'error');
 
   // WHAT THE NOTE JUST SAVED OFFERS TO PUT ON THE RECORD. It fires on save rather than behind a button
   // - Spencer: "on-demand-only means the practitioners who most need it are the ones who never press
@@ -114,7 +128,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
     (kinds) => (patient && filedEncounterId ? filedToEncounter(kinds, patient, filedEncounterId) : Promise.resolve(new Set<string>())),
     [filedToEncounter, patient, filedEncounterId],
   );
-  const recordProposals = useNoteRecordProposals(alreadyFiled);
+  const recordProposals = useNoteRecordProposals(text, cleanupScope, alreadyFiled);
 
   // WHAT THIS CLINICIAN ADDS MOST, kept on the server so it follows them between machines - Spencer's
   // ruling of 2026-09-04. Read through a tolerant accessor like everything else layered onto this
@@ -246,17 +260,18 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
   }, [text]);
 
   const insertFromDraft = useCallback((next: string, jobId: string) => {
+    if (unread) return;
     if (acceptedDraft.current?.jobId !== jobId) acceptedDraft.current = { jobId, opening: openingRef.current };
     onChange(next);
-  }, [onChange]);
+  }, [onChange, unread]);
 
   const addHeldDraft = useCallback(() => {
-    if (!heldDraft) return;
+    if (!heldDraft || unread) return;
     appendDraft(heldDraft.jobId, heldDraft.text.trim());
     acceptedDraft.current = { jobId: heldDraft.jobId, body: heldDraft.text, opening: openingRef.current };
     setHeldDraft(null);
     setDraftRestored(false);
-  }, [heldDraft, appendDraft]);
+  }, [heldDraft, appendDraft, unread]);
 
   // A newer draft that arrived meanwhile keeps its panel and its pending state.
   const resolveAccepted = useCallback(async (jobId: string, opening: number, why: OwedCleanup['why']) => {
@@ -296,7 +311,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
     // AND ONLY WITH THE AI NOTES ADD-ON. The read is a metered model call; a practice without the add-on
     // gets the same reading on demand from Check the note (deck "Without the scribe add-on"), never on
     // every save.
-    if (saved && aiNotesEnabled) void recordProposals.offerFrom(text, 'save');
+    if (saved && aiNotesEnabled && openingRef.current === opening) void recordProposals.offerFrom(text, 'save');
 
     // ONLY ON A CONFIRMED SAVE. The audio is already deleted by the time a draft exists, so resolving
     // one after a failed save would destroy the generated note with nothing left to retry from. This is
@@ -336,6 +351,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
           encounterId={encounterId}
           noteText={text}
           onInsert={insertFromDraft}
+          insertLocked={unread || finishing}
           onDraftReady={onDraftReady}
           pendingSince={recordingSession?.sentAt ?? recordingSentAt}
           restored={draftRestored}
@@ -356,7 +372,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
           <span className="flex-1">
             This recording's draft may already be in your saved note, so we did not add it again.
           </span>
-          <button type="button" className="btn btn-blue-ghost" onClick={addHeldDraft} disabled={finishing}>Add it to the note</button>
+          <button type="button" className="btn btn-blue-ghost" onClick={addHeldDraft} disabled={finishing || unread}>Add it to the note</button>
         </div>
       )}
       {scribe && owedCleanup && !owedCleanup.working && (
@@ -398,7 +414,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
         <details className="rounded-lg border border-border bg-blue-soft px-3 py-2 text-sm text-ink" open>
           <summary className="cursor-pointer font-medium">The note as it is saved now</summary>
           <pre className="whitespace-pre-wrap mt-2 max-h-48 overflow-y-auto text-xs">{savedText}</pre>
-          <p className="mt-1 text-xs text-ink-muted">This is how the record stands now; it does not say which save wrote it.</p>
+          <p className="mt-1 text-xs text-ink-muted">Compare this with your draft before you save again.</p>
         </details>
       )}
       {conflictingServerText !== undefined && (
@@ -424,7 +440,9 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
           `aria-live` because this is the one place a silent autosave failure gets announced.
         */}
         <div className="text-xs" aria-live="polite">
-          {status === 'unsaved' && draftStatus !== 'idle' ? DRAFT_LABEL[draftStatus] : SAVE_LABEL[status]}
+          {reading
+            ? <span className="inline-flex items-center gap-1 text-faint"><Loader2 className="w-3 h-3 animate-spin" />Loading the saved note…</span>
+            : status === 'unsaved' && draftStatus !== 'idle' ? DRAFT_LABEL[draftStatus] : SAVE_LABEL[status]}
         </div>
         {/* As the deck draws it: once the note is in the record, the row says whose note for which visit and
             there is nothing left to press. An edit after that makes it a draft again, and Save returns. */}
@@ -439,7 +457,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
         )}
       </div>
       {auth?.currentUser?.fhir?.resourceType === 'Practitioner' && (
-        <OwnEntryQuestion name="clinical-note-source" value={source} onChange={setSource} editing={editing} unansweredNote={status === 'saved' ? '' : undefined} disabled={status === 'saving' || finishing} />
+        <OwnEntryQuestion name="clinical-note-source" value={source} onChange={setSource} editing={editing} unansweredNote={status === 'saved' ? '' : undefined} disabled={status === 'saving' || finishing || unread} />
       )}
       <label htmlFor="clinical-note-editor" className="text-xs font-medium text-ink-muted">
         Clinical note
@@ -452,8 +470,9 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
         onPaste={onExternalInput}
         onDrop={onExternalInput}
         // An empty box over a note that failed to load reads as "no note yet"; typing there would be lost.
-        disabled={loadFailed || finishing}
-        placeholder="Document this visit — assessment, plan and findings."
+        disabled={loadFailed || reading || finishing}
+        aria-busy={reading || undefined}
+        placeholder={reading ? 'Loading the saved note…' : 'Document this visit — assessment, plan and findings.'}
         // Once filed, the note compacts so the suggestions below have the room, as the deck draws it.
         data-filed={filed || undefined}
         className="w-full ak-prose-field--note resize-y rounded-lg border border-border bg-surface p-3 text-sm text-ink-strong focus:outline-none focus:ring-2 focus:ring-ring"
@@ -501,7 +520,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
       {recordProposals.reading && recordProposals.origin === 'save' && (
         <div className="rounded-lg border border-border bg-blue-soft px-3 py-2 text-sm text-ink" role="status">
           <p>Checking the saved note for suggested record items…</p>
-          <p className="text-ink-muted">Your note is saved. Nothing else was added to the record.</p>
+          <p className="text-ink-muted">Your note is saved. Suggestions are only added if you accept them.</p>
         </div>
       )}
 
@@ -555,7 +574,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
 
       {/* Mounted only while open, and only for the visit it was opened in. */}
       {patient?.id && documentOpenedIn === openedIn && (
-        <AddDocumentFor patientId={patient.id} onClose={() => setDocumentOpenedIn(undefined)} />
+        <AddDocumentFor patient={patient} encounter={encounter} onClose={() => setDocumentOpenedIn(undefined)} />
       )}
 
       {adding && (
@@ -568,6 +587,8 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
             // recorded as a decision there - but it counts towards what this clinician adds most just
             // as much as one the note proposed.
             if (!chosenHere) recordProposals.add(id);
+            // A suggestion's own row shows it was added; an item added by hand has nothing else to say so.
+            else toast.success(`${RECORD_ACTIONS.find((action) => action.kind === adding.kind)?.label ?? 'Item'} added to the record.`);
             frequent.recordFiled(adding.kind, values);
           }}
           onClose={() => { setAddingId(undefined); setChosen(undefined); }}

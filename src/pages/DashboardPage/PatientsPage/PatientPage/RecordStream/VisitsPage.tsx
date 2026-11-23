@@ -15,13 +15,15 @@ import { categorizePatientAppointments } from "../../../../../utils/patientAppoi
 import { recentVisits, visitsEmptyTitle } from "../../../../../utils/recordHeadings";
 import { groupEventsByMonth } from "../../../../../utils/patientRecordStream";
 import { PATIENT_RECORD_DESTINATIONS } from "../../../patientRecordNav";
+import { useOptionalAuthServiceContext } from "../../../../../services/AuthService";
+import { patientAccountLabel } from "../../../../../utils/patientAccountLabel";
 import RecordEventRow from "./RecordEventRow";
 import { FhirEpisodeOfCareDisplay } from "../../../../../components/FhirEpisodeOfCareDisplay/FhirEpisodeOfCareDisplay";
 import "./RecordStream.css";
 
 const TABS = ["recent", "history"] as const;
 
-const NOTES_PATH = PATIENT_RECORD_DESTINATIONS.find((destination) => destination.id === "clinical-impressions")?.to;
+const NOTES_DESTINATION = PATIENT_RECORD_DESTINATIONS.find((destination) => destination.id === "clinical-impressions");
 
 const nextAppointmentWords = (appointment: Appointment): string => {
     const at = appointment.start ? new Date(appointment.start) : undefined;
@@ -43,6 +45,7 @@ const nextAppointmentWords = (appointment: Appointment): string => {
  */
 export const VisitsPage = () => {
     const navigate = useNavigate();
+    const actingAs = useOptionalAuthServiceContext()?.actingAs;
     const encounters = useFhirEncounters();
     const episodes = useFhirEpisodesOfCare();
     const appointments = useFhirAppointments();
@@ -127,7 +130,9 @@ export const VisitsPage = () => {
                 resourceLabel="visits"
             />
             {(visitsRead.incomplete || coursesRead.incomplete) && !failed && (
-                <p className="ak-notice ak-notice--sm" role="status">We could not load all of your visits, so some may be missing.</p>
+                <p className="ak-notice ak-notice--sm" role="status">
+                    {actingAs ? "Some of the patient’s visits could not be loaded." : "We could not load all of your visits, so some may be missing."}
+                </p>
             )}
 
             {loading ? (
@@ -176,9 +181,9 @@ export const VisitsPage = () => {
                 />
             )}
 
-            {NOTES_PATH && (
-                <Link to={NOTES_PATH} className="ak-link ahr-rs-head-open">
-                    Notes from your visits
+            {NOTES_DESTINATION && (
+                <Link to={NOTES_DESTINATION.to} className="ak-link ahr-rs-head-open">
+                    {patientAccountLabel(NOTES_DESTINATION.label, actingAs)}
                     <ChevronRight aria-hidden="true" />
                 </Link>
             )}

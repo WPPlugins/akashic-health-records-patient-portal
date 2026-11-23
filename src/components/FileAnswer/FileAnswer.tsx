@@ -12,6 +12,7 @@ import { DismissibleAlert } from '../ui/dismissible-alert';
 import { usePhotoUploadService } from '../../services/PhotoUploadService';
 import { refusalOr } from '../../utils/serverRefusalMessage';
 import { SCAN_HOLD_WORDS, scanHoldOf, type ScanHold } from '../../utils/uploadScanHold';
+import { isTransientRequestedUpload } from '../../utils/documentRequestTask';
 import {
     QUESTIONNAIRE_FILE_ACCEPT,
     describeFileSize,
@@ -175,29 +176,33 @@ const AttachedFile = ({ attachment }: { attachment?: Attachment }) => {
     const [url, setUrl] = useState<string | undefined>();
     const [failed, setFailed] = useState(false);
     const [hold, setHold] = useState<ScanHold | undefined>();
+    const [unavailableKey, setUnavailableKey] = useState<string>();
 
     const key = attachment?.url;
     const renderable = isBrowserRenderableAttachment(attachment?.contentType);
+    const waitingToSend = isTransientRequestedUpload(key);
+    const storedText = waitingToSend ? 'It will be sent with your answer.' : 'It is stored with this answer.';
 
     useEffect(() => {
-        if (!key || !renderable) {
-            setUrl(undefined);
-            return;
-        }
-
-        let live = true;
+        setUrl(undefined);
         setFailed(false);
         setHold(undefined);
+        setUnavailableKey(undefined);
+        if (!key || (!renderable && !waitingToSend)) return;
+
+        let live = true;
         getPresignedDownloadUrl(key)
-            .then((presigned) => { if (live) setUrl(presigned); })
+            .then((presigned) => { if (live && renderable) setUrl(presigned); })
             .catch((error: unknown) => {
                 if (!live) return;
+                const code = (error as { body?: { code?: unknown } } | undefined)?.body?.code;
+                if (waitingToSend && code === 'FILE_NO_LONGER_AVAILABLE') setUnavailableKey(key);
                 setHold(scanHoldOf(error));
                 setFailed(true);
             });
 
         return () => { live = false; };
-    }, [key, renderable]);
+    }, [key, renderable, waitingToSend]);
 
     if (!attachment) {
         return (
@@ -233,16 +238,18 @@ const AttachedFile = ({ attachment }: { attachment?: Attachment }) => {
                         aria-label={attachment.title || 'The attached document'}
                         className="ahr-file-answer__preview">
                     <Text variant="muted" size="small">
-                        This PDF cannot be shown here. It is stored with this answer.
+                        This PDF cannot be shown here. {storedText}
                     </Text>
                 </object>
             )}
 
-            {hold ? (
+            {key && unavailableKey === key ? (
+                <Text variant="muted" size="small">This file is no longer available. Please choose it again.</Text>
+            ) : hold ? (
                 <Text variant="muted" size="small">{SCAN_HOLD_WORDS[hold]}</Text>
             ) : (!renderable || failed) && (
                 <Text variant="muted" size="small">
-                    This file cannot be shown in a browser. It is stored with this answer.
+                    This file cannot be shown in a browser. {storedText}
                 </Text>
             )}
         </div>

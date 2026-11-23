@@ -105,6 +105,7 @@ export interface SubscriptionRowsInput {
  * not make every practice read a warning about a state nobody measured.
  */
     smsTransactionalConfigured?: boolean;
+    smsPurchaseAvailable?: boolean;
     addOns: Partial<Record<string, number>>;
     baseLimits: { storageGB: number };
     usage: {
@@ -123,7 +124,8 @@ export interface SubscriptionRowsInput {
         telehealthVisitsThisMonth?: number;
     };
     /** Clinicians enabled in Staff. The seat line follows this; it is never edited here. */
-    clinicianCount: number;
+    clinicianCount: number | undefined;
+    clinicianCountSettling?: boolean;
 }
 
 /** Free video visits per month, PER ORG - not per seat (settled 2026-08-14). */
@@ -132,7 +134,8 @@ export const FREE_TELEHEALTH_VISITS_PER_MONTH = 20;
 const GB = 1024 ** 3;
 
 export function buildSubscriptionRows(input: SubscriptionRowsInput): SubscriptionRow[] {
-    const { pricing, addOns, baseLimits, usage, clinicianCount, smsTransactionalConfigured } = input;
+    const { pricing, addOns, baseLimits, usage, smsTransactionalConfigured, smsPurchaseAvailable } = input;
+    const clinicianCount = input.clinicianCount ?? 1;
     const priceOf = (key: string) => pricing.unitPriceCents?.[key];
     const held = (key: string) => Number(addOns?.[key] ?? 0) || 0;
     // The server refuses to create a per-clinician line at a count of zero, every time, so a practice
@@ -194,7 +197,10 @@ export function buildSubscriptionRows(input: SubscriptionRowsInput): Subscriptio
             return {
                 key: 'telehealthUnlimited',
                 name: 'Telehealth unlimited',
-                description: `Lifts the limit of ${FREE_TELEHEALTH_VISITS_PER_MONTH} free hosted video visits a month for your whole practice.`,
+                description: `Removes the practice’s shared limit of ${FREE_TELEHEALTH_VISITS_PER_MONTH} free hosted video visits per month. You pay for this add-on for each enabled clinician.`,
+                includedNote: !input.clinicianCountSettling && Number.isSafeInteger(input.clinicianCount) && clinicianCount > 0
+                    ? `${clinicianCount} enabled ${clinicianCount === 1 ? 'clinician' : 'clinicians'} at this practice.`
+                    : undefined,
                 kind: 'toggle',
                 unitPriceCents,
                 unit: 'clinician',
@@ -230,24 +236,12 @@ export function buildSubscriptionRows(input: SubscriptionRowsInput): Subscriptio
                 // DECLARED BEFORE THE TOGGLE (§4 decision 9). Finding it at checkout reads as a bait.
                 oneTimeCents: pricing.smsRegistrationOneTimeCents,
                 dependencyNote: 'Also lets marketing campaigns send by text.',
-                // The server already knows whether a text can leave the platform at all, and said so
-                // on this very response - and nothing read it here, so a practice paying every month
-                // for this line had no way to learn the line does nothing. Only when the practice is
-                // actually holding the add-on: telling somebody who has not bought it that the thing
-                // they have not bought is not working is noise.
                 notReadyNote: held('smsReminders') > 0 && smsTransactionalConfigured === false
                     ? 'Text messages cannot be sent yet. Texting is switched off across Akashic while we '
                       + 'finish setting it up, so appointment reminders and campaigns go out by email.'
                     : undefined,
-                // AND A PRACTICE THAT HAS NOT BOUGHT IT CANNOT START. `smsTransactionalConfigured` is
-                // OURS - it is true when the platform holds a transactional origination identity - so a
-                // practice beginning a $29 monthly charge here is paying us for something we have
-                // decided nobody gets yet. `undefined` does NOT block: an older server that never
-                // sends the field has said nothing, and treating silence as "off" would take the row
-                // away from every practice the day this ships against an older api.
-                unavailableReason: held('smsReminders') === 0 && smsTransactionalConfigured === false
-                    ? 'Not available yet. Texting is switched off across Akashic while we finish setting '
-                      + 'it up, and we will not charge for it until it can send.'
+                unavailableReason: held('smsReminders') === 0 && smsPurchaseAvailable !== true
+                    ? 'We do not send text messages yet.'
                     : undefined,
             } satisfies SubscriptionRow;
         })(),

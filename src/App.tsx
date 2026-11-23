@@ -136,6 +136,8 @@ const ResultDetail = deferredView(() => import("./pages/DashboardPage/PatientsPa
 const EditProfilePage = deferredView(() => import("./pages/DashboardPage/ProfilePage/EditProfilePage/EditProfilePage.tsx"));
 const BillingOverviewPage = deferredView(() => import("./pages/DashboardPage/BillingPage/BillingOverviewPage.tsx"));
 const BillingInvoicesPage = deferredView(() => import("./pages/DashboardPage/BillingPage/BillingInvoicesPage.tsx"));
+const BillingClaimsPage = deferredView(() => import("./pages/DashboardPage/BillingPage/BillingClaimsPage.tsx"));
+const BillingInsurancePage = deferredView(() => import("./pages/DashboardPage/BillingPage/BillingInsurancePage.tsx"));
 const PricingOptionsPage = deferredView(() => import("./pages/DashboardPage/BillingPage/PricingOptionsPage.tsx"));
 const ReferralsPage = deferredView(() => import("./pages/DashboardPage/ReferralsPage/ReferralsPage.tsx"));
 const RecordsPage = deferredView(() => import("./pages/DashboardPage/RecordsPage/RecordsPage.tsx"));
@@ -186,8 +188,10 @@ import { workspaceWorksTheDiagnosticQueue } from "./utils/diagnosticOrderQueue";
 import NotInThisWorkspace, {
   CHART_WORKSPACES,
   OnlyInWorkspaces,
+  SubscriptionWorkspace,
   PATIENT_LIST_WORKSPACES,
 } from "./components/SectionUnavailable/NotInThisWorkspace.tsx";
+import { billingInsuranceRoute } from "./pages/DashboardPage/BillingPage/useBillingInsuranceAccess";
 const PatientMessagesPage = deferredView(() => import("./pages/DashboardPage/PatientMessagesPage/PatientMessagesPage.tsx"));
 const QuestionnairePage = deferredView(() => import("./pages/DashboardPage/QuestionnairesPage/QuestionnairePage/QuestionnairePage.tsx"));
 const MessagesPage = deferredView(() => import("./pages/DashboardPage/MessagesPage/MessagesPage.tsx"));
@@ -195,6 +199,8 @@ const QuestionnaireSearchPage = deferredView(() => import("./pages/DashboardPage
 const FamilyMemberHistories = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/FamilyMembersHistory/FamilyMemberHistories.tsx"));
 const EditFamilyMemberHistoryPage = deferredView(() => import("./pages/DashboardPage/ClinicalDataPage/FamilyMembersHistory/FamilyMemberHistoryPage/EditFamilyMemberHistoryPage/EditFamilyMemberHistoryPage.tsx"));
 import OrganizationSetupPage from "./pages/OrganizationSetupPage/OrganizationSetupPage.tsx";
+import { WordPressFormPickerSync } from './components/WordPressFormPickerSync';
+import ConnectExistingPractice from "./pages/OrganizationSetupPage/ConnectExistingPractice.tsx";
 import DetachInstallationCode from "./pages/OrganizationSetupPage/DetachInstallationCode.tsx";
 import { isAdoptedInstallationCode } from "./utils/wpAdminApi.ts";
 import AcceptCareTeamInvitePage from "./pages/AcceptCareTeamInvitePage/AcceptCareTeamInvitePage.tsx";
@@ -297,6 +303,7 @@ import { PracticeSwitcherProvider } from "./components/PracticeSwitcher/Practice
 import { StaffPracticesProvider } from "./components/StaffPractices/StaffPracticesProvider";
 import { PatientInboxProvider } from "./components/PatientInbox/PatientInboxProvider.tsx";
 import SetupHelpWidgetMount from "./components/SetupHelpWidget/SetupHelpWidgetMount";
+import { SupportRecipientProvider } from "./components/SetupHelpWidget/SupportRecipientLine";
 import { SandboxModeEscape } from "./components/SandboxMode/SandboxModeEscape.tsx";
 import { SandboxBanner } from "./components/SandboxBanner/SandboxBanner.tsx";
 import { TenantGate } from "./components/SandboxBanner/TenantGate.tsx";
@@ -548,12 +555,16 @@ const IdleTimeout = ({ children }: { children: React.ReactNode }) => {
 };
 
 const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
+  const { pathname } = useLocation();
   usePendingPracticeLogo();
   const installationId = environment.wpData?.installationId;
   const context = environment.wpData?.context;
 
   const {
     currentUser,
+    credentialEpoch,
+    isLoggedIn,
+    portalArrivalGate,
     currentOrganization,
     wpOrganization,
     setWpOrganization,
@@ -652,7 +663,10 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
 
               setOrganizationExists(true);
               setOrganization(organization);
-              setWpOrganization(organization);
+              const held = wpOrganization.current;
+              if (held?.id !== organization.id || !held?.meta?.versionId) {
+                  setWpOrganization(organization);
+              }
           } catch (error) {
               if (!mountedRef.current) return;
 
@@ -691,7 +705,7 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
         return;
       }
 
-      const organizationId = getOrganization();
+      const organizationId = getOrganization(installationId);
       let organization: Organization | undefined;
 
       try {
@@ -754,11 +768,44 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
       } finally {
         setIsLoading(false);
       }
-  }, [fetchWordPressOrganization, unpackBundle, installationId, setWpOrganization, getOrganization, fetchOrganization, setOrganization, logout, resolvePracticeHostname]);
+  }, [fetchWordPressOrganization, unpackBundle, installationId, setWpOrganization, getOrganization, fetchOrganization, setOrganization, logout, resolvePracticeHostname, wpOrganization]);
 
   useEffect(() => {
     void checkOrganization();
   }, [checkOrganization]);
+
+  const organizationId = currentOrganization?.id;
+  const organizationVersion = currentOrganization?.meta?.versionId;
+  const deskReadEpoch = pathname === '/dashboard/receptionist'
+    && isHostedMount() && isStaffExperience() && isLoggedIn && !portalArrivalGate
+    ? credentialEpoch
+    : null;
+  const earlyPracticeRead = useRef<{
+    organizationId: string;
+    epoch: string;
+    answer: Promise<Organization | undefined>;
+  }>();
+
+  // The hosted desk can ask for its practice while the profile loads. The signed-in
+  // effect below owns publication and still waits for the resolved profile.
+  useEffect(() => {
+    if (!deskReadEpoch || !organizationId || organizationVersion) return;
+    const request = new AbortController();
+    const admit = () => {
+      if (request.signal.aborted || wpOrganization.current?.id !== organizationId) {
+        throw new DOMException('The practice read is no longer current.', 'AbortError');
+      }
+    };
+    const answer = fetchOrganizationAsCaller(organizationId, undefined, organizationId, { signal: request.signal, admit })
+      .then(full => full.id === organizationId && full.meta?.versionId ? full : undefined)
+      .catch(() => undefined);
+    const read = { organizationId, epoch: deskReadEpoch, answer };
+    earlyPracticeRead.current = read;
+    return () => {
+      request.abort();
+      if (earlyPracticeRead.current === read) earlyPracticeRead.current = undefined;
+    };
+  }, [deskReadEpoch, organizationId, organizationVersion, fetchOrganizationAsCaller, wpOrganization]);
 
   /**
  * - ONCE THERE IS A TOKEN, READ THE ORGANIZATION AGAIN AS OURSELVES.
@@ -779,26 +826,22 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
  * failure must not log anyone out.
  */
   useEffect(() => {
-    const organizationId = currentOrganization?.id;
-
-    // A HOSTED PRACTICE HAS NO INSTALLATION ID, and requiring one here is what left its staff holding
-    // the anonymous projection for a whole session - the copy every save builds its PUT from.
     if (!currentUser || !organizationId) return;
     if (!installationId && !isHostedMount()) return;
-    if (currentOrganization?.meta?.versionId) return;
+    if (organizationVersion) return;
 
     let cancelled = false;
+    const stillNeedsPractice = () => !cancelled && mountedRef.current
+      && wpOrganization.current?.id === organizationId && !wpOrganization.current?.meta?.versionId;
 
     void (async () => {
       try {
-        const full = await fetchOrganizationAsCaller(organizationId, installationId);
-
-        if (cancelled || !mountedRef.current) return;
-        // Another writer may have replaced the org while this was in flight; theirs is newer.
-        if (wpOrganization.current?.id !== organizationId) return;
-        if (wpOrganization.current?.meta?.versionId) return;
-
-        setWpOrganization(full);
+        const early = earlyPracticeRead.current;
+        const matches = early && early.organizationId === organizationId && early.epoch === deskReadEpoch;
+        const prefetched = matches ? await early.answer : undefined;
+        if (!stillNeedsPractice()) return;
+        const full = prefetched ?? await fetchOrganizationAsCaller(organizationId, installationId);
+        if (stillNeedsPractice()) setWpOrganization(full);
       } catch (error) {
         console.error("Could not re-read the organization as the signed-in user:", error);
       }
@@ -806,13 +849,8 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
 
     return () => { cancelled = true; };
   }, [
-    currentUser,
-    currentOrganization?.id,
-    currentOrganization?.meta?.versionId,
-    installationId,
-    fetchOrganizationAsCaller,
-    setWpOrganization,
-    wpOrganization,
+    currentUser, deskReadEpoch, organizationId, organizationVersion, installationId,
+    fetchOrganizationAsCaller, setWpOrganization, wpOrganization,
   ]);
 
   useEffect(() => {
@@ -938,10 +976,7 @@ const OrganizationCheck = ({ children }: { children: React.ReactNode }) => {
 
   if (!organizationExists) {
     if (isWpAdminMount() && installationId.startsWith('practice-connected:')) {
-      return <DismissibleAlert status="error">
-        This website is connected to a practice, but the practice could not be loaded. Try again or contact Akashic support.
-        <button type="button" className="btn btn-blue-ghost" onClick={() => void checkOrganization()}>Check connection</button>
-      </DismissibleAlert>;
+      return <div className="p-6 max-w-xl"><ConnectExistingPractice onCheckConnection={checkOrganization} /></div>;
     }
     if (isWpAdminMount()) {
       return <OrganizationSetupPage installationId={installationId} onFounded={checkOrganization} />;
@@ -1254,7 +1289,9 @@ const RequireAuth = () => {
     </OverlayViewerContext.Provider>
   ) : (
     <OverlayViewerContext.Provider value="staff">
-      <StaffPracticesProvider>{frame}</StaffPracticesProvider>
+      <StaffPracticesProvider>
+        <SupportRecipientProvider>{frame}</SupportRecipientProvider>
+      </StaffPracticesProvider>
     </OverlayViewerContext.Provider>
   );
 };
@@ -2378,7 +2415,7 @@ const renderPatientRoutes = ({ patientPay = false, selfView = false }: { patient
           path="encounters/:encounterId/:appointmentId"
           element={<EditEncounterPage />}
         />
-        {/* Courses of care live on the patient's Visits page: one page, two links in. */}
+        {/* Courses of care are listed on the patient's Visits page. */}
         <Route path="episodes-of-care" element={selfView ? <Navigate to="/dashboard/patient/management/encounters" replace /> : <EpisodesOfCare />} />
         <Route
           path="episodes-of-care/:episodeOfCareId"
@@ -2528,7 +2565,7 @@ const AppRoutesGate = () => {
                   <Route path="/" element={<Navigate to="/dashboard/home" />} />
 
                   {/* DashboardPage */}
-                  <Route path="/dashboard" element={<DashboardPage />}>
+                  <Route path="/dashboard" element={<>{isWpAdminMount() && <WordPressFormPickerSync />}<DashboardPage /></>}>
                     <Route index element={<Navigate to="home" />} />
                     <Route path="home" element={<HomePageRedirect />} />
 
@@ -2598,6 +2635,8 @@ const AppRoutesGate = () => {
                         <Route index element={<Navigate to="overview" replace />} />
                         <Route path="overview" element={<BillingOverviewPage />} />
                         <Route path="invoices" element={<BillingInvoicesPage />} />
+                        <Route path="claims" element={<BillingClaimsPage />} />
+                        <Route path={billingInsuranceRoute} element={<BillingInsurancePage />} />
                         <Route path="pricing" element={<PricingOptionsPage />} />
                         {/* Card 319 scope item 3 — payments setup moved here from Platform Manager.
                             The practice's Stripe connection decides whether a patient can pay a bill,
@@ -2852,21 +2891,6 @@ const AppRoutesGate = () => {
                       <Route path="reports" element={<ReportsPage />} />
                       <Route path="reports/scheduling" element={<SchedulingReportPage />} />
                       <Route path="reports/:kind" element={<PracticeReportPage />} />
-                      <Route
-                        path="subscription"
-                        element={<SubscriptionPage />}
-                      />
-                      {/* Card 311 — the add-ons page is ABSORBED, not moved. The settled design has no
-                          second screen: the subscription page IS the upgrade view, so every row shows
-                          what you have and is the control for changing it.
-                           The ROUTE survives as a redirect rather than being deleted. It is a live URL
-                          that has been linked from the suspended-plan alert and could sit in a
-                          bookmark or an email; a 404 there lands an admin who is trying to PAY US on a
-                          dead end. */}
-                      <Route
-                        path="subscription/upgrade"
-                        element={<Navigate to="/dashboard/subscription" replace />}
-                      />
                       <Route path="medications" element={<MedicationsPage />} />
                       <Route
                         path="medications/:medicationId"
@@ -2886,6 +2910,22 @@ const AppRoutesGate = () => {
                         element={<EditDocumentReferencePage isRoot={true} />}
                       />
                       </Route>
+
+                      <Route
+                        path="subscription"
+                        element={<SubscriptionWorkspace><SubscriptionPage /></SubscriptionWorkspace>}
+                      />
+                      {/* Card 311 — the add-ons page is ABSORBED, not moved. The settled design has no
+                          second screen: the subscription page IS the upgrade view, so every row shows
+                          what you have and is the control for changing it.
+                           The ROUTE survives as a redirect rather than being deleted. It is a live URL
+                          that has been linked from the suspended-plan alert and could sit in a
+                          bookmark or an email; a 404 there lands an admin who is trying to PAY US on a
+                          dead end. */}
+                      <Route
+                        path="subscription/upgrade"
+                        element={<Navigate to="/dashboard/subscription" replace />}
+                      />
 
                       {/* Staff messaging is available to all six staff workspaces
                           (incl. Billing + HR), not just the built-in four. */}
@@ -3016,6 +3056,6 @@ function App() {
   );
 }
 
-// Named for the mounted test of its hook order; the app itself only mounts it as a route element.
-export { RequireAuth };
+// Named for the mounted tests of the organization and authentication gates.
+export { OrganizationCheck, RequireAuth };
 export default App;

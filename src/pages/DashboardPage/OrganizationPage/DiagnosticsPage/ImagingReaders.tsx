@@ -39,7 +39,7 @@ const ImagingReaders = () => {
         try {
             setReaders(await listReaders());
         } catch (failure) {
-            setError(relayServerFailure(failure, "The reading practices could not be loaded."));
+            setError(relayServerFailure(failure, "The reading providers could not be loaded."));
         } finally {
             setLoading(false);
         }
@@ -57,7 +57,7 @@ const ImagingReaders = () => {
 
     const submit = async () => {
         if (!/^\d{10}$/.test(npi.trim())) {
-            setAddError("Enter the reading practice's ten-digit NPI.");
+            setAddError("Enter the reading provider's ten-digit NPI.");
             return;
         }
         setSaving(true);
@@ -67,7 +67,7 @@ const ImagingReaders = () => {
             setReaders((current) => [...current.filter((each) => each.readerId !== added.readerId), added]);
             setAdding(false);
         } catch (failure) {
-            setAddError(relayServerFailure(failure, "That practice could not be added. Please try again."));
+            setAddError(relayServerFailure(failure, "That provider could not be added. Please try again."));
         } finally {
             setSaving(false);
         }
@@ -80,7 +80,7 @@ const ImagingReaders = () => {
             await removeReader(reader.readerId);
             setReaders((current) => current.filter((each) => each.readerId !== reader.readerId));
         } catch (failure) {
-            setError(relayServerFailure(failure, "That practice could not be removed. Please try again."));
+            setError(relayServerFailure(failure, "That provider could not be removed. Please try again."));
         } finally {
             setRemoving(undefined);
         }
@@ -90,7 +90,7 @@ const ImagingReaders = () => {
         return (
             <p className="diagnostics-note diagnostics-loading">
                 <Loader2 className="h-4 w-4 animate-spin" />
-                Loading the reading practices…
+                Loading the reading providers…
             </p>
         );
     }
@@ -108,17 +108,17 @@ const ImagingReaders = () => {
             ) : null}
 
             <section className="ak-card ak-card--panel diagnostics-panel">
-                <h2 className="ak-section-title">Reading practices</h2>
+                <h2 className="ak-section-title">Reading providers</h2>
                 <p className="ak-body">
-                    A reading practice sees a study only when the patient has authorized it, and accepts or
-                    declines each one.
+                    A reading provider can see a study only after the patient authorizes access. The provider
+                    accepts or declines each study.
                 </p>
 
                 {readers.length === 0 ? (
                     <EmptyState
                         icon={ScanEye}
-                        title="No reading practices yet"
-                        description="Add an Akashic practice that reads your imaging studies so you can send performed studies to them."
+                        title="No reading providers yet"
+                        description="Add a practice on Akashic that reads imaging studies for your practice."
                         size="compact"
                     />
                 ) : (
@@ -146,7 +146,7 @@ const ImagingReaders = () => {
                 <div className="diagnostics-setup__footer">
                     <Button className="btn btn-blue-ghost" onClick={open}>
                         <Plus className="h-4 w-4" />
-                        Add a reading practice
+                        Add a reading provider
                     </Button>
                 </div>
             </section>
@@ -155,9 +155,9 @@ const ImagingReaders = () => {
                 <Dialog open onOpenChange={(next) => { if (!next && !saving) setAdding(false); }}>
                     <DialogContent className="diagnostics-editor">
                         <DialogHeader>
-                            <DialogTitle>Add a reading practice</DialogTitle>
+                            <DialogTitle>Add a reading provider</DialogTitle>
                             <DialogDescription>
-                                Another practice on Akashic that this practice sends studies to be read.
+                                Choose a practice on Akashic that can read your imaging studies.
                             </DialogDescription>
                         </DialogHeader>
 
@@ -186,7 +186,7 @@ const ImagingReaders = () => {
 
                         <DialogFooter>
                             <Button className="btn btn-blue" disabled={saving} onClick={() => void submit()}>
-                                Add reading practice
+                                Add reading provider
                             </Button>
                         </DialogFooter>
                     </DialogContent>

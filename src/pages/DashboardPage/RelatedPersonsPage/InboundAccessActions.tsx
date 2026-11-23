@@ -79,7 +79,7 @@ export const InboundAccessActions = ({
         invited
           ? `The invitation to ${displayName} was withdrawn.`
           : `Access revoked. ${displayName} no longer has access to your record.`,
-        { position: "top-right" },
+        { position: "bottom-right", className: "ahr-caregiver-access-toast", style: { pointerEvents: "none" } },
       );
       window.dispatchEvent(new CustomEvent("relatedPersonDeleted"));
       onRevoked();

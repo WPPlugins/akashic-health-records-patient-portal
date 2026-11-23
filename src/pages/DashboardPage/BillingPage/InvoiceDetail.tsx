@@ -8,7 +8,7 @@ import { retainPaymentReturn, paymentReturnSubject } from '../../../utils/paymen
 // balanced / cancelled / entered-in-error -> read-only, no actions
 // Callers pass either `invoiceId` (this component fetches it via InvoiceService.fetchInvoice) or an
 // already-loaded `invoice`. A current by-id read checks a cached row; newer broadcasts still win.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
 import { OverlayActions } from '../../../components/ui/overlay-actions';
 import type { Invoice, PaymentReconciliation } from 'fhir/r4';
@@ -18,6 +18,7 @@ import { Printer } from 'lucide-react';
 import { useInvoiceServiceContext, usePaymentServiceContext } from '../../../services';
 import { useAuthServiceContext } from '../../../services/AuthService.tsx';
 import { useOptionalBillingContext } from '../../../services/BillingContext';
+import { useRereadWhileSeen } from '../../../hooks/useRereadWhileSeen';
 import { buildCheckoutUrls, parsePartialPayAmount } from '../../../utils/paymentFlow';
 import { formatPhoneNumber } from '../../../utils/phoneNumber';
 import {
@@ -42,12 +43,25 @@ import {
     invoiceTotalCents,
     lineAmountCents,
 } from '../../../utils/invoiceTransform';
-import { paidCents, remainingCents, isPartiallyPaid, paymentHistory, isIncompleteLedger } from '../../../utils/paymentModel';
+import { paidCents, remainingCents, isPartiallyPaid, paymentHistory, isIncompleteLedger, stripeCheckoutSessions, type StaffPaymentMethod } from '../../../utils/paymentModel';
+import { useInvoiceRefunds } from './useInvoiceRefunds';
+import { invoiceRefundSummary } from './invoicePrintModel';
 import { formatMoney } from '../../../utils/money';
 import { formatDate } from '../../../utils/dateUtils';
 import InvoiceEditor from './InvoiceEditor';
+import { InvoiceClaimCharges } from './InvoiceClaimCharges';
+import { productInvoiceClaimPath } from './ProductInvoiceClaim';
+import { insuranceClearinghousePath } from './useInsuranceClearinghouseAccess';
+import { billingPatientCoveragePath } from '../../../utils/insuranceRouteAvailability';
+import { useCapabilityServiceContext } from '../../../services/CapabilityService';
+import { STAFF_WORKSPACES } from '../../../utils/staffRoleCatalog';
+import { FHIR_ID, stediTestClaimFixture } from '../../../utils/stediTestFixture';
 import RecordPaymentModal from './RecordPaymentModal';
-import { legacyStaffPaymentHeld, readPendingStaffPayment, writePendingStaffPayment } from './pendingStaffPayment';
+import {
+    beginStaffPaymentSave, clearResolvedStaffPayment, legacyStaffPaymentHeld, readPendingStaffPayment,
+    settleStaffPaymentReceipt, staffPaymentSaveOwner, staffPaymentSaveResult, subscribeToStaffPaymentSaves,
+    writePendingStaffPayment, type StaffPaymentReceipt,
+} from './pendingStaffPayment';
 import { LEGACY_HOLD_MESSAGE } from '../../../utils/stackScopedStorage';
 import { paymentRefusal } from './staffPaymentRefusal';
 import { HttpError } from '../../../services/HttpService.tsx';
@@ -65,7 +79,9 @@ import { invoiceNumberOf, pastDueWithRemaining, invoiceState } from './invoiceDi
 import { InvoiceStatusMark } from './InvoiceStatusMark';
 import { PAY_FROM_PRACTICE_MESSAGE, PRACTICE_READ_DEADLINE_MS } from './usePatientBills';
 import { ownedRead, type ReadRequest } from '../../../utils/ownedRead';
-import { compareVersions, holdWrite, startWrite, viewerEpoch, writeThroughViewer } from '../../../utils/writeThroughHold';
+import { compareVersions, holdWrite, newestById, startWrite, viewerEpoch, writeThroughViewer } from '../../../utils/writeThroughHold';
+import { owningPracticeOf } from '../../../utils/billOwner';
+import { createdAtOrganization } from '../../../utils/createdAtOrganization';
 import { useSaveScope, type SaveOperation } from '../../../utils/saveOperation';
 import { useRereadOnReturn } from '../../../hooks/useRereadOnReturn';
 
@@ -94,6 +110,7 @@ export type InvoiceDetailProps = {
      * payments names it, and none is made without it. Online payment is not offered from that host at all yet.
      */
     practiceId?: string;
+    practiceName?: string;
     /** Opened on the patients host: never an implicit-practice read, and never Pay, whether or not an owner is known. */
     patientsHost?: boolean;
 };
@@ -102,9 +119,7 @@ type StatusModalState = { action: InvoiceStatusAction } | null;
 
 // Practices whose checkout answered that they take no online payment. Kept for the page load, so a bill opened
 // again does not offer Pay a second time; the public settings can say a gateway is connected when checkout knows better.
-const practicesWithoutOnlinePay = new Set<string>();
-
-const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChanged, canManage, showInvoiceNumber = false, patientPay = false, patientView = false, statusInHeader = false, practiceId, patientsHost = false }: InvoiceDetailProps) => {
+const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChanged, canManage, showInvoiceNumber = false, patientPay = false, patientView = false, statusInHeader = false, practiceId, practiceName, patientsHost = false }: InvoiceDetailProps) => {
     const readId = invoiceId ?? invoiceProp?.id;
     const { fetchInvoice, setInvoiceStatus, setInvoicePartialPay, fetchInvoicePayments, recordPayment, fetchInvoiceAtPractice, fetchInvoicePaymentsAtPractice } = useInvoiceServiceContext();
     // On the patients host every read goes through the bill's owning practice, bounded and cancelled with the effect
@@ -122,11 +137,13 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
         if (ledger.truncated) throw new Error('LEDGER_INCOMPLETE');
         return ledger.payments;
     };
-    const { createCheckout, getPaymentSessionStatus } = usePaymentServiceContext();
-    const { currentOrganization, credentialEpoch, actingAs, wpOrganization } = useAuthServiceContext();
+    const { createCheckout, getPaymentSessionStatus, getPaymentRefundStatus, getPaymentReadiness } = usePaymentServiceContext();
+    const { currentOrganization, credentialEpoch, actingAs, wpOrganization, selectedWorkspace, userRole } = useAuthServiceContext();
+    const { mayCall, organizationId: capabilityPractice } = useCapabilityServiceContext();
     const orgId = currentOrganization?.id ?? '';
     // Payment runs through the bill's own practice: the signed-in one, or on the patients host the one that issued it.
     const payPractice = patientsHost ? practiceId ?? '' : orgId;
+    const currentPracticeName = orgId === payPractice ? currentOrganization?.name?.trim() || undefined : undefined;
     const hostPractice = patientsHost ? payPractice : undefined;
     const billing = useOptionalBillingContext();
 
@@ -138,19 +155,23 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     const changedRef = useRef(onChanged);
     changedRef.current = onChanged;
     const [readAttempt, setReadAttempt] = useState(0);
+    const [refundAttempt, setRefundAttempt] = useState(0);
 
     // Task 8: the invoice's payment ledger, fetched separately from the invoice resource itself (Task 7's
     // GET /R4/PaymentReconciliation?invoice=<id>). Powers the paid/remaining/partially-paid summary and
     // history below - see the effect further down.
-    const [payments, setPayments] = useState<PaymentReconciliation[]>([]);
+    const [indexedPayments, setPayments] = useState<PaymentReconciliation[]>([]);
     // What has been paid is unknown until the ledger read answers, so nothing is owed or offered before then.
-    const [paymentsRead, setPaymentsRead] = useState<'loading' | 'ready' | 'failed' | 'incomplete'>('loading');
+    const [indexedRead, setPaymentsRead] = useState<'loading' | 'ready' | 'failed' | 'incomplete'>('loading');
     // Which invoice the ledger above was read for, so the printed bill never carries another bill's payments.
-    const [paymentsFor, setPaymentsFor] = useState<string>();
     const [paymentsAttempt, setPaymentsAttempt] = useState(0);
 
     const [editorOpen, setEditorOpen] = useState(false);
+    const [claimChargesFor, setClaimChargesFor] = useState<string>();
     const [statusModal, setStatusModal] = useState<StatusModalState>(null);
+    // The confirm keeps its last action while it animates closed, so a payment never flashes the Void copy.
+    const shownStatusAction = useRef<InvoiceStatusAction>('void');
+    if (statusModal) shownStatusAction.current = statusModal.action;
     const [actionSubmitting, setActionSubmitting] = useState(false);
     const [actionError, setActionError] = useState<string | undefined>();
     const { sendPayLink, endPayLinks } = useInvoicePayLinkService();
@@ -167,7 +188,9 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     const [paySubmitting, setPaySubmitting] = useState(false);
     // Paying online was refused: said once, and not offered again for the same viewer, practice and invoice.
     const [refusedFor, setRefusedFor] = useState<string | undefined>();
-    const [payAtDesk, setPayAtDesk] = useState(() => practicesWithoutOnlinePay.has(payPractice));
+    const [paymentReadiness, setPaymentReadiness] = useState<{
+        opening: { scope: string; generation: number }; status: 'available' | 'offline';
+    }>();
     const [payError, setPayError] = useState<string | undefined>();
     // The original attempt's outcome is still unknown (202/503, a lost response, a network failure):
     // offer "Check again" on the SAME operation id, never a fresh Pay.
@@ -176,25 +199,109 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     // retry (if the patient chooses to continue) starts a brand-new operation id.
     const [payChanged, setPayChanged] = useState<{ remainingCents: number; currency: string; allowPartial: boolean } | undefined>();
     // An earlier attempt is still open at the provider while another amount was pressed: offered as itself.
-    const [payOpen, setPayOpen] = useState<{ url: string; amountCents: number; successUrl: string; cancelUrl: string } | undefined>();
+    const [payOpen, setPayOpen] = useState<{
+        url: string; amountCents: number; successUrl: string; cancelUrl: string;
+        merchantName?: string; earlier: boolean; scope: string; epoch: number;
+    }>();
     // Who is paying what, where. Every change of opening - viewer, practice or invoice - and unmounting retires
     // the checkouts started before it for good, so returning to an earlier opening does not revive them; the
     // viewer's epoch is also read live, for a sign-in change that has not re-rendered this page yet.
-    const scope = `${writeThroughViewer() ?? ''}|${orgId}|${invoiceId ?? invoiceProp?.id ?? ''}`;
+    const scope = `${writeThroughViewer() ?? ''}|${payPractice}|${invoiceId ?? invoiceProp?.id ?? ''}`;
     const opening = useRef({ scope, generation: 0 });
     if (opening.current.scope !== scope) opening.current = { scope, generation: opening.current.generation + 1 };
+    const staffPaymentSaving = useSyncExternalStore(subscribeToStaffPaymentSaves,
+        () => Boolean(canManage && readId && staffPaymentSaveOwner(orgId, readId)));
+    const paymentResult = useSyncExternalStore(subscribeToStaffPaymentSaves,
+        () => canManage && !patientsHost && orgId && readId ? staffPaymentSaveResult(orgId, readId) : undefined);
+    const paymentViewer = viewerEpoch();
+    const [paymentsFor, setPaymentsFor] = useState<typeof opening.current>();
+    const observedInvoice = useRef<{ opening: typeof opening.current; invoice: Invoice }>();
+    const handledReceipt = useRef<{ opening: typeof opening.current; receipt: StaffPaymentReceipt }>();
+    const handledRefusal = useRef<{ opening: typeof opening.current; refusal: { message: string } }>();
+    const confirmation = invoice?.id === readId ? paymentResult?.receipt : undefined;
+    const useIndexedPayments = paymentsFor === opening.current;
+    const payments = useIndexedPayments ? indexedPayments : [];
+    const unindexedPayments = confirmation?.payments.filter((confirmed) =>
+        !payments.some((indexed) => indexed.id === confirmed.id)) ?? [];
+    const visiblePayments = unindexedPayments.length ? [...payments, ...unindexedPayments] : payments;
+    let paymentsRead = useIndexedPayments ? indexedRead : 'loading';
+    if (invoice && confirmation?.payments.length && (unindexedPayments.length || paymentsRead !== 'ready')) {
+        if (remainingCents(invoice, visiblePayments) <= confirmation.remainingCents) paymentsRead = 'ready';
+        else if (paymentsRead === 'ready') paymentsRead = 'incomplete';
+    }
+    const refundStatus = useInvoiceRefunds(
+        paymentsRead === 'ready' ? stripeCheckoutSessions(visiblePayments) : [],
+        (invoice?.totalGross?.currency ?? 'USD').toLowerCase(), scope,
+        readAttempt + refundAttempt, getPaymentRefundStatus, hostPractice,
+    );
     const payRefused = refusedFor === scope;
-    // Each press is one operation of this opening: its request is admitted again after the token and proof waits.
-    const payScope = useSaveScope(scope);
+    const remaining = invoice ? remainingCents(invoice, visiblePayments) : 0;
+    // The local billing answer belongs to the active practice. Other bills use their own practice’s checkout.
+    const paysThroughBillPractice = patientsHost && Boolean(practiceId) && payPractice !== orgId;
+    const paymentEntitlements = !paysThroughBillPractice && !billing?.entitlementsUnavailable
+        ? billing?.entitlements : undefined;
+    const directPayments = paymentEntitlements?.directPatientPaymentsEnabled;
+    const gatewayOff = paymentEntitlements?.onlinePaymentReady === false
+        || (paymentEntitlements?.onlinePaymentReady === undefined && !paysThroughBillPractice && !!currentOrganization?.meta?.versionId
+            && !getPaymentGatewayConfig(currentOrganization).configured);
+    const onlinePaymentAvailable = directPayments === true && !gatewayOff;
+    const observedReadiness = paymentReadiness?.opening === opening.current ? paymentReadiness.status : undefined;
+    const onlinePaymentOff = observedReadiness === 'offline' || (observedReadiness === undefined && (directPayments === false || gatewayOff));
+    const invoicePaymentAvailable = observedReadiness === 'available'
+        || (observedReadiness === undefined && (onlinePaymentAvailable || paysThroughBillPractice));
+    const refreshPaymentReadiness = Boolean(payPractice && patientPay
+        && invoice?.status === 'issued' && remaining > 0 && !environment.inSandboxMode);
+    const readinessReads = useSaveScope(refreshPaymentReadiness ? scope : undefined);
+    useRereadWhileSeen(refreshPaymentReadiness, async (signal) => {
+        const owner = opening.current;
+        const operation = readinessReads.start(PRACTICE_READ_DEADLINE_MS);
+        const stop = () => operation.retire();
+        signal.addEventListener('abort', stop, { once: true });
+        try {
+            const answer = await operation.step(() => getPaymentReadiness(payPractice, operation.transport));
+            if (answer.directPatientPaymentsEnabled === false || answer.onlinePaymentReady === false) {
+                setPaymentReadiness({ opening: owner, status: 'offline' });
+            } else if (answer.directPatientPaymentsEnabled === true && answer.onlinePaymentReady === true) {
+                setPaymentReadiness({ opening: owner, status: 'available' });
+            }
+        } finally {
+            signal.removeEventListener('abort', stop);
+            operation.retire();
+        }
+    });
+    const canPay = patientPay && (!patientsHost || Boolean(practiceId)) && invoice?.status === 'issued'
+        && paymentsRead === 'ready' && remaining > 0 && invoicePaymentAvailable;
+    const payOwner = canPay && !environment.inSandboxMode && !payRefused ? scope : undefined;
+    const livePayOwner = useRef(payOwner);
+    livePayOwner.current = payOwner;
+    const checkoutHandoff = payOwner && payOpen?.scope === payOwner && payOpen.epoch === viewerEpoch()
+        ? payOpen : undefined;
+    const liveHandoff = useRef(checkoutHandoff);
+    liveHandoff.current = checkoutHandoff;
+    const payScope = useSaveScope(payOwner, () => {
+        setPayOpen(undefined);
+        setPaySubmitting(false);
+    });
     useEffect(() => {
         setPaySubmitting(false);
-        setPayAtDesk(practicesWithoutOnlinePay.has(payPractice));
         setPayError(undefined);
         setPayPending(false);
         setPayChanged(undefined);
         setPayOpen(undefined);
+        setActionSubmitting(false);
+        setActionError(undefined);
+        setStatusModal(null);
+        setRecordSubmitting(false);
+        setRecordOpen(false);
+        setRecordError(undefined);
+        setLockedCents(undefined);
     }, [scope]);
-    useEffect(() => () => { opening.current = { scope: '', generation: opening.current.generation + 1 }; }, []);
+    useEffect(() => {
+        if (opening.current.scope !== scope) opening.current = { scope, generation: opening.current.generation + 1 };
+        return () => {
+            if (opening.current.scope === scope) opening.current = { scope: '', generation: opening.current.generation + 1 };
+        };
+    }, [scope]);
     // The "Payment amount:" text as typed; null until edited, so it shows the remaining balance.
     // Reset per invoice so a reused dialog never carries a stale amount forward.
     const [partialAmountText, setPartialAmountText] = useState<string | null>(null);
@@ -213,7 +320,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     // A list or broadcast can supply a newer copy while the by-id read is still in flight.
     useEffect(() => {
         if (invoiceProp) {
-            setInvoice(current => current?.id === invoiceProp.id && compareVersions(invoiceProp, current) === -1 ? current : invoiceProp);
+            setInvoice(current => current && current.id === invoiceProp.id && compareVersions(invoiceProp, current) === -1 ? current : invoiceProp);
             setLoadError(undefined);
         }
     }, [invoiceProp]);
@@ -222,6 +329,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
         const id = readId;
         if (!id) return;
         let active = true;
+        const startedOpening = opening.current;
         const epoch = viewerEpoch();
         const started = startWrite();
         const track = new Set<AbortController>();
@@ -230,10 +338,12 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
         readInvoice(id, true, track)
             .then((fetched) => {
                 if (!active || viewerEpoch() !== epoch || fetched.id !== id) return;
+                observedInvoice.current = { opening: startedOpening, invoice: fetched };
                 const current = invoiceRef.current;
                 if (current?.id === id && compareVersions(fetched, current) === -1) return;
                 // Keep an observed newer version while the search index catches up.
                 if (current?.id === id && compareVersions(fetched, current) === 1) holdWrite(fetched, Date.now(), started);
+                invoiceRef.current = fetched;
                 setInvoice(fetched);
                 changedRef.current(fetched);
             })
@@ -261,33 +371,35 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
             return;
         }
         let active = true;
+        const started = opening.current;
         const track = new Set<AbortController>();
         setPaymentsRead('loading');
         readPayments(invoice.id, track)
             .then((recs) => {
-                if (!active) return;
+                if (!active || opening.current !== started) return;
                 setPayments(recs);
                 setPaymentsRead('ready');
-                setPaymentsFor(invoice.id);
+                setPaymentsFor(started);
             })
             .catch((paymentsError) => {
                 console.error('Failed to load invoice payments:', paymentsError);
-                if (!active) return;
+                if (!active || opening.current !== started) return;
                 setPayments([]);
                 setPaymentsRead(isIncompleteLedger(paymentsError) ? 'incomplete' : 'failed');
-                setPaymentsFor(invoice.id);
+                setPaymentsFor(started);
             });
         return () => {
             active = false;
             track.forEach((controller) => controller.abort());
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [invoice, paymentsAttempt, practiceId, patientsHost]);
+    }, [invoice, paymentsAttempt, practiceId, patientsHost, scope]);
 
     const applyUpdate = useCallback((updated: Invoice) => {
+        invoiceRef.current = updated;
         setInvoice(updated);
-        onChanged(updated);
-    }, [onChanged]);
+        changedRef.current(updated);
+    }, []);
 
     // Issue is a direct status-only PUT with no confirm - only Mark-as-paid and Void confirm first (per
     // Task 6's brief), matching the Task 5 editor's own "Issue" button.
@@ -306,10 +418,10 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     };
 
     // Void is a status write. Paid is not: Record full payment records the remaining balance as a payment.
-    const handleConfirmStatus = async (status: InvoiceConfirmedStatus) => {
+    const handleConfirmStatus = async (status: InvoiceConfirmedStatus, method?: StaffPaymentMethod) => {
         if (!invoice) return;
         if (status === 'balanced') {
-            await handleMarkPaid();
+            await handleMarkPaid(method);
             return;
         }
         setActionSubmitting(true);
@@ -325,13 +437,10 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
         }
     };
 
-    const clearPending = (id: string) => {
-        writePendingStaffPayment(orgId, id, null);
-        setLockedCents(undefined);
-    };
-
     const openRecordPayment = () => {
-        const pending = invoice?.id ? readPendingStaffPayment(orgId, invoice.id) : null;
+        const id = invoice?.id;
+        if (!id || staffPaymentSaveOwner(orgId, id)) return;
+        const pending = readPendingStaffPayment(orgId, id);
         setLockedCents(pending?.cents);
         setRecordError(pending
             ? `A payment of ${formatMoney(pending.cents)} was not confirmed. Record it again to confirm it; it will not be recorded twice.`
@@ -346,80 +455,159 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     };
 
     const refreshInvoice = async (id: string) => {
+        const started = opening.current;
+        const epoch = viewerEpoch();
         setPaymentsAttempt((n) => n + 1);
         try {
-            applyUpdate(await readInvoice(id, true));
+            const updated = await readInvoice(id, true);
+            const current = invoiceRef.current;
+            if (opening.current !== started || viewerEpoch() !== epoch || updated.id !== id) return;
+            observedInvoice.current = { opening: started, invoice: updated };
+            if (!current || current.id === id && compareVersions(updated, current) !== -1) applyUpdate(updated);
         } catch (readFailure) {
             console.error('Failed to re-read invoice:', readFailure);
         }
     };
 
-    // Record payment and Record full payment share one path: one key per amount, kept until the server confirms it.
-    // Only a confirmed record or an explicit refusal clears the key; every other answer keeps it for a replay.
-    const recordStaffPayment = async (id: string, amountCents: number): Promise<'recorded' | 'refused' | 'uncertain'> => {
-        if (!readPendingStaffPayment(orgId, id) && legacyStaffPaymentHeld(orgId, id)) {
-            setActionError(LEGACY_HOLD_MESSAGE);
-            return 'refused';
-        }
-        const attempt = readPendingStaffPayment(orgId, id) ?? { key: crypto.randomUUID(), cents: amountCents };
-        writePendingStaffPayment(orgId, id, attempt);
-        let result: RecordedPayment | undefined;
-        try {
-            result = await recordPayment(id, attempt.cents, attempt.key);
-        } catch (recordFailure) {
-            console.error('Failed to record payment:', recordFailure);
-            const refusal = recordFailure instanceof HttpError ? paymentRefusal(recordFailure.body) : undefined;
-            if (refusal) {
-                clearPending(id);
-                setActionError(refusal);
-                await refreshInvoice(id);
-                return 'refused';
-            }
-        }
-        if (result?.outcome !== 'confirmed') {
-            setLockedCents(attempt.cents);
-            return 'uncertain';
-        }
-        // Confirmed: a failed re-read afterwards must not look like an unconfirmed payment.
-        clearPending(id);
-        if (!result.paid && result.invoiceStatus && result.invoiceStatus !== 'issued') {
+    const refusal = paymentResult?.refusal;
+    useEffect(() => {
+        if (!refusal || !readId || invoice?.id !== readId || viewerEpoch() !== paymentViewer
+            || (handledRefusal.current?.opening === opening.current && handledRefusal.current.refusal === refusal)) return;
+        handledRefusal.current = { opening: opening.current, refusal };
+        setActionError(undefined);
+        setLockedCents(undefined);
+        setRecordOpen(false);
+        setStatusModal(current => current?.action === 'paid' ? null : current);
+        void refreshInvoice(readId);
+    }, [refusal, readId, invoice?.id, refreshInvoice, paymentViewer]);
+
+    useEffect(() => {
+        const current = invoiceRef.current;
+        if (!confirmation || !readId || current?.id !== readId || viewerEpoch() !== paymentViewer
+            || (handledReceipt.current?.opening === opening.current && handledReceipt.current.receipt === confirmation)) return;
+        handledReceipt.current = { opening: opening.current, receipt: confirmation };
+        setLockedCents(undefined);
+        setRecordOpen(false);
+        setStatusModal(modal => modal?.action === 'paid' ? null : modal);
+        if (!confirmation.paid && confirmation.invoiceStatus && confirmation.invoiceStatus !== 'issued') {
             setActionError('The payment was recorded. This invoice is no longer open, so it was not marked paid.');
         }
-        await refreshInvoice(id);
-        return 'recorded';
+        const { invoice: snapshot, before } = confirmation;
+        const sameObservedVersion = current === before || (before && current.status === before.status && compareVersions(current, before) === 0);
+        if (snapshot) {
+            const order = compareVersions(snapshot, current);
+            if (order === 1 || (order !== -1 && sameObservedVersion)) {
+                holdWrite(snapshot, Date.now(), confirmation.write);
+                applyUpdate(snapshot);
+            }
+        } else if (sameObservedVersion && current.status === 'issued' && confirmation.paid && confirmation.invoiceStatus === 'balanced') {
+            applyUpdate({ ...current, status: 'balanced' });
+        } else {
+            void refreshInvoice(readId);
+            return;
+        }
+        setPaymentsAttempt(n => n + 1);
+    }, [confirmation, readId, applyUpdate, refreshInvoice, paymentViewer]);
+
+    useEffect(() => {
+        const observed = observedInvoice.current;
+        const snapshot = confirmation?.invoice;
+        if (!confirmation || !readId || !observed || observed.opening !== opening.current
+            || !useIndexedPayments || indexedRead !== 'ready' || unindexedPayments.length) return;
+        const order = snapshot && compareVersions(observed.invoice, snapshot);
+        if (order === 0 || order === 1 || (!snapshot && observed.invoice.status === confirmation.invoiceStatus)) {
+            settleStaffPaymentReceipt(orgId, readId, confirmation);
+        }
+    }, [confirmation, readId, invoice, loading, useIndexedPayments, indexedRead, unindexedPayments.length, orgId]);
+
+    // Both staff payment actions keep their attempt key until a definitive answer arrives.
+    const recordStaffPayment = async (id: string, amountCents: number, method?: StaffPaymentMethod) => {
+        const started = opening.current;
+        const epoch = viewerEpoch();
+        const before = invoiceRef.current;
+        const write = startWrite();
+        const finish = beginStaffPaymentSave(orgId, id, started);
+        if (!finish) return 'saving';
+        let completion: Parameters<typeof finish>[0];
+        try {
+            const pending = readPendingStaffPayment(orgId, id);
+            if (!pending && legacyStaffPaymentHeld(orgId, id)) {
+                setActionError(LEGACY_HOLD_MESSAGE);
+                return 'refused';
+            }
+            const attempt = pending ?? { key: crypto.randomUUID(), cents: amountCents, method };
+            writePendingStaffPayment(orgId, id, attempt);
+            let result: RecordedPayment | undefined;
+            try {
+                result = await recordPayment(id, attempt.cents, attempt.key, attempt.method);
+            } catch (recordFailure) {
+                console.error('Failed to record payment:', recordFailure);
+                const message = recordFailure instanceof HttpError ? paymentRefusal(recordFailure.body) : undefined;
+                if (message) {
+                    clearResolvedStaffPayment(orgId, id, attempt.key);
+                    completion = { refusal: { message } };
+                    return 'refused';
+                }
+            }
+            if (result?.outcome !== 'confirmed') {
+                if (opening.current === started && viewerEpoch() === epoch) setLockedCents(attempt.cents);
+                return 'uncertain';
+            }
+
+            clearResolvedStaffPayment(orgId, id, attempt.key);
+            const snapshot = result.invoice;
+            const payment = result.payment;
+            completion = { receipt: {
+                before, write, paid: result.paid, invoiceStatus: result.invoiceStatus, remainingCents: result.remainingCents,
+                invoice: snapshot?.id === id && snapshot.resourceType === 'Invoice' && owningPracticeOf(snapshot) === orgId ? snapshot : undefined,
+                payments: newestById([...(payment?.id ? [payment] : []), ...visiblePayments].filter(entry => entry.id)),
+            } };
+            return 'recorded';
+        } finally {
+            finish(completion);
+        }
     };
 
     // Replays an unconfirmed payment exactly as it was sent, whatever the invoice shows now.
     const confirmPendingPayment = async () => {
         if (!invoice?.id) return;
+        if (staffPaymentSaveOwner(orgId, invoice.id)) return;
         const pending = readPendingStaffPayment(orgId, invoice.id);
         if (!pending) return;
+        const started = opening.current;
         setActionSubmitting(true);
         setActionError(undefined);
         const outcome = await recordStaffPayment(invoice.id, pending.cents);
+        if (opening.current !== started) return;
         setActionSubmitting(false);
         if (outcome === 'uncertain') {
             setActionError('We still could not confirm that payment. Try again; it will not be recorded twice.');
         }
     };
 
-    const handleRecordPayment = async (amountCents: number) => {
+    const handleRecordPayment = async (amountCents: number, method?: StaffPaymentMethod) => {
         if (!invoice?.id) return;
+        if (staffPaymentSaveOwner(orgId, invoice.id)) return;
+        const started = opening.current;
         setRecordSubmitting(true);
         setRecordError(undefined);
-        const outcome = await recordStaffPayment(invoice.id, amountCents);
+        setActionError(undefined);
+        const outcome = await recordStaffPayment(invoice.id, amountCents, method);
+        if (opening.current !== started) return;
         if (outcome === 'uncertain') {
             setRecordError('We could not confirm the payment was recorded. Try again to confirm it; the amount stays the same until then.');
-        } else {
+        } else if (outcome !== 'saving') {
             setRecordOpen(false);
         }
         setRecordSubmitting(false);
     };
 
     // An unconfirmed payment is settled first, through Record payment, so its amount is never replaced.
-    const handleMarkPaid = async () => {
+    const handleMarkPaid = async (method?: StaffPaymentMethod) => {
         if (!invoice?.id) return;
         const id = invoice.id;
+        if (staffPaymentSaveOwner(orgId, id)) return;
+        const started = opening.current;
         if (readPendingStaffPayment(orgId, id)) {
             setStatusModal(null);
             openRecordPayment();
@@ -427,8 +615,10 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
         }
         setActionSubmitting(true);
         setActionError(undefined);
-        const outcome = await recordStaffPayment(id, remainingCents(invoice, payments));
+        const outcome = await recordStaffPayment(id, remainingCents(invoice, visiblePayments), method);
+        if (opening.current !== started) return;
         setActionSubmitting(false);
+        if (outcome === 'saving') return;
         setStatusModal(null);
         if (outcome === 'uncertain') openRecordPayment();
     };
@@ -487,7 +677,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     };
 
     const handlePayNow = async (amountCents?: number, recheck = false) => {
-        if (!invoice?.id || environment.inSandboxMode) return;
+        if (!invoice?.id || !payOwner || livePayOwner.current !== payOwner) return;
         const id = invoice.id;
         const startedFor = scope;
         const generation = opening.current.generation;
@@ -498,7 +688,6 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
         const intent: CheckoutIntent = amountCents !== undefined ? 'partial' : 'full';
 
         setPaySubmitting(true);
-        setPayAtDesk(false);
         setPayError(undefined);
         setPayChanged(undefined);
         setPayOpen(undefined);
@@ -544,7 +733,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                 intent,
                 amountCents,
                 expected: {
-                    remainingCents: remainingCents(invoice, payments),
+                    remainingCents: remainingCents(invoice, visiblePayments),
                     currency: (invoice.totalGross?.currency ?? 'USD').toLowerCase(),
                     allowPartial: readInvoiceAllowPartialPay(invoice),
                 },
@@ -578,8 +767,13 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
             const outcome: CheckoutOutcome = bound ? answered : { kind: 'pending' };
             if (outcome.kind === 'ready') {
                 writeCheckoutAttempt(viewer, practiceId, id, { ...attempt, request, currency: outcome.currency, sessionId: outcome.sessionId });
-                if (!asPressed) {
-                    setPayOpen({ url: outcome.url, amountCents: outcome.amountCents, successUrl: request.successUrl, cancelUrl: request.cancelUrl });
+                const merchantName = outcome.merchantName?.trim();
+                const merchantDiffers = merchantName && merchantName.toLowerCase() !== currentPracticeName?.toLowerCase();
+                if (!asPressed || merchantDiffers) {
+                    setPayOpen({
+                        url: outcome.url, amountCents: outcome.amountCents, successUrl: request.successUrl, cancelUrl: request.cancelUrl,
+                        merchantName, earlier: !asPressed, scope: startedFor, epoch,
+                    });
                     return;
                 }
                 retainPaymentReturn(request.successUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
@@ -622,16 +816,22 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                 setPayError('A payment for this invoice is already under way. Finish it where it was opened, or try again in about half an hour.');
                 return;
             }
+            if (outcome.code === 'no_payment_gateway') {
+                const keepEarlier = reconciling && outcome.scope !== 'operation';
+                if (!keepEarlier) clear();
+                setPayPending(keepEarlier);
+                // A read already in flight was asked before this refusal. Only a later read can reopen Pay.
+                readinessReads.renew();
+                setPaymentReadiness({ opening: opening.current, status: 'offline' });
+                return;
+            }
             if (reconciling && outcome.scope !== 'operation') {
                 setPayPending(true);
                 setPayError('We have not been able to confirm the earlier payment yet. Check again in a moment.');
                 return;
             }
             clear();
-            if (outcome.code === 'no_payment_gateway') {
-                if (payPractice) practicesWithoutOnlinePay.add(payPractice);
-                setPayAtDesk(true);
-            } else if (outcome.code === 'invoice_not_payable') {
+            if (outcome.code === 'invoice_not_payable') {
                 setPayError('This invoice can no longer be paid online. Please contact the practice.');
             } else if (outcome.code === 'payments_unavailable') {
                 setPayError('This practice cannot take online payments right now. Please pay at the desk or contact the practice.');
@@ -715,16 +915,40 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     // Task 8: partial-payment state derived from the fetched ledger (Task 7's paymentModel). When the
     // ledger fetch failed/hasn't resolved, `payments` is [] and these safely derive to paid=0,
     // remaining=totalCents, partiallyPaid=false - the summary block below just doesn't render.
-    const paid = paidCents(payments);
-    const remaining = remainingCents(invoice, payments);
-    const partiallyPaid = isPartiallyPaid(invoice, payments);
-    const history = paymentHistory(payments);
+    const paid = paidCents(visiblePayments);
+    const { cents: refunded, state: refundState, label: refundLabel, unconfirmed: refundsUnconfirmed } =
+        invoiceRefundSummary(paid, refundStatus);
+    const showRefundState = refunded > 0 || (refundsUnconfirmed && (patientView || invoice.status === 'balanced'));
+    const refundNote = refundState === 'checking' ? 'Checking for refunds…'
+        : refunded > 0 ? 'We could not check refunds for all card payments.' : 'We could not check for refunds. Try again.';
+    const partiallyPaid = isPartiallyPaid(invoice, visiblePayments);
+    const history = paymentHistory(visiblePayments);
     // Past-due keys off the REMAINING balance, not just the due date: a partially-paid overdue invoice is
     // still past due (on what's left); a fully-paid-but-late one is not.
     const overdue = pastDueWithRemaining(invoice, remaining);
 
     const canEdit = canManage && invoice.status === 'draft';
     const canIssue = canManage && invoice.status === 'draft';
+    const claimInvoiceId = invoice.id === readId && FHIR_ID.test(invoice.id ?? '') ? invoice.id : undefined;
+    const claimPatientId = invoice.subject?.reference?.match(/^Patient\/([A-Za-z0-9.-]{1,64})$/)?.[1];
+    const claimWorkspace = selectedWorkspace ?? userRole;
+    const claimScope = claimInvoiceId && canManage && !patientView && !patientPay && !patientsHost && !actingAs
+        && (claimWorkspace === STAFF_WORKSPACES.ADMIN || claimWorkspace === STAFF_WORKSPACES.BILLING)
+        && capabilityPractice === orgId && owningPracticeOf(invoice) === orgId
+        && billing?.billingOwner?.practiceId === orgId && !billing.billingOwner.actingAsId
+        && !billing.entitlementsUnavailable && billing.entitlements?.insuranceBillingEnabled === true
+        && claimPatientId
+        && (invoice.status === 'draft' || invoice.status === 'issued' || invoice.status === 'balanced')
+        && mayCall('GET', '/invoice-claim-charges/*') === true && mayCall('PUT', '/invoice-claim-charges/*') === true
+        ? `${scope}|${viewerEpoch()}` : undefined;
+    const claimFixture = claimScope && claimInvoiceId ? stediTestClaimFixture(orgId, claimInvoiceId) : undefined;
+    const testClaim = mayCall('GET', '/invoice-stedi-test-claim/*') === true ? claimFixture : undefined;
+    const productClaim = claimScope && claimPatientId && !claimFixture && !environment.inSandboxMode
+        && mayCall('GET', productInvoiceClaimPath + '/*') === true ? {
+            patientId: claimPatientId,
+            canSubmit: mayCall('POST', productInvoiceClaimPath + '/*') === true
+                && mayCall('GET', insuranceClearinghousePath) === true && mayCall('GET', billingPatientCoveragePath) === true,
+        } : undefined;
     // Only against a ledger that was read, so the amount offered is what is really still owed.
     const canRecordPayment = canManage && invoice.status === 'issued' && paymentsRead === 'ready' && remaining > 0;
     // Record full payment records exactly that remaining amount, so it needs the same read ledger.
@@ -732,18 +956,15 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     const canVoid = canManage && (invoice.status === 'draft' || invoice.status === 'issued');
     // Shown whatever the invoice's state or ledger read: a payment sent but never confirmed needs its answer.
     const pendingPayment = canManage && invoice.id ? readPendingStaffPayment(orgId, invoice.id) : null;
-    // Patient-portal only, and only for an invoice the patient can actually pay (issued, with something
-    // still owed - a fully-paid-but-not-yet-`balanced` invoice, e.g. mid-webhook, shows no pay area).
-    // Checkout refuses a practice with no processor keys. Only the signed-in read of the practice
-    // (it carries meta.versionId) holds the gateway, so the anonymous copy decides nothing.
-    // Checkout also refuses when the Direct Patient Payments add-on is off; only a read answer says so.
-    const addOnOff = !billing?.entitlementsUnavailable
-        && billing?.entitlements?.directPatientPaymentsEnabled === false;
-    // A patient's copy of the practice has no gateway, so the patient entitlements read says whether one is connected.
-    const noPaymentAccount = !billing?.entitlementsUnavailable && billing?.entitlements?.onlinePaymentReady === false;
-    const onlinePaymentOff = addOnOff || noPaymentAccount || (!!currentOrganization?.meta?.versionId
-        && !getPaymentGatewayConfig(currentOrganization).configured);
     const payOffline = patientPay && invoice.status === 'issued' && onlinePaymentOff;
+    const issuedAt = createdAtOrganization(invoice);
+    const checkoutPracticeName = (patientsHost && practiceId ? practiceName?.trim() || undefined : undefined)
+        ?? (issuedAt.id === payPractice ? issuedAt.name : undefined)
+        ?? currentPracticeName
+        ?? (invoice.issuer?.reference === 'Organization/' + payPractice ? invoice.issuer.display?.trim() || undefined : undefined);
+    const checkoutMerchant = checkoutHandoff?.merchantName;
+    const showCheckoutMerchant = checkoutMerchant && checkoutMerchant.toLowerCase() !== checkoutPracticeName?.toLowerCase();
+
     const contactPracticeId = practiceId || (!patientsHost ? orgId || wpOrganization.current?.id : undefined);
     const contactPhone = orgId && (patientsHost ? practiceId === orgId : !practiceId || practiceId === orgId)
         ? currentOrganization?.telecom?.find(item => item.system === 'phone')?.value : undefined;
@@ -751,8 +972,6 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     const staffPayOffline = canManage && !patientPay && invoice.status === 'issued' && onlinePaymentOff;
     // On the patients host a bill is paid through the practice that issued it; one whose practice is unknown is not offered.
     const payFromPractice = patientPay && patientsHost && !practiceId && invoice.status === 'issued';
-    const canPay = patientPay && (!patientsHost || Boolean(practiceId)) && invoice.status === 'issued' && paymentsRead === 'ready' && remaining > 0
-        && !onlinePaymentOff && !payAtDesk;
     // Task 9: the "Pay a different amount" control is opt-in per invoice - only when the invoice's own
     // allowPartialPay policy flag is set. `canPay` already implies remaining > 0.
     const canPayPartial = canPay && readInvoiceAllowPartialPay(invoice);
@@ -774,7 +993,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
     const canTogglePartialPay = canManage && invoice.status === 'issued';
     // The emailed pay link: staff send it to whoever the server says pays, and can end every link sent.
     const payLinkStaff = canManage && !patientPay && !environment.inSandboxMode && invoice.status === 'issued';
-    const canSendPayLink = payLinkStaff && paymentsRead === 'ready' && remaining > 0 && !onlinePaymentOff;
+    const canSendPayLink = payLinkStaff && paymentsRead === 'ready' && remaining > 0 && onlinePaymentAvailable;
     const runPayLink = async (action: 'send' | 'end') => {
         if (!invoice.id) return;
         setPayLinkBusy(true);
@@ -800,16 +1019,16 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                     )}
                 </div>
                 {/* Status is coloured text, never a pill; an overdue bill reads Past due in place of Sent. */}
-                <InvoiceStatusMark
+                {showRefundState ? <span className="text-sm">{refundLabel ?? 'Payment recorded'}</span> : <InvoiceStatusMark
                     state={invoiceState(invoice, overdue)}
                     audience={patientView ? 'patient' : 'staff'}
-                />
+                />}
             </div>
             )}
 
-            {actionError && (
-                <div className="ak-notice ak-notice--error">
-                    {actionError}
+            {(actionError || refusal) && !staffPaymentSaving && (
+                <div role={refusal ? 'alert' : undefined} className="ak-notice ak-notice--error">
+                    {actionError ?? refusal?.message}
                 </div>
             )}
 
@@ -819,7 +1038,10 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                 </div>
             )}
 
-            {pendingPayment && !recordOpen && (
+            {staffPaymentSaving && !recordOpen && statusModal?.action !== 'paid' && (
+                <p role="status" className="ak-status-line">Recording payment…</p>
+            )}
+            {pendingPayment && !staffPaymentSaving && !recordOpen && !actionSubmitting && !recordSubmitting && (
                 <div role="alert" data-testid="pending-staff-payment" className="ak-notice ak-notice--error flex flex-col items-start gap-2">
                     <span>A payment of {formatMoney(pendingPayment.cents)} was not confirmed. Confirm it before recording anything else; it will not be recorded twice.</span>
                     <button
@@ -917,11 +1139,16 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                 <div className="invoice-detail-paid space-y-2 border-t pt-3">
                     <div className={ui('invoice-detail-paid-sum ak-status-line flex-wrap', 'invoice-detail-paid-sum flex flex-wrap items-center gap-2 text-sm')}>
                         <span>
-                            Paid {formatMoney(paid)} of {formatMoney(totalCents)} · {formatMoney(remaining)} remaining
+                            {refunded > 0 ? 'Originally paid' : 'Paid'} {formatMoney(paid)} of {formatMoney(totalCents)} · {formatMoney(remaining)} remaining
                         </span>
-                        {partiallyPaid && <InvoiceStatusMark state="part-paid" />}
-                        {remaining === 0 && <InvoiceStatusMark state="paid" />}
+                        {refunded > 0 ? <strong>{refundLabel}</strong> : !refundsUnconfirmed && (
+                            partiallyPaid ? <InvoiceStatusMark state="part-paid" /> : remaining === 0 && <InvoiceStatusMark state="paid" />
+                        )}
                     </div>
+                    {refunded > 0 && <p role="status">Refund issued for {formatMoney(refunded)}.</p>}
+                    {refundsUnconfirmed && <p role="status">{refundNote}</p>}
+                    {refundState === 'unknown' && <button type="button" className="btn btn-blue-ghost-sm"
+                        onClick={() => setRefundAttempt((n) => n + 1)}>Check refunds again</button>}
                     {history.length > 0 && (
                         <div className={ui('invoice-detail-box', 'invoice-detail-box divide-y rounded border')}>
                             {/* Oldest first on the patient's bill, as the deck lists them. */}
@@ -946,7 +1173,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                     {PAY_FROM_PRACTICE_MESSAGE}
                 </div>
             )}
-            {(payAtDesk || payOffline) && !payFromPractice && (
+            {payOffline && !payFromPractice && (
                 <div className="invoice-detail-note rounded bg-muted px-3 py-2 text-sm text-muted-foreground">
                     This practice does not take online payments. Pay at the desk or{' '}
                     {contactPhone ? (
@@ -960,8 +1187,9 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
             )}
             {staffPayOffline && (
                 <div className="invoice-detail-note rounded bg-muted px-3 py-2 text-sm text-muted-foreground">
-                    Patients cannot pay this invoice online yet. Record an offline payment here, or connect
-                    payments in Billing &gt; Payments setup.
+                    {directPayments === false
+                        ? 'Patients cannot pay this invoice online. The Direct patient payments add-on is off.'
+                        : 'Patients cannot pay this invoice online yet. Record an offline payment here, or connect payments in Billing > Payments setup.'}
                 </div>
             )}
             {sandboxPay && (
@@ -973,18 +1201,24 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
             {payError && (
                 <div className="rounded bg-destructive/10 px-3 py-2 text-sm text-destructive">{payError}</div>
             )}
-            {payOpen && (
+            {canPay && !checkoutHandoff && <p className="text-sm text-muted-foreground">Stripe shows the name on the practice’s payment account.</p>}
+            {checkoutHandoff && (
                 <div role="status" className="invoice-detail-note rounded bg-muted px-3 py-2 text-sm text-muted-foreground">
-                    An earlier payment of {formatMoney(payOpen.amountCents)} for this invoice is still open.{' '}
+                    {checkoutHandoff.earlier
+                        ? `An earlier payment of ${formatMoney(checkoutHandoff.amountCents)} for this invoice is still open.`
+                        : `Payment amount ${formatMoney(checkoutHandoff.amountCents)}.`}{' '}
+                    Payment for <strong>{checkoutPracticeName ?? 'the practice that issued this invoice'}</strong>.{' '}
+                    {showCheckoutMerchant && <>Stripe may show the payment account name <strong>{checkoutMerchant}</strong>.{' '}</>}
                     <button type="button" className="btn btn-blue-ghost-sm" onClick={() => {
+                        if (liveHandoff.current !== checkoutHandoff || checkoutHandoff.epoch !== viewerEpoch()) return;
                         try {
-                            retainPaymentReturn(payOpen.successUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
-                            retainPaymentReturn(payOpen.cancelUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
-                            window.location.assign(payOpen.url);
+                            retainPaymentReturn(checkoutHandoff.successUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
+                            retainPaymentReturn(checkoutHandoff.cancelUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
+                            window.location.assign(checkoutHandoff.url);
                         }
                         catch { setPayError('We could not keep this payment return safe. Stay here and try again.'); }
                     }}>
-                        Continue that payment
+                        {checkoutHandoff.earlier ? 'Continue that payment' : 'Continue to Stripe'}
                     </button>
                 </div>
             )}
@@ -1047,7 +1281,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                     >
                         {paySubmitting ? 'Checking…' : 'Check again'}
                     </button>
-                ) : canPay && (
+                ) : canPay && !checkoutHandoff && (
                     <button
                         type="button"
                         className={patientView ? 'btn btn-green-sm' : 'btn btn-green'}
@@ -1072,8 +1306,13 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                         {actionSubmitting ? 'Issuing…' : 'Issue'}
                     </button>
                 )}
+                {claimScope && (
+                    <button type="button" className="btn btn-blue-ghost" onClick={() => setClaimChargesFor(claimScope)}>
+                        Insurance claim
+                    </button>
+                )}
                 {canRecordPayment && (
-                    <button type="button" className="btn btn-blue-ghost" onClick={openRecordPayment}>
+                    <button type="button" className="btn btn-blue-ghost" disabled={staffPaymentSaving} onClick={openRecordPayment}>
                         Record payment
                     </button>
                 )}
@@ -1091,6 +1330,7 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                     <button
                         type="button"
                         className="btn btn-green"
+                        disabled={staffPaymentSaving}
                         onClick={() => setStatusModal({ action: 'paid' })}
                     >
                         Record full payment
@@ -1107,6 +1347,13 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                 )}
             </OverlayActions>
 
+            {claimScope && claimChargesFor === claimScope && claimInvoiceId && (
+                <InvoiceClaimCharges key={claimScope} invoiceId={claimInvoiceId} practiceId={orgId}
+                    invoice={invoice} testClaim={testClaim} productClaim={productClaim}
+                    canSubmitTestClaim={mayCall('POST', '/invoice-stedi-test-claim/*') === true}
+                    onClose={() => setClaimChargesFor(undefined)}
+                    onRefreshInvoice={() => setReadAttempt(attempt => attempt + 1)} />
+            )}
             <InvoiceEditor
                 open={editorOpen}
                 onOpenChange={setEditorOpen}
@@ -1125,32 +1372,32 @@ const InvoiceDetail = ({ invoiceId, invoice: invoiceProp, refreshVersion, onChan
                         setActionError(undefined);
                     }
                 }}
-                action={statusModal?.action ?? 'void'}
-                submitting={actionSubmitting}
-                error={actionError}
+                action={shownStatusAction.current}
+                submitting={actionSubmitting || (staffPaymentSaving && statusModal?.action === 'paid')}
+                error={staffPaymentSaving && statusModal?.action === 'paid' ? undefined : actionError}
                 paidAmount={formatMoney(remaining)}
-                onConfirm={(status) => void handleConfirmStatus(status)}
+                onConfirm={(status, method) => void handleConfirmStatus(status, method)}
             />
 
             <RecordPaymentModal
                 open={recordOpen}
                 onOpenChange={(open) => {
-                    if (recordSubmitting) return;
+                    if (recordSubmitting || staffPaymentSaving) return;
                     if (open) setRecordOpen(true);
                     else closeRecordPayment();
                 }}
                 remainingCents={remaining}
                 lockedCents={lockedCents}
                 allowPartialPay={readInvoiceAllowPartialPay(invoice)}
-                submitting={recordSubmitting}
-                error={recordError}
-                onConfirm={(cents) => void handleRecordPayment(cents)}
+                submitting={recordSubmitting || staffPaymentSaving}
+                error={staffPaymentSaving ? undefined : recordError}
+                onConfirm={(cents, method) => void handleRecordPayment(cents, method)}
             />
 
             {/* Hidden on screen; revealed only under @media print (index.css .printable-invoice). */}
             <PrintableInvoice
                 invoice={invoice}
-                ledger={paymentsFor === invoice.id ? { read: paymentsRead, payments } : { read: 'loading', payments: [] }}
+                ledger={{ read: paymentsRead, payments: visiblePayments, refunds: refundStatus }}
             />
         </div>
     );

@@ -89,8 +89,9 @@ const DeviceRequests = () => {
             {isPatientOrProxy ? "Devices ordered for you" : "Device orders"}
           </h2>
           <p className="text-sm">
-            View and manage medical devices, implants, and associated
-            traceability information.{" "}
+            {isPatientOrProxy
+              ? "Devices your care team has ordered for you."
+              : "View and manage medical devices, implants, and associated traceability information."}
           </p>
         </div>
         <div className="flex justify-end text-end">

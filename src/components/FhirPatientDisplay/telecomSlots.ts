@@ -1,8 +1,10 @@
 import type { ContactPoint, Patient } from "fhir/r4";
+import { withEditedPhoneValue, writtenPhoneValue } from "../../utils/phoneNumber";
 
 /** The first two values of one kind, primary then secondary, blank where absent. */
 export const telecomSlots = (telecom: ContactPoint[] | undefined, system: "phone" | "email"): [string, string] => {
-  const values = (telecom ?? []).filter((point) => point.system === system).map((point) => point.value ?? "");
+  const values = (telecom ?? []).filter((point) => point.system === system)
+    .map((point) => (system === "phone" ? writtenPhoneValue(point) : point.value) ?? "");
   return [values[0] ?? "", values[1] ?? ""];
 };
 
@@ -31,7 +33,10 @@ export const setTelecomSlots = (
   values.forEach((raw, index) => {
     const value = raw.trim();
     if (!value) return;
-    const slot: ContactPoint = same[index] ? { ...same[index], value } : { system, value, rank: index + 1 };
+    const existing = same[index];
+    const slot: ContactPoint = existing && system === "phone"
+      ? withEditedPhoneValue(existing, value)
+      : existing ? { ...existing, value } : { system, value, rank: index + 1 };
     if (uses) {
       const use = uses[index] as ContactPoint["use"] | "";
       if (use) slot.use = use;

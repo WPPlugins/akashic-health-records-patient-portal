@@ -16,8 +16,9 @@ import { Textarea } from "../../../../components/ui/textarea";
 import ReferralDirectorySearch, {
   type ReferralTarget,
 } from "../../../../components/ReferralDirectorySearch/ReferralDirectorySearch";
+import type { DirectoryPractitioner } from "../../../../hooks/useReferralDirectory";
 import { useReferralWorkbenchService } from "../../../../services/ReferralWorkbenchService";
-import { usePatientServiceContext } from "../../../../services";
+import { ORDER_VISIT_UNAVAILABLE, useOrderEncounter } from "../../../../hooks/useOrderEncounterId";
 import { OwnEntryQuestion } from '../../../../components/ui/own-entry-question';
 import { useOrderPlacement, ORDER_NOT_CONFIRMED, orderOutcomeUnknown } from '../../../../hooks/useOrderPlacement';
 import { isSaveRetired } from '../../../../utils/saveOperation';
@@ -35,12 +36,6 @@ import { contactFromDirectoryLocation } from "../../../../utils/patientReferrals
  * alone while the queue routes beside it also allow Admins and Receptionists - *"the practitioner places
  * the order; staff executes. Two actions, two people."* Mounting this in the coordinator workspace
  * would 403 for that workspace's only audience.
- *
- * WHY THE CHART RATHER THAN THE ENCOUNTER, traced rather than assumed (the card asked for exactly
- * this): a practitioner refers **from a visit and between visits**, and only the chart covers both. The
- * encounter surface has no ordering area at all - it is notes, the scribe and the visit lifecycle - so
- * building here reuses the section where the other request-family resources already live (Care Plans,
- * Nutrition Orders, Vision Prescriptions) instead of inventing an orders area inside a visit.
  */
 
 export type PlaceReferralDialogProps = {
@@ -48,22 +43,27 @@ export type PlaceReferralDialogProps = {
   onOpenChange: (open: boolean) => void;
   patientId: string;
   patientName?: string;
+  encounterId?: string;
   /** Carries the id the server minted, so the chart can read that one record rather than search for it. */
   onPlaced: (placedOrderId?: string) => void;
 };
+
+type Recipient =
+  | { kind: "organization"; target: ReferralTarget }
+  | { kind: "practitioner"; practitioner: DirectoryPractitioner }
+  | { kind: "manual"; name: string; npi: string };
 
 export const PlaceReferralDialog = ({
   open,
   onOpenChange,
   patientId,
   patientName,
+  encounterId: visitId,
   onPlaced,
 }: PlaceReferralDialogProps) => {
   const { placeReferral } = useReferralWorkbenchService();
-  // STEP 4 - the visit this referral came out of. `encounterState` is set in exactly two
-  // places: entering a visit from the clinician queue, and the chart mounted INSIDE an encounter route.
-  const { encounterState } = usePatientServiceContext();
-  const placement = useOrderPlacement('referral', patientId, encounterState?.id, open);
+  const { encounterId, visitUnavailable } = useOrderEncounter(patientId, visitId);
+  const placement = useOrderPlacement('referral', patientId, encounterId, open && !visitUnavailable);
 
   /**
  * The chosen destination, or `null` while the practitioner is still searching.
@@ -73,9 +73,7 @@ export const PlaceReferralDialog = ({
  * Showing an empty reason box beside a search that has not been run yet asks both at once and gets a
  * worse answer to each.
  */
-  const [target, setTarget] = useState<ReferralTarget | null>(null);
-  /** Set when the registry could not answer and the practitioner typed the practice themselves. */
-  const [manualName, setManualName] = useState<string | null>(null);
+  const [recipient, setRecipient] = useState<Recipient | null>(null);
   const [reason, setReason] = useState("");
   const [diagnosis, setDiagnosis] = useState<IValueSet | null>(null);
   const [note, setNote] = useState("");
@@ -84,8 +82,7 @@ export const PlaceReferralDialog = ({
 
   const reset = () => {
     placement.ownEntry.clear();
-    setTarget(null);
-    setManualName(null);
+    setRecipient(null);
     setReason("");
     setDiagnosis(null);
     setNote("");
@@ -94,7 +91,7 @@ export const PlaceReferralDialog = ({
   };
   const resetDraft = useRef(reset);
   resetDraft.current = reset;
-  useEffect(() => { resetDraft.current(); }, [placement.owner, open]);
+  useEffect(() => { resetDraft.current(); }, [placement.owner, open, visitUnavailable]);
 
 
   const close = (next: boolean) => {
@@ -102,42 +99,19 @@ export const PlaceReferralDialog = ({
     onOpenChange(next);
   };
 
-  /**
- * Who the referral is addressed to, as one string.
- *
- * THE PRACTITIONER'S NAME IS APPENDED, NOT SUBSTITUTED. A referral addressed to a named person is
- * still addressed to their practice - the receiving org triages internally and the named clinician may
- * be away. `ReferralDirectorySearch` already treats "refer to this organization" as a first-class
- * ending rather than a failed practitioner search, and this preserves that.
- */
-  const destination = (): string | undefined => {
-    if (manualName?.trim()) return manualName.trim();
-    if (!target) return undefined;
-
-    return target.practitioner
-      ? `${target.practitioner.name} — ${target.organization.name}`
-      : target.organization.name;
-  };
-
-  /**
- * The ORGANISATION's NPI, even when a practitioner was chosen.
- *
- * The shared referral-contact book is keyed on the organisation deliberately - "so three practices
- * referring to one health system do not create three records". What it holds is how to REACH a place:
- * the fax number, the preferred method, which desk referrals go to. That is a property of the
- * organisation, not of the person named on the letter.
- *
- * UNDEFINED FOR A HAND-TYPED RECIPIENT, and that path must never break. The manual name exists for
- * when the registry cannot answer, so there is no NPI to have.
- */
-  const destinationNpi = (): string | undefined => {
-    if (manualName?.trim()) return undefined;
-    return target?.organization.npi;
-  };
+  const target = recipient?.kind === "organization" ? recipient.target : undefined;
+  const practitioner = recipient?.kind === "practitioner" ? recipient.practitioner : undefined;
+  const manual = recipient?.kind === "manual" ? recipient : undefined;
+  const chosen = manual?.name.trim() ?? practitioner?.name ?? (target?.practitioner
+    ? `${target.practitioner.name} — ${target.organization.name}`
+    : target?.organization.name);
+  // A practitioner chosen within an organization is addressed to that organization for triage.
+  const typedNpi = manual?.npi.trim() || undefined;
+  const toNpi = typedNpi ?? practitioner?.npi ?? target?.organization.npi;
+  const invalidNpi = typedNpi !== undefined && !/^\d{10}$/.test(typedNpi);
 
   const place = async () => {
-    const toDisplay = destination();
-    if (!toDisplay || busy || placement.held) return;
+    if (!chosen || invalidNpi || busy || placement.held || placement.paused || visitUnavailable) return;
 
     setBusy(true);
     setError(undefined as unknown as null);
@@ -147,17 +121,11 @@ export const PlaceReferralDialog = ({
       // lets the chart read that one record directly instead of asking a question with no answer yet.
       const placed = await placement.place((transport, source) => placeReferral({
         patientId,
-        toDisplay,
-        toNpi: destinationNpi(),
-        toContact: manualName?.trim()
-          ? undefined
-          : contactFromDirectoryLocation(target?.location ?? target?.practitioner?.location ?? target?.organization.location),
-        // The one link that cannot be recovered later: *"ordered at this visit"* is what puts a
-        // referral into the visit container that produced it, and a referral placed on the DAY of a
-        // visit is not evidence it came out of one.
-        // Undefined here is CORRECT and ordinary - a referral placed from a chart opened directly did
-        // not come out of a visit, and stamping one would be a lie the container would then repeat.
-        encounterId: encounterState?.id,
+        toDisplay: chosen,
+        toNpi,
+        toType: practitioner || typedNpi ? "Practitioner" : undefined,
+        toContact: contactFromDirectoryLocation(practitioner?.location ?? target?.location ?? target?.practitioner?.location ?? target?.organization.location),
+        encounterId,
         diagnosis: diagnosis ?? undefined,
         reason: reason.trim() || undefined,
         note: note.trim() || undefined,
@@ -177,8 +145,6 @@ export const PlaceReferralDialog = ({
       if (placement.isCurrent()) setBusy(false);
     }
   };
-
-  const chosen = destination();
 
   return (
     <Dialog open={open} onOpenChange={close}>
@@ -206,22 +172,44 @@ export const PlaceReferralDialog = ({
             {patientName
               ? `Find the practice or specialist ${patientName} should see.`
               : "Find the practice or specialist this patient should see."}
+            {encounterId && " This referral will be recorded against the current visit."}
           </DialogDescription>
         </DialogHeader>
 
         <div className="min-h-0 overflow-y-auto">
-        {!chosen ? (
+        {!recipient && (
           /* THE CONTROL THAT TRAVELS FROM AND MUST SURVIVE THIS MOUNT: the directory badges
  organizations already on Akashic and must NEVER be REORDERED by it. Ranking specialists by
  our own adoption is steering a clinical referral on a commercial basis. Nothing here sorts,
  filters or re-groups what the component returns - it is rendered exactly as given. */
           <ReferralDirectorySearch
-            onSelect={setTarget}
-            onEnterManually={() => setManualName("")}
+            onSelect={(target) => setRecipient({ kind: "organization", target })}
+            onSelectPractitioner={(practitioner) => setRecipient({ kind: "practitioner", practitioner })}
+            onEnterManually={() => setRecipient({ kind: "manual", name: "", npi: "" })}
             // A practice missing from the registry is not a reason to refuse the referral.
             manualOnNoMatch
           />
-        ) : (
+        )}
+
+        {manual && (
+          <div className="space-y-3">
+            <div>
+              <label className="block text-sm font-medium" htmlFor="place-referral-manual">Practitioner or practice name</label>
+              <Input id="place-referral-manual" value={manual.name} disabled={busy || placement.held}
+                onChange={(event) => setRecipient({ ...manual, name: event.target.value })} />
+            </div>
+            <div>
+              <label className="block text-sm font-medium" htmlFor="place-referral-npi">Practitioner NPI (optional)</label>
+              <Input id="place-referral-npi" value={manual.npi} inputMode="numeric" disabled={busy || placement.held}
+                aria-invalid={invalidNpi} aria-describedby={invalidNpi ? "place-referral-npi-error" : undefined}
+                onChange={(event) => setRecipient({ ...manual, npi: event.target.value })} />
+              {invalidNpi && <p id="place-referral-npi-error" className="text-sm text-destructive">Enter a 10-digit NPI.</p>}
+            </div>
+            {!chosen && <Button type="button" variant="ghost" size="sm" onClick={() => setRecipient(null)}>Back to search</Button>}
+          </div>
+        )}
+
+        {chosen && (
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
               <div className="min-w-0">
@@ -230,7 +218,7 @@ export const PlaceReferralDialog = ({
               </div>
               {/* ⭐ Changing your mind is one click, not a cancel-and-start-again. A practitioner who
                   picked the wrong branch of a group practice should not lose the reason they typed. */}
-              <Button variant="ghost" size="sm" onClick={() => { setTarget(null); setManualName(null); }}>
+              <Button variant="ghost" size="sm" disabled={busy || placement.held} onClick={() => setRecipient(null)}>
                 <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
                 Change
               </Button>
@@ -286,22 +274,7 @@ export const PlaceReferralDialog = ({
           </div>
         )}
 
-        {manualName !== null && !target && (
-          <div>
-            <label className="block text-sm font-medium" htmlFor="place-referral-manual">
-              Practice name
-            </label>
-            {/* ⭐ THE REGISTRY IS NOT ALLOWED TO BLOCK A REFERRAL. NPPES is a third party and is
-                incomplete; a practitioner who knows where the patient should go must be able to say so. */}
-            <Input
-              id="place-referral-manual"
-              value={manualName}
-              onChange={(event) => setManualName(event.target.value)}
-              placeholder="The practice you are referring to"
-            />
-          </div>
-        )}
-
+        {visitUnavailable && <Alert variant="destructive"><AlertDescription>{ORDER_VISIT_UNAVAILABLE}</AlertDescription></Alert>}
         {placement.held && !busy && !error && <Alert variant="destructive"><AlertDescription>{ORDER_NOT_CONFIRMED}</AlertDescription></Alert>}
         {error && (
           <Alert variant="destructive">
@@ -328,7 +301,7 @@ export const PlaceReferralDialog = ({
             type="button"
             className="btn btn-blue"
             onClick={() => void place()}
-            disabled={busy || !chosen || placement.held}
+            disabled={busy || !chosen || invalidNpi || placement.held || placement.paused || visitUnavailable}
           >
             {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             Place referral

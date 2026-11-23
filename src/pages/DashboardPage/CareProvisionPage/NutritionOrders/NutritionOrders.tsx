@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { NutritionOrder } from "fhir/r4";
@@ -108,7 +109,7 @@ const NutritionOrders = () => {
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
           <h2 className="font-bold text-xl">
-            {isPatientOrProxy ? "Diet & nutrition" : "Diet orders"}
+            {isPatientOrProxy ? PATIENT_PAGE_LABELS["nutrition-orders"] : "Diet orders"}
           </h2>
           <p className="text-sm">
             {viewerIsPatient
@@ -152,11 +153,11 @@ const NutritionOrders = () => {
         <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
           <p className="text-lg font-bold">
-            No diet orders found.
+            {viewerIsPatient ? 'No diet or nutrition advice recorded.' : 'No diet orders found.'}
           </p>
           <p>
             {viewerIsPatient
-              ? 'You have no active nutrition orders.'
+              ? 'Your care team adds it here when they give you any.'
               : 'No diet orders yet. Add an order for this patient.'}
           </p>
         </div>

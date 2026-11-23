@@ -16,8 +16,8 @@ export const TIER_LABELS: Record<AuthorityTier, string> = {
 
 export const TIER_DESCRIPTIONS: Record<AuthorityTier, string> = {
     'assist-only': 'View-only — can see information but cannot act on the patient\'s behalf.',
-    'scheduling-forms': 'Can book/cancel appointments, complete questionnaires, upload intake documents, and enter coverage — no clinical or profile changes. Can also message the practice for you.',
-    'full-proxy': 'Full patient parity — can act on the patient\'s behalf across the record.',
+    'scheduling-forms': 'Can book/cancel appointments, complete questionnaires, upload intake documents, and enter coverage — no clinical or profile changes. Can also message the practice for the patient.',
+    'full-proxy': 'Can act on the patient\'s behalf across the record.',
 };
 
 export interface AuthorityGrant {
@@ -31,6 +31,8 @@ export interface AuthorityGrant {
     // toggle disabled until view is on.
     allowBillingView: boolean;
     allowBillingPay: boolean;
+    /** The existing scheduling grant stays in effect until full proxy verification. */
+    schedulingFormsDuringProofing?: true;
     /**
      * Present ONLY on a desk designation - a receptionist recording what the patient asked for.
      * Absent is the normal case and means the patient granted this themselves in their own portal.

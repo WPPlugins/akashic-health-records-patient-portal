@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { DismissibleAlert } from '../../../../components/ui/dismissible-alert';
 import { Text } from '../../../../components/ui/text';
@@ -35,8 +35,23 @@ import {
 } from '../../../../components/ui/alert-dialog';
 import './CoverageListPage.css';
 import { describeWriteFailure } from '../../../../utils/fetchFailureMessage';
-import { useMyProxies } from '../../../../hooks/useMyProxies';
-import { describeProxyCannotAddToRecord, mayCompleteFormsAsProxy, proxyStanding } from '../../../../utils/proxyFormAuthority';
+import { PROXY_REREAD_DEADLINE_MS, useMyProxies } from '../../../../hooks/useMyProxies';
+import { describeProxyCannotAddToRecord, type ProxyStanding } from '../../../../utils/proxyFormAuthority';
+import { useCapabilityServiceContext } from '../../../../services/CapabilityService';
+import { useOptionalBillingContext } from '../../../../services/BillingContext';
+import { useOptionalStaffPermissionServiceContext } from '../../../../services/StaffPermissionService';
+import { STAFF_WORKSPACES } from '../../../../utils/staffRoleCatalog';
+import { FHIR_ID, stediTestFixture } from '../../../../utils/stediTestFixture';
+import { isStediPayerId, STEDI_PAYER_ID_SYSTEM } from '../../../../utils/stediPayerId';
+import { NPI_SYSTEM } from '../../../../utils/organizationNpi';
+import { isValidNpi } from '../../../../utils/npi';
+import { StediEligibilityCheck, type EligibilityClearinghouse } from '../StediEligibilityCheck';
+import { productEligibilityPath, testEligibilityPath } from '../../../../utils/insuranceRouteAvailability';
+import { environment } from '../../../../environments/environment';
+import { useHttpService } from '../../../../services/HttpService';
+import { readClaimMdPayerId } from '../../../../utils/claimMdPayerId';
+import { writeThroughViewer } from '../../../../utils/writeThroughHold';
+import { insuranceClearinghousePath } from '../../BillingPage/useInsuranceClearinghouseAccess';
 
 const PRIORITY_LABEL: Record<number, string> = { 1: 'Primary', 2: 'Secondary', 3: 'Tertiary', 4: 'Other' };
 const PRIORITY_CLASS: Record<number, string> = {
@@ -46,17 +61,64 @@ const PRIORITY_CLASS: Record<number, string> = {
 };
 
 // Staff and patients add and edit in the same overlay over the list, embedded or routed.
-const CoverageListPage = () => {
+const CoverageListPage = ({ billingPatient }: { billingPatient?: Patient } = {}) => {
     const navigate = useNavigate();
-    const { userRole, USER_ROLES, actingAs } = useAuthServiceContext();
-    const { patientState } = usePatientServiceContext();
+    const { userRole, USER_ROLES, actingAs, currentOrganization, selectedWorkspace } = useAuthServiceContext();
+    const { patientState: chartPatient } = usePatientServiceContext();
+    const patientState = billingPatient ?? chartPatient;
+    const staffPermissions = useOptionalStaffPermissionServiceContext();
+    const workspace = staffPermissions?.activeWorkspace ?? selectedWorkspace ?? userRole;
+    const { mayCall, organizationId: capabilityPractice } = useCapabilityServiceContext();
+    const { get } = useHttpService();
+    const billing = useOptionalBillingContext();
+    const organizationId = currentOrganization?.id;
+    const staffViewer = userRole && userRole !== USER_ROLES.PATIENT && userRole !== USER_ROLES.RELATED_PERSON;
+    const practiceAuthorized = staffViewer && organizationId && !actingAs && capabilityPractice === organizationId;
+    const insuranceEnabled = practiceAuthorized
+        && billing?.billingOwner?.practiceId === organizationId && !billing.billingOwner.actingAsId
+        && !billing.entitlementsUnavailable && billing.entitlements?.insuranceBillingEnabled === true;
+    const testFixture = insuranceEnabled ? stediTestFixture(organizationId) : undefined;
+    const billingWorkspace = workspace === STAFF_WORKSPACES.ADMIN || workspace === STAFF_WORKSPACES.BILLING;
+    const canCheck = practiceAuthorized && patientState?.id;
+    const permitsEligibility = (path: string) => mayCall('POST', path + '/*') === true && mayCall('GET', path + '/*') === true;
+    const hasProductEligibility = canCheck && permitsEligibility(productEligibilityPath);
+    const fixtureEligibility = canCheck && insuranceEnabled && testFixture && permitsEligibility(testEligibilityPath);
+    const billingNpis = currentOrganization?.identifier?.filter((identifier) => identifier.system === NPI_SYSTEM) ?? [];
     // Entering coverage is a forms-tier act ("Scheduling & forms ... enter coverage"). Below it a helper is
     // told first, not refused after the press.
-    const { proxies, listAnswered } = useMyProxies();
-    const proxyTier = actingAs
-        ? proxyStanding(proxies, actingAs.relatedPersonId, listAnswered)
-        : undefined;
-    const proxyCannotAdd = !!actingAs && !mayCompleteFormsAsProxy(proxyTier);
+    const { proxies, listAnswered, latestUnconfirmed, latestFailed, isLoading: grantLoading, refetch: refetchGrant } = useMyProxies();
+    const activeGrant = actingAs && proxies.find(proxy => proxy.relatedPersonId === actingAs.relatedPersonId);
+    let proxyTier: ProxyStanding;
+    if (actingAs && patientState?.id === actingAs.subjectPatientId && !latestFailed) {
+        if (activeGrant) {
+            if (activeGrant.subjectPatientId === actingAs.subjectPatientId && !activeGrant.tierUnresolved) {
+                proxyTier = activeGrant.careTier;
+            }
+        } else if (listAnswered && !latestUnconfirmed) {
+            proxyTier = 'none';
+        }
+    }
+    const proxyMayChange = proxyTier === 'scheduling-forms' || proxyTier === 'full-proxy';
+    const proxyCannotAdd = proxyTier === 'assist-only' || proxyTier === 'none';
+    const proxyUnknown = !!actingAs && !proxyMayChange && !proxyCannotAdd;
+    const grantRetry = useRef<{ linkId: string }>();
+    const [retry, setRetry] = useState<{ linkId: string }>();
+    const retryingGrant = retry !== undefined && retry.linkId === actingAs?.relatedPersonId;
+    const checkInsuranceAccess = async () => {
+        const linkId = actingAs?.relatedPersonId;
+        if (!linkId || grantRetry.current?.linkId === linkId) return;
+        const attempt = { linkId };
+        grantRetry.current = attempt;
+        setRetry(attempt);
+        try {
+            await refetchGrant(undefined, PROXY_REREAD_DEADLINE_MS);
+        } finally {
+            if (grantRetry.current === attempt) {
+                grantRetry.current = undefined;
+                setRetry(undefined);
+            }
+        }
+    };
     const {
         coverageList,
         fetchCoveragesWithPolling,
@@ -69,6 +131,37 @@ const CoverageListPage = () => {
     // Adding and editing open over the list. A route id (insurance/new, insurance/:id) opens it on arrival.
     const { coverageId: routeCoverageId } = useParams<{ coverageId?: string }>();
     const [overlayId, setOverlayId] = useState<string | null>(routeCoverageId ?? null);
+    const canEditPayer = Boolean(!billingPatient && practiceAuthorized
+        && overlayId && patientState?.id && (
+        billingWorkspace || workspace === STAFF_WORKSPACES.RECEPTIONIST
+    ) && (overlayId === 'new' ? mayCall('POST', '/Coverage') === true
+        : mayCall('PUT', '/Coverage/*') === true && coverageList?.some(coverage => coverage.id === overlayId
+            && coverage.beneficiary?.reference === `Patient/${patientState.id}`)));
+    const lookupPractice = patientState?.id && (canEditPayer || hasProductEligibility || fixtureEligibility)
+        && mayCall('GET', insuranceClearinghousePath) === true ? organizationId : undefined;
+    const [choiceAttempt, setChoiceAttempt] = useState(0);
+    const lookupKey = lookupPractice ? JSON.stringify([writeThroughViewer(), lookupPractice, patientState?.id, choiceAttempt]) : undefined;
+    const [choice, setChoice] = useState<{ key: string; clearinghouse: EligibilityClearinghouse | null }>();
+    useEffect(() => {
+        setChoice(undefined);
+        if (!lookupPractice || !lookupKey) return;
+        const controller = new AbortController();
+        void get<{ clearinghouse?: unknown }>(environment.fhirBaseApi + insuranceClearinghousePath, {
+            organizationId: lookupPractice, cache: 'no-store', signal: controller.signal, quietErrorStatus: [403, 404, 503],
+        }).then(answer => {
+            const clearinghouse = answer?.clearinghouse;
+            if (!controller.signal.aborted && (clearinghouse === null || clearinghouse === 'stedi' || clearinghouse === 'claim-md')) {
+                setChoice({ key: lookupKey, clearinghouse });
+            }
+        }).catch(() => undefined);
+        return () => controller.abort();
+    }, [get, lookupKey, lookupPractice]);
+    const currentChoice = choice?.key === lookupKey ? choice : undefined;
+    const clearinghouse = currentChoice?.clearinghouse ?? undefined;
+    const editClaimMdPayer = canEditPayer && clearinghouse === 'claim-md';
+    const editStediPayer = Boolean(canEditPayer && insuranceEnabled);
+    const productEligibility = hasProductEligibility
+        && (clearinghouse === 'claim-md' || (clearinghouse === 'stedi' && insuranceEnabled && !environment.inSandboxMode));
     const closeOverlay = () => {
         setOverlayId(null);
         if (routeCoverageId) navigate('..', { relative: 'path' });
@@ -96,7 +189,7 @@ const CoverageListPage = () => {
     const [askedFor, setAskedFor] = useState<string | undefined>();
     const everAsked = !!patientState?.id && askedFor === patientState.id;
     const [error, setError] = useState<string | undefined>();
-    const isReadOnly = userRole === USER_ROLES.PRACTITIONER || proxyCannotAdd;
+    const isReadOnly = Boolean(billingPatient) || userRole === USER_ROLES.PRACTITIONER || proxyUnknown || proxyCannotAdd;
 
     /**
  * WHO IS READING THIS SCREEN, because the same page serves three of them and the copy was written
@@ -187,6 +280,11 @@ const CoverageListPage = () => {
     // The portal page states "uninsured" in its sentence above the plans (deck: "the banner says so, and
     // the plans stay"), so the answer is not also drawn as a plan card there.
     const shown = ownPage ? sorted.filter((c) => !isUninsuredCoverage(c)) : sorted;
+    const showClearinghouseHint = currentChoice?.clearinghouse === null && shown.some(coverage =>
+        (hasProductEligibility || (fixtureEligibility && coverage.id === testFixture?.coverageId))
+        && coverage.id && FHIR_ID.test(coverage.id) && coverage.beneficiary?.reference === `Patient/${patientState?.id}`
+        && !isUninsuredCoverage(coverage) && !isSelfPayCoverage(coverage),
+    );
 
     const buildNoPayerFhir = (patient: Patient, code: string, display: string, system: string): Coverage => ({
         resourceType: 'Coverage',
@@ -206,7 +304,7 @@ const CoverageListPage = () => {
     const coveragesUninsuredWouldArchive = sorted.filter(c => c.status === 'active' && !isUninsuredCoverage(c));
 
     const handleMarkAsUninsured = async () => {
-        if (!patientState) return;
+        if (!patientState || isReadOnly) return;
         // THE `window.confirm` IS GONE, and losing it is the point rather than a side effect. It fired
         // ONLY when there were records to archive, so the first-time case - the patient with nothing on
         // file, which is every new patient - went straight through with no explanation at all. And its
@@ -275,7 +373,7 @@ const CoverageListPage = () => {
             ) : (
             <>
             {/* Named like the chart's other tabs, for read-only viewers too. */}
-            <h1 className="ak-page-title">Insurance</h1>
+            {!billingPatient && <h1 className="ak-page-title">Insurance</h1>}
             <div className="coverage-head">
                 {/* THE EXPLANATION HAS TO EXIST BEFORE THE CLICK, not only inside the confirmation.
                     The buttons sat here with nothing saying what they meant, and a patient saying they
@@ -324,6 +422,22 @@ const CoverageListPage = () => {
             <div className="ak-page-body">
             {!ownPage && <Spacer margin="8" />}
 
+            {proxyUnknown && (
+                <Alert variant={latestFailed ? 'destructive' : 'default'} className="mb-4">
+                    <AlertTitle>
+                        {grantLoading || retryingGrant
+                            ? 'Checking if you can change insurance…'
+                            : 'We couldn’t check if you can change insurance.'}
+                    </AlertTitle>
+                    <AlertDescription className="grid justify-items-start gap-1">
+                        <button type="button" className="btn btn-blue-ghost-sm" disabled={retryingGrant}
+                                onClick={() => void checkInsuranceAccess()}>
+                            Check again
+                        </button>
+                    </AlertDescription>
+                </Alert>
+            )}
+
             {proxyCannotAdd && (
                 <>
                     <DismissibleAlert status="info">
@@ -338,18 +452,20 @@ const CoverageListPage = () => {
             {everythingOnFileHasLapsed && !ownPage && (
                 <>
                     <DismissibleAlert status="warning">
-                        {viewerIsSubject
-                            ? 'All insurance plans on file have ended. Add a current plan, or record that you have no insurance right now.'
-                            : 'Every plan on file has ended, so this patient has no current answer on record for how their care is paid for. Add an insurance plan, or mark them as uninsured.'}
+                        {isReadOnly
+                            ? 'Every plan on file has ended.'
+                            : viewerIsSubject
+                                ? 'All insurance plans on file have ended. Add a current plan, or record that you have no insurance right now.'
+                                : 'Every plan on file has ended, so this patient has no current answer on record for how their care is paid for. Add an insurance plan, or mark them as uninsured.'}
                     </DismissibleAlert>
                     <Spacer margin="4" />
                 </>
             )}
 
-            {!isReadOnly && activeUninsuredCoverage && ownPage && (
+            {activeUninsuredCoverage && ownPage && (
                 <p className="coverage-unsaid">
                     {viewerIsSubject ? 'You’ve indicated you’re uninsured' : 'This patient is marked as uninsured'}
-                    {' '}— add an insurance plan if this has changed.
+                    {isReadOnly ? '.' : ' — add an insurance plan if this has changed.'}
                 </p>
             )}
             {!isReadOnly && activeUninsuredCoverage && !ownPage && (
@@ -409,6 +525,13 @@ const CoverageListPage = () => {
                         />
                     ) : (
                         <div className="coverage-list ahr-list-stack">
+                            {showClearinghouseHint && (
+                                <p className="ak-field-help">
+                                    {userRole === USER_ROLES.ADMIN && mayCall('PUT', insuranceClearinghousePath) === true
+                                        ? 'Choose a clearinghouse in Billing settings to check eligibility.'
+                                        : 'Ask a practice administrator to choose an insurance clearinghouse in Billing settings.'}
+                                </p>
+                            )}
                             {shown.map((coverage: Coverage) => {
                                 const displayTitle = getCoverageDisplay(coverage);
                                 const expired = isCoverageExpired(coverage);
@@ -445,7 +568,7 @@ const CoverageListPage = () => {
                                 );
 
                                 // The whole card opens the edit overlay; the pencil only marks that it does.
-                                return isReadOnly ? (
+                                const card = isReadOnly ? (
                                     <div className="coverage-list__item coverage-card ahr-list-card" key={coverage.id}>{content}</div>
                                 ) : (
                                     <button
@@ -457,6 +580,36 @@ const CoverageListPage = () => {
                                     >
                                         {content}
                                     </button>
+                                );
+                                const fixture = !hasProductEligibility && clearinghouse === 'stedi'
+                                    && Boolean(fixtureEligibility && coverage.id === testFixture?.coverageId);
+                                if ((!productEligibility && !fixture) || !organizationId || !coverage.id || !FHIR_ID.test(coverage.id) || !patientState?.id
+                                    || coverage.beneficiary?.reference !== `Patient/${patientState.id}` || uninsured || selfPay) return card;
+                                const payers = Array.isArray(coverage.payor)
+                                    ? coverage.payor.filter(payor => payor?.identifier?.system === STEDI_PAYER_ID_SYSTEM) : [];
+                                const stediPayerId = payers.length === 1 && payers[0] === coverage.payor?.[0] ? payers[0].identifier?.value : undefined;
+                                const provider = fixture ? 'stedi' : clearinghouse;
+                                const claimMd = provider === 'claim-md';
+                                const payerId = claimMd ? readClaimMdPayerId(coverage) : stediPayerId;
+                                const ready = claimMd ? Boolean(payerId) : billingNpis.length === 1
+                                    && isValidNpi(billingNpis[0].value ?? '') && Boolean(payerId && isStediPayerId(payerId));
+                                const coverageVersion = coverage.meta?.versionId;
+                                const version = coverageVersion && FHIR_ID.test(coverageVersion) ? coverageVersion : undefined;
+                                return (
+                                    <div key={coverage.id}>
+                                        {card}
+                                        <StediEligibilityCheck
+                                            organizationId={organizationId}
+                                            patientId={patientState.id}
+                                            coverageId={coverage.id}
+                                            version={version}
+                                            payerId={payerId}
+                                            clearinghouse={provider}
+                                            fixture={fixture}
+                                            ready={coverage.status === 'active' && !expired && ready}
+                                            onClearinghouseChanged={() => setChoiceAttempt(attempt => attempt + 1)}
+                                        />
+                                    </div>
                                 );
                             })}
                         </div>
@@ -482,7 +635,7 @@ const CoverageListPage = () => {
                 missing, and the third is the one with teeth — self pay is a label you can lift, while
                 uninsured takes the insurance already on file with it. */}
             <AlertDialog
-                open={pendingMark !== null}
+                open={pendingMark !== null && !isReadOnly}
                 onOpenChange={(open) => { if (!open) setPendingMark(null); }}
             >
                 <AlertDialogContent>
@@ -533,7 +686,11 @@ const CoverageListPage = () => {
                         </DialogDescription>
                     </DialogHeader>
                     {overlayId !== null && (
-                        <CoveragePage key={overlayId} coverageId={overlayId} onExit={closeOverlay} onSaved={afterSave} overlay />
+                        <CoveragePage key={JSON.stringify([organizationId, patientState?.id, overlayId])}
+                            coverageId={overlayId} onExit={closeOverlay} onSaved={afterSave} overlay
+                            editClaimMdPayer={editClaimMdPayer}
+                            editStediPayer={editStediPayer}
+                            suggestTestPayer={editStediPayer && !editClaimMdPayer && overlayId === testFixture?.coverageId} />
                     )}
                 </DialogContent>
             </Dialog>

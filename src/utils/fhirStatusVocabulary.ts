@@ -35,7 +35,7 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
     arrived: 'Arrived',
     triaged: 'Triaged',
     'in-progress': 'In progress',
-    onleave: 'On leave',
+    onleave: 'On hold',
     finished: 'Completed',
     // Shared across many resource types
     active: 'Active',

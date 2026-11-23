@@ -34,7 +34,7 @@ const TestCatalogue = ({ declaration }: { declaration: DiagnosticsDeclaration })
         return (
             <p className="diagnostics-note diagnostics-loading">
                 <Loader2 className="h-4 w-4 animate-spin" />
-                Loading the test catalogue…
+                Loading the test catalog…
             </p>
         );
     }
@@ -52,7 +52,7 @@ const TestCatalogue = ({ declaration }: { declaration: DiagnosticsDeclaration })
             ) : null}
 
             <section className="ak-card ak-card--panel diagnostics-panel">
-                <h2 className="ak-section-title">Our test catalogue</h2>
+                <h2 className="ak-section-title">Our test catalog</h2>
                 <p className="ak-body">Tests this practice performs. The same definitions support internal and outside orders.</p>
 
                 {kinds.length === 0 ? (
@@ -98,7 +98,7 @@ const TestCatalogue = ({ declaration }: { declaration: DiagnosticsDeclaration })
                                     <Button
                                         className="btn btn-blue-ghost"
                                         disabled={!row.versionId}
-                                        title={row.versionId ? undefined : "Reload the catalogue to edit this test"}
+                                        title={row.versionId ? undefined : "Reload the catalog to edit this test"}
                                         onClick={() => setTarget({ mode: "edit", row })}
                                     >
                                         <Pencil className="h-4 w-4" />

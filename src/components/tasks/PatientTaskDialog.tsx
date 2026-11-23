@@ -8,6 +8,8 @@ import {
 } from "../ui/dialog.tsx";
 import TaskPage, { type TaskPageProps } from "../../pages/DashboardPage/HomePage/TaskPage/TaskPage.tsx";
 import { useMyOrganizations } from "../../hooks/useMyOrganizations.tsx";
+import { useAuthServiceContext } from "../../services/AuthService";
+import { caregiverRecordSubject } from "../../utils/caregiverRecordSubject";
 
 /**
  * A TASK, OPENED WHERE THE PATIENT WAS ALREADY STANDING.
@@ -42,11 +44,22 @@ export interface PatientTaskDialogProps {
 // The open task, with the patient's own practices so it can name one its owner only references.
 // Read here, inside the open dialog, so a closed dialog asks for nothing.
 const OpenTask = ({ taskId, onExit, registerExitGuard }: { taskId: string; onExit: () => void; registerExitGuard: NonNullable<TaskPageProps["registerExitGuard"]> }) => {
+  const { actingAs } = useAuthServiceContext();
+  const subject = caregiverRecordSubject(actingAs);
   const { organizations } = useMyOrganizations();
-  return <TaskPage taskId={taskId} onExit={onExit} organizations={organizations} registerExitGuard={registerExitGuard} />;
+  return (
+    <>
+      <DialogHeader className="sr-only">
+        <DialogTitle>{subject ? `Task for ${subject}` : "Your task"}</DialogTitle>
+        {subject && <DialogDescription>{`A task assigned to ${subject}.`}</DialogDescription>}
+      </DialogHeader>
+      <TaskPage taskId={taskId} onExit={onExit} organizations={organizations} registerExitGuard={registerExitGuard} />
+    </>
+  );
 };
 
 export const PatientTaskDialog = ({ open, onOpenChange, taskId }: PatientTaskDialogProps) => {
+  const subject = caregiverRecordSubject(useAuthServiceContext().actingAs);
   const exitGuard = useRef<(() => void) | undefined>(undefined);
   const registerExitGuard = useCallback((guard: () => void) => {
     exitGuard.current = guard;
@@ -57,15 +70,8 @@ export const PatientTaskDialog = ({ open, onOpenChange, taskId }: PatientTaskDia
     if (!nextOpen && exitGuard.current) exitGuard.current();
     else onOpenChange(nextOpen);
   }}>
-    <DialogContent showCloseButton={false} className="patient-task-dialog max-h-[85vh] overflow-y-auto pt-4 sm:max-w-2xl">
-      {/* Named for assistive technology before the task loads, so the description holds for any status; the task draws its own status, close and title. */}
-      <DialogHeader className="sr-only">
-        <DialogTitle>Your task</DialogTitle>
-        <DialogDescription>
-          Shown here, over your overview.
-        </DialogDescription>
-      </DialogHeader>
-
+    {/* A self-view has a title and no description; a caregiver's task is also described as the patient's. */}
+    <DialogContent showCloseButton={false} {...(subject ? {} : { "aria-describedby": undefined })} className="patient-task-dialog max-h-[85vh] overflow-y-auto pt-4 sm:max-w-2xl">
       {/*
        * KEYED ON THE TASK, so opening a second task after a first does not hand the new id to a
        * component still holding the previous one's loaded state, its answers and its autosave timer.

@@ -1,10 +1,12 @@
 import type { Resource } from 'fhir/r4';
-import { readFieldValue } from './profileHistoryFields';
+import { readFieldIdentity, readFieldValue } from './profileHistoryFields';
 
 export interface FieldTimelineEntry {
   versionId?: string;
   value: unknown;
   whenIso?: string;
+  /** This value came from the original Patient version. */
+  profileCreation?: true;
   who?: string;
   /**
    * `approx` - matched to a Provenance by timestamp. `unknown` - no Provenance describes this version. `refused` - we
@@ -25,7 +27,7 @@ export interface FieldTimeline {
  * Builds the change timeline for a single field across a resource's `_history` versions.
  *
  * `versions` MUST be newest-first (HealthLake `_history` order). Consecutive versions whose
- * value at `path` is identical (by `JSON.stringify`) are collapsed - `entries` holds only the
+ * value at `path` is identical (by `readFieldIdentity`) are collapsed - `entries` holds only the
  * points where the field's value actually changed. `who`/`whoConfidence` are left unset here;
  * a later pass (the who-join) stamps them.
  *
@@ -48,10 +50,11 @@ export function buildFieldTimeline(versions: Resource[], path: string, label: st
   const entries: FieldTimelineEntry[] = [];
   let hasKept = false;
   let lastKeptKey: string | undefined;
+  const keptKeys = new Set<string>();
 
   for (const version of versions) {
     const value = readFieldValue(version, path);
-    const key = JSON.stringify(value);
+    const key = readFieldIdentity(version, path);
 
     if (!hasKept || key !== lastKeptKey) {
       entries.push({
@@ -60,6 +63,7 @@ export function buildFieldTimeline(versions: Resource[], path: string, label: st
         whenIso: version.meta?.lastUpdated,
       });
       lastKeptKey = key;
+      keptKeys.add(key);
       hasKept = true;
     } else {
       // Still inside the same run, and this version is OLDER than the one held - so it is a better
@@ -71,7 +75,12 @@ export function buildFieldTimeline(versions: Resource[], path: string, label: st
     }
   }
 
-  const changed = new Set(entries.map((e) => JSON.stringify(e.value))).size > 1;
+  const firstVersion = versions[versions.length - 1];
+  if (firstVersion?.resourceType === 'Patient' && firstVersion.meta?.versionId === '1') {
+    entries[entries.length - 1].profileCreation = true;
+  }
+
+  const changed = keptKeys.size > 1;
 
   return { path, label, changed, entries };
 }

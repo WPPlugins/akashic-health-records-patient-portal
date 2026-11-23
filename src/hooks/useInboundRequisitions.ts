@@ -97,7 +97,8 @@ export interface AcceptedRequisition {
   order?: ServiceRequest;
 }
 
-const ORDER_API = environment.fhirBaseApi;
+// Every requisition route except contact is served by the intake stack (10-fhir-intake.yaml).
+const ORDER_API = environment.fhirIntakeApi;
 // A FHIR resource id.
 const REQUISITION_ID = /^[A-Za-z0-9\-.]{1,64}$/;
 // The contact route is served by the clinical stack.

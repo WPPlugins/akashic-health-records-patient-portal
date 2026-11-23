@@ -129,7 +129,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
             </CardHeader>
             <CardBody>
                 {/* code */}
-                <FhirValueSetSearch label="Allergy or Intolerance"
+                <FhirValueSetSearch label="Allergy or intolerance"
                                     context="code"
                                     valueSetUrl={valueSetUrls.usCoreAllergyIntoleranceCode}
                                     multiple={false}
@@ -179,7 +179,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                 <Spacer margin={spacerMargin} />
 
                 {/* criticality */}
-                <FhirCode label="Criticality"
+                <FhirCode label="Risk of a serious reaction"
                           context="criticality"
                           options={allergyIntoleranceCriticality}
                           loading={loading}
@@ -195,7 +195,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                             render={({ field }) => (
                                 <InputControl
                                               {...field}
-                                              label="Date Recorded"
+                                              label="Date recorded"
                                               type="datetime-local"/>
                             )}/>
 
@@ -210,21 +210,21 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                             render={({ field }) => (
                                 <InputControl
                                               {...field}
-                                              label="Date of Last Occurrence"
+                                              label="Last reaction"
                                               type="datetime-local"/>
                             )}/>
 
                 <Spacer margin={spacerMargin}/>
 
                 {/* onsetType */}
-                <TypeSelector label="When allergy or intolerance was identified"
+                <TypeSelector label="When it was first noticed"
                               context="onsetType"
                               options={[
                                   { name: 'Date', key: 'dateTime' },
                                   { name: 'Age', key: 'age' },
-                                  { name: 'Period', key: 'period' },
-                                  { name: 'Range', key: 'range' },
-                                  { name: 'String', key: 'string' }
+                                  { name: 'Date range', key: 'period' },
+                                  { name: 'Age range', key: 'range' },
+                                  { name: 'In words', key: 'string' }
                               ]}
                               required={false}
                               disabled={disabled}/>
@@ -241,7 +241,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                                     render={({ field }) => (
                                         <InputControl
                                                       {...field}
-                                                      label="Onset Date"
+                                                      label="Date first noticed"
                                                       type="datetime-local"/>
                                     )}/>
 
@@ -261,7 +261,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                 {onsetType === 'period' && (
                     <>
                         {/* onsetPeriod */}
-                        <FhirPeriod label="Onset Period"
+                        <FhirPeriod label="Date range"
                                     context="onsetPeriod"
                                     disabled={disabled}/>
 
@@ -272,7 +272,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                 {onsetType === 'range' && (
                     <>
                         {/* onsetRange */}
-                        <FhirRange label="Onset Range"
+                        <FhirRange label="Age range"
                                    context="onsetRange"
                                    disabled={disabled}/>
 
@@ -291,7 +291,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                                         <TextareaControl
                                                          value={field.value}
                                                          onChange={field.onChange}
-                                                         label="Onset Description"
+                                                         label="In words"
                                                          placeholder="Describe when the condition began"
                                                          rows={3}/>
                                     )}/>
@@ -302,7 +302,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
 
                 {/* encounter */}
                 {!isPatientRole && <>
-                    <FhirReference label="Encounter when the allergy or intolerance was asserted"
+                    <FhirReference label="Visit"
                                    context="encounter"
                                    referenceType="Encounter"
                                    referenceList={encountersList}
@@ -382,7 +382,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                                                     <Spacer margin={spacerMargin}/>
 
                                                     {/* substance */}
-                                                    <FhirValueSetSearch label="Specific substance or pharmaceutical product considered to be responsible for event"
+                                                    <FhirValueSetSearch label="Cause"
                                                                         context={`reaction.${index}.substance`}
                                                                         multiple={false}
                                                                         valueSetUrl={valueSetUrls.substanceCode}
@@ -392,15 +392,15 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                                                     <Spacer margin={spacerMargin}/>
 
                                                     {/* manifestation */}
-                                                    <Heading level={5}>Manifestation</Heading>
+                                                    <Heading level={5}>What happened</Heading>
                                                     <Divider margin="2"/>
                                                     <Spacer margin={spacerMargin}/>
 
                                                     {/* manifestation */}
-                                                    <FhirValueSetSearch label='Clinical symptoms/signs associated with the Event'
+                                                    <FhirValueSetSearch label='Symptoms'
                                                                         context={`reaction.${index}.manifestation`}
                                                                         valueSetUrl={valueSetUrls.clinicalFindings}
-                                                                        placeholder="Search for manifestations..."
+                                                                        placeholder="Search for symptoms..."
                                                                         multiple={true}
                                                                         required={true}
                                                                         disabled={disabled}/>
@@ -417,7 +417,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                                                                                      label="Description"
                                                                                      value={field.value || ''}
                                                                                      onChange={field.onChange}
-                                                                                     placeholder="Description of the event as a whole"
+                                                                                     placeholder="What happened, in your own words"
                                                                                      rows={3}/>
                                                                 )}/>
 
@@ -431,7 +431,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                                                                 render={({ field }) => (
                                                                     <InputControl
                                                                                   {...field}
-                                                                                  label="Date(/time) when manifestations showed"
+                                                                                  label="When it happened"
                                                                                   type="datetime-local"/>
                                                                 )}/>
 
@@ -447,16 +447,16 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                                                     <Spacer margin={spacerMargin}/>
 
                                                     {/* exposureRoute */}
-                                                    <FhirValueSetSearch label="How the subject was exposed to the substance"
+                                                    <FhirValueSetSearch label="How it got into the body"
                                                                         context={`reaction.${index}.exposureRoute`}
                                                                         multiple={false}
                                                                         valueSetUrl={valueSetUrls.routeCodes}
-                                                                        placeholder="Search for routes..."/>
+                                                                        placeholder="For example, by mouth or on the skin"/>
 
                                                     <Spacer margin={spacerMargin}/>
 
                                                     {/* note */}
-                                                    <FhirAnnotation label="Text about event not captured in other fields"
+                                                    <FhirAnnotation label="Notes about this reaction"
                                                                     context={`reaction.${index}.note`}
                                                                     disabled={disabled}/>
 
@@ -492,7 +492,7 @@ export const FhirAllergyIntolerance: React.FC<FhirAllergyIntoleranceProps> = ({ 
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* note */}
-                                    <FhirAnnotation label="Additional notes not captured in other fields"
+                                    <FhirAnnotation label="Notes"
                                                     context={`note`}
                                                     disabled={disabled}/>
 

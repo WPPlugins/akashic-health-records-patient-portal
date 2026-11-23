@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { Appointment, Patient, Task } from "fhir/r4";
 import { ArrowLeft, LoaderCircle, Mail } from "lucide-react";
@@ -20,13 +20,16 @@ import {
   TabsTrigger,
 } from "../../../components/ui/tabs.tsx";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName.tsx";
+import { onViewerChange, viewerEpoch } from "../../../utils/writeThroughHold";
 import { useAuthServiceContext, useStaffPermissionServiceContext, usePatientServiceContext } from "../../../services";
+import type { RegistrationReceipt } from "../../../services/registrationReceipt";
 import { useTreatmentAgreements } from "./useTreatmentAgreements.ts";
 import WorkspaceAppointments from "./WorkspaceAppointments.tsx";
 import WorkspaceAppointmentDetail from "./WorkspaceAppointmentDetail.tsx";
 import StaffRecordAppointmentActions from '../../../components/appointments/StaffRecordAppointmentActions';
 import PatientTasks from "../PatientsPage/PatientPage/PatientTasks/PatientTasks.tsx";
 import PatientQuestionnaireResponses from "../PatientsPage/PatientPage/PatientQuestionnaireResponses/PatientQuestionnaireResponses.tsx";
+import { STAFF_INTAKE_FORMS_LABEL } from "../PatientsPage/PatientPage/staffChartSections";
 import type { TaskAssignmentKind } from "../PatientsPage/PatientPage/PatientTasks/PatientTasks.tsx";
 import {
   CustomTaskAssignmentModal,
@@ -39,7 +42,7 @@ import PatientNotes from "../../../components/PatientNotes/PatientNotes.tsx";
 import PatientInvoiceList from "../BillingPage/PatientInvoiceList.tsx";
 import InvoiceDetail from "../BillingPage/InvoiceDetail.tsx";
 import RecordAuthorizationDialog from "../../../components/RecordAuthorizationDialog/RecordAuthorizationDialog.tsx";
-import { ORG_AGREEMENT_ORDER } from "../../../components/OrgAgreements/orgAgreements";
+import { ORG_AGREEMENT_ORDER, PRACTICE_AGREEMENTS_LABEL } from "../../../components/OrgAgreements/orgAgreements";
 import type { StaffPermissionSection } from "../../../utils/staffAccess";
 import { RecordGuardianDialog } from "../RelatedPersonsPage/RecordGuardianDialog";
 import { DeskRecordedGuardians } from "./DeskRecordedGuardians.tsx";
@@ -48,7 +51,7 @@ import { useAgreementReread } from "../../../hooks/useAgreementReread";
 import { useRecordAccessStanding } from "../../../hooks/useRecordAccessStanding";
 import "./ReceptionistPatientWorkspaceDialog.css";
 
-// The seven sections, in order, for the desktop tabs and the phone select alike. Questionnaire Answers is
+// The seven sections, in order, for the desktop tabs and the phone select alike. Intake forms is
 // intake paperwork rather than chart, and comes last so the six before it keep their places.
 const PATIENT_SECTIONS = [
   { value: "profile", label: "Profile" },
@@ -57,7 +60,7 @@ const PATIENT_SECTIONS = [
   { value: "insurance", label: "Insurance" },
   { value: "invoices", label: "Invoices" },
   { value: "notes", label: "Internal Notes" },
-  { value: "questionnaire-responses", label: "Form answers" },
+  { value: "questionnaire-responses", label: STAFF_INTAKE_FORMS_LABEL },
 ] as const;
 
 /** The server reads invoices for an Admin with billing view and refuses everyone else, the front desk included. */
@@ -70,6 +73,7 @@ export const mayOpenPatientInvoices = (
 interface ReceptionistPatientWorkspaceDialogProps {
   open: boolean;
   patient?: Patient;
+  registration?: RegistrationReceipt;
   loading: boolean;
   error?: string;
   onOpenChange: (open: boolean) => void;
@@ -88,6 +92,7 @@ interface ReceptionistPatientWorkspaceDialogProps {
 export default function ReceptionistPatientWorkspaceDialog({
   open,
   patient,
+  registration,
   loading,
   error,
   onOpenChange,
@@ -114,7 +119,7 @@ export default function ReceptionistPatientWorkspaceDialog({
   // The chart's rule for a new message, read the same way: once the patient has withdrawn this practice's
   // authorization the server refuses a new conversation (AUTHORIZATION_WITHDRAWN), so Message is not offered here
   // as if it could start one, and says why in place. Earlier messages stay readable in Messages.
-  const { standing } = useRecordAccessStanding({ patientId: patient?.id, enabled: open && !!patient?.id });
+  const { standing } = useRecordAccessStanding({ patientId: patient?.id, practiceId: wpOrganization.current?.id, enabled: open && !!patient?.id });
   const messageWithdrawn = standing.kind === "withdrawn";
   // The same entry the rest of the product uses to open (or start) a patient's conversation.
   const messagePatient = () => {
@@ -149,28 +154,36 @@ export default function ReceptionistPatientWorkspaceDialog({
   const sections = PATIENT_SECTIONS.filter((section) =>
     section.value !== "invoices" || mayOpenPatientInvoices(activeWorkspace, canView));
 
-  // THE SECTION SELECT WHENEVER THE TABS WOULD CLIP, not only on a phone: a dialog narrower than its seven
-  // tabs cut them off at any width. The tab list stays laid out while hidden so its own width can still be
-  // measured, and the choice follows the dialog as it resizes.
-  const stripRef = useRef<HTMLDivElement>(null);
+  const [strip, setStrip] = useState<HTMLDivElement | null>(null);
   const [sectionsFit, setSectionsFit] = useState(true);
   useLayoutEffect(() => {
-    const strip = stripRef.current;
-    if (!strip) return undefined;
-    const measure = () => {
-      const list = strip.querySelector<HTMLElement>('[role="tablist"]');
-      setSectionsFit(!list || list.scrollWidth <= strip.clientWidth);
-    };
+    const list = strip?.querySelector<HTMLElement>('[role="tablist"]');
+    if (!strip || !list) return undefined;
+    const measure = () => setSectionsFit(list.scrollWidth <= strip.clientWidth);
     measure();
     if (typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(measure);
     observer.observe(strip);
+    observer.observe(list);
     return () => observer.disconnect();
-  }, [patient?.id, sections.length]);
+  }, [strip, sections.length]);
 
   // Per-tab list<->detail stack (no nested router). Reset to the lists when the patient changes or the modal
   // (re)opens.
-  const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+  const taskScope = open && patient?.id ? `${viewer}|${patient.id}|${activeWorkspace ?? ""}` : undefined;
+  const taskScopeRef = useRef(taskScope);
+  taskScopeRef.current = taskScope;
+  const [taskSelection, setTaskSelection] = useState<{ scope: string; task: Task }>();
+  const selectedTask = taskSelection?.scope === taskScope ? taskSelection?.task : undefined;
+  useEffect(() => {
+    setTaskSelection(current => current?.scope === taskScope ? current : undefined);
+  }, [taskScope]);
+  const openTask = (task: Task) => {
+    if (taskScope && taskScopeRef.current === taskScope && viewer === viewerEpoch()) {
+      setTaskSelection({ scope: taskScope, task });
+    }
+  };
   // Assigning is a third state on the Tasks tab, alongside list and detail. It is drilled in rather than
   // opened as a modal because the assignment forms are still WP-shaped and cannot portal inside this Dialog.
   const [assignmentKind, setAssignmentKind] = useState<TaskAssignmentKind | null>(
@@ -184,7 +197,7 @@ export default function ReceptionistPatientWorkspaceDialog({
   const [activeTab, setActiveTab] = useState("profile");
   const [guardiansRecorded, setGuardiansRecorded] = useState(0);
   useEffect(() => {
-    setSelectedTask(null);
+    setTaskSelection(undefined);
     setAssignmentKind(null);
     setSelectedAppointment(null);
     setSelectedInvoiceId(null);
@@ -207,7 +220,7 @@ export default function ReceptionistPatientWorkspaceDialog({
       return;
     }
     if (activeTab === "tasks" && selectedTask) {
-      setSelectedTask(null);
+      setTaskSelection(undefined);
       return;
     }
     if (activeTab === "tasks" && assignmentKind) {
@@ -225,10 +238,9 @@ export default function ReceptionistPatientWorkspaceDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* The section sets the width: the deck draws Profile at 524px and the list sections at 610px. */}
-      <DialogContent className="ahr-qv w-full" data-section={activeTab}>
+      <DialogContent className="ahr-qv ahr-qv--workspace w-full">
         <DialogHeader className="ahr-qv__head">
-          {patient && <PatientMark name={patientName} photo={patient.photo?.[0]} />}
+          {patient && <PatientMark name={patientName} photo={patient.photo?.[0]} patientId={patient.id} />}
           <div className="ahr-qv__heading">
             <DialogTitle className="ahr-qv__title">{patientName}</DialogTitle>
             <DialogDescription className={subline ? "ak-card__description" : "sr-only"}>
@@ -281,7 +293,7 @@ export default function ReceptionistPatientWorkspaceDialog({
             onValueChange={setActiveTab}
             className="ahr-qv__tabs"
           >
-            <div ref={stripRef} className="ahr-qv__strip ak-tabs-responsive" data-sections={sectionsFit ? "tabs" : "select"}>
+            <div ref={setStrip} className="ahr-qv__strip ak-tabs-responsive" data-sections={sectionsFit ? "tabs" : "select"}>
               <TabsList variant="line">
                 {sections.map((section) => (
                   <TabsTrigger key={section.value} value={section.value}>{section.label}</TabsTrigger>
@@ -317,6 +329,7 @@ export default function ReceptionistPatientWorkspaceDialog({
                     attestation was never going to clear it. */}
                 {patient.id && (
                   <div className="ahr-qv__agreements">
+                    <h3 className="text-base font-semibold mb-2">{PRACTICE_AGREEMENTS_LABEL}</h3>
                     {ORG_AGREEMENT_ORDER.map((instrument) => (
                       <RecordAuthorizationDialog
                         key={instrument}
@@ -344,8 +357,10 @@ export default function ReceptionistPatientWorkspaceDialog({
                 )}
                 <PatientProfileCard
                   patient={patient}
+                  registration={registration}
                   showHeader={false}
                   editable
+                  allowLanguageEdit={standing.kind === "current"}
                   onPatientUpdated={onPatientUpdated}
                 />
               </TabsContent>
@@ -363,7 +378,7 @@ export default function ReceptionistPatientWorkspaceDialog({
               </TabsContent>
               <TabsContent value="tasks">
                 {selectedTask ? (
-                  <WorkspaceTaskDetail task={selectedTask} />
+                  <WorkspaceTaskDetail key={selectedTask.id} task={selectedTask} />
                 ) : assignmentKind && tasksWaitOnAgreements ? (
                   <div className="ak-notice" role="status">
                     <div>
@@ -412,7 +427,7 @@ export default function ReceptionistPatientWorkspaceDialog({
                 ) : (
                   <PatientTasks
                     embedded
-                    onOpenTask={setSelectedTask}
+                    onOpenTask={openTask}
                     onStartAssignment={setAssignmentKind}
                   />
                 )}

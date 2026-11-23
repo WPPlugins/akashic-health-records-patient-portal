@@ -38,7 +38,8 @@ import './billingFeeSchedule.css';
 const categoryTypeLabel = (service: HealthcareService): string => {
     const category = service.category?.[0] ? formatFhirCodeableConcept(service.category[0]) : '';
     const type = service.type?.[0] ? formatFhirCodeableConcept(service.type[0]) : '';
-    return [category, type].filter(Boolean).join(' | ');
+    const name = service.name?.trim().toLowerCase();
+    return [...new Set([category, type].filter(label => label && label.trim().toLowerCase() !== name))].join(' | ');
 };
 
 const TIME_UNIT_OPTIONS: { value: TimeUnit; label: string }[] = [
@@ -55,15 +56,13 @@ const TIME_UNIT_LABELS: Record<TimeUnit, string> = {
     session: 'session',
 };
 
-// Read-only pricing display: "$250" for a flat-priced service, "$150 / hour" for a timed one, "-" if
-// neither is set.
 const formatPricingDisplay = (service: HealthcareService): string => {
     const timeRate = getServiceTimeRate(service);
     if (timeRate) {
         return `${formatMoney(timeRate.rateCents)} / ${TIME_UNIT_LABELS[timeRate.unit]}`;
     }
     const cents = getServicePriceCents(service);
-    return cents !== undefined ? formatMoney(cents) : '—';
+    return cents !== undefined ? formatMoney(cents) : 'Price not set';
 };
 
 const FeeSchedule = () => {
@@ -171,11 +170,12 @@ const FeeSchedule = () => {
                         const isSavingRow = savingIds.includes(id);
                         const didFail = failedIds.includes(id);
                         const isOpen = canManageBilling && (openIds.includes(id) || id in edits);
+                        const categoryAndType = categoryTypeLabel(service);
 
                         return (
                             <tr key={id}>
                                 <td>{service.name ?? id}</td>
-                                <td>{categoryTypeLabel(service) || '—'}</td>
+                                <td className={categoryAndType ? undefined : 'billing-fee-schedule__empty-kind'}>{categoryAndType || '—'}</td>
                                 <td>
                                 {isOpen ? (
                                     <div className="space-y-1.5">

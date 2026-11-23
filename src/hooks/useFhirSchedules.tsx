@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, useMemo, useSyncExternalStore } from 'react';
+import type { Bundle, Schedule } from 'fhir/r4';
 import {
     useAuthServiceContext,
     useScheduleServiceContext,
@@ -7,6 +8,7 @@ import {
 
 import { describeFetchFailure } from '../utils/fetchFailureMessage';
 import { usePracticeUnlocked } from '../utils/practiceUnlocked';
+import { onViewerChange, viewerEpoch } from '../utils/writeThroughHold';
 
 interface UseFhirSchedulesOptions {
     autoLoad?: boolean;
@@ -14,6 +16,8 @@ interface UseFhirSchedulesOptions {
     forceReload?: boolean;
     /** The mount's read skips the held list, for a screen that books against the blocks as they are now. */
     refreshOnMount?: boolean;
+    /** Use only a read made for the current practice, viewer and schedule access. */
+    requireCurrentCoverage?: boolean;
 }
 
 interface UseFhirSchedulesReturn {
@@ -47,17 +51,24 @@ interface UseFhirSchedulesReturn {
     restricted: boolean;
 }
 
+type ScheduleCoverage = { organizationId: string };
+type CoveredRead = { coverage: ScheduleCoverage; bundle?: Bundle<Schedule>; error?: string };
+
 export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhirSchedulesReturn => {
     const {
         autoLoad = true,
         errorMessage = "Failed to load schedules",
         forceReload = false,
-        refreshOnMount = false
+        refreshOnMount = false,
+        requireCurrentCoverage = false
     } = options;
 
     // `USER_ROLES` is deliberately gone from here: the fetch no longer branches on WHO IS LOOKING.
     // `userRole` remains only as an "is anyone signed in yet" guard.
-    const { userRole } = useAuthServiceContext();
+    const { userRole, currentUser, currentOrganization, wpOrganization } = useAuthServiceContext();
+    const organizationId = currentOrganization?.id ?? wpOrganization?.current?.id;
+    const viewerId = currentUser?.fhir?.id;
+    const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
     // - whose schedules this caller may see. The server narrows the search to their own roles
     // when this is `own`, and says so NOWHERE in the response.
     //
@@ -68,6 +79,7 @@ export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhir
     const { canView, schedulesScope } = useStaffPermissionServiceContext();
     const maySeeSchedules = canView('schedules');
     const {
+        fetchSchedules,
         fetchSchedulesWithPolling,
         schedulesBundle,
         schedulesList
@@ -75,9 +87,36 @@ export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhir
 
     const [loading, setLoading] = useState(autoLoad && refreshOnMount);
     const [error, setError] = useState<string | undefined>();
+    const [coveredRead, setCoveredRead] = useState<CoveredRead>();
+    const coverage = useMemo(
+        () => requireCurrentCoverage && maySeeSchedules && userRole && organizationId ? { organizationId } : undefined,
+        [requireCurrentCoverage, maySeeSchedules, userRole, organizationId, schedulesScope, viewerId, viewer],
+    );
+    const currentCoverage = useRef(coverage);
+    currentCoverage.current = coverage;
+    const requestNumber = useRef(0);
+    const currentRead = coverage && coveredRead?.coverage === coverage ? coveredRead : undefined;
+    const coveredSchedules = useMemo(
+        () => currentRead?.bundle?.entry?.flatMap(({ resource }) => resource?.resourceType === 'Schedule' ? [resource] : []) ?? [],
+        [currentRead?.bundle],
+    );
 
     const loadSchedules = useCallback(async (force = false) => {
         if (!userRole) {
+            return;
+        }
+
+        if (requireCurrentCoverage) {
+            if (!coverage || currentCoverage.current !== coverage) return;
+            const request = ++requestNumber.current;
+            const current = () => currentCoverage.current === coverage && requestNumber.current === request;
+            setCoveredRead({ coverage });
+            try {
+                const bundle = await fetchSchedules(undefined, coverage.organizationId);
+                if (current()) setCoveredRead({ coverage, bundle });
+            } catch (err) {
+                if (current()) setCoveredRead({ coverage, error: describeFetchFailure(err, errorMessage) });
+            }
             return;
         }
 
@@ -97,8 +136,8 @@ export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhir
  AND IT WAS WORSE THAN PER-SCREEN, because the result is cached on the shared ScheduleService
  context for five minutes: whichever screen loaded FIRST fixed the scope for every screen after
  it, so switching to the Admin workspace did not widen a list that was already populated.
- **One scope of fetch removes that entirely** - there is now no narrower bundle for a wider
- question to be answered from, which is why this needs no cache-coverage bookkeeping.
+ An organization-wide request avoids a narrower workspace filter. It still inherits the reader's
+ current schedule permissions. The coverage-sensitive path above reads separately when they change.
 
  It gives away nothing. The SERVER decides what this caller may see ( schedules
  scope), so an org-wide request from an `own`-scoped caller comes back narrowed anyway. The
@@ -112,36 +151,46 @@ export const useFhirSchedules = (options: UseFhirSchedulesOptions = {}): UseFhir
         } finally {
             setLoading(false);
         }
-    }, [userRole, fetchSchedulesWithPolling, errorMessage]);
+    }, [userRole, requireCurrentCoverage, coverage, fetchSchedules, fetchSchedulesWithPolling, errorMessage]);
 
     // A read refused while the practice waited for its owner is asked again once it is unlocked.
+    const readError = requireCurrentCoverage ? currentRead?.error : error;
     usePracticeUnlocked(() => {
-        if (error) void loadSchedules();
+        if (readError) void loadSchedules();
     });
 
     const clearError = useCallback(() => {
         setError(undefined);
+        setCoveredRead((read) => read?.error ? { coverage: read.coverage } : read);
     }, []);
 
     const askedOnMount = useRef(false);
+    const askedCoverage = useRef<ScheduleCoverage>();
     useEffect(() => {
         if (!autoLoad) return;
         if (!userRole) return;
+        if (requireCurrentCoverage) {
+            if (coverage && (forceReload || askedCoverage.current !== coverage)) {
+                askedCoverage.current = coverage;
+                void loadSchedules();
+            }
+            return;
+        }
 
         const mountAsk = refreshOnMount && !askedOnMount.current;
         if (!schedulesBundle || forceReload || mountAsk) {
             askedOnMount.current = true;
             loadSchedules(mountAsk);
         }
-    }, [autoLoad, userRole, schedulesBundle, forceReload, refreshOnMount, loadSchedules]);
+    }, [autoLoad, userRole, requireCurrentCoverage, coverage, schedulesBundle, forceReload, refreshOnMount, loadSchedules]);
 
     return {
-        loading,
-        error,
+        loading: requireCurrentCoverage ? Boolean(coverage && !currentRead?.bundle && !readError) : loading,
+        error: readError,
         loadSchedules,
         clearError,
-        schedulesBundle,
-        schedulesList,
+        schedulesBundle: requireCurrentCoverage ? currentRead?.bundle ?? null : schedulesBundle,
+        schedulesList: requireCurrentCoverage ? coveredSchedules : schedulesList,
         // TRUE FOR BOTH NARROWED CASES, because the consumer's question is "may I present this as
         // the practice's schedules?" and the answer is no in each. Which of the two it is travels in
         // `maySeeSchedules` for the surface that words it.

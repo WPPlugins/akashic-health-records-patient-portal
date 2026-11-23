@@ -133,7 +133,7 @@ export default function RecordsInvitationAccess({ organization, codings, isAdmin
     return <section className="ak-stack mt-3" aria-label="Records access setup">
         <p>{accessible
             ? 'These roles can open Records requests.'
-            : 'Records is selected, but these roles cannot open Records requests yet.'}</p>
+            : 'You chose the Records requests workspace. These roles need access to open it.'}</p>
         {isAdmin && coordinatorSelected ? <>
             <p>This changes Records requests access for everyone with this role: Medical Records Coordinator. Permission to release records is separate and will not change.</p>
             <label className="ak-label">Records requests access

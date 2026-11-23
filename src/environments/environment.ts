@@ -23,6 +23,7 @@ const STACKS = {
         fhirClinicalApi: 'https://fhir-clinical.staging.akashichealthrecords.com/R4',
         orgAuthorizationApi: 'https://fhir-org-authorization.staging.akashichealthrecords.com/R4',
         fhirGuardianshipApi: 'https://fhir-guardianship.staging.akashichealthrecords.com/R4',
+        fhirIntakeApi: 'https://fhir-intake.staging.akashichealthrecords.com/R4',
         websocketApi: 'wss://wss.staging.akashichealthrecords.com',
         terminologyApi: 'https://terminology.staging.akashichealthrecords.com/fhir',
         stripePublicKey: 'pk_test_qMmH3ls33DaCJm3RuU4BfpFV',
@@ -45,6 +46,7 @@ const STACKS = {
         fhirClinicalApi: 'https://fhir-clinical.sandbox.akashichealthrecords.com/R4',
         orgAuthorizationApi: 'https://fhir-org-authorization.sandbox.akashichealthrecords.com/R4',
         fhirGuardianshipApi: 'https://fhir-guardianship.sandbox.akashichealthrecords.com/R4',
+        fhirIntakeApi: 'https://fhir-intake.sandbox.akashichealthrecords.com/R4',
         websocketApi: 'wss://wss.sandbox.akashichealthrecords.com',
         terminologyApi: 'https://terminology.staging.akashichealthrecords.com/fhir',
         stripePublicKey: 'pk_test_51UIt014D6BUnYSR1HyP9dJ8RQg6PaXckxkXKvD7MnwAQmyfbE2JPRE5Fj9LsZu5ANOJCw8cvmRND7jCW9RBlnUUV009Joos6zw',
@@ -70,6 +72,7 @@ const STACKS = {
         fhirClinicalApi: 'https://fhir-clinical.akashichealthrecords.com/R4',
         orgAuthorizationApi: 'https://fhir-org-authorization.akashichealthrecords.com/R4',
         fhirGuardianshipApi: 'https://fhir-guardianship.akashichealthrecords.com/R4',
+        fhirIntakeApi: 'https://fhir-intake.akashichealthrecords.com/R4',
         websocketApi: 'wss://wss.akashichealthrecords.com',
         terminologyApi: 'https://terminology.akashichealthrecords.com/fhir',
         stripePublicKey: 'pk_live_sshZXbUUD4BmYRDT6kAEepQF',
@@ -101,6 +104,14 @@ if (!(requested in STACKS)) {
 const requestedStack = requested as StackName;
 const sandboxSibling = SANDBOX_OF[requestedStack];
 const wpData = (window as any).akasherePatientPortalData;
+const configuredDemoOrigin = STACKS[requestedStack].production ? undefined : bareHttpsOrigin(DEMO_APP_ORIGIN[requestedStack]);
+const demoTab = !!configuredDemoOrigin && typeof window !== 'undefined' && window.location.origin === configuredDemoOrigin;
+const { origin, hostname, pathname, search, hash } = window.location;
+// Normalize direct staff bookmarks before the router and credential storage choose a portal.
+if (!wpData && !hash && !demoTab && !DEMO_LANDING_ORIGINS[requestedStack]?.includes(origin)
+    && hostname.split('.')[0] !== 'patients' && /^\/dashboard\/staff(?:\/[A-Za-z0-9_-]+)*\/?$/.test(pathname)) {
+    window.history.replaceState(window.history.state, '', `/staff-portal/${search}#${pathname.replace(/\/$/, '')}`);
+}
 /*
  * STAFF ONLY - mirrors `utils/mountContext.ts`'s `getMountContext()` / `isStaffExperience()`, inlined
  * rather than imported: that module imports THIS file for `environment.wpData`, so importing it back
@@ -118,8 +129,6 @@ const staffContext = mountContext === 'admin' || mountContext === 'staff';
 // Every page on the configured demo origin - entering, holding, declined or ended - always uses the stack it
 // was built for and leaves ordinary storage alone: the sandbox switch and the legacy session moves are ordinary
 // settings, and that origin offers no ordinary sign-in.
-const configuredDemoOrigin = STACKS[requestedStack].production ? undefined : bareHttpsOrigin(DEMO_APP_ORIGIN[requestedStack]);
-const demoTab = !!configuredDemoOrigin && typeof window !== 'undefined' && window.location.origin === configuredDemoOrigin;
 const inSandboxMode = staffContext && !demoTab && sandboxSibling !== undefined && readSandboxMode(localStorage) === 'sandbox';
 const stack = inSandboxMode ? STACKS[sandboxSibling as StackName] : STACKS[requestedStack];
 // The physical portal comes from the same effective context the mount renders, so a hosted patient page never reads
@@ -143,6 +152,7 @@ export const environment = {
     stackStoragePrefix: stackStorageKeyPrefix(stack),
     sandboxAvailable: staffContext && sandboxSibling !== undefined,
     inSandboxMode,
+    stediTestStack: requestedStack === 'staging' && !inSandboxMode && !demoTab,
     /**
      * Where a hosted address is resolved, in every mode. An address names the live practice and the
      * sandbox holds none, so a lookup sent there answers "nobody holds this" and the mount leaves for

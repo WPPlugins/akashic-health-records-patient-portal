@@ -62,6 +62,7 @@ import {
 import { applyPractitionerWorkspaceGate } from "../utils/staffAccess.ts";
 import { chooseSignInWorkspace } from "../utils/signInWorkspace.ts";
 import { isStaffExperience, isPatientExperience } from "../utils/mountContext.ts";
+import { isHostedMount } from "../utils/hostedMount";
 import { crossPortalHolding } from "../utils/crossPortalConflict.ts";
 import { agencyGrantFor, tokenNamesPractice, tokenRolesAtPractice } from "../utils/agencyGrant.ts";
 import { myInvitationCallsFor, type MyInvitation } from "./clinicianInvitationEntry";
@@ -81,7 +82,7 @@ import {
   readDpopJkt,
 } from "../utils/dpopSession.ts";
 import { clearCampaignCtaAttribution } from "../utils/campaignCtaAttribution.ts";
-import { holdSessionEndReasonUntilReload, recordSessionEnd } from './sessionEndReason';
+import { clearSessionEndReason, holdSessionEndReasonUntilReload, recordSessionEnd, withUnsavedSessionEndReason } from './sessionEndReason';
 import { noteSessionEndingHere } from './sessionEndedElsewhere';
 import { settleAdminGrant, type AdminGrantOutcome } from '../utils/settleAdminGrant';
 import { admittedWithin, isJustJoined, JOIN_PROBES, JoinNotReady, joinProbesFor, readWhileJoining } from "../utils/justJoinedHandoff";
@@ -181,10 +182,26 @@ const committedTuple = () => {
 };
 const subscribeToToken = (wake: () => void) => credentials().onChange(wake);
 const committedAccessToken = () => committedTuple()?.accessToken ?? null;
+
+// The stored deadline is based on when the reply reached the client. The access token can expire earlier.
+// Its claim can only shorten our local deadline. Cognito and the gateway still verify the token.
+const accessTokenIsCurrent = (tuple: CommittedSession['tuple']): boolean => {
+  const now = Date.now();
+  if (!(now < tuple.expiresAt)) return false;
+  const segments = tuple.accessToken.split('.');
+  if (segments.length !== 3 || !segments[1]) return true;
+  try {
+    const claims = JSON.parse(atob(segments[1].replace(/-/g, '+').replace(/_/g, '/'))) as { exp?: unknown } | null;
+    const expires = claims?.exp;
+    return typeof expires !== 'number' || !Number.isFinite(expires) || now < expires * 1000;
+  } catch {
+    return true;
+  }
+};
 const unexpiredToken = (epoch: string | null): string | undefined => {
   const view = credentials().current();
   if (view.state !== "signed-in" || view.session.epoch !== epoch) return undefined;
-  return Date.now() < view.session.tuple.expiresAt ? view.session.tuple.accessToken : undefined;
+  return accessTokenIsCurrent(view.session.tuple) ? view.session.tuple.accessToken : undefined;
 };
 
 // A persisted act-as target is usable only if it carries the two string fields the header
@@ -398,6 +415,7 @@ export const useAuthService = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [organizationCheckComplete, setOrganizationCheckComplete] =
     useState(false);
+  const hostedAccountRead = useRef<{ epoch: string; answer: Promise<ICognitoUser | undefined> }>();
   const wpOrganization = useRef<Organization | null>(null);
   const [currentOrganization, setCurrentOrganization] = useState<Organization | null>(null);
   // One read on mount: the target this tab starts as and the stored value it owns come from the same snapshot.
@@ -539,13 +557,17 @@ export const useAuthService = () => {
     [isCurrentUserPractitionerRole],
   );
 
+  // Read through a ref so this callback, and the session setters built from it, keep one identity while roles
+  // change: OrganizationCheck resolves the practice again whenever its setter changes.
+  const practitionerRolesNow = useRef(practitionerRoles);
+  practitionerRolesNow.current = practitionerRoles;
   const removeCurrentUserPractitionerRole = useCallback(
     (practitionerRole: PractitionerRole) => {
       if (!isCurrentUserPractitionerRole(practitionerRole)) {
         return;
       }
 
-      const remainingRoles = practitionerRoles.filter(
+      const remainingRoles = practitionerRolesNow.current.filter(
         (role) => role.id !== practitionerRole.id,
       );
 
@@ -556,7 +578,7 @@ export const useAuthService = () => {
           : currentRole,
       );
     },
-    [isCurrentUserPractitionerRole, practitionerRoles],
+    [isCurrentUserPractitionerRole],
   );
 
   useEffect(() => {
@@ -784,6 +806,8 @@ export const useAuthService = () => {
       patientClientId, relatedPersonClientId: environment.cognitoRelatedPersonClient }) : undefined;
     loggedInAsRef.current = kind; setLoggedInAsState(kind);
     if (!previous || profileEpoch.current === arrivalEpoch) return;
+    // Storage that stopped answering takes the open session off screen, so the sign-in screen says why.
+    if (!arrivalEpoch && credentials().current().state === 'unavailable') recordSessionEnd('credential-storage');
     // A replacement keeps its own credential. Only this provider's old view is retired.
     setCurrentUser(null); setUserRole(undefined); setPractitionerRoles([]);
     setSelectedPractitionerRole(undefined); setSelectedWorkspace(undefined); setSelectedRelatedPatient(undefined);
@@ -795,6 +819,20 @@ export const useAuthService = () => {
     setWriteThroughViewer(viewerScope(undefined, undefined, wpOrganization.current?.id));
     if (freshArrivalLogin.current !== arrivalEpoch) freshArrivalLogin.current = undefined;
   }, [arrivalEpoch]);
+
+  // This tab stops showing a session; what is stored is left to whoever ends it.
+  const closeShownSession = useCallback(() => {
+    setIsLoggedIn(false);
+    setCurrentUser(null);
+    setPractitionerRoles([]);
+    setSelectedPractitionerRole(undefined);
+    setSelectedWorkspace(undefined);
+    actingAsRef.current = null;
+    actingAsSessionRef.current += 1;
+    setActingAsState(null);
+    joinScope.current = { op: joinScope.current.op + 1 };
+    setJoinSetup("idle");
+  }, []);
 
   // Everything a sign-out does in this tab for the session it ends, once that session's retirement is under way.
   const signOutHere = useCallback((ending: CommittedSession | undefined, retire: () => Promise<unknown>, replaced?: () => boolean) => {
@@ -877,16 +915,7 @@ export const useAuthService = () => {
     // Before the session flips off: the login page that renders in place until the reload must not spend
     // the reason a sign-out recorded.
     holdSessionEndReasonUntilReload();
-    setIsLoggedIn(false);
-    setCurrentUser(null);
-    setPractitionerRoles([]);
-    setSelectedPractitionerRole(undefined);
-    setSelectedWorkspace(undefined);
-    actingAsRef.current = null;
-    actingAsSessionRef.current += 1;
-    setActingAsState(null);
-    joinScope.current = { op: joinScope.current.op + 1 };
-    setJoinSetup("idle");
+    closeShownSession();
     // A demo tab ends its visit now, so no sign-in form on the demo client shows before the reload.
     if (demoTabAtLoad) window.dispatchEvent(new CustomEvent(DEMO_ENDED_EVENT, { detail: "SIGNED_OUT" }));
 
@@ -916,13 +945,13 @@ export const useAuthService = () => {
     const reload = () => {
       if (replaced?.()) return;
       const continuation = arrivalRef.current;
-      window.location.href = continuation ? withPortalArrival(continuation.destination, continuation.hint)
-        : `${window.location.pathname}${window.location.search}`;
+      window.location.href = withUnsavedSessionEndReason(continuation ? withPortalArrival(continuation.destination, continuation.hint)
+        : `${window.location.pathname}${window.location.search}`);
     };
     // A retirement still writing when this reloads is owed in this tab and finished by the next load.
     void Promise.race([Promise.all([beaconIssued, retired]), new Promise((resolve) => setTimeout(resolve, BEACON_ISSUE_TIMEOUT_MS))])
       .then(reload, reload);
-  }, []);
+  }, [closeShownSession]);
 
   const logout = useCallback(() => {
     setInvitedBack(undefined);
@@ -954,7 +983,15 @@ export const useAuthService = () => {
       return;
     }
     const current = await credentials().readSession();
-    if (typeof current !== "object" || current.epoch !== epoch) return;
+    // Unreadable storage cannot be retired. This tab stops showing the session unless it already shows a newer one.
+    if (current === "unreadable") {
+      const shown = credentials().current();
+      if (shown.state === "signed-in" && shown.session.epoch !== epoch) return;
+      if (reason) recordSessionEnd(reason);
+      closeShownSession();
+      return;
+    }
+    if (!current || current.epoch !== epoch) return;
     let held: CommittedSession | undefined;
     let unconfirmed = false;
     // Marked as ending here first, so its own retirement is never shown as an end from elsewhere.
@@ -994,7 +1031,15 @@ export const useAuthService = () => {
     if (reason) recordSessionEnd(reason);
     if (unconfirmed) recordSessionEnd("signout-unconfirmed");
     signOutHere(ending, revoke, replaced);
-  }, [logout, signOutHere]);
+  }, [logout, signOutHere, closeShownSession]);
+
+  // A profile read that failed ends the session it was opening, and the sign-in screen says why. Storage that cannot be
+  // read cannot be retired either, so that reason is recorded here rather than by the retirement.
+  const endUnreadProfile = useCallback((epoch: string | null, error: unknown) => {
+    const reason = error instanceof CredentialStorageUnavailable ? "credential-storage" : "profile-unreadable";
+    if (reason === "credential-storage") recordSessionEnd(reason);
+    return endOwnSession(epoch, reason);
+  }, [endOwnSession]);
 
   // Another tab holds the one renewal of this tuple: wait for its result and read it, never spending the token a
   // second time. A renewal whose outcome is unknown, or one that outlasts the wait, asks for a new sign-in instead.
@@ -1004,7 +1049,7 @@ export const useAuthService = () => {
     for (;;) {
       const view = await coordinator.reread();
       if (!commitAllowed() || view.state !== "signed-in" || view.session.epoch !== epoch) return null;
-      if (!view.refreshing) return Date.now() < view.session.tuple.expiresAt ? view.session.tuple.accessToken : null;
+      if (!view.refreshing) return accessTokenIsCurrent(view.session.tuple) ? view.session.tuple.accessToken : null;
       if (view.refreshing === "unknown" || Date.now() >= deadline) {
         recordSessionEnd("renewal-unknown");
         logout();
@@ -1102,7 +1147,7 @@ export const useAuthService = () => {
       try {
         const committed = await coordinator.commitRefresh(reservation, result.AuthenticationResult);
         setAuthHint();
-        return commitAllowed() ? committed.tuple.accessToken : null;
+        return commitAllowed() && accessTokenIsCurrent(committed.tuple) ? committed.tuple.accessToken : null;
       } catch (error) {
         if (error instanceof CredentialSuperseded) return null;
         if (error instanceof CredentialOutcomeUnknown) {
@@ -1203,7 +1248,7 @@ export const useAuthService = () => {
     if (!session) {
       throw new Error("No signed-in session.");
     }
-    if (Date.now() < session.tuple.expiresAt) {
+    if (accessTokenIsCurrent(session.tuple)) {
       return session.tuple.accessToken;
     }
 
@@ -1215,10 +1260,7 @@ export const useAuthService = () => {
     return newAccessToken;
   }, [refreshAccessToken]);
 
-  const fetchUserInfo = useCallback(async (): Promise<ICognitoUser> => {
-    const token = await getValidToken();
-    if (!token) throw new Error("No valid token available");
-
+  const readCognitoUserInfo = useCallback(async (token: string, signal?: AbortSignal): Promise<ICognitoUser> => {
     //  CARD 477 — NO DPoP PROOF HERE, DELIBERATELY, and this note exists so nobody "completes the
     // sweep" by adding one. This is COGNITO'S OWN `/oauth2/userInfo`, not our gateway: our authorizer
     // never runs on it, nothing there reads a proof, and a `DPoP` header would only be an unrecognised
@@ -1227,6 +1269,7 @@ export const useAuthService = () => {
     const response = await fetch(
       `${environment.cognitoDomain}/oauth2/userInfo`,
       {
+        signal,
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -1235,7 +1278,34 @@ export const useAuthService = () => {
 
     if (!response.ok) throw new Error("Failed to fetch user info");
     return response.json();
-  }, [getValidToken]);
+  }, []);
+
+  const fetchUserInfo = useCallback(async (): Promise<ICognitoUser> => {
+    const token = await getValidToken();
+    if (!token) throw new Error("No valid token available");
+    return readCognitoUserInfo(token);
+  }, [getValidToken, readCognitoUserInfo]);
+
+  useEffect(() => {
+    if (!arrivalEpoch || arrival || capabilityEntry || wpOrganization.current
+        || !isHostedMount() || !isStaffExperience()) return;
+    const token = unexpiredToken(arrivalEpoch);
+    if (!token || committedTuple()?.clientId !== environment.cognitoPractitionerClient) return;
+
+    // UserInfo is independent of the hostname lookup. Hold the answer for the restored session
+    // until the normal practice and account checks can consume it.
+    const controller = new AbortController();
+    const answer = (async () => {
+      if (!(await credentials().stillCommitted(arrivalEpoch)) || controller.signal.aborted || arrivalRef.current) return;
+      return readCognitoUserInfo(token, controller.signal);
+    })().catch(() => undefined);
+    const pending = { epoch: arrivalEpoch, answer };
+    hostedAccountRead.current = pending;
+    return () => {
+      controller.abort();
+      if (hostedAccountRead.current === pending) hostedAccountRead.current = undefined;
+    };
+  }, [arrivalEpoch, arrival, capabilityEntry, readCognitoUserInfo]);
 
   // One cheap read per gateway the workspace opens on, where the member's role and permissions reach (see
   // joinProbesFor). Only a refusal written by the gateway itself counts: a route answering for itself, even
@@ -1286,7 +1356,12 @@ export const useAuthService = () => {
        * That is what took staff sign-in down: Cognito authenticated, this read could not be made, and
        * the caller treats a failed read as not-signed-in.
        */
-      const url = `${environment.fhirIdentityApi}/${userType}/${id}`;
+      const deskProfile = userType === USER_ROLES.PRACTITIONER
+        && isHostedMount() && isStaffExperience()
+        && Boolean(wpOrganization.current?.id) && !arrivalRef.current
+        && window.location.hash === "#/dashboard/receptionist";
+      const profileQuery = deskProfile ? "?profileCompleteness=summary" : "";
+      const url = `${environment.fhirIdentityApi}/${userType}/${id}${profileQuery}`;
 
       const headers: HeadersInit = {
         Authorization: `Bearer ${token}`,
@@ -1383,7 +1458,9 @@ export const useAuthService = () => {
       return outcome === 'match';
   }, [getValidToken]);
 
-  const fetchUserData = useCallback(async (options?: { keepSession?: boolean; epoch?: string | null }): Promise<boolean> => {
+  const fetchUserData = useCallback(async (options?: {
+    keepSession?: boolean; epoch?: string | null; accountInfo?: Promise<ICognitoUser | undefined>;
+  }): Promise<boolean> => {
     // The committed session this read is for. Once another replaces it, nothing read here is published and nothing
     // here ends the replacement.
     const epoch = options?.epoch !== undefined ? options.epoch : committedEpoch();
@@ -1400,7 +1477,9 @@ export const useAuthService = () => {
       void endOwnSession(epoch, reason);
     };
     if (!(await checkIncomingArrival(epoch)) || replaced()) return false;
-    const cognitoUser = await fetchUserInfo();
+    const prepared = options?.accountInfo ? await options.accountInfo : undefined;
+    if (replaced()) return false;
+    const cognitoUser = prepared ?? await fetchUserInfo();
     if (replaced()) return false;
     if (epoch && !(await credentials().stillCommitted(epoch))) return false;
     verifiedAccountEpoch.current = epoch;
@@ -1761,13 +1840,17 @@ export const useAuthService = () => {
         opened = await fetchUserData({ epoch: session.epoch });
       } catch (error) {
         console.error("Failed to fetch user info after login:", error);
-        await endOwnSession(session.epoch);
+        await endUnreadProfile(session.epoch, error);
+        // A profile that did not open fails the sign-in, unless a newer session has replaced this one.
+        const now = committedEpoch();
+        if (now && now !== session.epoch) throw new CredentialSuperseded();
+        throw error;
       }
       if (!opened && arrivalRef.current) throw new CredentialSuperseded();
       // Replaced while its profile was read: this sign-in is not the one now shown, so it does not finish as one.
       if (committedEpoch() !== session.epoch) throw new CredentialSuperseded();
     },
-    [fetchUserData, endOwnSession],
+    [fetchUserData, endUnreadProfile],
   );
 
   // Access granted to the signed-in person (Admin unless a group is named) takes effect once a renewed token
@@ -1814,12 +1897,18 @@ export const useAuthService = () => {
       if (view.state === 'unavailable') recordSessionEnd('credential-storage');
       syncAuthFrame(signedIn);
       if (signedIn) {
+        // A reason left by a storage blip this session came back from is not one anybody should read.
+        clearSessionEndReason();
         setIsLoggedIn(true);
-        try { await fetchUserData({ epoch }); }
+        const prepared = hostedAccountRead.current;
+        const accountInfo = !opening && prepared?.epoch === epoch ? prepared.answer : undefined;
+        if (accountInfo) hostedAccountRead.current = undefined;
+        try { await fetchUserData({ epoch, accountInfo }); }
         catch (error) {
           if (current()) {
             console.error('Failed to initialize auth:', error);
             setCurrentUser(null);
+            void endUnreadProfile(epoch, error);
           }
         }
       } else console.debug('No access token found. Skipping user initialization.');
@@ -1828,7 +1917,7 @@ export const useAuthService = () => {
       // An old profile read cannot settle the new opening's spinner or block its initializer.
       if (current()) setIsLoading(false);
     }
-  }, [fetchUserData, arrivalEpoch]);
+  }, [fetchUserData, arrivalEpoch, endUnreadProfile]);
 
   useEffect(() => {
     if (organizationCheckComplete) {

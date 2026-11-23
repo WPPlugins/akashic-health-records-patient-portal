@@ -15,6 +15,7 @@ export interface FieldHistoryModalProps {
     onClose: () => void;
     /** `list`: the patient profile's plain list of values, each with when and who. */
     layout?: 'timeline' | 'list';
+    ownPatientProfile?: boolean;
     /** What the record's attribution read covered; an incomplete one is said, with a retry. */
     attribution?: FieldAttribution;
 }
@@ -124,19 +125,22 @@ function formatCompositeValue(value: Record<string, unknown>): string {
 }
 
 /** One earlier value on the patient profile: the value, then when and who. */
-function FieldHistoryListRow({ entry }: { entry: FieldTimelineEntry }) {
+function FieldHistoryListRow({ entry, ownPatientProfile }: { entry: FieldTimelineEntry; ownPatientProfile: boolean }) {
     const when = entry.whenIso ? formatDateTime(entry.whenIso) : 'An unknown time';
-    const who = entry.who
+    const profileCreation = ownPatientProfile && entry.profileCreation;
+    const detail = entry.who
         ? entry.who
-        : entry.whoConfidence === 'refused'
-            ? 'we could not read who made this change'
-            : entry.whoConfidence === 'incomplete'
-                ? 'who made this change could not be loaded'
-                : 'unknown';
+        : profileCreation
+            ? 'When your patient profile was created'
+            : entry.whoConfidence === 'refused'
+                ? 'we could not read who made this change'
+                : entry.whoConfidence === 'incomplete'
+                    ? 'who made this change could not be loaded'
+                    : 'unknown';
     return (
         <li className="field-history__row">
             <p className="field-history__value">{formatEntryValue(entry.value)}</p>
-            <p className="field-history__meta">{`${when} · ${who}`}</p>
+            <p className="field-history__meta">{`${when} · ${detail}`}</p>
         </li>
     );
 }
@@ -180,7 +184,7 @@ function FieldHistoryEntryRow({ entry }: { entry: FieldTimelineEntry }) {
  * `timeline.entries` is already newest-first (guaranteed by `buildFieldTimeline`, which iterates
  * `_history` versions in that same order) -- rendered as given, no re-sort.
  */
-export function FieldHistoryModal({ label, timeline, open, onClose, layout = 'timeline', attribution }: FieldHistoryModalProps) {
+export function FieldHistoryModal({ label, timeline, open, onClose, layout = 'timeline', ownPatientProfile = false, attribution }: FieldHistoryModalProps) {
     const hasChanges = timeline.changed && timeline.entries.length > 0;
 
     if (layout === 'list') {
@@ -202,7 +206,7 @@ export function FieldHistoryModal({ label, timeline, open, onClose, layout = 'ti
                     {hasChanges ? (
                         <ol className="field-history__list">
                             {timeline.entries.map((entry, index) => (
-                                <FieldHistoryListRow key={entry.versionId ?? index} entry={entry} />
+                                <FieldHistoryListRow key={entry.versionId ?? index} entry={entry} ownPatientProfile={ownPatientProfile} />
                             ))}
                         </ol>
                     ) : (

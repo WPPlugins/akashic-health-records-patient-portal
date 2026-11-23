@@ -40,11 +40,17 @@ import type { Reference } from 'fhir/r4';
  * declared twice in this codebase (`utils/booking/staffBookabilityContext.ts` and a second literal
  * inside `PatientBookAppointment`), so this function refuses to know about it rather than becoming a
  * third place that has to agree.
+ * @param barredLocationId a location this booking may not use: video, when the block's role does the
+ * service in person only. A mixed block then books its site, whatever order its actors are in.
  */
 export const resolveBookingLocationRef = (
-    blockLocationRefs: readonly Reference[],
+    allLocationRefs: readonly Reference[],
     selectedLocationId: string | undefined,
+    barredLocationId?: string,
 ): Reference | undefined => {
+    const blockLocationRefs = barredLocationId
+        ? allLocationRefs.filter((ref) => ref.reference?.split('/').pop() !== barredLocationId)
+        : allLocationRefs;
     if (blockLocationRefs.length === 0) return undefined;
 
     // An explicit choice wins, but ONLY against this block's own actors. A block that does not offer the

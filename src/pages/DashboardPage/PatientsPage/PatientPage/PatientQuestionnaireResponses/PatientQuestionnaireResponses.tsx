@@ -15,6 +15,7 @@ import { Questionnaire, QuestionnaireResponse } from 'fhir/r4';
 import { useQuestionnaireServiceContext, useQuestionnaireResponseServiceContext, useAuthServiceContext } from '../../../../../services';
 import { AppSpinner, ScrollableTab, FhirQuestionnaireResponseDisplay } from '../../../../../components';
 import { ResourceListStatus } from '../../../../../components/ui/resource-list-status';
+import { PRACTICE_AGREEMENTS_LABEL } from '../../../../../components/OrgAgreements/orgAgreements';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
 import { Button } from '../../../../../components/ui/button';
 import { describeFetchFailure } from '../../../../../utils/fetchFailureMessage';
@@ -24,6 +25,7 @@ import { useQuestionnaireTitles } from '../../../../../hooks/useQuestionnaireTit
 import { ANSWERS_AWAITING_AGREEMENTS_MESSAGE, ANSWERS_WITHHELD_MESSAGE, answersWithheld } from '../../../../../utils/answersWithheld';
 import { usePatientServiceContext } from '../../../../../services';
 import { useOptionalOrgAuthorizationServiceContext } from '../../../../../services/OrgAuthorizationService.tsx';
+import { STAFF_INTAKE_FORMS_LABEL } from '../staffChartSections';
 import QuestionnairePreview from '../../../QuestionnairesPage/QuestionnairePage/QuestionnairePreview/QuestionnairePreview.tsx';
 import {
     useFhirQuestionnaireResponseBroadcast,
@@ -35,8 +37,9 @@ import React, { useEffect, useState } from 'react';
 const QuestionnaireResponsesPage = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES } = useAuthServiceContext();
-    // A patient or helper reads "forms"; staff keep the record's own word.
+    // Patients and helpers enter through "Forms you filled in". Staff have a separate Intake forms tab.
     const formsReader = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
+    const resourceLabel = formsReader ? "forms" : STAFF_INTAKE_FORMS_LABEL.toLowerCase();
     const { loading, error, refusalReason, clearError, questionnaireResponsesList, attempted, answersNotReadBack, retryAnswersNotReadBack } = useFhirQuestionnaireResponses();
     const { fetchAnsweredQuestionnaire, transformFromFhirQuestionnaire } = useQuestionnaireServiceContext();
     const { getQuestionnaireResponseDisplay } = useQuestionnaireResponseServiceContext();
@@ -151,7 +154,7 @@ const QuestionnaireResponsesPage = () => {
 
         try {
             const questionnaire: Questionnaire = await fetchAnsweredQuestionnaire(questionnaireResponse);
-            const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, questionnaireResponse);
+            const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, questionnaireResponse, 'recorded');
 
             reset(transformedQuestionnaire);
             setShowResponse(true);
@@ -167,27 +170,12 @@ const QuestionnaireResponsesPage = () => {
 
     return (
         <div>
-
-            <Flex align="center" justify="space-between">
-                <FlexBlock>
-                </FlexBlock>
-                
-                {/*
-                  * 🔻 THE "Add" BUTTON IS GONE, because the screen it opened could not create anything.
-                  *
-                  * It navigated to `new`, which the route bound as a record id, so the editor fetched a
-                  * QuestionnaireResponse literally named "new" and announced "Failed to load questionnaire
-                  * response. Please try again." Nothing there could have worked: creating one requires
-                  * both a `questionnaire` and a `subject`, the editor sends neither, its questionnaire
-                  * picker is permanently disabled, and Save called the update path — a PUT to
-                  * `/QuestionnaireResponse/undefined`.
-                  *
-                  * ⚖️ Answers come from the two paths that hold a questionnaire: a patient completing one
-                  * assigned to them, and the conversion of a submitted public form. Recording answers on a
-                  * patient's behalf at the front desk is a genuine and unbuilt feature — a control that
-                  * cannot save is not a stand-in for it, it just moves the failure later.
-                  */}
-            </Flex>
+            {!formsReader && (
+                <div>
+                    <h2 className="ak-section-title">{STAFF_INTAKE_FORMS_LABEL}</h2>
+                    <p className="ak-field-help">Answers to intake forms and other questionnaires appear here. See {PRACTICE_AGREEMENTS_LABEL} in Profile for signed agreements.</p>
+                </div>
+            )}
             <Spacer margin="8"/>
 
             <ResourceListStatus
@@ -198,8 +186,8 @@ const QuestionnaireResponsesPage = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel={formsReader ? "forms" : "form answers"}
-                emptyMessage={formsReader ? "No forms found." : "No form answers found."}
+                resourceLabel={resourceLabel}
+                emptyMessage={`No ${resourceLabel} found.`}
                 refused={Boolean(refusalReason)}
                 failureDetail={refusalReason}
                 onDismissError={clearError}

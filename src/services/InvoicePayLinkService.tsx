@@ -18,7 +18,7 @@ export interface PayLinkView {
     currency?: string;
     // payable only: the server's opaque invoice/remaining/currency/policy snapshot admitted with `pay`.
     financialVersion?: string;
-    // payable only: the minimal checkout/settlement status of a stored operation, if one was asked for.
+    // The minimal status of the stored checkout requested for this link, when the server can answer.
     checkout?: CheckoutOutcome;
 }
 
@@ -26,7 +26,7 @@ export type PayLinkSendResult =
     | { ok: true; sentTo: Array<'patient' | 'payer'>; expiresAt: number }
     | { ok: false; reason: string };
 
-/** Thrown when the request never reached Akashic, which says nothing about the link itself. */
+/** Thrown when the status read could not give a reliable answer. */
 export class PayLinkUnreachable extends Error {}
 
 export type PayLinkPayResult = { kind: 'view'; view: PayLinkView } | CheckoutOutcome;
@@ -85,7 +85,9 @@ export const useInvoicePayLinkService = () => {
             if (operationId) body.operationId = operationId;
             return viewOf(await post(`${API_URL}/payment/link/open`, body, UNAUTHENTICATED)) ?? { state: 'unavailable' };
         } catch (error) {
-            if (!(error instanceof HttpError)) throw new PayLinkUnreachable();
+            if (!(error instanceof HttpError) || error.status >= 500 || error.status === 408 || error.status === 429) {
+                throw new PayLinkUnreachable();
+            }
             return viewOf(error.body) ?? { state: 'unavailable' };
         }
     }, [post]);

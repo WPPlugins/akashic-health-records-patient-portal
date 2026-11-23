@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { IValueSet, useAuthServiceContext, useValueSetServiceContext } from '../../services';
 import { ServiceCategory, useServiceCategories } from '../../config/serviceCategories';
 import { PRACTICE_TYPE_SYSTEM } from '../../utils/staffRoleCatalog';
@@ -52,42 +52,49 @@ export const plainTerm = (query: string): string =>
 
 /**
  * Debounced SNOMED search within a category's ECL scope. Paused, or with no category or too short a query, it offers
- * nothing. A monotonically increasing id guards against a slow earlier request overwriting a newer one.
+ * nothing. Each answer belongs to the category and term that requested it.
  */
 export const useScopedServiceTypeSearch = (category: ServiceCategory | undefined, query: string, paused = false) => {
     const { searchSnomed } = useValueSetServiceContext();
-    const [results, setResults] = useState<IValueSet[]>([]);
-    const [searching, setSearching] = useState(false);
-    const searchIdRef = useRef(0);
-    // Keyed by the scope's text, not the category object: an equal category read again is the same search.
     const ecl = category?.ecl;
+    const typed = query.trim();
+    const key = ecl && typed.length >= MIN_SNOMED_SEARCH_CHARS && !paused ? JSON.stringify([ecl, typed]) : undefined;
+    const [answer, setAnswer] = useState<{ key: string; results: IValueSet[]; failed?: true }>();
+    const current = key && answer?.key === key ? answer : undefined;
+
     useEffect(() => {
-        if (!ecl || query.trim().length < MIN_SNOMED_SEARCH_CHARS || paused) {
-            searchIdRef.current += 1;
-            setResults((now) => (now.length === 0 ? now : []));
-            setSearching(false);
-            return;
-        }
-        const currentId = ++searchIdRef.current;
-        setSearching(true);
+        if (!ecl || !key) return;
+        let active = true;
+        setAnswer(undefined);
         const timer = setTimeout(async () => {
-            const typed = query.trim();
-            let found = await searchSnomed(ecl, typed);
-            const shorter = withoutVisitWords(typed);
-            if (found.length === 0 && shorter !== typed && shorter.length >= MIN_SNOMED_SEARCH_CHARS) {
-                found = await searchSnomed(ecl, shorter);
-            }
-            const plain = plainTerm(typed);
-            if (plain !== shorter && plain !== typed) {
-                const asPlain = await searchSnomed(ecl, plain);
-                found = [...asPlain, ...found.filter((hit) => !asPlain.some((p) => p.system === hit.system && p.code === hit.code))];
-            }
-            if (currentId === searchIdRef.current) {
-                setResults(found);
-                setSearching(false);
+            try {
+                let found = await searchSnomed(ecl, typed);
+                const shorter = withoutVisitWords(typed);
+                if (active && found.length === 0 && shorter !== typed && shorter.length >= MIN_SNOMED_SEARCH_CHARS) {
+                    found = await searchSnomed(ecl, shorter);
+                }
+                const plain = plainTerm(typed);
+                if (active && plain !== shorter && plain !== typed) {
+                    const asPlain = await searchSnomed(ecl, plain).catch((error: unknown) => {
+                        if (found.length === 0) throw error;
+                        return [];
+                    });
+                    found = [...asPlain, ...found.filter((hit) => !asPlain.some((p) => p.system === hit.system && p.code === hit.code))];
+                }
+                if (active) setAnswer({ key, results: found });
+            } catch {
+                if (active) setAnswer({ key, results: [], failed: true });
             }
         }, 300);
-        return () => clearTimeout(timer);
-    }, [ecl, query, paused, searchSnomed]);
-    return { results, searching };
+        return () => {
+            active = false;
+            clearTimeout(timer);
+        };
+    }, [ecl, key, typed, searchSnomed]);
+    return {
+        results: current?.results ?? [],
+        searching: Boolean(key && !current),
+        failed: current?.failed === true,
+        empty: Boolean(current && !current.failed && current.results.length === 0),
+    };
 };

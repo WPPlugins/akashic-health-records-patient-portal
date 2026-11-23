@@ -3,6 +3,7 @@ import { useCallback } from 'react';
 import { environment } from '../../../environments/environment.ts';
 import { useHttpService } from '../../../services/HttpService.tsx';
 import { formatRange, reportQuery, type ReportComparison, type ReportFilters } from './reportPeriod';
+import type { SchedulingReport } from './schedulingReport';
 
 export type PracticeReportKind = 'referrals' | 'orders' | 'tasks' | 'communication' | 'billing' | 'staff-time' | 'compliance';
 
@@ -33,6 +34,20 @@ export const usePracticeReport = () => {
     return useCallback(
         (kind: PracticeReportKind, filters: ReportFilters) =>
             get<PracticeReport>(environment.fhirBaseApi + '/PracticeReport?report=' + kind + '&' + reportQuery(filters)),
+        [get],
+    );
+};
+
+export interface ReportsOverview {
+    locations: SchedulingReport['locations'];
+    scheduling: SchedulingReport['totals'] | null;
+    reports: Record<PracticeReportKind, PracticeReport['totals'] | null>;
+}
+
+export const useReportsOverview = () => {
+    const { get } = useHttpService();
+    return useCallback(
+        (query: string) => get<ReportsOverview>(environment.fhirBaseApi + '/PracticeReport?report=overview&' + query),
         [get],
     );
 };

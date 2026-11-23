@@ -167,7 +167,7 @@ const NOT_CONFIRMED = (action: string) => `We could not confirm whether this fin
 const EARLIER_OPEN = (action: string) => `Your earlier request is not finished. Enter the same details and press ${action} to finish it; it will not be done twice.`;
 const EARLIER_UNREAD = (action: string) => `We could not check your earlier request just now. Pressing ${action} finishes that same request rather than starting another.`;
 const NOT_THE_SAME = (action: string) => `These are not the details of your earlier request, which is not finished. Enter the same details and press ${action} to finish it.`;
-const OVERTAKEN_TEXT = 'A later decision about this person was made first, so this request was not applied over it.';
+const OVERTAKEN_TEXT = 'A newer change to this person was saved first, so your request was not applied.';
 const EARLIER_UNBEGUN = (action: string) => `Your earlier request has not started yet. Press ${action} to send it; it is the same request, so it will not be done twice.`;
 
 type EarlierRequest = { text: string; tone: 'pending' | 'done' };
@@ -494,7 +494,8 @@ export const ActivateChildDialog = ({
                     <DialogHeader>
                         <DialogTitle>Give {childName} their own login</DialogTitle>
                         <DialogDescription>
-                            This gives them a login for their existing record and history. Setup and sign-in notices may need a status check.
+                            This gives them a login for their existing record and history.
+                            {flow.checking && ' If they did not get the sign-in email, choose Check status.'}
                         </DialogDescription>
                     </DialogHeader>
 

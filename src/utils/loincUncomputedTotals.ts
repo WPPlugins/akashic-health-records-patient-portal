@@ -1,6 +1,7 @@
 import type { Questionnaire, QuestionnaireItem } from 'fhir/r4';
 
-export const QUESTIONNAIRE_HIDDEN_URL = 'http://hl7.org/fhir/StructureDefinition/questionnaire-hidden';
+import { QUESTIONNAIRE_HIDDEN_URL } from './publicFormUrlField';
+export { QUESTIONNAIRE_HIDDEN_URL } from './publicFormUrlField';
 
 // A scored LOINC instrument ends in an item like `{ text: "Total score", type: "decimal" }` with nothing that
 // says it is calculated. Akashic does not score, so a patient would meet an empty box meant to be left blank.

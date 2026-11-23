@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UploadCloud, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import { AppHeader, AppSpinner, ScrollableTab } from '../../../components';
 import InvitePatientsPanel from './InvitePatientsPanel.tsx';
-import { EhrSourcePanel } from './PracticeMigrationPanel';
+import ReceptionistRegisterPatientDialog from '../ReceptionistHomePage/ReceptionistRegisterPatientDialog';
+import { EhrSourcePanel, MigrationStatusView } from './PracticeMigrationPanel';
 import type { MigrationVendor } from '../../../services/PracticeMigrationService.tsx';
+import { useOptionalStaffPermissionServiceContext } from '../../../services/StaffPermissionService.tsx';
 import { RadioGroup, RadioGroupItem } from '../../../components/ui/radio-group';
 import {
     usePatientImportService,
@@ -51,13 +53,15 @@ const refusedBy = (error: unknown): { status: number; code?: string; batchId?: s
 
 const PatientImportPage: React.FC = () => {
     const { requestUploadPolicy, uploadFile, dryRun, commit, getStatus, listOperations } = usePatientImportService();
+    const permissions = useOptionalStaffPermissionServiceContext();
 
     const [step, setStep] = useState<ImportStep>('upload');
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<string | { message: string; earlierBatch: string } | null>(null);
 
     const [batchId, setBatchId] = useState<string | null>(null);
     const [result, setResult] = useState<DryRunResult | undefined>();
+    const [matchRow, setMatchRow] = useState<PlannedImportRow | null>(null);
     const [mapping, setMapping] = useState<ColumnMapping>({});
     const [decisions, setDecisions] = useState<Map<number, ImportDecision>>(new Map());
     const [outcome, setOutcome] = useState<CommitResult | null>(null);
@@ -74,6 +78,7 @@ const PatientImportPage: React.FC = () => {
     const [revisions, setRevisions] = useState<Map<number, number> | null>(null);
     // Where the patients come from: a file, or one of the practice's EHRs.
     const [source, setSource] = useState<ImportSource>('file');
+    const [rosterOrigin, setRosterOrigin] = useState<{ batchId: string; opId: string } | null>(null);
 
     // Every upload, preview and commit belongs to this opening, this viewer (whose practice it includes) and the
     // batch and mapping it began on. A later one, a new viewer or leaving the page retires it before it is sent
@@ -129,9 +134,9 @@ const PatientImportPage: React.FC = () => {
             retire();
             working.current = false;
             setBusy(false); setStep('upload'); setError(null); setBatchId(null); setResult(undefined);
-            setMapping({}); setDecisions(new Map()); setOutcome(null);
+            setMapping({}); setMatchRow(null); setDecisions(new Map()); setOutcome(null);
             setOperations(null); setListFailed(false); setStatus(null); setUnconfirmed(false); setRevisions(null);
-            setOlderAfter(undefined); setOlderFailed(false); setQueued(null);
+            setOlderAfter(undefined); setOlderFailed(false); setQueued(null); setRosterOrigin(null);
             loadOperations.current();
         });
         loadOperations.current();
@@ -155,6 +160,7 @@ const PatientImportPage: React.FC = () => {
         setBusy(true);
         setError(null);
         // A new file is a new review: nothing chosen for the last one carries over.
+        setRosterOrigin(null);
         setBatchId(null);
         setResult(undefined);
         setDecisions(new Map());
@@ -216,8 +222,33 @@ const PatientImportPage: React.FC = () => {
         }
     }, [batchId, dryRun]);
 
+    const refreshMatches = useCallback(async () => {
+        if (!batchId || !result || working.current) return;
+        const op = begin();
+        working.current = true;
+        setBusy(true);
+        setError(null);
+        try {
+            const refreshed = await dryRun(batchId, mapping, op.transport);
+            if (!op.current()) return;
+            if (refreshed.batchId !== batchId) throw new Error('Different patient list');
+            const previous = new Map(result.rows.map(row => [row.rowNumber, row.offer]));
+            const plan = revisions ? narrowToRows(refreshed, new Set(previous.keys())) : refreshed;
+            setResult(plan);
+            setDecisions(current => new Map(plan.rows.flatMap(row => {
+                const decision = current.get(row.rowNumber);
+                return decision && row.offer && row.offer === previous.get(row.rowNumber) && choiceFits(row, decision)
+                    ? [[row.rowNumber, decision] as const] : [];
+            })));
+        } catch {
+            if (op.current()) setError('We could not reload the patient list. Try again.');
+        } finally {
+            if (op.current()) { working.current = false; setBusy(false); }
+        }
+    }, [batchId, dryRun, mapping, result, revisions]);
+
     /** Opens an EHR import's patient list in the same review a file gets. Writes nothing. */
-    const reviewRoster = useCallback(async (target: string) => {
+    const reviewRoster = useCallback(async (target: string, opId: string) => {
         if (working.current) return;
         const op = begin();
         working.current = true;
@@ -233,6 +264,7 @@ const PatientImportPage: React.FC = () => {
             const plan = await dryRun(target, undefined, op.transport);
             if (!op.current()) return;
             setBatchId(target);
+            setRosterOrigin({ batchId: target, opId });
             setResult(plan);
             setMapping(plan.mapping);
             setStep('mapping');
@@ -279,21 +311,27 @@ const PatientImportPage: React.FC = () => {
     };
 
     // A sent commit with no answer may have been made: the page says so and offers a check, never a resend.
-    const settleFailure = (commitError: unknown, onRefused: () => void): string | undefined => {
+    const settleFailure = (commitError: unknown, onRefused: () => void) => {
         const refused = refusedBy(commitError);
         if (!refused) {
             setError(null);
             setStatus(null);
             setUnconfirmed(true);
             setStep('status');
-            return undefined;
+            return;
         }
         // A refusal recorded nothing: its answers are not sent again, and the rows are reviewed afresh.
         setQueued(null);
-        if (refused.code === 'IMPORT_ALREADY_RUNNING' && refused.batchId) return refused.batchId;
-        setError(relayServerFailure(commitError, 'The import could not be completed.'));
+        if (refused.batchId && (refused.code === 'IMPORT_ALREADY_RUNNING' || refused.code === 'IMPORT_ALREADY_IMPORTED')) {
+            setError({
+                earlierBatch: refused.batchId,
+                message: refused.code === 'IMPORT_ALREADY_RUNNING'
+                    ? 'This patient list is already being imported.' : 'This patient list was already imported.',
+            });
+        } else {
+            setError(relayServerFailure(commitError, 'The import could not be completed.'));
+        }
         onRefused();
-        return undefined;
     };
 
     const handleCommit = useCallback(async () => {
@@ -302,7 +340,6 @@ const PatientImportPage: React.FC = () => {
         working.current = true;
         setStep('committing');
         setError(null);
-        let elsewhere: string | undefined;
         try {
             const chosen = decisionList(result, decisions);
             const answers = revisions ? withRevisions(chosen, revisions) : chosen;
@@ -313,13 +350,11 @@ const PatientImportPage: React.FC = () => {
             setStep('done');
         } catch (commitError) {
             if (!op.current()) return;
-            elsewhere = settleFailure(commitError, () => setStep('review'));
+            settleFailure(commitError, () => setStep('review'));
         } finally {
             if (op.current()) working.current = false;
         }
-        // The same file is already being imported: that import is opened, read only.
-        if (elsewhere && op.current()) void checkStatus(elsewhere);
-    }, [batchId, result, mapping, decisions, revisions, readiness.ready, commit, checkStatus]);
+    }, [batchId, result, mapping, decisions, revisions, readiness.ready, commit]);
 
     /** An explicit continue of an import already under way, under the mapping it began with. */
     const continueOperation = useCallback(async (target: string) => {
@@ -408,7 +443,14 @@ const PatientImportPage: React.FC = () => {
                     </ol>}
 
                     {error && (
-                        <p role="alert" className="mt-4 text-sm font-medium text-destructive">{error}</p>
+                        <p role="alert" className="mt-4 text-sm font-medium text-destructive">
+                            {typeof error === 'string' ? error : error.message}
+                        </p>
+                    )}
+                    {error && typeof error !== 'string' && (
+                        <button type="button" className="btn btn-blue-ghost-sm mt-2" onClick={() => void checkStatus(error.earlierBatch)}>
+                            Open the earlier import
+                        </button>
                     )}
 
                     {/* A real export takes several seconds, on an otherwise empty page. */}
@@ -428,7 +470,7 @@ const PatientImportPage: React.FC = () => {
                             onCheck={(target) => void checkStatus(target)}
                             source={source}
                             onSource={setSource}
-                            onReviewRoster={(target) => void reviewRoster(target)}
+                            onReviewRoster={reviewRoster}
                         />
                     )}
 
@@ -460,6 +502,8 @@ const PatientImportPage: React.FC = () => {
                             decisions={decisions}
                             counts={counts}
                             onDecide={decide}
+                            onFindMatch={setMatchRow}
+                            onRefreshMatches={() => void refreshMatches()}
                             reRun={reRun}
                             blockers={readiness.blockers}
                             ready={readiness.ready}
@@ -469,13 +513,27 @@ const PatientImportPage: React.FC = () => {
                         />
                     )}
 
-                    {!busy && step === 'done' && outcome && (
-                        <DoneStep
-                            outcome={outcome}
-                            waiting={queued?.batchId === outcome.batchId ? queued.answers.length : 0}
-                            onCheck={(target) => void checkStatus(target)}
-                            onContinue={(target) => void continueOperation(target)}
+                    {!busy && step === 'review' && matchRow?.incoming && (
+                        <ReceptionistRegisterPatientDialog
+                            open matchOnly prefill={matchRow.incoming}
+                            onOpenChange={open => { if (!open) setMatchRow(null); }}
+                            onRegistered={() => { setMatchRow(null); void refreshMatches(); }}
                         />
+                    )}
+
+                    {!busy && step === 'done' && outcome && (
+                        <>
+                            <DoneStep
+                                outcome={outcome}
+                                waiting={queued?.batchId === outcome.batchId ? queued.answers.length : 0}
+                                onCheck={(target) => void checkStatus(target)}
+                                onContinue={(target) => void continueOperation(target)}
+                            />
+                            {outcome.state === 'settled' && rosterOrigin?.batchId === outcome.batchId && (
+                                <MigrationStatusView opId={rosterOrigin.opId} mayManage={permissions?.canManage('records') ?? false}
+                                    onReviewRoster={reviewRoster} />
+                            )}
+                        </>
                     )}
                 </div>
             </ScrollableTab>
@@ -498,7 +556,7 @@ const UploadStep: React.FC<{
     onCheck: (batchId: string) => void;
     source: ImportSource;
     onSource: (source: ImportSource) => void;
-    onReviewRoster: (batchId: string) => void;
+    onReviewRoster: (batchId: string, opId: string) => void;
 }> = ({ onFile, operations, listFailed, hasOlder, olderFailed, onOlder, onCheck, source, onSource, onReviewRoster }) => {
     return (
         <div className="mt-6">
@@ -677,20 +735,22 @@ const ReviewStep: React.FC<{
     decisions: Map<number, ImportDecision>;
     counts: { creates: number; links: number; skips: number };
     onDecide: (rowNumber: number, action: ImportDecision['action'], patientId?: string) => void;
+    onFindMatch: (row: PlannedImportRow) => void;
+    onRefreshMatches: () => void;
     reRun: string | undefined;
     blockers: string[];
     ready: boolean;
     committing: boolean;
     onBack: () => void;
     onCommit: () => void;
-}> = ({ result, matches, decisions, counts, onDecide, reRun, blockers, ready, committing, onBack, onCommit }) => (
+}> = ({ result, matches, decisions, counts, onDecide, onFindMatch, onRefreshMatches, reRun, blockers, ready, committing, onBack, onCommit }) => (
     <div className="mt-6">
         <h2 className="text-lg font-semibold text-ink-strong">What will happen</h2>
 
         <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
             {([
                 ['New patients', result.summary.create],
-                ['Need your decision', result.summary.match],
+                ['Need your decision', matches.filter(row => !choiceFits(row, decisions.get(row.rowNumber))).length],
                 ['Already imported', result.summary.alreadyImported],
                 ['Cannot be imported', result.summary.error],
             ] as Array<[string, number]>).map(([label, value]) => (
@@ -714,10 +774,12 @@ const ReviewStep: React.FC<{
                 <h3 className="text-base font-semibold text-ink-strong">
                     Is this someone we already have?
                 </h3>
-                <p className="mt-1 text-sm text-muted-foreground">
-                    These people may already exist — often as a patient of another practice. Adding them again
-                    creates a second record that nobody can see is a duplicate.
-                </p>
+                <p className="mt-1 text-sm text-muted-foreground">Look for an existing patient before adding a new one.</p>
+                {matches.some(row => matchChoices(row).hasPrivate) && (
+                    <button type="button" className="btn btn-blue-ghost-sm mt-2" disabled={committing} onClick={onRefreshMatches}>
+                        Check for updated matches
+                    </button>
+                )}
 
                 <ul className="mt-3 space-y-3">
                     {matches.map((row) => {
@@ -727,14 +789,12 @@ const ReviewStep: React.FC<{
                         return (
                             <li key={row.rowNumber} className="rounded border border-border p-3">
                                 <p className="text-sm font-medium text-ink-strong">
-                                    Row {row.rowNumber}
-                                    {row.sourceId ? <span className="ml-2 text-muted-foreground">({row.sourceId})</span> : null}
+                                    {row.incoming ? `${row.incoming.firstName} ${row.incoming.lastName}` : `Row ${row.rowNumber}`}
                                 </p>
                                 {/* Said once, however many: who they are, and how many, belong to another practice. */}
                                 {choices.hasPrivate && (
                                     <p className="mt-2 text-sm text-muted-foreground" data-testid="private-match-notice">
-                                        This row may match someone whose record this import cannot show you. Leave the row out, or
-                                        add them as new only if you are sure they are a different person.
+                                        This person may already have an Akashic record. Check their details to find it.
                                     </p>
                                 )}
                                 {!choices.readable && (
@@ -743,6 +803,12 @@ const ReviewStep: React.FC<{
                                     </p>
                                 )}
                                 <div className="mt-2 flex flex-wrap gap-2">
+                                    {choices.hasPrivate && row.incoming && (
+                                        <button type="button" className="btn btn-blue-ghost-sm" disabled={committing}
+                                            onClick={() => onFindMatch(row)}>
+                                            Find existing patient
+                                        </button>
+                                    )}
                                     {choices.visible.map((candidate) => (
                                         <button
                                             key={candidate.patientId}
@@ -755,7 +821,7 @@ const ReviewStep: React.FC<{
                                             }
                                             onClick={() => onDecide(row.rowNumber, 'link', candidate.patientId)}
                                         >
-                                            Same person as {candidate.name ?? candidate.patientId}
+                                            Same person as {candidate.name ?? 'this patient'}
                                             {candidate.birthDate ? ` (${candidate.birthDate})` : ''}
                                         </button>
                                     ))}

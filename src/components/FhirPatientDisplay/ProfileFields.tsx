@@ -3,6 +3,7 @@ import { History } from "lucide-react";
 import { useFieldHistory, useFieldHistoryScope } from "../FieldHistory/FieldHistoryProvider";
 import { FieldHistoryModal } from "../FieldHistory/FieldHistoryModal";
 import { isEmptyFieldValue } from "../../utils/fieldHistory/isEmptyFieldValue";
+import { useOptionalAuthServiceContext } from "../../services/AuthService";
 
 /** A profile section's read view: rows holding one field, or two short ones side by side. */
 export const ProfileRows = ({ children }: { children: ReactNode }) => (
@@ -16,6 +17,10 @@ export const ProfileRow = ({ children }: { children: ReactNode }) => (
 /** The label; while the section's history is on, a changed field's label opens its history. */
 const ProfileFieldLabel = ({ label, path }: { label: string; path?: string }) => {
   const scope = useFieldHistoryScope();
+  const auth = useOptionalAuthServiceContext();
+  const viewer = auth?.currentUser?.fhir;
+  const ownPatientProfile = !auth?.actingAs && scope?.resourceType === "Patient"
+    && viewer?.resourceType === "Patient" && Boolean(scope.id) && viewer.id === scope.id;
   const { isActive, getFieldHistory, attributionFor } = useFieldHistory();
   const [open, setOpen] = useState(false);
   const timeline = isActive && scope?.id && path ? getFieldHistory(scope.resourceType, scope.id, path, label) : null;
@@ -37,6 +42,7 @@ const ProfileFieldLabel = ({ label, path }: { label: string; path?: string }) =>
         open={open}
         onClose={() => setOpen(false)}
         layout="list"
+        ownPatientProfile={ownPatientProfile}
         attribution={scope?.id ? attributionFor(scope.resourceType, scope.id) : undefined}
       />
     </>

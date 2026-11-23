@@ -19,12 +19,14 @@
  */
 import { patientAgeLabel } from "../../../utils/dateUtils";
 import { formatPhoneNumber } from "../../../utils/phoneNumber";
+import { NO_CONTACT_DETAILS } from "../../../utils/patientContactCopy";
 
 export const patientRowSummary = (
   age: number | null,
   gender: string,
   phone?: string,
   email?: string,
+  missingContact = NO_CONTACT_DETAILS,
 ): string =>
   [
     patientAgeLabel(age),
@@ -32,7 +34,7 @@ export const patientRowSummary = (
     // A PART, never a fallback for the whole line. The front desk needs to see that there is no way to
     // reach somebody; treating this as a whole-line fallback would render just "15 years old" for a child
     // with no contact details and hide precisely the fact that matters.
-    (phone && formatPhoneNumber(phone)) || email || 'No contact info',
+    (phone && formatPhoneNumber(phone)) || email || missingContact,
   ]
     .filter(Boolean)
     .join(' • ');

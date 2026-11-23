@@ -48,19 +48,21 @@ interface Props {
 const KIND_LABEL: Partial<Record<ProposalKind, string>> = {
     medication: 'prescription',
     condition: 'diagnosis',
-    labOrder: 'lab order',
 };
 
 const ThingRow: React.FC<{ thing: RecordThing; term: string; onChoose: Props['onChoose'] }> = ({
     thing, term, onChoose,
 }) => {
     const split = splitOnPrefix(thing.label, term);
+    const orderLabel = thing.orderKind === 'imaging' ? 'imaging order'
+        : thing.orderKind === 'laboratory' ? 'lab order' : 'Choose order category';
 
     return (
         <li>
             <button
                 type="button"
                 className="flex w-full items-baseline gap-2 rounded-md border border-border px-2.5 py-2 text-left text-sm hover:bg-accent"
+                aria-label={thing.kind === 'labOrder' ? `${thing.label}, ${orderLabel}` : undefined}
                 onClick={() => onChoose(thing.kind, seedForThing(thing))}
             >
                 <span className="min-w-0 flex-1 truncate">
@@ -76,7 +78,9 @@ const ThingRow: React.FC<{ thing: RecordThing; term: string; onChoose: Props['on
                     choosing the kind, so a row that does not name it asks the clinician to file
                     something without telling them what.
                 */}
-                <span className="shrink-0 text-xs text-muted-foreground">{KIND_LABEL[thing.kind]}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                    {thing.kind === 'labOrder' ? orderLabel : KIND_LABEL[thing.kind]}
+                </span>
             </button>
         </li>
     );

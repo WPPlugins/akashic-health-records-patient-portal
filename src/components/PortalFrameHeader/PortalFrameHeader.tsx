@@ -227,6 +227,7 @@ export const PortalFrameHeader = ({
            A patient with ONE practice keeps the link: a chevron that opens a list of one implies
           somewhere else to be, which is worse than no chevron at all. Staff keep it too — the hook
           reports `canSwitch: false` when its provider is absent. */}
+      <div className="ak-frame-brand flex min-w-0 items-center gap-2.5">
       <BrandLockup practiceName={practiceName}>
         {practiceName ? (<>
         {/* Organization marks are always round. A logo sits inside the disc; a practice without one
@@ -279,8 +280,7 @@ export const PortalFrameHeader = ({
             from an ancestor and only looked left because the name filled its box. Spencer,
             2026-09-08 - the sign-in screen is the one place anything centres. */}
         <span className="flex min-w-0 flex-col text-left">
-          {/* The staff chrome's brand is the deck's 14px. On a phone the front-desk search is an icon, so the name fits, truncated. */}
-          <span className={`truncate font-medium ${contactRow ? "text-foreground text-[15px] sm:text-[18px]" : "text-ink-strong text-[14px]"}`}>{practiceName}</span>
+          <span className={`ak-frame-practice-name truncate font-medium ${contactRow ? "text-foreground text-[15px] sm:text-[18px]" : "text-ink-strong text-[14px]"}`}>{practiceName}</span>
           {practiceAddress ? (
             <span className="hidden truncate text-xs text-muted-foreground lg:inline">
               {practiceAddress}
@@ -293,6 +293,7 @@ export const PortalFrameHeader = ({
           <img src={assetUrl("logo.png")} alt="Akashic Health Records" className="h-[30px] w-auto" />
         )}
       </BrandLockup>
+      </div>
 
       {/* Constraint 2 — a <span>, never a heading. */}
       {titleLine ? (

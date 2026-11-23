@@ -11,10 +11,9 @@ import {
   formatDateForDisplay,
   getDaysDifference,
 } from "../../../lib/utils";
-import {
-  getAppointmentPractitionerName,
-  getAppointmentSpecialty,
-} from "./WorkspaceAppointmentDetail.tsx";
+import { getAppointmentPractitionerName } from "./WorkspaceAppointmentDetail.tsx";
+import { usePortalClinicians } from "../../../hooks/usePracticeClinicians";
+import { appointmentPractitionerTitle } from "../../../utils/appointmentParticipants";
 
 const startMs = (appointment: Appointment) =>
   appointment.start ? new Date(appointment.start).getTime() : 0;
@@ -34,6 +33,7 @@ export default function WorkspaceAppointments({
   onOpenAppointment: (appointment: Appointment) => void;
 }) {
   const { wpOrganization } = useAuthServiceContext();
+  const practitioners = usePortalClinicians();
   const { loading, error, answered, listIsThisPatients, appointmentsList } =
     useFhirAppointments();
   // The shared split files cancelled visits as past; here they have their own section, so they are listed once.
@@ -73,6 +73,9 @@ export default function WorkspaceAppointments({
     );
   }
 
+  const titleOf = (appointment: Appointment) =>
+    appointmentPractitionerTitle(appointment, practitioners, wpOrganization.current?.id);
+
   const renderRow = (appointment: Appointment) => (
     <button
       key={appointment.id}
@@ -83,9 +86,7 @@ export default function WorkspaceAppointments({
       <div className="font-medium">
         {getAppointmentPractitionerName(appointment.participant)}
       </div>
-      <div className="text-sm text-secondary">
-        {getAppointmentSpecialty(appointment)}
-      </div>
+      {titleOf(appointment) && <div className="text-sm text-secondary">{titleOf(appointment)}</div>}
       <div className="mt-1 flex flex-wrap gap-4 text-xs text-secondary">
         {appointment.start && (
           <>

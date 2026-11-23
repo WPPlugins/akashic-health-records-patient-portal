@@ -12,6 +12,10 @@ class AKASHERE_Menu {
         add_action('admin_notices', array($this, 'render_activated_notice'));
     }
 
+    private function menu_label() {
+        return esc_html__('Akashic Health Records Patient Portal', 'akashic-health-records-patient-portal');
+    }
+
     // WordPress says only "Plugin activated", so the first admin screen after it points to setup. Shown once.
     public function render_activated_notice() {
         if (!get_transient(self::ACTIVATED_FLAG) || !current_user_can('manage_options')) {
@@ -24,10 +28,13 @@ class AKASHERE_Menu {
             return;
         }
 
+        $menu_label = $this->menu_label();
         printf(
             '<div class="notice notice-success is-dismissible"><p><strong>%s</strong> %s</p><p><a class="button button-primary" href="%s">%s</a></p></div>',
-            esc_html__('Akashic Health Records is installed.', 'akashic-health-records-patient-portal'),
-            esc_html__('Next, set up your practice: open Akashic Health Records in the menu on the left, or use the button below.', 'akashic-health-records-patient-portal'),
+            /* translators: %s is the plugin menu label. */
+            sprintf(esc_html__('%s is installed.', 'akashic-health-records-patient-portal'), $menu_label),
+            /* translators: %s is the plugin menu label. */
+            sprintf(esc_html__('Next, set up your practice. Open %s in the menu on the left, or use the button below.', 'akashic-health-records-patient-portal'), $menu_label),
             esc_url(admin_url('admin.php?page=' . self::SLUG)),
             esc_html__('Set up your practice', 'akashic-health-records-patient-portal')
         );
@@ -37,9 +44,10 @@ class AKASHERE_Menu {
         $capability = 'manage_options';
         $slug = self::SLUG;
 
+        $menu_label = $this->menu_label();
         add_menu_page(
-            esc_html__('Akashic Health Records Patient Portal', 'akashic-health-records-patient-portal'),
-            esc_html__('Akashic Health Records Patient Portal', 'akashic-health-records-patient-portal'),
+            $menu_label,
+            $menu_label,
             $capability,
             $slug,
             [ $this, 'menu_page_template' ],

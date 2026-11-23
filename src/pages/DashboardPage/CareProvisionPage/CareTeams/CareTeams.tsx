@@ -1,3 +1,5 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
+import { patientAccountLabel } from "../../../../utils/patientAccountLabel";
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { CareTeam } from "fhir/r4";
@@ -21,7 +23,7 @@ import { CLINICIAN_SEAT_REQUIRED_REASON } from "../../../../utils/recordEditabil
 
 const CareTeams = () => {
   const navigate = useNavigate();
-  const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const { userRole, USER_ROLES, practitionerRoles, actingAs } = useAuthServiceContext();
   const viewerIsPatient = useViewerIsPatient();
   const { loading: teamsLoading, error, answered, careTeamsList } = useFhirCareTeams();
   // A read that has not answered is still loading, never an empty list.
@@ -112,7 +114,7 @@ const CareTeams = () => {
     <div>
       <div className="flex justify-between items-center">
         <div className="mb-2 lg:mb-0 sm:mb-0">
-          <h2 className="font-bold text-xl">Care Team</h2>
+          <h2 className="font-bold text-xl">{viewerIsPatient ? patientAccountLabel(PATIENT_PAGE_LABELS["care-teams"], actingAs) : "Care Team"}</h2>
           <p className="text-sm">
             {/* 🔻 The patient line also said "your care team shared by your care team" — the same noun
                 twice, which was already wrong before anyone asked who was reading it. */}

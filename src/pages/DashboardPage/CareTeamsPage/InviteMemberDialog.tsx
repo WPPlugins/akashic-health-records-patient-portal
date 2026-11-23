@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "../../../components/ui/button";
 import {
@@ -85,6 +85,7 @@ const OUTSIDE_PRACTITIONER_INVITE_ENABLED = true;
 
 interface InviteMemberDialogProps {
   teamId: string;
+  members?: ReadonlyArray<Pick<TeamMembership, "memberRef" | "state">>;
   /** True when the OWNING PATIENT is inviting; false when a team practitioner is referring. */
   patientInitiated: boolean;
   resolveInvitee: (query: ResolveInviteeQuery) => Promise<ResolveInviteeResponse>;
@@ -149,6 +150,7 @@ const RelatedPersonOption = ({ relatedPerson }: { relatedPerson: RelatedPerson }
 
 export const InviteMemberDialog = ({
   teamId,
+  members,
   patientInitiated,
   inviteMember,
   resolveInvitee,
@@ -169,6 +171,9 @@ export const InviteMemberDialog = ({
   const {
     appointmentsList,
     loading: appointmentsLoading,
+    reading: appointmentsReading,
+    error: appointmentsError,
+    listIsThisPatients,
     loadAppointments,
   } = useFhirAppointments({ autoLoad: false });
   const { fetchPractitioner } = usePractitionerServiceContext();
@@ -202,11 +207,19 @@ export const InviteMemberDialog = ({
 
   // Lazy-load the patient's own appointments only once the dialog is open and the practitioner tab
   // is (or becomes) active - appointments are what defines a practitioner "care relationship" here.
+  // Asked once per opening, then again while the list is still not this patient's: a first ask made
+  // before the patient was known, or an answer the shared list dropped, would otherwise leave the
+  // picker loading. A failed read waits for Try again or the next opening.
+  const askedThisOpening = useRef(false);
   useEffect(() => {
-    if (open && mode === "practitioner") {
-      void loadAppointments();
-    }
-  }, [open, mode, loadAppointments]);
+    if (!open) askedThisOpening.current = false;
+  }, [open]);
+  useEffect(() => {
+    if (!open || mode !== "practitioner" || appointmentsReading) return;
+    if (askedThisOpening.current && (appointmentsError || listIsThisPatients)) return;
+    askedThisOpening.current = true;
+    void loadAppointments();
+  }, [open, mode, appointmentsReading, appointmentsError, listIsThisPatients, loadAppointments]);
 
   // Every distinct Practitioner/{id} actor across the patient's appointments (past + upcoming -
   // useFhirAppointments doesn't filter by status or date), keyed by id, keeping the first non-empty
@@ -401,7 +414,14 @@ export const InviteMemberDialog = ({
             </TabsList>
 
             <TabsContent value="practitioner" className="space-y-3">
-              {appointmentsLoading ? (
+              {appointmentsError ? (
+                <div className="space-y-1">
+                  <p className="text-sm text-destructive">{appointmentsError}</p>
+                  <Button className="btn btn-blue-ghost-sm" size="sm" variant="outline" disabled={appointmentsReading} onClick={() => void loadAppointments()}>
+                    Try again
+                  </Button>
+                </div>
+              ) : appointmentsLoading || !listIsThisPatients ? (
                 <div className="flex justify-center py-6">
                   <AppSpinner />
                 </div>
@@ -437,6 +457,7 @@ export const InviteMemberDialog = ({
               ) : (
               <InviteOutsidePractitioner
                 teamId={teamId}
+                members={members}
                 patientInitiated={patientInitiated}
                 resolveInvitee={resolveInvitee}
                 inviteMember={inviteMember}

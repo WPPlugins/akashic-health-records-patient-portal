@@ -246,7 +246,7 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
         {step.kind === "email" && (
           <form onSubmit={onEmail} noValidate className="space-y-3">
             <p>
-              Sign in with your Akashic account to answer. It need not use the address the invitation went to.
+              Sign in with the email address we sent this invitation to.
             </p>
             <InputControl
               label="Email"

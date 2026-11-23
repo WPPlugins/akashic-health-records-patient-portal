@@ -15,11 +15,14 @@ import {
 // practice, the invoice's reference and what is owed, and hands the payer to the practice's payment page.
 // "Paid" is only ever the server's answer; coming back from the payment page shows it is being confirmed.
 
+type Confirmation = { kind: 'confirming'; operationId?: string; practiceName?: string };
+
 type Phase =
     | { kind: 'loading' }
     | { kind: 'unreachable' }
+    | Confirmation
     // `resumable`: the stored operation's checkout is live at the provider, to be continued only when asked.
-    | { kind: 'view'; view: PayLinkView; confirming: boolean; resumable?: boolean };
+    | { kind: 'view'; view: PayLinkView; resumable?: boolean };
 
 const CONFIRM_CHECKS = 3;
 const CONFIRM_WAIT_MS = 3000;
@@ -68,18 +71,20 @@ export const InvoicePayPage = () => {
         const mine = ++asked.current;
         return () => alive.current && asked.current === mine;
     };
-    // A clear that fails leaves the envelope stored; the next open asks about that operation again, which is safe.
-    const clear = (value: string) => {
-        try { writePayLinkOperation(value, null); } catch { /* left stored */ }
+    // A terminal answer clears only the operation that it resolves.
+    const clear = (value: string, operationId: string) => {
+        try {
+            if (readPayLinkOperation(value)?.operationId === operationId) writePayLinkOperation(value, null);
+        } catch { /* left stored */ }
     };
 
     // `open` never creates a checkout; it is handed the stored operation id (if any) so it can answer
     // THAT operation's own minimal status alongside the practice/reference/balance view. Only a terminal
     // answer about the stored operation clears it; a live checkout is offered for explicit continuation.
-    const load = useCallback(async () => {
+    const load = useCallback(async (previous?: Confirmation) => {
         const live = ask();
         if (!token) {
-            setPhase({ kind: 'view', view: { state: 'invalid' }, confirming: false });
+            setPhase({ kind: 'view', view: { state: 'invalid' } });
             return;
         }
         let stored: PayLinkOperation | null = null;
@@ -88,25 +93,38 @@ export const InvoicePayPage = () => {
         } catch {
             // Read without an operation; Pay then refuses unsent, since what was stored is unknown.
         }
+        const operationId = previous ? previous.operationId : stored?.operationId;
+        const retryConfirmation = previous !== undefined || (returned && stored !== null);
         try {
-            const view = stored ? await openPayLink(token, stored.operationId) : await openPayLink(token);
+            const view = await openPayLink(token, operationId);
             if (!live()) return;
-            const answered = view.state === 'payable' || view.state === 'paid' ? view.checkout : undefined;
-            const checkout = answered && stored && answered.operationId === stored.operationId ? answered : undefined;
+            const canCheck = view.state === 'payable' || view.state === 'unavailable';
+            const answered = canCheck || view.state === 'paid' ? view.checkout : undefined;
+            const checkout = operationId && answered?.operationId === operationId ? answered : undefined;
             const terminal = checkout?.kind === 'paid' || checkout?.kind === 'expired'
                 || (checkout?.kind === 'refused' && checkout.code !== 'payment_in_progress');
-            if (terminal) clear(token);
+            if (terminal && operationId) clear(token, operationId);
             const stillUnresolved = checkout?.kind === 'pending'
                 || (checkout?.kind === 'refused' && checkout.code === 'payment_in_progress');
+            if ((canCheck && stillUnresolved)
+                || (view.state === 'payable' && returned && !terminal)
+                || (view.state === 'unavailable' && !answered && retryConfirmation)) {
+                setPhase({
+                    kind: 'confirming', operationId,
+                    practiceName: view.practiceName ?? previous?.practiceName,
+                });
+                return;
+            }
             setPhase({
                 kind: 'view', view,
-                confirming: (returned || stillUnresolved) && view.state === 'payable',
                 resumable: checkout?.kind === 'ready' && view.state === 'payable',
             });
         } catch (error) {
             if (!live()) return;
-            if (error instanceof PayLinkUnreachable) setPhase({ kind: 'unreachable' });
-            else throw error;
+            if (!(error instanceof PayLinkUnreachable)) throw error;
+            setPhase(retryConfirmation
+                ? { kind: 'confirming', operationId, practiceName: previous?.practiceName }
+                : { kind: 'unreachable' });
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [openPayLink, returned, token]);
@@ -115,12 +133,11 @@ export const InvoicePayPage = () => {
 
     // Back from the payment page before the practice's processor has told Akashic, or the operation's
     // outcome is still unknown: look again a few times via `open` (status only, never a re-POST of pay).
-    const confirming = phase.kind === 'view' && phase.confirming;
     useEffect(() => {
-        if (!confirming || checks.current >= CONFIRM_CHECKS) return undefined;
-        const timer = window.setTimeout(() => { checks.current += 1; void load(); }, CONFIRM_WAIT_MS);
+        if (phase.kind !== 'confirming' || checks.current >= CONFIRM_CHECKS) return undefined;
+        const timer = window.setTimeout(() => { checks.current += 1; void load(phase); }, CONFIRM_WAIT_MS);
         return () => window.clearTimeout(timer);
-    }, [confirming, load, phase]);
+    }, [load, phase]);
 
     // A stored operation is replayed exactly as first sent; a fresh press stores its envelope before sending.
     // Either way, storage that cannot be read or kept refuses before anything leaves.
@@ -171,8 +188,8 @@ export const InvoicePayPage = () => {
             );
             if (!live()) return;
             if (answer.kind === 'view') {
-                if (!reconciling) clear(token);
-                setPhase({ kind: 'view', view: answer.view, confirming: false });
+                if (!reconciling) clear(token, request.operationId);
+                setPhase({ kind: 'view', view: answer.view });
                 setPaying(false);
                 return;
             }
@@ -185,21 +202,21 @@ export const InvoicePayPage = () => {
                 window.location.assign(outcome.url);
                 return;
             } else if (outcome.kind === 'pending') {
-                setPhase({ kind: 'view', view: shown, confirming: true });
+                setPhase({ kind: 'confirming', operationId: request.operationId, practiceName: shown.practiceName });
             } else if (outcome.kind === 'paid') {
-                clear(token);
-                setPhase({ kind: 'view', view: { state: 'paid', practiceName: shown.practiceName }, confirming: false });
+                clear(token, request.operationId);
+                setPhase({ kind: 'view', view: { state: 'paid', practiceName: shown.practiceName } });
             } else if (outcome.kind === 'expired') {
-                clear(token);
+                clear(token, request.operationId);
                 setPayError('That payment did not go through and nothing was charged. You can pay again.');
-                setPhase({ kind: 'view', view: shown, confirming: false });
+                setPhase({ kind: 'view', view: shown });
             } else if (outcome.kind === 'changed') {
                 // The reviewed view carries the server's new figure and its financial version, so the explicit
                 // fresh press that follows is admitted against what is now shown.
-                clear(token);
+                clear(token, request.operationId);
                 setPayError('The amount owed has changed. Review it below and pay again to continue.');
                 setPhase({
-                    kind: 'view', confirming: false,
+                    kind: 'view',
                     view: { ...shown, amountCents: outcome.remainingCents, currency: outcome.currency, financialVersion: outcome.financialVersion },
                 });
                 if (!outcome.financialVersion) void load();
@@ -209,9 +226,9 @@ export const InvoicePayPage = () => {
                 // About this retry alone: the operation it retried is still unresolved, and kept.
                 setPayError(EARLIER_UNCONFIRMED);
             } else {
-                clear(token);
+                clear(token, request.operationId);
                 setPayError(PAY_REFUSAL[outcome.code] ?? PAY_REFUSAL.payments_unavailable);
-                setPhase({ kind: 'view', view: shown, confirming: false });
+                setPhase({ kind: 'view', view: shown });
             }
         } catch {
             if (!live()) return;
@@ -223,10 +240,10 @@ export const InvoicePayPage = () => {
     const view = phase.kind === 'view' ? phase.view : undefined;
     const closed = view && view.state !== 'payable' ? CLOSED_COPY[view.state] ?? CLOSED_COPY.unavailable : undefined;
     const payable = view?.state === 'payable' ? view : undefined;
-    const waiting = Boolean(payable) && confirming;
+    const practiceName = phase.kind === 'confirming' ? phase.practiceName : view?.practiceName;
 
     return (
-        <PracticeDoorCard organization={doorOf(view?.practiceName)} sub="Invoice payment">
+        <PracticeDoorCard organization={doorOf(practiceName)} sub="Invoice payment">
             <div className="space-y-4">
                 {phase.kind === 'loading' && <p>Opening your invoice...</p>}
 
@@ -247,19 +264,19 @@ export const InvoicePayPage = () => {
                     </>
                 )}
 
-                {waiting && (
+                {phase.kind === 'confirming' && (
                     <>
                         <Heading level={1}>Confirming your payment</Heading>
-                        <p>The practice&apos;s payment provider is confirming it. This usually takes a few moments.</p>
+                        <p>We&apos;re checking the status of your payment.</p>
                         {checks.current >= CONFIRM_CHECKS && (
-                            <button type="button" className="btn btn-blue-ghost" onClick={() => { checks.current = 0; void load(); }}>
+                            <button type="button" className="btn btn-blue-ghost" onClick={() => { checks.current = 0; void load(phase); }}>
                                 Check again
                             </button>
                         )}
                     </>
                 )}
 
-                {payable && !waiting && phase.kind === 'view' && phase.resumable && (
+                {payable && phase.kind === 'view' && phase.resumable && (
                     <>
                         <Heading level={1}>Your payment is ready</Heading>
                         <p>A payment page was already opened for this invoice. Continue to it; nothing new is started.</p>
@@ -270,7 +287,7 @@ export const InvoicePayPage = () => {
                     </>
                 )}
 
-                {payable && !waiting && !(phase.kind === 'view' && phase.resumable) && (
+                {payable && !(phase.kind === 'view' && phase.resumable) && (
                     <>
                         <Heading level={1}>Pay your invoice</Heading>
                         <dl className="ak-facts">

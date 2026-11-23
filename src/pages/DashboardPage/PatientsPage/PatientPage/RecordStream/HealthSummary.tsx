@@ -19,9 +19,9 @@ import { ResourceListStatus } from "../../../../../components/ui/resource-list-s
 import { Skeleton } from "../../../../../components/ui/skeleton";
 import { healthSummary, immunizationRows, medicinesNotCurrent, type SummaryRow } from "../../../../../utils/patientHealthSummary";
 import { ConditionRecordLinks } from "../../../../../components/ConditionRecordLinks/ConditionRecordLinks";
-import { isOrglessPatientsHost } from "../../../../../utils/hostedMount";
+import { withPlainTestNames } from "../../../../../utils/plainTestName";
 import { allergiesEmptyTitle, procedureRows, recentEmptyTitle, recentProcedures, recentResults, recentVaccines, recentVisits, resultRows, visitRows, visitsEmptyTitle } from "../../../../../utils/recordHeadings";
-import type { RecordEvent } from "../../../../../utils/patientRecordStream";
+import { READINGS_DAY_PATH, type RecordEvent } from "../../../../../utils/patientRecordStream";
 import { PATIENT_RECORD_DESTINATIONS } from "../../../patientRecordNav";
 
 /**
@@ -318,7 +318,7 @@ export const HealthSummary = ({ stream }: { stream?: RecordHeadingsStream }) => 
             ...(stream ? [{
                 key: "results",
                 label: "Test results",
-                rows: resultRows(results.recent),
+                rows: resultRows(results.recent.map(withPlainTestNames)),
                 older: results.older.length,
                 emptyTitle: recentEmptyTitle(results.older.length, "test results"),
                 opens: true,
@@ -470,8 +470,6 @@ export const HealthSummary = ({ stream }: { stream?: RecordHeadingsStream }) => 
                                 size="compact"
                                 className="ak-card ahr-rs-none"
                                 title={availableRecordEmpty(section.emptyTitle ?? "None recorded", recordStanding, freshnessOf[section.key] ?? "fresh")}
-                                // A personal account has no practice to ask; its records come from other health systems.
-                                description={isOrglessPatientsHost() ? "Missing something? Bring in records from another health system." : "Ask your practice to add anything that is missing."}
                             />
                         ) : null
                     ) : (
@@ -487,6 +485,12 @@ export const HealthSummary = ({ stream }: { stream?: RecordHeadingsStream }) => 
                     {OPENS[section.key] && (
                         <Link to={OPENS[section.key] as string} className="ak-link ahr-rs-head-open">
                             Open {section.label}
+                            <ChevronRight aria-hidden="true" />
+                        </Link>
+                    )}
+                    {section.key === "results" && (
+                        <Link to={READINGS_DAY_PATH} className="ak-link ahr-rs-head-open">
+                            Open Readings &amp; measurements
                             <ChevronRight aria-hidden="true" />
                         </Link>
                     )}

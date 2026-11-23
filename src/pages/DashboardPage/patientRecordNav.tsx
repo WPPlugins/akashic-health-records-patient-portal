@@ -1,6 +1,7 @@
 import React from "react";
 import { FileText, History } from "lucide-react";
-import type { SidebarMenuItem } from "./patientNav.tsx";
+import { PATIENT_PAGE_LABELS } from "./patientPageLabels";
+import { MY_PROFILE_PATH, type SidebarMenuItem } from "./patientNav.tsx";
 import { PATIENT_RECORD_SECTIONS } from "./PatientsPage/PatientPage/patientRecordSections.ts";
 
 /**
@@ -40,33 +41,30 @@ const documentIcon = <FileText className="size-5" />;
  * its `alsoClaims` (still reachable, but the stream is where the patient meets it).
  */
 export const PATIENT_RECORD_DESTINATIONS: PatientRecordDestination[] = [
-  // Under My Profile in the approved deck: "Dashboard › My Profile › Family health history".
-  { id: "family-history", label: "Family health history", to: FAMILY_HISTORY_PATH, crumbParent: "/dashboard/profile" },
-  { id: "allergy-intolerances", label: "Allergies", to: "/dashboard/patient/clinical/allergy-intolerances" },
-  { id: "conditions", label: "Conditions", to: "/dashboard/patient/clinical/conditions" },
-  { id: "procedures", label: "Procedures & surgery", to: "/dashboard/patient/clinical/procedures" },
-  { id: "adverse-events", label: "Bad reactions", to: "/dashboard/patient/clinical/adverse-events" },
-  { id: "clinical-impressions", label: "Notes from your visits", to: "/dashboard/patient/clinical/clinical-impressions" },
-  { id: "detected-issues", label: "Warnings", to: "/dashboard/patient/clinical/detected-issues" },
+  { id: "family-history", label: PATIENT_PAGE_LABELS["family-history"], to: FAMILY_HISTORY_PATH, crumbParent: MY_PROFILE_PATH },
+  { id: "allergy-intolerances", label: PATIENT_PAGE_LABELS["allergy-intolerances"], to: "/dashboard/patient/clinical/allergy-intolerances" },
+  { id: "conditions", label: PATIENT_PAGE_LABELS["conditions"], to: "/dashboard/patient/clinical/conditions" },
+  { id: "procedures", label: PATIENT_PAGE_LABELS["procedures"], to: "/dashboard/patient/clinical/procedures" },
+  { id: "adverse-events", label: PATIENT_PAGE_LABELS["adverse-events"], to: "/dashboard/patient/clinical/adverse-events" },
+  { id: "clinical-impressions", label: PATIENT_PAGE_LABELS["clinical-impressions"], to: "/dashboard/patient/clinical/clinical-impressions" },
+  { id: "detected-issues", label: PATIENT_PAGE_LABELS["detected-issues"], to: "/dashboard/patient/clinical/detected-issues" },
 
-  { id: "clinical-results", label: "Test results", to: "/dashboard/patient/diagnostics/diagnostics-reports" },
-  { id: "personal-readings", label: "Readings & measurements", to: "/dashboard/patient/diagnostics/observations" },
-  { id: "imaging-studies", label: "Scans & X-rays", to: "/dashboard/patient/diagnostics/imaging-studies" },
-  { id: "media", label: "Photos & recordings", to: "/dashboard/patient/diagnostics/media" },
-  { id: "body-structures", label: "Body sites", to: "/dashboard/patient/diagnostics/body-structures" },
+  { id: "clinical-results", label: PATIENT_PAGE_LABELS["clinical-results"], to: "/dashboard/patient/diagnostics/diagnostics-reports" },
+  { id: "personal-readings", label: PATIENT_PAGE_LABELS["personal-readings"], to: "/dashboard/patient/diagnostics/observations" },
+  { id: "imaging-studies", label: PATIENT_PAGE_LABELS["imaging-studies"], to: "/dashboard/patient/diagnostics/imaging-studies" },
+  { id: "media", label: PATIENT_PAGE_LABELS["media"], to: "/dashboard/patient/diagnostics/media" },
+  { id: "body-structures", label: PATIENT_PAGE_LABELS["body-structures"], to: "/dashboard/patient/diagnostics/body-structures" },
 
-  { id: "medication-requests", label: "Prescriptions", to: "/dashboard/patient/medications/medication-requests" },
-  { id: "medication-statements", label: "Medicines you told us about", to: "/dashboard/patient/medications/medication-statements" },
-  { id: "medication-administrations", label: "Medicines given to you", to: "/dashboard/patient/medications/medication-administrations" },
-  { id: "medication-dispenses", label: "Medicines supplied", to: "/dashboard/patient/medications/medication-dispenses" },
-  { id: "immunizations", label: "Vaccinations", to: "/dashboard/patient/medications/immunizations" },
-  { id: "immunization-recommendations", label: "Vaccinations due", to: "/dashboard/patient/medications/immunization-recommendations" },
-  { id: "immunization-evaluations", label: "Vaccine dose checks", to: "/dashboard/patient/medications/immunization-evaluations" },
+  { id: "medication-requests", label: PATIENT_PAGE_LABELS["medication-requests"], to: "/dashboard/patient/medications/medication-requests" },
+  { id: "medication-statements", label: PATIENT_PAGE_LABELS["medication-statements"], to: "/dashboard/patient/medications/medication-statements" },
+  { id: "medication-administrations", label: PATIENT_PAGE_LABELS["medication-administrations"], to: "/dashboard/patient/medications/medication-administrations" },
+  { id: "medication-dispenses", label: PATIENT_PAGE_LABELS["medication-dispenses"], to: "/dashboard/patient/medications/medication-dispenses" },
+  { id: "immunizations", label: PATIENT_PAGE_LABELS["immunizations"], to: "/dashboard/patient/medications/immunizations" },
+  { id: "immunization-recommendations", label: PATIENT_PAGE_LABELS["immunization-recommendations"], to: "/dashboard/patient/medications/immunization-recommendations" },
+  { id: "immunization-evaluations", label: PATIENT_PAGE_LABELS["immunization-evaluations"], to: "/dashboard/patient/medications/immunization-evaluations" },
 
-  { id: "care-plans", label: "Care plans", to: "/dashboard/patient/care-provision/care-plans" },
-  // Its own page in the patient's navigation (Spencer, 2026-09-02: care plans and goals "separated into
-  // their own pages"), and the deck trails it "Dashboard > Goals".
-  { id: "goals", label: "Goals", to: "/dashboard/patient/care-provision/goals", crumbParent: "/dashboard" },
+  { id: "care-plans", label: PATIENT_PAGE_LABELS["care-plans"], to: "/dashboard/patient/care-provision/care-plans" },
+  { id: "goals", label: PATIENT_PAGE_LABELS["goals"], to: "/dashboard/patient/care-provision/goals", crumbParent: "/dashboard" },
   // "CLINICAL care team", not "care team". Collaboration Teams is a different product surface, and
   // the two were one word apart in both the label AND the URL until 2026-09-02. Spencer ruled on
   // 2026-08-13 that "care-teams should be collaboration-teams unless you're looking at a true FHIR
@@ -74,24 +72,24 @@ export const PATIENT_RECORD_DESTINATIONS: PatientRecordDestination[] = [
   // one, which is the true FHIR CareTeam, keeps the name it earns.
   // The label feeds the drawer, the record's own browse list and the breadcrumb from this single
   // table, so the three cannot disagree about which of the two a patient is looking at.
-  { id: "care-teams", label: "Your clinical care team", to: "/dashboard/patient/care-provision/care-teams" },
-  { id: "outside-providers", label: "Other providers you see", to: "/dashboard/patient/care-provision/outside-providers" },
-  { id: "nutrition-orders", label: "Diet & nutrition", to: "/dashboard/patient/care-provision/nutrition-orders" },
-  { id: "risk-assessments", label: "Risk assessments", to: "/dashboard/patient/care-provision/risk-assessments" },
-  { id: "vision-prescriptions", label: "Glasses & contacts", to: "/dashboard/patient/care-provision/vision-prescriptions" },
+  { id: "care-teams", label: PATIENT_PAGE_LABELS["care-teams"], to: "/dashboard/patient/care-provision/care-teams" },
+  { id: "outside-providers", label: PATIENT_PAGE_LABELS["outside-providers"], to: "/dashboard/patient/care-provision/outside-providers" },
+  { id: "nutrition-orders", label: PATIENT_PAGE_LABELS["nutrition-orders"], to: "/dashboard/patient/care-provision/nutrition-orders" },
+  { id: "risk-assessments", label: PATIENT_PAGE_LABELS["risk-assessments"], to: "/dashboard/patient/care-provision/risk-assessments" },
+  { id: "vision-prescriptions", label: PATIENT_PAGE_LABELS["vision-prescriptions"], to: "/dashboard/patient/care-provision/vision-prescriptions" },
 
-  { id: "devices", label: "Devices", to: "/dashboard/patient/device-data/devices" },
-  { id: "device-use-statements", label: "Devices you use", to: "/dashboard/patient/device-data/device-use-statements" },
-  { id: "device-requests", label: "Devices ordered for you", to: "/dashboard/patient/device-data/device-requests" },
+  { id: "devices", label: PATIENT_PAGE_LABELS["devices"], to: "/dashboard/patient/device-data/devices" },
+  { id: "device-use-statements", label: PATIENT_PAGE_LABELS["device-use-statements"], to: "/dashboard/patient/device-data/device-use-statements" },
+  { id: "device-requests", label: PATIENT_PAGE_LABELS["device-requests"], to: "/dashboard/patient/device-data/device-requests" },
 
   // Reachable, but no longer offered as a row: the record's own index IS the stream of visits, and a
   // flat list of those same visits with nothing to open is what the stream replaced. Both stay in this
   // table so each page still has a name for its breadcrumb rather than a humanised URL slug.
-  { id: "encounters", label: "Visits", to: "/dashboard/patient/management/encounters" },
-  { id: "episodes-of-care", label: "Courses of care", to: "/dashboard/patient/management/episodes-of-care" },
+  { id: "encounters", label: PATIENT_PAGE_LABELS["encounters"], to: "/dashboard/patient/management/encounters" },
+  { id: "episodes-of-care", label: PATIENT_PAGE_LABELS["episodes-of-care"], to: "/dashboard/patient/management/episodes-of-care" },
 
-  { id: "documents", label: "Documents", to: "/dashboard/patient/documents" },
-  { id: "questionnaire-responses", label: "Forms you filled in", to: "/dashboard/patient/questionnaire-responses" },
+  { id: "documents", label: PATIENT_PAGE_LABELS["documents"], to: "/dashboard/patient/documents" },
+  { id: "questionnaire-responses", label: PATIENT_PAGE_LABELS["questionnaire-responses"], to: "/dashboard/patient/questionnaire-responses" },
   // INSURANCE IS NOT A RECORD DESTINATION, 2026-08-30. "Insurance stops pretending to be part of the
   // record" - and Spencer's 08-29 ruling gave it a door of its own on the patient home, which is how a
   // patient reaches it now. Leaving it here gave the same screen two routes in with two different names:
@@ -103,11 +101,10 @@ export const PATIENT_RECORD_DESTINATIONS: PatientRecordDestination[] = [
   // awareness tool, so it is deliberately mounted outside it. Tidying the path to match would 404.
   {
     id: "my-history",
-    label: "My record activity",
+    label: PATIENT_PAGE_LABELS["my-history"],
     to: "/dashboard/my-history",
     icon: <History className="size-5" />,
-    // The deck crumbs it "Dashboard › My Profile › My record activity".
-    crumbParent: "/dashboard/profile",
+    crumbParent: MY_PROFILE_PATH,
   },
 ];
 
@@ -121,7 +118,7 @@ const offeredBy = (owns: string[]): PatientRecordDestination[] =>
  * The record's children in the navigation drawer.
  *
  * A section holding several destinations becomes an expandable group. A section holding ONE becomes
- * a plain row carrying the SECTION's label, because a disclosure that reveals a single row is a
+ * a plain row carrying the destination's label, because a disclosure that reveals a single row is a
  * click that tells the patient nothing.
  */
 export const patientRecordNavItems = (navigate: (to: string) => void): SidebarMenuItem[] =>
@@ -134,7 +131,7 @@ export const patientRecordNavItems = (navigate: (to: string) => void): SidebarMe
       return [
         {
           id: only.id,
-          label: section.label,
+          label: only.label,
           icon: only.icon ?? documentIcon,
           to: only.to,
           activeMatch: "prefix",
@@ -210,6 +207,6 @@ export const patientRecordBreadcrumbs = (): Record<string, { label: string; pare
   ),
   // The record remains a parent link when a visit is open, including on a phone.
   "/dashboard/patient/visit/:visitId": { label: "Visit", parent: "/dashboard/patient" },
-  "/dashboard/patient/result/:resultId": { label: "My Visits & Results", parent: "/dashboard" },
+  "/dashboard/patient/result/:resultId": { label: PATIENT_PAGE_LABELS["my-records"], parent: "/dashboard" },
   [`${FAMILY_HISTORY_PATH}/:familyHistoryId`]: { label: "Relative", parent: FAMILY_HISTORY_PATH },
 });

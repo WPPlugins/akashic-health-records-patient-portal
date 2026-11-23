@@ -4,6 +4,7 @@ import { useOwnEntryAnswer } from './useOwnEntryAnswer';
 import { OWN_ENTRY_PRODUCERS } from '../utils/conditionContentClass';
 import { isSaveRetired, isSaveTimedOut, outcomeUnknown, SaveRetiredError, SaveTimedOutError, useSaveScope, type SaveTransport } from '../utils/saveOperation';
 import type { EntrySource } from '../utils/ownEntryBody';
+import { useVisitNoteWriteAccess, withVisitNoteTransport } from '../pages/DashboardPage/ClinicianOverviewPage/visitNoteWriteAccess';
 
 // Search cannot disprove an order whose POST answer was lost. Keep its hold when the dialog closes.
 const sentOrders = new Map<string, object>();
@@ -25,6 +26,8 @@ export const orderOutcomeUnknown = (error: unknown): boolean => {
 export function useOrderPlacement(family: 'diagnostic' | 'referral', patientId: string, encounterId: string | undefined,
     open: boolean, owns: () => boolean = () => true) {
     const auth = useAuthServiceContext();
+    const writeAccess = useVisitNoteWriteAccess();
+    const paused = writeAccess?.allowed === false;
     const key = JSON.stringify([family, auth.currentUser?.fhir?.id,
         auth.currentOrganization?.id ?? auth.wpOrganization?.current?.id, auth.userRole, patientId, encounterId]);
     const opening = useRef({ key, open });
@@ -37,12 +40,13 @@ export function useOrderPlacement(family: 'diagnostic' | 'referral', patientId: 
     const preparing = useRef<object>();
     const place = async <T,>(send: (transport: SaveTransport, source: EntrySource | undefined) => Promise<T>): Promise<T> => {
         if (!open || !isCurrent() || preparing.current === ours || sentOrders.has(key)) throw new SaveRetiredError();
+        writeAccess?.admit();
         const operation = scope.start();
         const source = ownEntry.source;
         const sent = {};
         let didSend = false;
         preparing.current = ours;
-        const transport: SaveTransport = {
+        const transport = withVisitNoteTransport({
             ...operation.transport,
             admit: () => {
                 operation.admit();
@@ -53,10 +57,10 @@ export function useOrderPlacement(family: 'diagnostic' | 'referral', patientId: 
                 sentOrders.set(key, sent);
                 notify();
             },
-        };
+        }, writeAccess);
         try {
             const answer = await operation.step(() => send(transport, source), true);
-            transport.admit();
+            transport.admit('answer');
             if (sentOrders.get(key) === sent) { sentOrders.delete(key); notify(); }
             ownEntry.clear();
             return answer;
@@ -70,5 +74,5 @@ export function useOrderPlacement(family: 'diagnostic' | 'referral', patientId: 
             operation.retire();
         }
     };
-    return { ownEntry, held, place, isCurrent, owner: key };
+    return { ownEntry, held, paused, place, isCurrent, owner: key };
 }

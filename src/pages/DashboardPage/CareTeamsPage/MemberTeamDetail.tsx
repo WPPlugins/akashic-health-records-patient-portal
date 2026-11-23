@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { MessageSquare } from "lucide-react";
 import {
@@ -13,6 +13,7 @@ import {
 import { STATE_LABELS } from "../../../services";
 import type { MemberActionType, TeamMembership } from "../../../services";
 import type { OtherTeam } from "../../../utils/collaborationTeamSides";
+import type { TeamMessageAccess } from "../../../utils/collabTeamSummaries";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { MemberIdentity } from "./MemberIdentity";
 import { MemberAffiliation } from "./MemberAffiliation";
@@ -22,18 +23,21 @@ import { TeamAppointmentsSection } from "../../../components/CollaborationTeam/T
 interface MemberTeamDetailProps {
   other: OtherTeam;
   unread?: number;
+  messageAccess: TeamMessageAccess;
   memberAction: (teamId: string, memberRef: string, action: MemberActionType) => Promise<TeamMembership>;
   onLeft: () => Promise<void> | void;
   /** The reader's own name, for the initials on their row. */
   myName?: string;
 }
 
-// Somebody else's team: the same people and conversation, without invite, approve or deny, and always a way out.
-export const MemberTeamDetail = ({ other, unread = 0, memberAction, onLeft, myName = "You" }: MemberTeamDetailProps) => {
+// A member can view the roster and leave when access has been confirmed.
+export const MemberTeamDetail = ({ other, unread = 0, messageAccess, memberAction, onLeft, myName = "You" }: MemberTeamDetailProps) => {
   const { team, mine, ownerName } = other;
   const [confirming, setConfirming] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const messagesReadable = messageAccess === "read";
+  useEffect(() => { if (!messagesReadable) setConfirming(false); }, [messagesReadable]);
 
   const waiting = team.members.filter((member) => member.state === "pending-patient-approval");
   const members = team.members.filter(
@@ -41,6 +45,7 @@ export const MemberTeamDetail = ({ other, unread = 0, memberAction, onLeft, myNa
   );
 
   const leave = async () => {
+    if (!messagesReadable) return;
     setLeaving(true);
     setError(null);
     try {
@@ -58,8 +63,14 @@ export const MemberTeamDetail = ({ other, unread = 0, memberAction, onLeft, myNa
     <div className="team-detail">
       <Link to={`/dashboard/messages?teamId=${team.teamId}`} className="ahr-link-panel team-conversation-link">
         <MessageSquare size={16} aria-hidden="true" /> Go to the conversation
-        {unread > 0 && <span className="ahr-count-badge team-conversation-count">{unread}</span>}
+        {messagesReadable && unread > 0 && <span className="ahr-count-badge team-conversation-count">{unread}</span>}
       </Link>
+      {messageAccess === "refused" && (
+        <p className="text-sm text-muted-foreground">You don&rsquo;t have access to this team&rsquo;s messages.</p>
+      )}
+      {messageAccess === "failed" && (
+        <p className="text-sm text-muted-foreground">We couldn&rsquo;t check access to this team&rsquo;s messages.</p>
+      )}
 
       {/* The visits this member has been asked to join with this team, from their own invitations. */}
       <TeamAppointmentsSection teamId={team.teamId} source={{ kind: "invitee" }} />
@@ -122,7 +133,7 @@ export const MemberTeamDetail = ({ other, unread = 0, memberAction, onLeft, myNa
         </div>
       </section>
 
-      <section className="team-section" aria-label="Your place in it">
+      {messagesReadable && <section className="team-section" aria-label="Your place in it">
         <p className="team-section-label ak-caption">Your place in it</p>
         <p className="team-section-text">
           {ownerName} decides who else is in this team. You can leave it whenever you like.
@@ -137,10 +148,10 @@ export const MemberTeamDetail = ({ other, unread = 0, memberAction, onLeft, myNa
             Leave this team
           </button>
         </div>
-      </section>
+      </section>}
 
       <AlertDialog
-        open={confirming}
+        open={confirming && messagesReadable}
         onOpenChange={(open) => {
           if (!leaving) setConfirming(open);
         }}

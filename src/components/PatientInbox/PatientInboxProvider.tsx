@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
+  useAuthServiceContext,
   useCollaborationTeamServiceContext,
   useCommunicationServiceContext,
   usePatientServiceContext,
@@ -9,6 +10,8 @@ import { useCollabTeamSummaries } from "../../hooks/useCollabTeamSummaries";
 import { useMyProxies } from "../../hooks/useMyProxies";
 import { teamMessagingRefusal } from "../../utils/teamMessagingRefusal";
 import { countPatientInboxUnread } from "../../utils/patientInboxUnread";
+import { threadLastActivity } from "../../utils/threadSummary";
+import { teamMessageAccess } from "../../utils/collabTeamSummaries";
 import { PatientInboxContext, type PatientInboxTeam, type PatientInboxValue } from "./patientInboxContext";
 import type { CollaborationTeam } from "../../services/collaborationTeam";
 import { onViewerChange, viewerEpoch } from "../../utils/writeThroughHold";
@@ -30,23 +33,27 @@ const timeOf = (stamp?: string): number => {
 
 // One place owns the patient's teams and unread count, so the header and the Inbox tab cannot differ.
 export const PatientInboxProvider = ({ children }: { children: ReactNode }) => {
+  const { actingAs } = useAuthServiceContext();
   const { listTeams } = useCollaborationTeamServiceContext();
   const { patientState } = usePatientServiceContext();
-  const { patientUnreadMessages } = useCommunicationServiceContext();
+  const { patientUnreadMessages, patientCommunicationRequests, getCommunicationThread,
+    communicationDataLoaded, threadListingState } = useCommunicationServiceContext();
 
   const { proxies } = useMyProxies();
 
   const [listedTeams, setTeams] = useState<PatientInboxTeam[]>([]);
   const [teamsLoading, setTeamsLoading] = useState(true);
   const [teamsError, setTeamsError] = useState<string | null>(null);
+  const [teamsReadFor, setTeamsReadFor] = useState<number>();
   const [openTeamId, setOpenTeamId] = useState<string | null>(null);
   const listedRef = useRef(listedTeams);
   listedRef.current = listedTeams;
-  // Whose inbox this is: the viewer and the patient. Each change is a new owner, counted during render so no answer
-  // can see the old one; an action's answer publishes only for the owner it was started under, even if they return.
+  // Whose inbox this is: the viewer, the patient and who is acting for them. Each change is a new owner, counted during
+  // render so no answer can see the old one; an action's answer publishes only for the owner it was started under, even
+  // if they return. A caregiver's Exit drops the patient's teams at once, so none is read with the caregiver's own access.
   const [viewer, setViewer] = useState(viewerEpoch);
   useEffect(() => onViewerChange(() => setViewer(viewerEpoch())), []);
-  const owner = `${viewer}|${patientState?.id ?? ""}`;
+  const owner = `${viewer}|${patientState?.id ?? ""}|${actingAs?.relatedPersonId ?? ""}`;
   const ownership = useRef({ owner, generation: 0 });
   if (ownership.current.owner !== owner) ownership.current = { owner, generation: ownership.current.generation + 1 };
   const generation = ownership.current.generation;
@@ -75,7 +82,8 @@ export const PatientInboxProvider = ({ children }: { children: ReactNode }) => {
     ++readSeq.current;
     setTeams([]);
     setTeamsLoading(true);
-  }, [patientState?.id]);
+    setOpenTeamId(null);
+  }, [generation]);
 
   // Answers the list it published, or nothing when a newer read or another owner superseded it. A read belongs to the
   // owner it started under, even one who left and came back; a new owner starts its own read.
@@ -98,7 +106,10 @@ export const PatientInboxProvider = ({ children }: { children: ReactNode }) => {
       if (current()) setTeamsError("Failed to load your collaboration teams");
       return undefined;
     } finally {
-      if (current()) setTeamsLoading(false);
+      if (current()) {
+        setTeamsReadFor(generation);
+        setTeamsLoading(false);
+      }
     }
   }, [patientState, generation, listTeams, withAcknowledged]);
   const reloadTeams = useCallback(async () => { await readTeams(); }, [readTeams]);
@@ -167,9 +178,12 @@ export const PatientInboxProvider = ({ children }: { children: ReactNode }) => {
   }, [reloadTeams]);
 
   const selfPatientId = patientState?.id;
+  const teamsBelongHere = teamsReadFor === generation;
   const teams = useMemo(
-    () => listedTeams.map((team) => ({ ...team, messagingRefusal: teamMessagingRefusal(team, selfPatientId, proxies) })),
-    [listedTeams, selfPatientId, proxies],
+    () => teamsBelongHere ? listedTeams.map((team) => ({
+      ...team, messagingRefusal: teamMessagingRefusal(team, selfPatientId, proxies),
+    })) : [],
+    [teamsBelongHere, listedTeams, selfPatientId, proxies],
   );
 
   // A dissolved team cannot be written to, so it is neither listed nor counted.
@@ -179,7 +193,9 @@ export const PatientInboxProvider = ({ children }: { children: ReactNode }) => {
   );
 
   // The practitioner-only aside is never fetched for a patient.
-  const teamSummaries = useCollabTeamSummaries(openTeams, { includeAside: false });
+  const teamSummaries = useCollabTeamSummaries(openTeams, {
+    includeAside: false, actingAsRelatedPersonId: actingAs?.relatedPersonId,
+  });
 
   const inboxUnread = useMemo(
     () => countPatientInboxUnread(
@@ -191,9 +207,35 @@ export const PatientInboxProvider = ({ children }: { children: ReactNode }) => {
     [patientUnreadMessages, openTeams, teamSummaries, openTeamId],
   );
 
+  const directReads = useMemo(
+    () => patientCommunicationRequests.map((request) => request.id ? getCommunicationThread(request.id) : undefined),
+    [patientCommunicationRequests, getCommunicationThread],
+  );
+  const teamReads = openTeams.map((team) => teamMessageAccess(teamSummaries.get(team.teamId)));
+  const unreadUnavailable = threadListingState === "failed" || threadListingState === "partial"
+    || directReads.some((thread) => thread?.messageReadState === "failed" || thread?.messageReadState === "partial")
+    || (teamsBelongHere && Boolean(teamsError)) || teamReads.includes("failed");
+  const unreadLoading = !communicationDataLoaded || directReads.some((thread) => !thread || thread.messageReadState === "pending")
+    || !teamsBelongHere || teamsLoading || teamReads.includes("checking");
+  const inboxUnreadStatus = unreadUnavailable ? "unavailable" : unreadLoading ? "loading" : "ready";
+
+  const oldestUnreadActivityAt = useMemo(() => {
+    if (inboxUnreadStatus !== "ready" || inboxUnread === 0) return undefined;
+    const activity = [
+      ...directReads.flatMap((thread) => thread && thread.unreadCount > 0 ? [threadLastActivity(thread.messages)] : []),
+      ...openTeams.flatMap((team) => {
+        const summary = teamSummaries.get(team.teamId);
+        return team.teamId !== openTeamId && summary && summary.unread > 0 ? [summary.timestamp] : [];
+      }),
+    ];
+    return activity.length && activity.every((at) => Number.isFinite(at) && at > 0) ? Math.min(...activity) : undefined;
+  }, [inboxUnreadStatus, inboxUnread, directReads, openTeams, teamSummaries, openTeamId]);
+
   const value = useMemo<PatientInboxValue>(
-    () => ({ teams, openTeams, teamsLoading, teamsError, teamSummaries, inboxUnread, reloadTeams, setOpenTeamId, noteTeam }),
-    [teams, openTeams, teamsLoading, teamsError, teamSummaries, inboxUnread, reloadTeams, noteTeam],
+    () => ({ teams, openTeams, teamsLoading, teamsError, teamSummaries, inboxUnread,
+      inboxUnreadStatus, oldestUnreadActivityAt, reloadTeams, setOpenTeamId, noteTeam }),
+    [teams, openTeams, teamsLoading, teamsError, teamSummaries, inboxUnread, inboxUnreadStatus,
+      oldestUnreadActivityAt, reloadTeams, noteTeam],
   );
 
   return <PatientInboxContext.Provider value={value}>{children}</PatientInboxContext.Provider>;

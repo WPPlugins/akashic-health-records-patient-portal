@@ -24,6 +24,12 @@ export const formatDate = (dateString: string | undefined): string => {
     if (!dateString) return '';
     const partial = partialDateWords(dateString);
     if (partial) return partial;
+    // A calendar date is written as recorded: a zone that skipped that day must not move it to the next.
+    const day = DATE_ONLY_PATTERN.exec(dateString);
+    if (day) {
+        return new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
+            .format(new Date(Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3]))));
+    }
 
     try {
         const date = parseFhirDate(dateString);
@@ -269,6 +275,15 @@ export const formatDayMonthYear = (dateString: string | undefined): string => {
     return Number.isNaN(date.getTime())
         ? dateString
         : new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }).format(date);
+};
+
+/** A stored period in words, keeping the times it holds; a date-only end stays a date, an open end is said as one. */
+export const formatPeriod = (start?: string, end?: string): string => {
+    const from = formatDateTime(start);
+    const to = formatDateTime(end);
+    if (from && to) return `${from} to ${to}`;
+    if (from) return `From ${from}`;
+    return to ? `Until ${to}` : '';
 };
 
 export const formatDateRange = (startDate?: string, endDate?: string): string => {

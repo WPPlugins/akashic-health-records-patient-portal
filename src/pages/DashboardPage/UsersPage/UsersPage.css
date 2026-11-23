@@ -32,8 +32,29 @@
   flex: 1;
 }
 
+#akashic-health-records-patient-portal-root .staff-directory-facts {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  max-width: 45%;
+  text-align: right;
+}
+
+#akashic-health-records-patient-portal-root .staff-directory-facts:empty {
+  display: none;
+}
+
+#akashic-health-records-patient-portal-root .staff-directory-facts .staff-directory-status {
+  display: grid;
+  gap: 2px;
+}
+
 #akashic-health-records-patient-portal-root .staff-directory-status .ahr-row-status {
   text-align: right;
+}
+
+#akashic-health-records-patient-portal-root .staff-directory-facts .ahr-row-status {
+  white-space: normal;
 }
 
 /* On a phone the filters go two across under a full-width search. A short state stays on the name
@@ -49,12 +70,16 @@
     flex-wrap: wrap;
     align-items: flex-start;
   }
-  #akashic-health-records-patient-portal-root .staff-directory-row > .staff-directory-status {
+  #akashic-health-records-patient-portal-root .staff-directory-row > :is(.staff-directory-status, .staff-directory-facts) {
     order: 3;
     flex-basis: 100%;
     margin-left: 46px;
   }
-  #akashic-health-records-patient-portal-root .staff-directory-row > .staff-directory-status .ahr-row-status {
+  #akashic-health-records-patient-portal-root .staff-directory-row > .staff-directory-facts {
+    max-width: none;
+    text-align: left;
+  }
+  #akashic-health-records-patient-portal-root .staff-directory-row > :is(.staff-directory-status, .staff-directory-facts) .ahr-row-status {
     text-align: left;
     white-space: normal;
   }

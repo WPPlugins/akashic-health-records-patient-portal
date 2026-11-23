@@ -1,5 +1,6 @@
 import type { QuestionnaireResponse, QuestionnaireResponseItem } from 'fhir/r4';
 import { formatDate, formatDateTime } from './dateUtils';
+import { plainUnit, shownUnit } from './plainUnit';
 
 /**
  * - reading back what a patient sent, as words rather than as controls.
@@ -33,9 +34,17 @@ export const answerToText = (answer: Answer): string | undefined => {
     }
 
     if (answer.valueQuantity) {
-        const { value, unit } = answer.valueQuantity;
+        const { value, unit, system, code } = answer.valueQuantity;
         if (value === undefined) return undefined;
-        return unit ? `${value} ${unit}` : String(value);
+        const isUcum = system === 'http://unitsofmeasure.org';
+        let label = unit?.trim() || code?.trim() || '';
+        if (isUcum || !system) {
+            const unitText = isUcum
+                ? code?.trim() === 'kg' ? 'kg' : shownUnit(answer.valueQuantity)
+                : plainUnit(label);
+            label = unitText.replace(/^\{([^{}]+)\}$/, '$1');
+        }
+        return label ? `${value} ${label}` : `${value} (unit not recorded)`;
     }
 
     // `typeof` rather than truthiness: `false` and `0` are answers, and both are falsy. A patient who

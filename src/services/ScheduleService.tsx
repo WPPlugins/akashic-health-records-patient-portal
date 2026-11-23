@@ -1,4 +1,5 @@
-import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
+import { groupBoardAppointmentsBySchedule } from './boardSlotGroups';
+import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { SaveTransport } from '../utils/saveOperation';
 import {
     Appointment,
@@ -16,7 +17,7 @@ import {
 import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { searchPageSize } from '../utils/pageSizeOverride';
-import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
+import { fetchAllPagesAsBundle, isSearchTruncated } from '../utils/fetchAllPagesAsBundle';
 import {
     addCalendarDays,
     dayOfWeekOf,
@@ -29,9 +30,10 @@ import { useHttpService } from './HttpService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { usePractitionerRoleServiceContext } from './PractitionerRoleService.tsx';
 import { useAuthServiceContext } from './AuthService.tsx';
+import { useOptionalStaffPermissionServiceContext } from './StaffPermissionService.tsx';
 import { formatFhirPeriod } from '../utils/fhirPeriod.tsx';
 import { asRecordChanged, ifMatch } from '../utils/recordChanged';
-import { markSearchStarted, overlayHeldBundle, overlayHeldPage, sameViewerSince, startSearch, writtenSince } from '../utils/writeThroughHold';
+import { markSearchStarted, onViewerChange, overlayHeldBundle, overlayHeldPage, sameViewerSince, startSearch, viewerEpoch, writtenSince } from '../utils/writeThroughHold';
 import { isBookingHoldId } from '../utils/booking/bookingHold';
 import type { HeldTime } from '../utils/booking/busyTimes';
 
@@ -238,7 +240,22 @@ export const useScheduleService = () => {
     const { get, post, put, writeWithHeaders } = useHttpService();
     // `wpOrganization` is the ORG-level timezone fallback for a site that has not been given its own -
     // correct for a single-site practice, which is the common case.
-    const { userRole, wpOrganization } = useAuthServiceContext();
+    const { userRole, wpOrganization, currentOrganization, currentUser, practitionerRoles } = useAuthServiceContext();
+    const writeOrganizationId = wpOrganization?.current?.id;
+    const activeOrganizationId = currentOrganization?.id ?? writeOrganizationId;
+    const viewerId = currentUser?.fhir?.id;
+    const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+    const staffPermissions = useOptionalStaffPermissionServiceContext();
+    const maySeeSchedules = staffPermissions?.canView('schedules');
+    const schedulesScope = staffPermissions?.schedulesScope;
+    // Keep the confirmed answer tied to the access that sent the write. A stale answer can
+    // only add to its old set, and the hold still decides which version is current.
+    const confirmedScheduleWrites = useMemo(
+        () => viewerId && userRole && maySeeSchedules && activeOrganizationId && writeOrganizationId === activeOrganizationId
+            ? new WeakSet<Schedule>()
+            : undefined,
+        [viewerId, viewer, userRole, maySeeSchedules, schedulesScope, activeOrganizationId, writeOrganizationId],
+    );
     const { getPractitionerRoleDisplay } = usePractitionerRoleServiceContext();
     const {
         transformToIdentifier,
@@ -308,12 +325,24 @@ export const useScheduleService = () => {
 
             return get<Bundle<Schedule>>(`${API_URL}/Schedule?${params.toString()}`, { organizationId });
         }), started);
-        // A schedule names no practice, so another practice's list only takes changes to the rows it found.
-        if (organizationId) return overlayHeldPage('Schedule', searched) as Bundle<Schedule>;
+        if (organizationId) {
+            // Only a confirmed write in this practice and access can add a row the index missed.
+            const ownRoleReferences = schedulesScope === 'own'
+                ? new Set(practitionerRoles?.filter((role) => role.id
+                    && role.organization?.reference === `Organization/${organizationId}`
+                    && role.practitioner?.reference === `Practitioner/${viewerId}`)
+                    .map((role) => `PractitionerRole/${role.id}`))
+                : undefined;
+            const confirmedHere = !practitioner && organizationId === activeOrganizationId && confirmedScheduleWrites;
+            return overlayHeldPage('Schedule', searched, Date.now(), confirmedHere
+                ? (schedule) => confirmedHere.has(schedule)
+                    && (!ownRoleReferences || schedule.actor.some((actor) => ownRoleReferences.has(actor.reference ?? '')))
+                : undefined) as Bundle<Schedule>;
+        }
         const practitionerReference = practitioner ? `Practitioner/${practitioner.id}` : undefined;
         return overlayHeldBundle('Schedule', searched, (schedule) => !practitionerReference
             || (schedule.actor ?? []).some((actor) => actor.reference === practitionerReference)) as Bundle<Schedule>;
-    }, [get]);
+    }, [get, schedulesScope, practitionerRoles, viewerId, activeOrganizationId, confirmedScheduleWrites]);
 
     const fetchSchedule = useCallback(async (id: string): Promise<Schedule> => {
         const cachedSchedule = schedulesList.find(schedule => schedule.id === id);
@@ -374,13 +403,15 @@ export const useScheduleService = () => {
      */
     const createSchedule = useCallback(async (schedule: Schedule): Promise<ScheduleWriteResult> => {
         const { data, header } = await writeWithHeaders<Schedule>('POST', `${API_URL}/Schedule`, schedule);
+        if (data?.resourceType === 'Schedule' && data.id) confirmedScheduleWrites?.add(data);
         return { schedule: data, noticeOutcome: header(SCHEDULE_NOTICE_HEADER) };
-    }, [writeWithHeaders]);
+    }, [writeWithHeaders, confirmedScheduleWrites]);
 
     const updateSchedule = useCallback(async (schedule: Schedule): Promise<ScheduleWriteResult> => {
         const { data, header } = await writeWithHeaders<Schedule>('PUT', `${API_URL}/Schedule/${schedule.id}`, schedule);
+        if (data?.resourceType === 'Schedule' && data.id) confirmedScheduleWrites?.add(data);
         return { schedule: data, noticeOutcome: header(SCHEDULE_NOTICE_HEADER) };
-    }, [writeWithHeaders]);
+    }, [writeWithHeaders, confirmedScheduleWrites]);
 
     const deleteSchedule = useCallback(async (schedule: Schedule): Promise<ScheduleWriteResult> => {
         const { data, header } = await writeWithHeaders<Schedule>('DELETE', `${API_URL}/Schedule/${schedule.id}`);
@@ -486,13 +517,15 @@ export const useScheduleService = () => {
  * `_revinclude` rides along per page: `_count` bounds the MATCHES (slots), and each page carries
  * the appointments belonging to its own slots - so paging keeps a slot and its appointment together.
  */
-    const fetchSlots = useCallback(async (schedule: Schedule, start?: string, end?: string, organizationId?: string): Promise<Bundle<Slot | Appointment>> => {
-        const started = startSearch();
-        const searched = await fetchAllPagesAsBundle<Slot | Appointment>((pageParam) => {
+    const searchSlots = useCallback((
+        schedule: string, start?: string, end?: string,
+        { organizationId, maxPages, splitAt }: { organizationId?: string; maxPages?: number; splitAt?: string } = {},
+    ) =>
+        fetchAllPagesAsBundle<Slot | Appointment>((pageParam) => {
             const params = new URLSearchParams();
 
             params.append('_count', searchPageSize('100'));
-            params.append('schedule', schedule.id as string);
+            params.append('schedule', schedule);
             params.append('_revinclude', 'Appointment:slot');
 
             if (start) {
@@ -504,9 +537,14 @@ export const useScheduleService = () => {
             }
 
             if (pageParam) params.set('page', pageParam);
+            else if (splitAt) params.set('splitAt', splitAt);
 
             return get<Bundle<Slot | Appointment>>(`${API_URL}/Slot?${params.toString()}`, { organizationId });
-        });
+        }, maxPages), [get]);
+
+    const fetchSlots = useCallback(async (schedule: Schedule, start?: string, end?: string, organizationId?: string): Promise<Bundle<Slot | Appointment>> => {
+        const started = startSearch();
+        const searched = await searchSlots(schedule.id as string, start, end, { organizationId });
         if (!sameViewerSince(started)) return { ...searched, entry: [], ...(searched.total === undefined ? {} : { total: 0 }) };
         // Only the slots take the hold here; the booked visits this read brings are overlaid by the reader showing them.
         const entries = searched.entry ?? [];
@@ -515,18 +553,28 @@ export const useScheduleService = () => {
         const overlaid = overlayHeldBundle('Slot', slots, (slot) => slotInWindow(slot, schedule, start, end));
         if (overlaid === slots) return searched;
         return { ...searched, entry: [...(overlaid.entry ?? []), ...visits], ...(overlaid.total === undefined ? {} : { total: overlaid.total }) } as Bundle<Slot | Appointment>;
-    }, [get]);
+    }, [searchSlots]);
 
-    // When the schedule's practitioner is held anywhere, inside its open hours. Served by the org-authorization
-    // stack, not the FHIR base. An answer without a list is a failed read, never an empty day.
+    const fetchBoardSlots = useCallback(async (schedules: Schedule[], start: string, end: string, splitAt: string) => {
+        const started = startSearch();
+        const ids = schedules.map(schedule => schedule.id as string);
+        const bundle = await searchSlots(ids.join(','), start, end, { maxPages: 4, splitAt });
+        if (!sameViewerSince(started) || isSearchTruncated(bundle)) return undefined;
+        return groupBoardAppointmentsBySchedule(bundle, ids);
+    }, [searchSlots]);
+
+    // A successful response can omit the held list. A present but malformed list still fails the read.
     const fetchHeldTimes = useCallback(async (schedule: Schedule, start: string, end: string, organizationId?: string): Promise<HeldTime[]> => {
         const params = new URLSearchParams({ start, end });
         const answer = await get<{ held?: HeldTime[] }>(
             `${environment.orgAuthorizationApi}/Schedule/${encodeURIComponent(schedule.id as string)}/held-times?${params.toString()}`,
             { organizationId },
         );
-        if (!Array.isArray(answer?.held)) throw new Error('Held times were not read.');
-        return answer.held;
+        if (answer && typeof answer === 'object' && !Array.isArray(answer)) {
+            const { held = [] } = answer;
+            if (Array.isArray(held)) return held;
+        }
+        throw new Error('Held times were not read.');
     }, [get]);
 
     // A hold made for an action is sent only while that action still is, and cancelled with it.
@@ -907,6 +955,7 @@ export const useScheduleService = () => {
         deleteSchedule,
 
         fetchSlots,
+        fetchBoardSlots,
         fetchHeldTimes,
         createSlot,
         updateSlot,

@@ -3,15 +3,10 @@ import type {
   Appointment,
   Communication,
   CommunicationRequest,
-  Location,
   Organization,
   Task,
 } from "fhir/r4";
-import { useFhirAppointments, useFhirLocations, useFhirTasks } from "../../../hooks";
-import { usePortalClinicians } from "../../../hooks/usePracticeClinicians";
-import { appointmentIsAtVirtualLocation } from "../../../utils/appointmentIsAtVirtualLocation";
-import type { PractitionerWithRoles } from "../../../services/PractitionerService.tsx";
-import { resolveAppointmentPractitionerLabel } from "../../../utils/appointmentParticipants.ts";
+import { useFhirAppointments, useFhirTasks } from "../../../hooks";
 import { useCommunicationManager } from "../../../hooks/useCommunicationManager";
 import {
   getAkashicTaskKind,
@@ -19,11 +14,11 @@ import {
   isPatientsOwnTask,
   hasPatientFacingTaskScreen,
   useCommunicationServiceContext,
-  useAppointmentServiceContext,
   usePatientServiceContext,
   useTaskServiceContext,
   formatCustomTaskDueDate,
   getCustomTaskDueDisplay,
+  taskDueInstant,
   resolveTaskAppointment,
   type AkashicTaskKind,
 } from "../../../services";
@@ -35,10 +30,8 @@ import {
   toSelfReference,
 } from "../../../utils/messaging/counterparty";
 import { getThreadPoolKey, poolThreadLabel } from "../../../utils/messaging/poolThread";
-import { isAwaitingPractice, AWAITING_PRACTICE_LABEL } from "../../../utils/appointmentAwaitingPractice";
-import { categorizePatientAppointments } from "../../../utils/patientAppointmentCategorization.ts";
 import { useMyOrganizations } from "../../../hooks/useMyOrganizations.tsx";
-import { appointmentOrgRef, organizationNameOf } from "../../../utils/patientOrganizations.ts";
+import { organizationNameOf } from "../../../utils/patientOrganizations.ts";
 import { usePatientUnpaidInvoices } from "./usePatientUnpaidInvoices.tsx";
 import { useBillsPayableHere } from "./useBillsPayableHere";
 import { usePatientBillsCheck } from "./patientBillsCheck";
@@ -62,117 +55,8 @@ import { mayMissRecentWrite } from "../../../utils/recentWritesUnresolved.ts";
  * would eventually say three while the list showed two - the defect four walk findings are.
  */
 
-const participantDisplay = (appointment: Appointment, resourceType: string): string | undefined =>
-  appointment.participant?.find((participant) =>
-    participant.actor?.reference?.startsWith(`${resourceType}/`),
-  )?.actor?.display;
-
-
-/**
- * THE PRACTICE ON A ROW. Spencer, 2026-09-08: "Also missing the org logo and name on the
- * cards."
- *
- * Measured on the running portal: of 40 Tasks, 33 carry `owner: { reference:
- * "Organization/<id>" }` with NO display and 7 carry one. Reading the display alone leaves the
- * practice blank five rows out of six, which is why it never appeared.
- *
- * \u26D4 Resolved against the patient's OWN organizations, never against the portal they happen to be
- * standing in. The card's own note says why: "A patient at three practices gets messages, bills and
- * forms from all of them: a lab result FROM one practice ORDERED BY another's doctor." A practice
- * inferred from the current host would put the wrong name on the row, and somebody rings the wrong
- * number. Unknown stays undefined - a row that names nobody is honest.
- */
 const orgNameOf = organizationNameOf;
 
-/**
- * THE PRACTICE BEHIND AN APPOINTMENT, and it is not on the appointment.
- *
- * Measured on the running portal 2026-09-08: of 65 appointments, exactly ONE carries an
- * Organization participant and that one carries no display. So `participant` cannot answer this, and
- * the appointment row was the only card on the page still showing no practice.
- *
- * What every appointment DOES carry is its clinician, and the loaded practitioners carry their roles -
- * a PractitionerRole names the organization the person works for. That is already in memory for the
- * name resolution beside it, so this costs nothing.
- *
- * Falls through to nothing rather than to the portal's own practice. A patient at three
- * practices reads all three in this column, and a guess here puts the wrong name under a visit.
- */
-// Shared with the task list, so one visit wears one practice on both.
-// (appointmentOrgRef, utils/patientOrganizations.ts)
-
-/**
- * Exported ONLY so the `opens` it attaches can be tested against a real appointment.
- *
- * A MUTATION SURVIVED WITHOUT THIS. Deleting `opens` here sent every appointment row back to
- * navigating away - the exact regression was raised for - and the click tests stayed green,
- * because they mock this hook and supply `opens` in their own fixture. A test that provides the fact it
- * is checking cannot notice the producer dropping it.
- */
-export const appointmentItems = (
-  appointments: Appointment[],
-  now: Date,
-  /**
- * The loaded practitioners, so the clinician's name comes off the LIVE record.
- *
- * `actor.display` IS A COPY TAKEN WHEN THE APPOINTMENT WAS BOOKED, and it goes stale. Measured
- * 2026-08-29: a clinician whose stored surname had the role welded onto it read as *"Alice
- * NguyenFamily Medicine Physician"* on this row. The record was then repaired, the appointment card
- * beside it corrected itself, and this row did not - because it was reading the copy.
- * Optional so the existing callers and tests keep working; empty falls back to the display, which
- * is the old behaviour and still better than nothing.
- */
-  practitioners: readonly PractitionerWithRoles[] = [],
-  /** Optional for the same reason the practitioners are: existing callers and tests keep working. */
-  organizations: Organization[] = [],
-  locations: readonly Location[] = [],
-): QueueItem[] =>
-  // THE SELECTOR IS THE APPOINTMENT CARD'S OWN, and that is the point of this line rather than an
-  // implementation detail. It used to be a local `start >= now` filter, which agreed with the card
-  // everywhere EXCEPT the minutes a visit is actually running: `categorizePatientAppointments` keeps an
-  // appointment while `now < end`, this dropped it the second it began. So during a visit the
-  // card showed it and the queue did not - and if it was the patient's only pending item the queue fell
-  // to its EMPTY state, which on a phone stacks above the card and announces that nothing needs them
-  // while their visit is in progress. Worst for telehealth, for own reason: you join
-  // *during* the appointment, so that window is exactly when this surface is the door.
-  // Reading one selector is also this file's stated rule - see the header note. A second definition of
-  // "upcoming" is the same class of defect as a second definition of "outstanding".
-  categorizePatientAppointments(appointments, now)
-    .upcoming.filter((appointment) => appointment.start !== undefined)
-    .map((appointment) => ({
-      id: appointment.id as string,
-      kind: "appointment" as const,
-      // Titled by the thing itself, never by its type.
-      title: [appointment.description?.trim() || appointment.serviceType?.[0]?.text?.trim() || "Appointment",
-        ...(appointmentIsAtVirtualLocation(appointment, locations) ? ["Video visit"] : [])].join(" · "),
-      due: appointment.start,
-      progressLine: isAwaitingPractice(appointment) ? AWAITING_PRACTICE_LABEL : undefined,
-      // No "Due by:" - an appointment is not a deadline, it is the thing itself. It reads as a plain
-      // when, in the same date shape every other surface in the product prints.
-      dueLine: appointment.start ? formatCustomTaskDueDate(appointment.start) : undefined,
-      organizationName:
-        participantDisplay(appointment, "Organization")?.trim() ||
-        orgNameOf(appointmentOrgRef(appointment, practitioners), organizations),
-      // The shared resolver, which reads the live record and falls back to the booked-in display.
-      // Empty rather than "Unknown Practitioner": a row that names nobody is honest, and a placeholder
-      // where a clinician's name goes reads as a name.
-      practitionerName:
-        resolveAppointmentPractitionerLabel(appointment, practitioners, "").trim() || undefined,
-      // R5 - the row OPENS the appointment here. `to` stays as the fallback for a caller that cannot
-      // open a dialog (and as what the peer line uses, which genuinely wants the full list).
-      // This route used to be the whole behaviour, and it was the defect: it landed the patient on
-      // the LIST, where they had to find the same appointment and click it again.
-      to: "/dashboard/my-appointments",
-      opens: { kind: "appointment" as const, appointment },
-    }));
-
-/**
- * Exported for the same reason `appointmentItems` is, and for the sharper version of the same risk.
- *
- * A test that builds its own row and asserts the row's `to` proves nothing: the destination is decided
- * HERE, from the task, and a fixture supplying `to` would agree with any bug this function has. The whole
- * defect was one ternary in this function, so the test has to call this function.
- */
 /**
  * WHAT THE PATIENT IS TOLD THEY ARE OPENING.
  *
@@ -209,7 +93,7 @@ export const taskItems = (
     title: patientTaskTitle(task, tasks),
     // `since` is when it started WAITING, not when it was written - that is what promotion reads.
     since: task.authoredOn,
-    due: task.restriction?.period?.end ?? task.executionPeriod?.end,
+    due: taskDueInstant(task, resolveTaskAppointment(task, appointments), noneBookedIsKnown) ?? task.executionPeriod?.end,
     // THE SHARED PRODUCER, not a date formatted here. It returns the seven ruled shapes - including
     // "Due by: this visit" for a task due at a visit that has already started, which is exactly the
     // moment a patient is most likely to be reading this.
@@ -279,7 +163,8 @@ export const packetItems = (
       actionLabel: next ? (started ? "Continue packet" : "Start packet") : "View packet",
       title: packet.title || "Forms from your practice",
       since: packet.assignedOn ?? packet.publishedAt,
-      due: next?.restriction?.period?.end ?? next?.executionPeriod?.end ?? packet.due?.date,
+      due: (next && taskDueInstant(next, resolveTaskAppointment(next, appointments), noneBookedIsKnown))
+        ?? next?.executionPeriod?.end ?? packet.due?.date,
       dueLine: next
         ? getCustomTaskDueDisplay(next, resolveTaskAppointment(next, appointments), Date.now(), noneBookedIsKnown)
         : packet.due?.date ? `Due by: ${formatCustomTaskDueDate(packet.due.date)}` : undefined,
@@ -367,7 +252,7 @@ const openingOf = (text: string | undefined): string | undefined => {
 const counterpartyIdOf = (request: CommunicationRequest, selfReference: string | undefined) =>
   resolveCounterpartyReference(request, selfReference)?.reference?.split("/")[1];
 
-/** Exported for the same reason `appointmentItems` is - see its note. */
+/** Exported to test thread selection and destinations from the messages themselves. */
 export const messageItems = (
   requests: CommunicationRequest[],
   unreadFor: (id: string) => number,
@@ -494,12 +379,6 @@ export const usePatientQueue = (now: Date = new Date(), packets?: PacketSummary[
   const appointmentRead = useFhirAppointments({ autoLoad: false });
   const { appointmentsList } = appointmentRead;
   const noneBookedIsKnown = visitListProvesNoneBooked(appointmentRead, readerIsHelper);
-  // LOADED HERE, not borrowed from the appointment card beside it: a queue that relied on another
-  // component to read the clinicians' roles lost its practice marks the day that component was not
-  // mounted. The provider shares one read between them and keeps it, so this adds no request.
-  // Pending or failed leaves the list empty, and an empty list marks nothing rather than guessing.
-  const practitionersList = usePortalClinicians();
-  const { locationsList } = useFhirLocations();
   const { tasksList } = useFhirTasks({ autoLoad: false });
   const { patientCommunicationRequests, getUnreadCountForRequest, getMessagesForRequest } =
     useCommunicationManager();
@@ -555,7 +434,6 @@ export const usePatientQueue = (now: Date = new Date(), packets?: PacketSummary[
     forms.push(...packetById.values());
     return buildPatientQueue(
       [
-        ...appointmentItems(appointmentsList ?? [], now, practitionersList ?? [], organizations, locationsList ?? []),
         ...forms,
         ...referralItems(referrals ?? []),
         ...messageItems(
@@ -570,18 +448,15 @@ export const usePatientQueue = (now: Date = new Date(), packets?: PacketSummary[
       ],
       now,
     );
-  }, [appointmentsList, noneBookedIsKnown, practitionersList, locationsList, tasksList, patientCommunicationRequests, getUnreadCountForRequest, messagingIdentity, unpaid, billsPayableHere, referrals, now, packets]);
+  }, [appointmentsList, noneBookedIsKnown, tasksList, patientCommunicationRequests, getUnreadCountForRequest,
+    getMessagesForRequest, messagingIdentity, organizations, unpaid, billsPayableHere, referrals, now, packets]);
 };
 
 /** How many things the queue is actually asking of the patient - the "N things need you." lead line. */
 export const queueTotal = (tiers: QueueTierView[]): number =>
   tiers.reduce((sum, tier) => sum + tier.total, 0);
 
-/**
- * Whether the queue's own reads have answered. An empty queue may only say "nothing needs you" once the
- * appointments and tasks behind it were read; while they load, or after one fails, it says so instead. A task
- * list that answered but may be missing a recent change (`incomplete`) is not a settled one either.
- */
+/** Keep the rows already known and withhold the total while part of the queue is unknown. */
 export const usePatientQueueStatus = (): {
     loading: boolean;
     failed: boolean;
@@ -593,13 +468,13 @@ export const usePatientQueueStatus = (): {
     // Read from the services, which every loader shares; a non-loading hook instance never sees its reads.
     const patient = usePatientServiceContext().patientState;
     const patientId = patient?.id;
-    const appointments = useAppointmentServiceContext();
     const tasks = useTaskServiceContext();
     const referrals = usePatientHomeReferrals();
     // A bill read that failed or stopped short may not end in "nothing needs you" either.
     const bills = usePatientBillsCheck();
-    const failed = Boolean(patientId) && (appointments.appointmentsFailedFor === patientId || tasks.tasksFailedFor === patientId || referrals.failed || bills.failed);
-    const answered = appointments.cachedForPatientId === patientId && tasks.cachedForPatientId === patientId && referrals.referrals !== undefined && !bills.loading;
+    const failed = Boolean(patientId) && (tasks.tasksFailedFor === patientId || referrals.failed || bills.failed);
+    const answered = Boolean(patientId) && tasks.cachedForPatientId === patientId && referrals.referrals !== undefined && !bills.loading;
+    const loading = !failed && !answered;
     const incomplete = Boolean(patientId) && tasks.cachedForPatientId === patientId && mayMissRecentWrite(tasks.tasksBundle);
     // A fresh read of this patient's tasks, never the cached answer. Only the latest check for the patient on screen
     // ends the checking state; a failure is the task read's own, which the queue already says.
@@ -615,5 +490,5 @@ export const usePatientQueueStatus = (): {
             if (latestCheck.current === check) setChecking(false);
         });
     }, [patient, fetchTasksWithPolling]);
-    return { loading: Boolean(patientId) && !failed && !answered, failed, incomplete, checking, recheckTasks };
+    return { loading, failed, incomplete, checking, recheckTasks };
 };

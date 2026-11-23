@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Card, CardHeader, CardBody, CardDivider } from '../ui/wp-card';
 import { Elevation } from '../ui/elevation';
 import { InputControl } from '../ui/input-control';
@@ -11,6 +11,8 @@ import { useFormContext, Controller, useFieldArray } from 'react-hook-form';
 import {
     IValueSet,
     useAuthServiceContext,
+    useEncounterServiceContext,
+    usePatientServiceContext,
     useValueSetServiceContext
 } from '../../services';
 import {
@@ -39,12 +41,14 @@ import {
     useFhirPractitioners,
     useFhirRelatedPersons
 } from '../../hooks';
-import { FhirResource, MedicationRequest, Reference } from 'fhir/r4';
-import { prescriberOptions } from '../../utils/prescribers';
+import { Encounter, FhirResource, MedicationRequest, Reference } from 'fhir/r4';
+import { mayPrescribe, prescriberOptions } from '../../utils/prescribers';
+import { formatFhirHumanName } from '../../utils/fhirHumanName';
 import { isFromAnotherHealthSystem } from '../../utils/personalRecordSource';
 import { isFormalOrder } from '../../utils/medicationMeaning';
 import { useSeatStanding } from '../../utils/seatStanding';
 import { PRESCRIPTION_INTENT_WORDS, withPlainDisplays } from '../../utils/plainCodeDisplays';
+import { referencedId } from '../../utils/fhirReferencedId';
 // - WordPress's ToggleControl, swapped for the ui/* adapter. Same props, same JSX;
 // only `__nextHasNoMarginBottom` is dropped, which means nothing outside WordPress.
 import { ToggleControl } from '../ui/toggle-control';
@@ -54,11 +58,14 @@ interface FhirMedicationRequestProps {
     disabled?: boolean;
     enableInlineActions?: boolean;
     originalRequest?: MedicationRequest;
+    prefillRequester?: boolean;
 }
 
-export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ elevated = true, disabled = false, enableInlineActions = true, originalRequest }) => {
-    const { control, watch } = useFormContext();
-    const { userRole, USER_ROLES } = useAuthServiceContext();
+export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({
+    elevated = true, disabled = false, enableInlineActions = true, originalRequest, prefillRequester = false,
+}) => {
+    const { control, watch, getValues, getFieldState, setValue } = useFormContext();
+    const { currentUser, practitionerRoles, userRole, USER_ROLES } = useAuthServiceContext();
     const { fetchValueSet, valueSetUrls } = useValueSetServiceContext();
 
     const [loading, setLoading] = useState(false);
@@ -87,7 +94,37 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
     const { relatedPersonsList } = useFhirRelatedPersons();
     const { detectedIssuesList } = useFhirDetectedIssues();
     const { encountersList } = useFhirEncounters();
+    const { patientState, encounterState } = usePatientServiceContext();
+    const { readEncounter } = useEncounterServiceContext();
     const { practitionersList } = useFhirPractitioners();
+    const patientId = patientState?.id;
+    const linkedVisitId = patientId && referencedId(originalRequest?.subject.reference, 'Patient') === patientId
+        ? referencedId(originalRequest?.encounter?.reference, 'Encounter') : undefined;
+    const [visitRead, setVisitRead] = useState<{ patientId: string; visitId: string; encounter?: Encounter }>();
+
+    useEffect(() => {
+        if (!patientId || !linkedVisitId) return;
+        let current = true;
+        void readEncounter(linkedVisitId).then((visit) => {
+            if (!current) return;
+            const matches = visit.id === linkedVisitId && referencedId(visit.subject?.reference, 'Patient') === patientId;
+            setVisitRead({ patientId, visitId: linkedVisitId, encounter: matches ? visit : undefined });
+        }).catch(() => {
+            if (current) setVisitRead({ patientId, visitId: linkedVisitId });
+        });
+        return () => { current = false; };
+    }, [readEncounter, linkedVisitId, patientId]);
+
+    const visitOptions = new Map(encountersList.map((visit) => [visit.id, visit]));
+    if (encounterState?.id && patientId && referencedId(encounterState.subject?.reference, 'Patient') === patientId) {
+        visitOptions.set(encounterState.id, encounterState);
+    }
+    const currentRead = visitRead && visitRead.patientId === patientId && visitRead.visitId === linkedVisitId ? visitRead : undefined;
+    if (currentRead?.encounter) visitOptions.set(currentRead.visitId, currentRead.encounter);
+    const visitLabel = (reference: Reference) => {
+        if (!linkedVisitId || currentRead?.encounter || referencedId(reference.reference, 'Encounter') !== linkedVisitId) return undefined;
+        return currentRead ? 'Visit status unavailable' : 'Checking visit status…';
+    };
 
     const medicationType = watch('medicationType');
     const reasonReferenceFieldArray = useFieldArray({ control, name: 'reasonReference' });
@@ -103,6 +140,41 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
         .map((entry) => entry?.reference);
     const seatStanding = useSeatStanding();
     const prescribers = prescriberOptions(practitionersList, namedRequesters, seatStanding);
+    const practitioner = currentUser?.fhir;
+    const defaultRequester = prefillRequester && !originalRequest && !isPatient
+        && practitioner?.resourceType === 'Practitioner' && practitioner.id
+        && mayPrescribe((practitionerRoles ?? []).filter(role =>
+            referencedId(role.practitioner?.reference, 'Practitioner') === practitioner.id), seatStanding)
+        ? practitioner
+        : undefined;
+    const requesterPrefilled = useRef<string>();
+    if (defaultRequester && !prescribers.some(option => option.id === defaultRequester.id)) {
+        prescribers.push(defaultRequester);
+    }
+
+    useEffect(() => {
+        if (disabled) return;
+        const field = getFieldState('requester');
+        const requesters = getValues('requester') as Array<{ referenceType?: string; reference?: Reference }> | undefined;
+        if (!prefillRequester) {
+            const automatic = requesterPrefilled.current;
+            requesterPrefilled.current = undefined;
+            // A copied order should keep the person named by the editor, never the automatic default.
+            if (automatic && !field.isDirty && requesters?.length === 1
+                && requesters[0]?.reference?.reference === automatic) {
+                setValue('requester', [{}]);
+            }
+            return;
+        }
+        if (!defaultRequester?.id || requesterPrefilled.current || field.isDirty || field.isTouched
+            || !requesters?.length || requesters.some(entry => entry?.referenceType || entry?.reference)) return;
+
+        const reference = `Practitioner/${defaultRequester.id}`;
+        requesterPrefilled.current = reference;
+        setValue('requester', [{ referenceType: 'Practitioner', reference: {
+            reference, display: formatFhirHumanName(defaultRequester.name),
+        } }]);
+    }, [defaultRequester, disabled, getFieldState, getValues, prefillRequester, setValue]);
     const imported = isFromAnotherHealthSystem(originalRequest);
     const originalRequester = (originalRequest?.requester as { actor?: Reference } | undefined)?.actor
         ?? originalRequest?.requester;
@@ -160,7 +232,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <Spacer margin={spacerMargin}/>
 
                     {/* medicationCodeableConcept */}
-                    <FhirValueSetSearch label="Medication to be taken"
+                    <FhirValueSetSearch label="Medication"
                                         context="medicationCodeableConcept"
                                         valueSetUrl={valueSetUrls.medicationCodes}
                                         placeholder="Search for medications..."
@@ -183,7 +255,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     )}
 
                     {/* priorPrescription */}
-                    <FhirReference label="Prescription this replaces"
+                    <FhirReference label="Earlier prescription it replaces"
                                    context="priorPrescription"
                                    referenceType="MedicationRequest"
                                    referenceList={medicationRequestsList}
@@ -204,7 +276,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <Spacer margin={spacerMargin}/>
 
                     {/* statusReason */}
-                    <FhirCodeableConcept label="Reason for current status"
+                    <FhirCodeableConcept label="Why it has this status"
                                          context="statusReason"
                                          options={medicationrequestStatusReason}
                                          loading={loading}
@@ -223,7 +295,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <Spacer margin={spacerMargin}/>
 
                     {/* category */}
-                    <FhirCodeableConcept label="Medication category"
+                    <FhirCodeableConcept label="Care setting"
                                          context="category"
                                          options={medicationrequestCategory}
                                          disabled={disabled}
@@ -257,19 +329,16 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                 control={control}
                                 rules={{ required: true }}
                                 disabled={disabled}
-                                render={({ field, fieldState }) => (
-                                    <>
-                                        <InputControl
-                                                      {...field}
-                                                      label="Date written *"
-                                                      type="datetime-local"/>
+                                render={({ field: { ref, ...field }, fieldState }) => (
+                                    <div ref={element => ref(element?.querySelector('input') ?? null)}>
+                                        <InputControl {...field} label="Date written *" type="datetime-local"/>
 
                                         {fieldState.error && (
                                             <DismissibleAlert status="error">
-                                                Authored on date is required
+                                                Date written is required
                                             </DismissibleAlert>
                                         )}
-                                    </>
+                                    </div>
                                 )}/>
 
                     <Spacer margin={spacerMargin}/>
@@ -305,6 +374,8 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                              disabled={disabled}
                                              readonly={isPatient}
                                              multiple={false}
+                                             keepLastRow
+                                             typeRequiredMessage="Choose who ordered this medicine."
                                              enableInlineActions={enableInlineActions}/>}
 
                     {/* A NARROWED LIST CAN BE AN EMPTY ONE, and an empty required picker with no
@@ -350,7 +421,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <Spacer margin={spacerMargin}/>
 
                     {/* detectedIssue */}
-                    <FhirReference label="Clinical issue with action"
+                    <FhirReference label="Related clinical alert"
                                    context="detectedIssue"
                                    referenceType="DetectedIssue"
                                    referenceList={detectedIssuesList}
@@ -365,7 +436,8 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                     <FhirReference label="Visit"
                                    context="encounter"
                                    referenceType="Encounter"
-                                   referenceList={encountersList}
+                                   referenceList={Array.from(visitOptions.values())}
+                                   getSelectedLabel={visitLabel}
                                    enableInlineActions={enableInlineActions}
                                    required={false}
                                    disabled={disabled}/>
@@ -380,8 +452,8 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                               { name: 'reason', title: 'Reason' },
                               { name: 'substitution', title: 'Substitution' },
                               { name: 'dosage', title: 'Dosage Instructions' },
-                              { name: 'dispense', title: 'Dispense Request' },
-                              { name: 'basedOn', title: 'Based On' },
+                              { name: 'dispense', title: 'Supply and refills' },
+                              { name: 'basedOn', title: 'Order or plan it follows' },
                               { name: 'performer', title: 'Who should give it' },
                               { name: 'notes', title: 'Notes' }
                           ]}>
@@ -394,7 +466,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* reasonCode */}
-                                        <FhirValueSetSearch label="Reason for Medication"
+                                        <FhirValueSetSearch label="Reason for the medication"
                                                             context="reasonCode"
                                                             valueSetUrl={valueSetUrls.conditionCode}
                                                             placeholder="Search for conditions..."
@@ -446,7 +518,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                                     disabled={disabled}
                                                     render={({ field }) => (
                                                         <ToggleControl 
-                                                                       label="Allow Substitution"
+                                                                       label="Allow substitution"
                                                                        checked={field.value}
                                                                        onChange={field.onChange}/>
                                                     )}/>
@@ -456,7 +528,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         {watch(`substitution.allowedBoolean`) && (
                                             <>
                                                 {/* substitution.allowedCodeableConcept */}
-                                                <FhirCodeableConcept label="Substitution Code"
+                                                <FhirCodeableConcept label="Type of substitution allowed"
                                                                      context="substitution.allowedCodeableConcept"
                                                                      options={actSubstanceAdminSubstitutionCode}
                                                                      loading={loading}
@@ -465,7 +537,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                                 <Spacer margin={spacerMargin}/>
 
                                                 {/* substitution.reason */}
-                                                <FhirCodeableConcept label="Substitution Reason"
+                                                <FhirCodeableConcept label="Reason for the substitution choice"
                                                                      context="substitution.reason"
                                                                      options={substanceAdminSubstitutionReason}
                                                                      loading={loading}
@@ -491,7 +563,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                             naming a drug. Required here and not in the shared form, because
                                             a medication statement records what a patient says they take and
                                             a dispense record follows somebody else's order. */}
-                                        <FhirDosage label="How the medication should be taken"
+                                        <FhirDosage label="How to take it"
                                                     context={`dosageInstruction`}
                                                     required={!isPatient}
                                                     disabled={disabled}
@@ -511,7 +583,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* dispenseRequest.quantity */}
-                                        <FhirQuantity label="Amount of medication to supply per dispense"
+                                        <FhirQuantity label="Quantity to dispense"
                                                       context="dispenseRequest.quantity"
                                                       isSimpleQuantity={true}
                                                       required={true}
@@ -520,14 +592,14 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* dispenseRequest.expectedSupplyDuration */}
-                                        <FhirDuration label="Number of days supply per dispense"
+                                        <FhirDuration label="Days supply"
                                                       context="dispenseRequest.expectedSupplyDuration"
                                                       disabled={disabled}/>
 
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* dispenseInterval */}
-                                        <FhirDuration label="Minimum period of time between dispenses"
+                                        <FhirDuration label="Minimum time between fills"
                                                       context="dispenseRequest.dispenseInterval"
                                                       disabled={disabled}/>
 
@@ -547,7 +619,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                                     render={({ field }) => (
                                                         <InputControl
                                                                       {...field}
-                                                                      label="Number of refills authorized *"
+                                                                      label="Refills *"
                                                                       type="number"
                                                                       min="0"
                                                                       onChange={(value) => field.onChange(
@@ -559,7 +631,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* validityPeriod */}
-                                        <FhirPeriod label="Dates the prescription is valid"
+                                        <FhirPeriod label="Valid from and to"
                                                     context="dispenseRequest.validityPeriod"
                                                     disabled={disabled}
                                                     readonly={isPatient}/>
@@ -567,7 +639,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* initialFill.quantity */}
-                                        <FhirQuantity label="Initial fill quantity"
+                                        <FhirQuantity label="First fill quantity"
                                                       context="dispenseRequest.initialFill.quantity"
                                                       isSimpleQuantity={true}
                                                       disabled={disabled}/>
@@ -575,7 +647,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* initialFill.duration */}
-                                        <FhirDuration label="Initial fill duration"
+                                        <FhirDuration label="First fill length"
                                                       context="dispenseRequest.initialFill.duration"
                                                       disabled={disabled}/>
 
@@ -593,7 +665,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* basedOn */}
-                                        <FhirReferenceCollection label="Based on"
+                                        <FhirReferenceCollection label="Order or plan it follows"
                                                                  references={basedOnFieldArray}
                                                                  context="basedOn"
                                                                  referenceTypes={[
@@ -687,7 +759,7 @@ export const FhirMedicationRequest: React.FC<FhirMedicationRequestProps> = ({ el
                                         <Spacer margin={spacerMargin}/>
 
                                         {/* note */}
-                                        <FhirAnnotation label="Information about the prescription"
+                                        <FhirAnnotation label="Note"
                                                         context={`note`}
                                                         disabled={disabled}
                                                         readonly={isPatient}/>

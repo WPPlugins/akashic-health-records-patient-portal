@@ -13,11 +13,29 @@ const API_URL = environment.fhirBaseApi;
 // download via a Blob URL + <a download={filename}>.
 export type BillingExportResult = { blob: Blob; filename: string };
 export type BillingExportTransport = SaveTransport & { organizationId?: string };
+export type FinishedVisitChoice = {
+    id: string;
+    patientId: string;
+    patientName?: string;
+    start: string;
+    minutes?: number;
+    serviceId?: string;
+    label: string;
+};
 
 export const BILLING_EXPORT_UNAVAILABLE = 'The billing export could not be fully loaded. Please try again.';
 
 export const useBillingExportService = () => {
-    const { fetchWithAuth } = useHttpService();
+    const { fetchWithAuth, get } = useHttpService();
+
+    const fetchFinishedVisits = useCallback(async (start: string, end: string, organizationId: string, signal: AbortSignal) => {
+        const params = new URLSearchParams({ start, end, purpose: 'invoice-visit-choices' });
+        const result = await get<{ kind?: string; visits: FinishedVisitChoice[] }>(`${API_URL}/BillingExport?${params}`, { organizationId, signal });
+        if (result.kind !== 'invoice-visit-choices' || !Array.isArray(result.visits)) {
+            throw new Error('Finished visits could not be loaded.');
+        }
+        return result.visits;
+    }, [get]);
 
     // GET {fhirBaseApi}/BillingExport?start=...&end=...&format=csv|json[&provider=...][&encounterType=...]
     // Deliberately uses fetchWithAuth (not the `get()` helper) because `get()` unconditionally calls
@@ -53,7 +71,7 @@ export const useBillingExportService = () => {
         [fetchWithAuth],
     );
 
-    return { downloadBillingExport };
+    return { downloadBillingExport, fetchFinishedVisits };
 };
 
 const BillingExportServiceContext = createContext<ReturnType<typeof useBillingExportService> | undefined>(undefined);

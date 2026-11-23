@@ -439,8 +439,9 @@ const onSubmit = async (data: any) => {
             {isPatientOrProxy ? "Devices you use" : "Devices in use"}
           </h2>
           <p className="text-sm">
-            View and manage medical devices, implants, and associated
-            traceability information.
+            {isPatientOrProxy
+              ? "Devices you use, such as a glucose meter or hearing aid."
+              : "View and manage medical devices, implants, and associated traceability information."}
           </p>
         </div>
         <div className="flex justify-end text-end">
@@ -980,7 +981,11 @@ const onSubmit = async (data: any) => {
             No devices in use yet.
           </p>
           <p>
-            A care team adds devices in use to the record. They show here once added.
+            {!isAuthorizedToEdit()
+              ? "A care team adds devices in use to the record. They show here once added."
+              : isPatientOrProxy
+                ? "Record a device you use, or your care team can add it."
+                : "Record a device this patient uses."}
           </p>
           {isAuthorizedToEdit() && (
             <Button className="rounded" onClick={addDeviceUseStatement}>

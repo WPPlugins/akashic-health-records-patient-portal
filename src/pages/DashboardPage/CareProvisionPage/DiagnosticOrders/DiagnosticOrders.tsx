@@ -25,7 +25,7 @@ import PlaceDiagnosticOrderDialog from "./PlaceDiagnosticOrderDialog";
 import { DiagnosticOrderRow } from "./DiagnosticOrderRow";
 import { groupByPanel } from "../../../../utils/diagnosticPanel";
 import { withoutMirroredOrders } from "../../../../utils/resultLineage";
-import { useOrderLabReports } from "../../../../hooks/useOrderLabReports.ts";
+import { resultAllowsReview, useOrderLabReports, type OrderResultDetail } from "../../../../hooks/useOrderLabReports.ts";
 import { isSaveRetired, isSaveTimedOut, startSaveOperation, type SaveOperation } from "../../../../utils/saveOperation";
 
 /**
@@ -105,7 +105,7 @@ const DiagnosticOrders = () => {
   // Which order is one click from being acknowledged. Reviewing cannot be undone -- the machine only
   // moves forward -- so it takes a deliberate second press rather than a confirm dialog, which is the
   // lighter way to make an irreversible act deliberate.
-  const [confirming, setConfirming] = useState<string>();
+  const [confirming, setConfirming] = useState<{ orderId: string; result?: OrderResultDetail }>();
   const [reviewing, setReviewing] = useState<string>();
   const [reviewError, setReviewError] = useState<string>();
 
@@ -202,7 +202,8 @@ const DiagnosticOrders = () => {
   }, [patientId, fetchOrders]);
 
   const review = async (orderId: string) => {
-    if (!patientId) return;
+    if (!patientId || confirming?.orderId !== orderId || confirming.result !== labReports[orderId]
+      || !resultAllowsReview(confirming.result)) return;
     const operation = own(patientId);
     setReviewing(orderId);
     setReviewError(undefined);
@@ -383,9 +384,9 @@ const DiagnosticOrders = () => {
               result={order.id ? labReports[order.id] : undefined}
               opened={Boolean(openedOrderId) && order.id === openedOrderId}
               callerPractitionerId={callerPractitionerId}
-              confirming={confirming}
+              confirming={confirming?.result === labReports[order.id ?? ""] ? confirming?.orderId : undefined}
               reviewing={reviewing}
-              onConfirm={setConfirming}
+              onConfirm={(orderId) => setConfirming({ orderId, result: labReports[orderId] })}
               onReview={(orderId) => void review(orderId)}
               onWithdraw={(chosen) => {
                 setWithdrawError(undefined);

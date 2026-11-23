@@ -128,16 +128,37 @@
   color: var(--ink-muted);
 }
 
-#akashic-health-records-patient-portal-root .ahr-appt-where {
+/* A wrapped address keeps its pin beside the first line. */
+#akashic-health-records-patient-portal-root .ahr-appt-facts > .ahr-appt-where {
+  align-items: flex-start;
   max-width: 100%;
-  overflow: hidden;
   color: var(--ink-muted);
 }
 
+#akashic-health-records-patient-portal-root .ahr-appt-where > .ahr-appt-glyph {
+  margin-top: 2px;
+}
+
+/* The site and its address each keep their own line when both do not fit, so neither hides the other. */
 #akashic-health-records-patient-portal-root .ahr-appt-where-text {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 4px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+#akashic-health-records-patient-portal-root .ahr-appt-where-site,
+#akashic-health-records-patient-portal-root .ahr-appt-where-place {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The separator ends the site rather than starting the address, so a wrapped line never opens on it. */
+#akashic-health-records-patient-portal-root .ahr-appt-where-site::after {
+  content: "\00B7";
+  margin-left: 4px;
+  color: var(--faint);
 }
 
 #akashic-health-records-patient-portal-root .ahr-appt-glyph {

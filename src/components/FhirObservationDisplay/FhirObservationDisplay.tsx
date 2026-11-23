@@ -1,5 +1,5 @@
 import React from "react";
-import { CodeableConcept, Observation, ObservationReferenceRange } from "fhir/r4";
+import { CodeableConcept, Observation, ObservationComponent, ObservationReferenceRange } from "fhir/r4";
 import { FhirReferenceDisplay } from "../../utils/fhirReference";
 import { FhirAnnotationDisplay } from "../../utils/fhirAnnotation";
 import { FhirPeriodDisplay } from "../../utils/fhirPeriod";
@@ -24,7 +24,7 @@ import { SourcePractice } from "../ui/source-practice";
 import { SELF_REPORTED_SOURCE_LABEL, SELF_REPORTED_SOURCE_WORDS, selfReportedSourceOf } from "../../utils/selfReportedSource";
 import { StatusBadge } from "../ui/status";
 import { ObservationResultPanel, isLaboratoryResult, resultName } from "./ObservationResultPanel";
-import { bloodPressureReading, componentReadings, resultValueText } from "../../utils/observationPanelValue";
+import { bloodPressureReading, componentReadings, plainReadingName, resultValueText, smokingComponentDisplay } from "../../utils/observationPanelValue";
 import { namedPerformers } from "../../utils/observationPerformer";
 import { shownUnit } from "../../utils/plainUnit";
 import { DATE_NOT_GIVEN, isDateNotGiven } from "../../utils/placeholderDate";
@@ -37,6 +37,10 @@ const conceptText = (concept: CodeableConcept): string =>
 
 // Text, else the coding displays or codes; a dash only when nothing was recorded.
 const conceptWords = (concept?: CodeableConcept): string => (concept && conceptText(concept)) || "-";
+
+// Every readable name a part carries, coded names first, raw codes left out.
+const partNames = (part: ObservationComponent): string[] => [...new Set([...(part.code?.coding ?? []).map((coding) => coding.display?.trim()), part.code?.text?.trim()]
+  .filter((name): name is string => Boolean(name)))];
 
 const rangeText = (range: ObservationReferenceRange): string => {
   if (range.text) return range.text;
@@ -109,7 +113,7 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
     return undefined; // let <Field> render the canonical em-dash
   };
 
-  const renderComponentValue = (component: any) => {
+  const renderComponentValue = (component: NonNullable<Observation["component"]>[number]) => {
     if (component.valueQuantity) {
       return <span>{resultValueText(component.valueQuantity) || "-"}</span>;
     }
@@ -170,6 +174,11 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
 
 
 
+  const kind = observation.category?.flatMap((c) => c.coding ?? []).find((c) => c.display?.trim())?.display?.trim();
+  const components = (observation.component ?? []).map((part) => ({ part, smoking: smokingComponentDisplay(part) }));
+  const hasSmokingDetails = components.some(({ smoking }) => smoking !== undefined);
+  const result = renderValue();
+
   return (
     <FieldHistoryProvider>
       <FieldHistoryScope resourceType="Observation" id={observation.id}>
@@ -196,9 +205,9 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
               <div className="flex gap-4 items-start">
                 <div className="space-y-1">
                   <p className="font-semibold text-lg">
-                    {observation?.code?.text ||
+                    {plainReadingName(observation, observation?.code?.text ||
                       observation?.code?.coding?.[0]?.display ||
-                      "Reading"}
+                      "Reading")}
                   </p>
                   <p className="text-sm text-secondary">
                     {getObservationProfile() || observation?.resourceType}
@@ -227,12 +236,12 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     */}
                     <StatusBadge status={observation.status} />
                   </div>
-                  <div>
-                    <p className="text-secondary text-xs">Classification</p>
-                    <p className="font-semibold text-sm">
-                      {observation?.category?.[0]?.coding?.[0]?.display || "-"}
-                    </p>
-                  </div>
+                  {kind ? (
+                    <div>
+                      <p className="text-secondary text-xs">Kind</p>
+                      <p className="font-semibold text-sm">{kind}</p>
+                    </div>
+                  ) : null}
                   {/* The chart already names the patient; a dash for a missing display says nothing. */}
                   {observation?.subject?.display ? (
                     <div>
@@ -262,19 +271,16 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                     </p>
                   </div>
                 </div>
+                {observation?.code?.text ? (
+                  <div>
+                    <p className="text-secondary text-xs">Type</p>
+                    <p className="inline-flex text-sm bg-[var(--cat-task-soft)] text-[var(--cat-task)] px-1 rounded">
+                      {observation.code.text}
+                    </p>
+                  </div>
+                ) : null}
                 <div>
-                  <p className="text-secondary text-xs">Type</p>
-                  <p
-                    className={`inline-flex text-sm ${
-                      observation?.code?.text &&
-                      "bg-[var(--cat-task-soft)] text-[var(--cat-task)] px-1 rounded"
-                    }`}
-                  >
-                    {observation?.code?.text || "-"}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-secondary text-xs">Healthcare event</p>
+                  <p className="text-secondary text-xs">Visit</p>
                   {/* The visit this reading records, as recorded: its own label, or that one is linked; never a raw id, never looked up. */}
                   <p className="font-semibold text-sm">
                     {observation?.encounter && (observation.encounter.reference || observation.encounter.display?.trim() || observation.encounter.identifier)
@@ -330,7 +336,9 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                       <div className="gap-2">
                         <p className="font-bold mb-2">Values</p>
                         <FieldGroup>
-                          <Field label="Actual result" value={renderValue() ?? componentReadings(observation)} />
+                          {(!hasSmokingDetails || result !== undefined) && (
+                            <Field label="Result" value={result ?? componentReadings(observation)} />
+                          )}
                           {pressure && observation.valueQuantity && (
                             <Field
                               label="Panel value, not the reading"
@@ -346,10 +354,12 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                               path="dataAbsentReason.coding[0].display"
                             />
                           )}
-                          <Field
-                            label="Interpretation"
-                            value={(observation.interpretation ?? []).map(conceptText).filter(Boolean).join(", ") || "-"}
-                          />
+                          {(observation.interpretation ?? []).some((concept) => conceptText(concept)) && (
+                            <Field
+                              label="Interpretation"
+                              value={(observation.interpretation ?? []).map(conceptText).filter(Boolean).join(", ")}
+                            />
+                          )}
                           {(observation.referenceRange ?? []).some((range) => rangeText(range)) && (
                             <Field
                               label="Usual range"
@@ -358,33 +368,33 @@ export const FhirObservationDisplay: React.FC<FhirObservationDisplayProps> = ({
                           )}
                         </FieldGroup>
                       </div>
-                      {observation?.component &&
-                        observation?.component?.map((component, index) => (
+                      {components.map(({ part, smoking }, index) => (
                           <Card key={index}>
                             <CardHeader>
                               <h5 className="text-sm font-semibold">
-                                {component?.code?.coding?.[0]?.display ||
-                                  component?.code?.text ||
-                                  `Component ${index + 1}`}
+                                {smoking?.label ?? (partNames(part)[0] || `Component ${index + 1}`)}
                               </h5>
                             </CardHeader>
                             <CardContent>
                               <FieldGroup>
-                                <Field label="Code" value={conceptText(component.code) || "-"} />
+                                {/* Other readable names it was recorded under, such as where or how it was taken. */}
+                                {!smoking && partNames(part).length > 1 && (
+                                  <Field label="Recorded as" value={partNames(part).slice(1).join(", ")} />
+                                )}
                                 <Field
                                   label="Value"
-                                  value={renderComponentValue(component)}
+                                  value={smoking?.measurement ?? renderComponentValue(part)}
                                 />
                                 {/* Shown only when recorded: an unrecorded interpretation is unspecified, and an unrecorded
                                     absence reason must not make a present value look missing. */}
-                                {(component.interpretation ?? []).some((concept) => conceptText(concept)) && (
+                                {(part.interpretation ?? []).some((concept) => conceptText(concept)) && (
                                   <Field
                                     label="Interpretation"
-                                    value={(component.interpretation ?? []).map(conceptText).filter(Boolean).join(", ")}
+                                    value={(part.interpretation ?? []).map(conceptText).filter(Boolean).join(", ")}
                                   />
                                 )}
-                                {component.dataAbsentReason && conceptText(component.dataAbsentReason) && (
-                                  <Field label="Reason missing" value={conceptText(component.dataAbsentReason)} />
+                                {part.dataAbsentReason && conceptText(part.dataAbsentReason) && (
+                                  <Field label="Reason missing" value={conceptText(part.dataAbsentReason)} />
                                 )}
                               </FieldGroup>
                             </CardContent>

@@ -26,6 +26,8 @@ export interface AuditEventRow {
     what?: string;
     /** Just the resource type, for filtering and for a shorter label. */
     resourceType?: string;
+    /** The name recorded by the writer, which can distinguish operations on the same resource. */
+    entityName?: string;
     /** A human description the writer supplied, e.g. "Assistant disclosed 2 medications entries". */
     description?: string;
     /** Who did it - the username where we have one, otherwise the agent reference. */
@@ -69,6 +71,7 @@ export const describeAuditEvent = (auditEvent: AuditEvent): AuditEventRow => {
     return {
         what: what || undefined,
         resourceType: resourceType || undefined,
+        entityName: acted?.name || undefined,
         description: acted?.description || acted?.name || undefined,
         // `name` is the username and is what a human recognises. The reference is the fallback, and it is
         // an id - worth showing, because an id somebody can search for beats an empty column.

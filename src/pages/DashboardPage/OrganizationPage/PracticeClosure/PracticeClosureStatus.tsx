@@ -203,12 +203,13 @@ const SMALLEST_USABLE_IMAGE = 8;
 
 const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened, onChanged, timeZone, logoUrl, surface = "closure" }: Props) => {
   const navigate = useNavigate();
-  const { closePractice, reopenPractice } = usePracticeClosureService();
+  const { closePractice, reopenPractice, retryInsuranceRefund, checkInsuranceRefund } = usePracticeClosureService();
   const { actingAsSessionRef } = useAuthServiceContext();
   // Only an acting-as session moves this; a context that keeps none never changes it.
   const session = () => actingAsSessionRef?.current ?? 0;
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>();
+  const [refundError, setRefundError] = useState<string>();
   const [quote, setQuote] = useState<{ plan: PlanQuote; paidThrough?: string | null }>();
   const [logoFailed, setLogoFailed] = useState(false);
   // Set by an answer that left the attempt unresolved, until a check or a fresh read says otherwise.
@@ -339,6 +340,39 @@ const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened,
     }
   };
 
+  const retryRefund = async () => {
+    const refund = read.insuranceRefund;
+    if (busy || (refund !== "failed" && refund !== "pending")) return;
+    const unverified = refund === "failed" ? "The refund could not be verified. Check its status before retrying."
+      : "We could not check the refund. Try again in a few minutes.";
+    const attempt = openAttempt();
+    setBusy(true);
+    setRefundError(undefined);
+    try {
+      const act = refund === "failed" ? retryInsuranceRefund : checkInsuranceRefund;
+      const result = await act(attempt.organizationId, { admit: admitFor(attempt) });
+      if (isCurrent(attempt) && result.status !== 202 && result.status !== 409) setRefundError(unverified);
+    } catch {
+      if (isCurrent(attempt)) setRefundError(unverified);
+    } finally {
+      if (isCurrent(attempt)) onChanged();
+      release(attempt);
+    }
+  };
+
+  const refundDetails = read.insuranceRefund && (
+    <section className="space-y-2" aria-label="Insurance funding refund">
+      <h2 className="ak-section-title">Insurance funding refund</h2>
+      <p role="status">{{ failed: "The refund failed. You can retry it here.", pending: "The refund is pending.",
+        unavailable: "We could not load the refund status." }[read.insuranceRefund]}</p>
+      {refundError && <p role="alert">{refundError}</p>}
+      <button type="button" className="btn btn-blue-sm" disabled={busy}
+        onClick={read.insuranceRefund === "unavailable" ? onChanged : retryRefund}>
+        {{ failed: "Retry insurance refund", pending: "Check refund status", unavailable: "Check again" }[read.insuranceRefund]}
+      </button>
+    </section>
+  );
+
   const byYou = <>Closed by you{closedOn ? ` on ${closedOn}` : ""} &middot; archived, nothing deleted</>;
 
   if (closing) {
@@ -370,6 +404,7 @@ const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened,
           </div>
         )}
         {outcome && <OutcomeBox outcome={outcome} onSupport={support} />}
+        {refundDetails}
         <p className="ak-field-help">You can reopen the practice once closing has finished.</p>
       </Card>
     );
@@ -440,6 +475,7 @@ const PracticeClosureStatus = ({ read, organizationId, practiceName, onReopened,
         </>
       )}
       {totals && totals.unresolved > 0 && <p className="ak-field-help">{UNREACHED}</p>}
+      {refundDetails && <Card className={CLOSURE_CARD}>{refundDetails}</Card>}
       <Card className={CLOSURE_CARD}>
         <div className="practice-closure__field">
           <h2 className="ak-section-title">Open {practiceName} again</h2>

@@ -1,25 +1,26 @@
 import { Button } from "../../../components/ui/button";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import { useAuthServiceContext } from "../../../services";
 import { HttpError } from "../../../services/HttpService.tsx";
 import type { PersonalAttempt } from "../../../services/PersonalRecordsService";
 import type { RecordsCallScope } from "../../../services/RecordsService.tsx";
-import type { CompletedConnection, RecordsConnection, ReplacementOutcome } from "../../../services/RecordsConnectionsService.tsx";
+import type { CompletedConnection, ImportRestart, RecordsConnection } from "../../../services/RecordsConnectionsService.tsx";
 import { isSaveRetired, startSaveOperation, useSaveScope, type SaveOperation } from "../../../utils/saveOperation";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { onViewerChange } from "../../../utils/writeThroughHold";
 import { authSessionId, credentials } from "../../../services/authStorage";
 import { environment } from "../../../environments/environment";
 import {
-  capturedConnectionReturn, forgetConnectionReturn, consumePersonalConnectionClaim, retirePersonalConnectionAttempt, sessionOriginOf, type CapturedReturn,
+  capturedConnectionReturn, forgetConnectionReturn, consumePersonalConnectionClaim, retirePersonalConnectionAttempt, sessionOriginOf,
+  keepReconnectedImport, type CapturedReturn, type PersonalConnectionStart,
 } from "../../../utils/connectionReturn";
 import { REPLACEMENT_WORDS, attemptWords, connectionRecoveryWords, systemName } from "./connectionWords.ts";
 import "./RecordsPage.css";
 
-type Outcome = { kind: "connected"; connection: RecordsConnection; replacement?: ReplacementOutcome } | { kind: "refused"; message: string; settled?: true } | { kind: "unknown" };
+type Outcome = ({ kind: "connected" } & CompletedConnection) | { kind: "refused"; message: string; settled?: true } | { kind: "unknown" };
 
 const REFUSED = "This sign-in link has expired. Start again.";
 const UNMATCHED = "We could not finish this connection in this tab. Start again from Connections.";
@@ -43,7 +44,7 @@ const refusalOf = (captured: CapturedReturn | undefined, epoch: string | null, o
   if (!epoch || start.epoch !== epoch || start.portal !== environment.sessionPortal || start.clientId !== tuple?.clientId
     || (start.sessionOrigin && origin && start.sessionOrigin !== origin)) return OTHER_SIGN_IN;
   if (start.schema === 2) {
-    if (start.returnOrigin !== window.location.origin || start.returnPath !== returnPath || start.actor + '|' !== owner || start.actor !== 'Patient/' + start.scope.patientId) return OTHER_OWNER;
+    if (start.returnOrigin !== window.location.origin || start.returnPath !== returnPath || start.actor + '|' + (start.practice ?? '') !== owner || start.actor !== 'Patient/' + start.scope.patientId) return OTHER_OWNER;
     if (!origin || start.sessionOrigin !== origin || !tuple || tuple.expiresAt <= Date.now()) return OTHER_SIGN_IN;
   } else if (start.actor + "|" + start.practice !== owner) return OTHER_OWNER;
   if (statusOnly) return undefined;
@@ -55,6 +56,7 @@ const refusalOf = (captured: CapturedReturn | undefined, epoch: string | null, o
 /** Who the return screen is for: how it completes, and the words and way back that fit them. */
 export interface ReturnAudience {
   personal?: boolean;
+  personalPractice?: string;
   checkAttempt?: (attemptId: string, scope: RecordsCallScope) => Promise<PersonalAttempt>;
   complete: (claim: string, attemptId: string, scope: RecordsCallScope) => Promise<CompletedConnection>;
   title: string;
@@ -83,9 +85,9 @@ let handedBack: { claim: string; owner: string; operation: SaveOperation; answer
 const handOver = (claim: string, owner: string, send: (operation: SaveOperation) => Promise<CompletedConnection>, isCurrent: () => boolean, personal: boolean) => {
   const operation = startSaveOperation(isCurrent);
   const answer = operation.step(() => send(operation), true)
-    .then(({ connection, replacement }): Outcome => (connection.status === "connected"
-      ? { kind: "connected", connection, ...(replacement ? { replacement } : {}) }
-      : { kind: "refused", message: connectionRecoveryWords(connection) ?? NOT_IN_USE[connection.status] ?? REFUSED }))
+    .then((result): Outcome => (result.connection.status === "connected"
+      ? { ...result, kind: "connected" }
+      : { kind: "refused", message: connectionRecoveryWords(result.connection) ?? NOT_IN_USE[result.connection.status] ?? REFUSED }))
     .catch((failure): Outcome | undefined => {
       if (isSaveRetired(failure)) return undefined;
       // The other system's refusal ends the attempt on the server, so it is a denial; any other answer stays recoverable.
@@ -101,9 +103,10 @@ const handOver = (claim: string, owner: string, send: (operation: SaveOperation)
 // The vendor's redirect reaches the server's callback, which sends the browser here with a one-time claim and nothing
 // else. Arriving here is not a connection: only the server's answer to the claim says what happened.
 const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
+  const navigate = useNavigate();
   const { currentUser, currentOrganization } = useAuthServiceContext();
   const { complete } = audience;
-  const identityOwner = (currentUser?.fhir?.id ? (currentUser.fhir.resourceType ?? "Practitioner") + "/" + currentUser.fhir.id : "") + "|" + (audience.personal ? "" : currentOrganization?.id ?? "");
+  const identityOwner = (currentUser?.fhir?.id ? (currentUser.fhir.resourceType ?? "Practitioner") + "/" + currentUser.fhir.id : "") + "|" + (audience.personal ? audience.personalPractice ?? "" : currentOrganization?.id ?? "");
   const owner = identityOwner + "|" + (authSessionId() ?? "") + "|" + environment.sessionPortal + "|" + window.location.origin + "|" + String(audience.personal ?? false);
   const ownerNow = useRef(owner); ownerNow.current = owner;
   const lives = useSaveScope(owner);
@@ -117,6 +120,11 @@ const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
   const attemptId = captured?.attemptId;
   const [outcome, setOutcome] = useState<{ operation: SaveOperation; outcome: Outcome }>();
   const [, setViewerChanges] = useState(0);
+  const returnToImport = (start: PersonalConnectionStart, connection: RecordsConnection, restartImport?: ImportRestart) => {
+    if (!keepReconnectedImport(start, connection, restartImport)) return false;
+    navigate(audience.backTo, { replace: true, state: { reconnectedImport: start.attemptId } });
+    return true;
+  };
 
   useEffect(() => {
     // Personal metadata remains for status recovery even when its capability cannot be spent.
@@ -144,6 +152,7 @@ const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
           && result.connection.owner === captured.start.actor && result.connection.localPatient === captured.start.scope.patientId
           && result.connection.audience === 'patient' && typeof result.connection.connectionId === 'string' && result.connection.connectionId) {
           retirePersonalConnectionAttempt(captured.start); setAttemptSettled(true);
+          if (returnToImport(captured.start, result.connection, result.restartImport)) return;
         }
         if (audience.personal && captured?.start?.schema === 2 && result.kind === 'refused' && result.settled) {
           retirePersonalConnectionAttempt(captured.start); setAttemptSettled(true);
@@ -185,6 +194,7 @@ const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
           || answer.connection.localPatient !== captured.start.scope.patientId)) throw new Error('This connection belongs to someone else.');
       if (captured?.start?.schema === 2 && answer.attemptId === attemptId && ['connected', 'refused', 'expired', 'disconnected', 'needs-reconnect', 'adoption-failed'].includes(answer.status)) {
         retirePersonalConnectionAttempt(captured.start); setAttemptSettled(true);
+        if (answer.status === 'connected' && answer.connection && returnToImport(captured.start, answer.connection, answer.restartImport)) return;
       }
       setAttemptNote(attemptWords(answer.status));
     } catch (error) { if (!isSaveRetired(error)) setAttemptNote(relayServerFailure(error, 'We could not check this connection yet. Check your connections.')); }

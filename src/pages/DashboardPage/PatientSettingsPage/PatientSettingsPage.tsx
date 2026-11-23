@@ -11,6 +11,7 @@ import { Checkbox } from '../../../components/ui/checkbox';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../components/ui/select';
+import { formatPhoneNumber } from '../../../utils/phoneNumber';
 import {
     CHANNELS,
     PATIENT_SMS_NUMBER_EXTENSION_URL,
@@ -22,12 +23,14 @@ import {
     getSmsVerification,
     listEmailAddresses,
     listEmailChoices,
-    listMobileNumbers,
+    listPhoneNumbers,
+    savedSmsChoice,
     normaliseEmail,
     setCommPreference,
     setContactEmail,
     setEmailVerifiedLocally,
     setSmsNumber,
+    usDestination,
 } from '../../../config/communicationPreferences';
 import type { CommChannel, CommPreference, CommPreferenceInput } from '../../../config/communicationPreferences';
 import { CommunicationConsentDialog } from './CommunicationConsentDialog';
@@ -202,9 +205,6 @@ const ADD_NEW_NUMBER = '__add_new__';
 // The email counterpart. Distinct from any real address (no '@'), same role as ADD_NEW_NUMBER.
 const ADD_NEW_EMAIL = '__add_new_email__';
 
-const formatPhoneForDisplay = (digits: string): string =>
-    digits.length === 10 ? `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}` : digits;
-
 // What each save depends on, compared with the record the choice on screen was made from before it is written.
 const smsOwned = (patient: Patient): string => JSON.stringify(smsSelectionOf(patient));
 const emailOwned = (patient: Patient): string => JSON.stringify(emailSelectionOf(patient, { withVerification: false }));
@@ -236,7 +236,9 @@ const currentSmsDigits = (patient: Patient): string | undefined =>
  * inside this component would not re-seed them when the subject arrived - the guard has to sit where it
  * can decide whether to MOUNT this at all. `PatientSettingsPage` below is that guard.
  */
-export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { patient: Patient; readOnlyReason?: string }) {
+export function PatientSettingsPageForSubject({ patient, readOnlyReason, subjectName }: {
+    patient: Patient; readOnlyReason?: string; subjectName?: string;
+}) {
     const { currentUser, setCurrentUser } = useAuthServiceContext();
     const {
         putPreference, requestSmsVerification, verifySmsCode, requestEmailVerification, verifyEmailCode,
@@ -278,8 +280,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
     // from telecom, same self-healing rule the server's resolveSmsNumber follows at send time.
     const [smsSelection, setSmsSelection] = useState<string>(() => {
         if (!patient) return '';
-        const stored = currentSmsDigits(patient);
-        return stored && listMobileNumbers(patient).includes(stored) ? stored : '';
+        return savedSmsChoice(patient, currentSmsDigits(patient));
     });
     const [smsNewNumber, setSmsNewNumber] = useState('');
     const [smsSaving, setSmsSaving] = useState(false);
@@ -459,11 +460,13 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
 
     const dialogMeta = CHANNELS.find((c) => c.key === dialogChannel);
 
-    const mobileNumbers = patient ? listMobileNumbers(patient) : [];
+    // Any phone on the profile can be chosen; choosing one adds it as the mobile number texts go to.
+    const phoneNumbers = patient ? listPhoneNumbers(patient, Date.now(), savedSmsChoice(patient, currentSmsDigits(patient))) : [];
     const isAddingNew = smsSelection === ADD_NEW_NUMBER;
-    const canSaveSmsNumber = !smsStale && (isAddingNew
-        ? smsNewNumber.replace(/\D/g, '').length === 10
-        : smsSelection.length > 0);
+    const chosenSmsNumber = isAddingNew ? smsNewNumber : smsSelection;
+    const smsDestination = usDestination(chosenSmsNumber);
+    const canSaveSmsNumber = !smsStale && Boolean(smsDestination);
+    const invalidNewSmsNumber = isAddingNew && Boolean(smsNewNumber.trim()) && !smsDestination;
 
     // The verification state of the patient's currently SELECTED (saved) number, from the newest record known here:
     // the one handed in, or the one read back after a proof (see readBack above).
@@ -517,7 +520,6 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
     // This block renders off `c.key === 'sms'`, never off `enabled`, so without the notice below its
     // copy ("before we start texting", "reminders will be sent by email instead of text") reads to a
     // patient with the channel off as though verifying were the last step.
-    const smsDeliveryConsented = prefs.sms?.enabled === true && prefs.appointmentReminders?.enabled === true;
 
     // Reload record, after a refused save: the record as it is now, read fresh within its own bounded operation, seeds
     // the choice again (discarding the one on screen, as the page says first) and becomes what the next save is
@@ -560,8 +562,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
         }
     };
     const reloadSms = () => reloadChoice(setSmsSaving, setSmsError, smsOpening.current, (fresh) => {
-        const stored = currentSmsDigits(fresh);
-        setSmsSelection(stored && listMobileNumbers(fresh).includes(stored) ? stored : '');
+        setSmsSelection(savedSmsChoice(fresh, currentSmsDigits(fresh)));
         setSmsNewNumber('');
         smsOpening.current = fresh;
         setSmsStale(false);
@@ -581,7 +582,6 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
         setSmsSaving(true);
         setSmsError(null);
         try {
-            const chosen = isAddingNew ? smsNewNumber : smsSelection;
             // Base the write on a FRESHLY FETCHED Patient, never `currentUser.fhir` - that is the
             // snapshot taken at LOGIN. This save is a full PUT of the whole resource, so writing from
             // the snapshot silently reverts every change made to the record since the patient signed
@@ -598,8 +598,10 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
             const result = await saveOverCurrent<Patient>({
                 operation,
                 read: () => fetchPatient(opening.id as string, false, undefined, true, operation.transport),
-                stillHolds: (current) => current.id === opening.id && smsOwned(current) === smsOwned(opening),
-                apply: (current) => setSmsNumber(current, chosen, { addToProfile: isAddingNew }),
+                // A chosen profile phone that has since ended is not saved; the change asks for a reload instead.
+                stillHolds: (current) => current.id === opening.id && smsOwned(current) === smsOwned(opening)
+                    && (isAddingNew || listPhoneNumbers(current, Date.now(), chosenSmsNumber).includes(chosenSmsNumber)),
+                apply: (current) => setSmsNumber(current, chosenSmsNumber, { addToProfile: true }),
                 write: (candidate, basedOn) => updatePatient(candidate, basedOn, operation.transport),
             });
             const adoptedRevision = adoptPreferences(result, revision, operation.belongs);
@@ -612,7 +614,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                     ? { ...prev, fhir: result }
                     : prev,
             );
-            const savedDigits = currentSmsDigits(result) ?? chosen.replace(/\D/g, '');
+            const savedDigits = currentSmsDigits(result) ?? chosenSmsNumber.replace(/\D/g, '');
             setSmsSelection(savedDigits);
             setSmsNewNumber('');
             // setSmsNumber always writes verified:false server-side for the newly-saved number (trust
@@ -851,8 +853,10 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                 <div className="patient-settings__head flex flex-col gap-2.5 mb-5">
                     <h2 className="patient-settings__label ak-caption ak-caption--md">Communication preferences</h2>
                     <p className="patient-settings__lede ak-card__description">
-                        Choose how Akashic can contact you. Email and text messages are not secure, so turn a channel on
-                        only if you accept that. You can change these anytime.
+                        {readOnlyReason
+                            ? `How Akashic can contact ${subjectName?.trim() || 'this person'}.`
+                            : 'Choose how Akashic can contact you. Email and text messages are not secure, so turn a channel on '
+                                + 'only if you accept that. You can change these anytime.'}
                     </p>
                 </div>
 
@@ -868,7 +872,11 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                     included, and `:disabled` styling follows - so a helper is never asked to accept a
                     channel's risk on the patient's behalf for a change the server refuses. */}
                 <fieldset disabled={Boolean(readOnlyReason)} className="contents">
-                <p>These communication preferences apply across all your practices.</p>
+                <p>
+                    {readOnlyReason
+                        ? 'These communication preferences apply across all of their practices.'
+                        : 'These communication preferences apply across all your practices.'}
+                </p>
                 <ul className="patient-settings__prefs ak-card ak-card--panel">
                     {CHANNELS.map((c) => {
                         const pref = prefs[c.key];
@@ -936,12 +944,6 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                             <label htmlFor={`comm-${c.key}`} className="patient-settings__toggle">
                                                 <span className="patient-settings__name ak-card__title">
                                                     {c.label}
-                                                    {!c.sendLive && (
-                                                        <>
-                                                            {' '}
-                                                            <span className="patient-settings__soon">(delivery coming soon)</span>
-                                                        </>
-                                                    )}
                                                 </span>
                                                 <span className="patient-settings__desc ak-card__description">{c.description}</span>
                                             </label>
@@ -1162,8 +1164,8 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                             Send text messages to
                                         </Label>
                                         <p className="patient-settings__hint ak-field-help">
-                                            Text reminders go to this number. You&rsquo;ll be asked to confirm it
-                                            before we start texting.
+                                            Texts will go to this number once we start sending them. You will
+                                            be asked to confirm it first.
                                         </p>
 
                                         <div className="patient-settings__ctl">
@@ -1185,9 +1187,9 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                                     <SelectValue placeholder="Choose a number" />
                                                 </SelectTrigger>
                                                 <SelectContent>
-                                                    {mobileNumbers.map((digits) => (
+                                                    {phoneNumbers.map((digits) => (
                                                         <SelectItem key={digits} value={digits}>
-                                                            {formatPhoneForDisplay(digits)}
+                                                            {formatPhoneNumber(digits)}
                                                         </SelectItem>
                                                     ))}
                                                     <SelectItem value={ADD_NEW_NUMBER}>Add a new number</SelectItem>
@@ -1198,6 +1200,9 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                                 <Input
                                                     type="tel"
                                                     placeholder="(555) 123-4567"
+                                                    aria-label="New phone number"
+                                                    aria-invalid={invalidNewSmsNumber}
+                                                    aria-describedby={invalidNewSmsNumber ? 'sms-new-number-error' : undefined}
                                                     value={smsNewNumber}
                                                     onChange={(e) => {
                                                         setSmsNewNumber(e.target.value);
@@ -1244,6 +1249,11 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                             )}
                                         </div>
 
+                                        {invalidNewSmsNumber && (
+                                            <p id="sms-new-number-error" className="ak-field-error">
+                                                Enter a U.S. phone number without an extension.
+                                            </p>
+                                        )}
                                         {smsError && <p className="ak-field-error">{smsError}</p>}
                                         {smsStale && (
                                             <div className="ak-field-help">
@@ -1252,19 +1262,6 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                                     Reload settings
                                                 </button>
                                             </div>
-                                        )}
-
-                                        {/*
-                                          * Shown whether or not the number is verified — AFTER verifying
-                                          * is exactly when a patient would otherwise sit waiting for
-                                          * texts that are never coming.
-                                          */}
-                                        {!smsDeliveryConsented && (
-                                            <p className="ak-notice ak-notice--sm mt-3">
-                                                Verifying this number will not start text messages on its own. To get
-                                                reminders by text you also need to turn on &ldquo;Text (SMS)
-                                                messages&rdquo; above and &ldquo;Appointment reminders&rdquo; below.
-                                            </p>
                                         )}
 
                                         {smsVerification && (
@@ -1278,8 +1275,7 @@ export function PatientSettingsPageForSubject({ patient, readOnlyReason }: { pat
                                                 ) : (
                                                     <div>
                                                         <p className="ak-notice ak-notice--sm">
-                                                            This number hasn&rsquo;t been verified yet. Until it
-                                                            is, reminders will be sent by email instead of text.
+                                                            This number hasn&rsquo;t been verified yet.
                                                         </p>
 
                                                         {!smsVerifyPending ? (
@@ -1422,7 +1418,8 @@ export function PatientSettingsPage() {
         // forms and from full proxy alike.
         const readOnlyReason = describeProxyCannotChangePreferences(actingAs.subjectName);
 
-        return <PatientSettingsPageForSubject patient={patientState} key={patientState.id} readOnlyReason={readOnlyReason}/>;
+        return <PatientSettingsPageForSubject patient={patientState} key={patientState.id} readOnlyReason={readOnlyReason}
+            subjectName={actingAs.subjectName}/>;
     }
 
     const own = (patientState ?? currentUser?.fhir) as Patient | undefined;

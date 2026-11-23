@@ -16,6 +16,9 @@
 
 export type DiagnosticOrderKind = "laboratory" | "imaging";
 
+export const LAB_RELEASED_EVENT = "com.akashichealthrecords.fhir.servicerequest.released";
+export const LAB_RETURNED_EVENT = "com.akashichealthrecords.fhir.servicerequest.returned";
+
 export const LABORATORY_PROGRESSION = [
   "ordered",
   "collected",

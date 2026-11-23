@@ -26,9 +26,9 @@ export const SandboxWayBack = () => (
   <div className="practice-setup__step practice-setup__step--optional">
     <span className="practice-setup__marker" aria-hidden>i</span>
     <span className="practice-setup__step-body">
-      <span className="practice-setup__step-title">Sandbox Mode</span>
+      <span className="practice-setup__step-title">Practice with sample patients</span>
       <span className="practice-setup__step-detail">
-        Open it any time from the practice menu at the top left, under Workspace mode.
+        Choose Sandbox Mode under Workspace mode in the practice menu at the top left.
       </span>
     </span>
   </div>
@@ -77,19 +77,19 @@ const PracticeSandboxStep = ({ organization }: PracticeSandboxStepProps) => {
       <span className="practice-setup__marker" aria-hidden>i</span>
       <span className="practice-setup__step-body">
         <span className="practice-setup__step-title">
-          Explore Sandbox Mode <small className="practice-setup__optional">Optional</small>
+          Practice with sample patients <small className="practice-setup__optional">Optional</small>
         </span>
-        <span className="practice-setup__step-detail">Practice with sample patients and activity.</span>
+        <span className="practice-setup__step-detail">Use a copy of your practice with sample data.</span>
         <span className="practice-setup__optional-actions">
           <button type="button" className="btn btn-blue" onClick={() => setExplaining(true)}>
-            Open Sandbox Mode
+            See how it works
           </button>
           <button type="button" className="btn btn-blue-ghost" onClick={skip} disabled={skipping}>
             Skip
           </button>
         </span>
         {/* Skip settles the step for the whole practice, so no other admin is offered it again. */}
-        <span className="practice-setup__step-detail">Skip hides this for everyone here. Sandbox stays in the practice menu.</span>
+        <span className="practice-setup__step-detail">Skip hides this for everyone here. Sandbox Mode stays in the practice menu.</span>
         {skipFailed && (
           <span role="alert" className="practice-setup__optional-error">
             This step could not be skipped. Nothing has changed; try again.

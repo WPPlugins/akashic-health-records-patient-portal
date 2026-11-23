@@ -114,7 +114,7 @@ const FamilyMemberHistories = () => {
 
     const confirmNoFamilyHistory = async () => {
         if (!patientState) {
-            toast.error('Patient context is not available yet.');
+            toast.error('We could not tell whose record this is. Reload the page and try again.');
             return;
         }
 

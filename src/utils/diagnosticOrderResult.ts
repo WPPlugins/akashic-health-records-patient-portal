@@ -1,4 +1,5 @@
 import type { ServiceRequest } from "fhir/r4";
+import { referencedId } from "./fhirReferencedId";
 
 /**
  * The result waiting on an order, read from the order itself.
@@ -21,10 +22,5 @@ export const readEnteredReportReference = (order: ServiceRequest): string | unde
     .find((e) => e.url === RESULT_ENTERED_EXTENSION_URL)
     ?.extension?.find((e) => e.url === "report")?.valueReference?.reference;
 
-export const readEnteredReportId = (order: ServiceRequest): string | undefined => {
-  const found = (order.extension ?? []).find((e) => e.url === RESULT_ENTERED_EXTENSION_URL);
-
-  return (found?.extension ?? [])
-    .find((e) => e.url === "report")?.valueReference?.reference?.split("/")
-    .pop();
-};
+export const readEnteredReportId = (order: ServiceRequest): string | undefined =>
+  referencedId(readEnteredReportReference(order), "DiagnosticReport");

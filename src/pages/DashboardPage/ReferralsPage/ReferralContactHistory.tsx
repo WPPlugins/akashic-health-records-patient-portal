@@ -35,7 +35,7 @@ export const ReferralContactHistory = ({ contacts }: { contacts?: ReferralContac
         ) : (
             <ol className="space-y-3">
                 {contacts.map((attempt, at) => {
-                    const name = staffName(attempt.recordedBy);
+                    const name = attempt.recordedByDisplay?.trim() || staffName(attempt.recordedBy);
                     return (
                     <li key={`${attempt.id ?? 'contact'}-${at}`} className="space-y-1">
                         <p>{METHODS[attempt.method]} · {formatDateTime(attempt.occurredAt)}</p>

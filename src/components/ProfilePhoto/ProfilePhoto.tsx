@@ -9,6 +9,8 @@ interface ProfilePhotoProps {
     type?: string;
     size?: 'small' | 'medium' | 'large';
     className?: string;
+    /** The record holding the photo, e.g. Patient/{id}. */
+    carrier?: string;
 }
 
 const ProfilePhoto = ({
@@ -16,9 +18,10 @@ const ProfilePhoto = ({
                           loading = false,
                           type = 'practitioner',
                           size = 'medium',
-                          className = ''
+                          className = '',
+                          carrier,
                       }: ProfilePhotoProps) => {
-    const { url: imageUrl, loading: photoLoading } = usePhotoUrl(photo, type);
+    const { url: imageUrl, loading: photoLoading } = usePhotoUrl(photo, type, carrier);
     const isLoading = loading || photoLoading;
 
     return (

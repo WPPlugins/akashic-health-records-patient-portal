@@ -110,13 +110,15 @@ const ChartAllergiesBand = () => {
   if (allergies.error) {
     return <span className="ak-pill ak-pill--warn chart-band-allergy" data-state="unknown" data-testid="patient-chart-allergies">Allergies could not be loaded</span>;
   }
-  if (read.loading) return null;
+  const checking = <span className="ak-pill chart-band-allergy" data-state="loading" data-testid="patient-chart-allergies" role="status">Checking allergies…</span>;
+  if (read.loading) return checking;
   const names = allergyRows(read.list).map((row) => row.title);
   // Served as of a cutoff and not in full: what is missing is unknown, so it is never "none".
   const incomplete = isAsOfIncomplete(allergies.allergyIntolerancesBundle);
   if (incomplete && names.length === 0) {
     return <span className="ak-pill ak-pill--warn chart-band-allergy" data-state="unknown" data-testid="patient-chart-allergies">Not all allergies loaded</span>;
   }
+  if (names.length === 0 && standing.kind === "loading") return checking;
   return names.length > 0 ? (
     <span className="ak-pill ak-pill--bad chart-band-allergy" data-testid="patient-chart-allergies">{names.join(" · ")}{incomplete ? " (list may be incomplete)" : ""}{freshnessNote(allergies.freshness)}</span>
   ) : (
@@ -179,7 +181,7 @@ export const PatientChartIdentity = ({ patient, routePatientId, organizationId, 
   return (
     <div data-testid="patient-chart-identity" className="chart-band">
       <span className="chart-band-mark">
-        <PatientMark name={formatFhirHumanName(patient.name, { emptyText: "Patient" })} photo={patient.photo?.[0]} />
+        <PatientMark name={formatFhirHumanName(patient.name, { emptyText: "Patient" })} photo={patient.photo?.[0]} patientId={patient.id} />
       </span>
       <div className="chart-band-who">
         {/* An h2: the page's only h1 belongs to the WordPress theme. */}

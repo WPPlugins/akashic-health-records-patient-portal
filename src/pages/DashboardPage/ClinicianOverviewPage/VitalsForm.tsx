@@ -96,7 +96,7 @@ export const VitalsForm: React.FC<Props> = ({ patient, encounter, rowKey, askWhe
   if (!patient?.id) {
     return (
       <div className="rounded-lg border border-dashed border-line p-4 text-sm text-faint">
-        Vitals capture needs a patient — none selected.
+        Choose a patient first.
       </div>
     );
   }
@@ -190,7 +190,7 @@ export const VitalsForm: React.FC<Props> = ({ patient, encounter, rowKey, askWhe
   const diaFilled = (raw.diastolic ?? '').trim() !== '';
   const bpHalf = sysFilled !== diaFilled;
   const emptyHint = bpHalf
-    ? 'Blood pressure needs both numbers to record.'
+    ? 'Enter both blood pressure numbers.'
     : 'Enter a number to save.';
   const locked = (key: VitalField) => saving || unconfirmed.includes(key);
 
@@ -241,7 +241,7 @@ export const VitalsForm: React.FC<Props> = ({ patient, encounter, rowKey, askWhe
         <div className="text-xs space-y-1" aria-live="polite">
           {status.kind === 'partial' && (
             <span className="inline-flex items-center gap-1 text-destructive">
-              <TriangleAlert className="w-3 h-3" />Saved {status.saved} · {status.failed} not saved — retry
+              <TriangleAlert className="w-3 h-3" />Saved {status.saved} · {status.failed} not saved. Check the readings still in the form before you save again.
             </span>
           )}
           {status.kind === 'success' && (
@@ -258,7 +258,7 @@ export const VitalsForm: React.FC<Props> = ({ patient, encounter, rowKey, askWhe
             <span className="inline-flex flex-wrap items-center gap-1 text-destructive">
               <TriangleAlert className="w-3 h-3" />
               {status.saved > 0 && <>Saved {status.saved} · </>}
-              {status.unconfirmed} may not have saved — check the vitals list before entering {status.unconfirmed === 1 ? 'it' : 'them'} again
+              {status.unconfirmed} may not have saved. Check the vitals list first. Then clear these readings and enter only the ones that are missing. Clearing changes only this form, not the chart.
               {status.failed > 0 && <> · {status.failed} not saved</>}
               <button type="button" className="underline" onClick={clearUnconfirmed}>Clear these readings</button>
             </span>
@@ -274,7 +274,7 @@ export const VitalsForm: React.FC<Props> = ({ patient, encounter, rowKey, askWhe
             </span>
           )}
           {bpHalf && status.kind !== 'idle' && status.kind !== 'empty' && (
-            <span className="block text-faint">Blood pressure needs both numbers to record.</span>
+            <span className="block text-faint">Enter both blood pressure numbers.</span>
           )}
         </div>
         <button type="button" className="btn btn-green" disabled={!anyFilled || !source || saving || unconfirmed.length > 0} onClick={() => void handleSave()}>

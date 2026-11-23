@@ -59,7 +59,7 @@ export default function RegistrationRecoveryPanel({ disabled, load, check, onRec
   if (!open) {
     return (
       <div className="ahr-reg__receipts">
-        <button type="button" className="btn btn-blue" disabled={disabled} onClick={() => { setOpen(true); void read(); }}>
+        <button type="button" className="btn btn-blue-ghost justify-self-start" disabled={disabled} onClick={() => { setOpen(true); void read(); }}>
           Your recent registrations
         </button>
       </div>

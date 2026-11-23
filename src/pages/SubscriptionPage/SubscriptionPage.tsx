@@ -23,6 +23,7 @@ import { chargeDateLabel } from './chargeDate';
 import { practiceTimeZoneOf } from '../../utils/practiceTimezone';
 import { describeReceipt, type Receipt as ReceiptRow } from './receiptRows';
 import SubscriptionRowItem from './SubscriptionRowItem';
+import InsuranceClaimsFundingPanel from './InsuranceClaimsFundingPanel';
 import { purchaseNeedsConfirmation } from './purchaseConfirmation';
 import { resolveSubscriptionWarning } from '../../components/SubscriptionWarningBanner/subscriptionWarningCopy';
 import { useSponsoredBilling } from '../../components/SubscriptionWarningBanner/useSponsoredBilling';
@@ -61,7 +62,13 @@ const encodeForStripe = (value: string): string =>
  * into `[]` is what makes a failed read say "you have no receipts", which is a false statement about a
  * practice's money and the exact class the server's 502 exists to keep distinguishable.
  */
-type ReceiptsState = ReceiptRow[] | null | undefined;
+type ReceiptRead = {
+    owner: number;
+    rows: ReceiptRow[] | null;
+    status: 'loaded' | 'unreadable' | 'refused';
+    more?: boolean;
+    refundsIncomplete?: boolean;
+};
 
 /** How long the checkout request may take before the page says what it knows about it. */
 const CHECKOUT_ALLOWANCE_MS = 30_000;
@@ -101,7 +108,7 @@ const SubscriptionPage: React.FC = () => {
     const {
         baseLimits, addOnPricing, usage, billingStatus, billingMode,
         subscription, otherActiveSubscriptions, clinicianCount, clinicianCountSettling, clinicianBillingPending, addOns, isLoading, billingChecked, refreshBilling,
-        smsTransactionalConfigured, dunning, billingOwner,
+        smsTransactionalConfigured, smsPurchaseAvailable, dunning, billingOwner,
     } = useBillingContext();
     const isAdminViewer = userRole === USER_ROLES.ADMIN;
     const sponsorship = useSponsoredBilling(billingMode, isAdminViewer && Boolean(dunning) && dunning?.stage !== 'none');
@@ -119,7 +126,7 @@ const SubscriptionPage: React.FC = () => {
         if (dunning && dunning.stage !== 'none') return null;
         return 'Your subscription is not active. Update your payment method to restore access.';
     }, [billingStatus, dunning, isAdminViewer, sponsorship?.owner]);
-    const [draft, setDraft] = useState<Partial<Record<SubscriptionRowKey, number>>>({});
+    const [requestedDraft, setDraft] = useState<Partial<Record<SubscriptionRowKey, number>>>({});
     const [leaving, setLeaving] = useState<{ owner: number; proceed: () => void } | null>(null);
     const [committingOpening, setCommittingOpening] = useState<number | null>(null);
     const committing = committingOpening !== null;
@@ -133,11 +140,8 @@ const SubscriptionPage: React.FC = () => {
     // nothing else, so an administrator who could not open their card saw the spinner stop and no
     // reason at all - and this product's own rule is that a refusal renders as a refusal.
     const [portalError, setPortalError] = useState<string | null>(null);
-    const [receipts, setReceipts] = useState<ReceiptsState>(undefined);
+    const [receiptRead, setReceiptRead] = useState<ReceiptRead>();
     const [creditRead, setCreditRead] = useState<{ owner: number; value: BillCredits | null } | null>(null);
-    const [moreReceipts, setMoreReceipts] = useState(false);
-    // How the latest receipts read ended, whoever started it, so a failure is shown with or without the payment dialog.
-    const [receiptsStatus, setReceiptsStatus] = useState<'loaded' | 'unreadable' | 'refused' | null>(null);
     // - the embedded payment modal, and the honest wait after it.
     const [checkoutSecret, setCheckoutSecret] = useState<string | null>(null);
     // After the payment the dialog stays: pending until our state agrees, then what was added.
@@ -168,7 +172,7 @@ const SubscriptionPage: React.FC = () => {
                 if (controller.signal.aborted || !live() || Date.now() >= deadline) throw new DOMException('Receipts read ended.', 'AbortError');
             },
         };
-        type InvoiceAnswer = { receipts?: ReceiptRow[]; hasMore?: boolean; billCredits?: unknown };
+        type InvoiceAnswer = { receipts?: ReceiptRow[]; hasMore?: boolean; billCredits?: unknown; refundsIncomplete?: boolean };
         let answer: { response: InvoiceAnswer } | { error: unknown };
         try {
             // The deadline settles the read at once, whatever the request is still waiting on.
@@ -186,8 +190,9 @@ const SubscriptionPage: React.FC = () => {
         // A list never loaded shows as unreadable rather than loading for ever; a loaded one is kept.
         const failed = (read: 'unreadable' | 'refused') => {
             setCreditRead({ owner: owner.generation, value: { state: 'unavailable' } });
-            setReceipts((current) => (current === undefined ? null : current));
-            setReceiptsStatus(read);
+            setReceiptRead((current) => current?.owner === owner.generation
+                ? { ...current, status: read }
+                : { owner: owner.generation, rows: null, status: read });
             return read;
         };
         if (Date.now() >= deadline) return failed('unreadable');
@@ -197,10 +202,9 @@ const SubscriptionPage: React.FC = () => {
         }
         // NO `?? []`. An absent list is a read that did not answer, and coalescing it here reintroduces the false empty.
         if (!Array.isArray(answer.response?.receipts)) return failed('unreadable');
-        setReceipts(answer.response.receipts);
+        setReceiptRead({ owner: owner.generation, rows: answer.response.receipts, status: 'loaded',
+            more: answer.response.hasMore === true, refundsIncomplete: answer.response.refundsIncomplete === true });
         setCreditRead({ owner: owner.generation, value: parseBillCredits(answer.response.billCredits) });
-        setMoreReceipts(answer.response.hasMore === true);
-        setReceiptsStatus('loaded');
         return 'loaded';
     };
     const recovery = usePurchaseRecovery({
@@ -223,10 +227,8 @@ const SubscriptionPage: React.FC = () => {
             setChangeNote(null);
             setCheckoutOutcome(null);
             setCheckoutSecret(null);
-            setReceipts(undefined);
+            setReceiptRead(undefined);
             setCreditRead(null);
-            setMoreReceipts(false);
-            setReceiptsStatus(null);
         },
     });
 
@@ -273,14 +275,23 @@ const SubscriptionPage: React.FC = () => {
                 // measurement-we-never-took mistake this surface has shipped four times.
                 telehealthVisitsThisMonth: usage?.telehealth?.used,
             },
-            // 1, not 0, when the count is unknown: a zero would price every per-clinician line at
-            // nothing and show a practice a total it does not owe. 1 is the smallest true practice.
-            clinicianCount: clinicianCount ?? 1,
+            clinicianCount,
+            clinicianCountSettling,
             smsTransactionalConfigured,
+            smsPurchaseAvailable,
         });
-    }, [addOnPricing, addOns, baseLimits, usage, clinicianCount, smsTransactionalConfigured]);
+    }, [addOnPricing, addOns, baseLimits, usage, clinicianCount, clinicianCountSettling, smsTransactionalConfigured, smsPurchaseAvailable]);
 
+    const smsSelectionUnavailable = smsPurchaseAvailable !== true
+        && (requestedDraft.smsReminders ?? 0) > (addOns?.smsReminders ?? 0);
+    const draft = useMemo(() => smsSelectionUnavailable
+        ? { ...requestedDraft, smsReminders: undefined }
+        : requestedDraft, [requestedDraft, smsSelectionUnavailable]);
     const delta = useMemo(() => computeDraftDelta(rows, draft), [rows, draft]);
+    const nextChangedCharge = delta.deltaCents !== 0 && delta.newTotalCents > 0
+        && subscription?.nextChargeAt && !subscription.cancelAtPeriodEnd
+        ? chargeDateLabel(subscription.nextChargeAt, subscription.nextChargeInstant, practiceZone)
+        : undefined;
     const reviewButtonLabel = delta.deltaCents > 0 || delta.oneTimeCents > 0 ? 'Review & pay' : 'Review changes';
     const onlyChangedRow = delta.changedKeys.length === 1
         ? rows.find(row => row.key === delta.changedKeys[0])
@@ -335,8 +346,15 @@ const SubscriptionPage: React.FC = () => {
     // footer does rather than deriving a second set that could disagree with it.
     const [pendingConfirm, setPendingConfirm] = useState(false);
 
+    useEffect(() => {
+        if (!smsSelectionUnavailable) return;
+        // Discard the SMS selection so it cannot come back when availability returns.
+        setDraft((current) => ({ ...current, smsReminders: undefined }));
+        setPendingConfirm(false);
+    }, [smsSelectionUnavailable]);
+
     const handleReviewAndPay = async () => {
-        if (confirmingPurchase) return;
+        if (confirmingPurchase || smsSelectionUnavailable || !hasChanges) return;
         setPendingConfirm(false);
         // Sent only for the owner and practice it was prepared under, within its allowance. Whether it was sent
         // decides what a timeout may say, and its answer, error and busy state belong to this opening alone.
@@ -442,9 +460,11 @@ const SubscriptionPage: React.FC = () => {
             // An ordinary update the server applied. Its follow-up read keeps this opening's cancellation and allowance.
             if (response.updated !== true) throw new Error('Billing did not confirm the requested change.');
             acknowledged = true;
-            const added = delta.changedKeys.filter(key => (draft[key] ?? 0) > (rows.find(row => row.key === key)?.quantity ?? 0))
-                .map(key => rows.find(row => row.key === key)?.name).filter(Boolean);
-            setChangeNote(added.length ? proratedChangeMessage(subscription?.nextChargeAt, subscription?.nextChargeInstant, practiceZone) : 'Your subscription was updated.');
+            const addsRecurringCharge = rows.some(row => delta.changedKeys.includes(row.key)
+                && (draft[row.key] ?? 0) > row.quantity && row.unitPriceCents > 0 && row.unitMultiplier > 0);
+            setChangeNote(addsRecurringCharge
+                ? proratedChangeMessage(subscription?.nextChargeAt, subscription?.nextChargeInstant, practiceZone)
+                : 'Your subscription was updated.');
             setDraft({});
             const read = await bounded(refreshBilling({ signal: controller.signal, deadline }));
             if (recovery.openingIsCurrent(opening) && read.kind !== 'answered') setChangeNote(UPDATED_UNREAD);
@@ -533,18 +553,22 @@ const SubscriptionPage: React.FC = () => {
     };
 
     const isFreeBasic = billingMode === 'free_basic';
+    const shownReceiptRead = receiptRead?.owner === billingOwner.generation && ownerIsLive(billingOwner.generation)
+        ? receiptRead : undefined;
+    const receipts = shownReceiptRead?.rows;
+    const receiptsStatus = shownReceiptRead?.status;
 
     // The section is hidden ONLY when we know there is nothing to say AND the practice does not pay
     // us. Gating it on `!isFreeBasic` alone hides last year's receipts from a practice that downgraded,
     // and hides the "we could not load them" line from everybody - which is the state most worth seeing.
     const showReceipts = !isFreeBasic || receipts === null || (receipts?.length ?? 0) > 0
-        || receiptsStatus === 'unreadable' || receiptsStatus === 'refused';
+        || receiptsStatus === 'unreadable' || receiptsStatus === 'refused' || shownReceiptRead?.refundsIncomplete;
     // A list kept from an earlier read is said to be out of date once a later read fails or is refused.
     const receiptsStale = receipts !== undefined && receipts !== null
         && (receiptsStatus === 'unreadable' || receiptsStatus === 'refused');
     const shownCredits = creditRead?.owner === billingOwner.generation && ownerIsLive(billingOwner.generation)
         ? creditRead.value : null;
-    const checkCredits = () => { void readReceipts(billingOwner, Date.now() + RECEIPTS_ALLOWANCE_MS, () => true); };
+    const refreshReceipts = () => { void readReceipts(billingOwner, Date.now() + RECEIPTS_ALLOWANCE_MS, () => true); };
 
     return (
         <div className="h-full">
@@ -568,11 +592,11 @@ const SubscriptionPage: React.FC = () => {
                                 <div className="mb-4" role="status" data-testid="subscription-activation-pending">
                                     <p className="font-semibold">{foundingStanding === 'provider-complete' || recovery.phase === 'confirming' || recovery.phase === 'slow'
                                         ? 'Payment received. Confirming your plan.'
-                                        : unpaidCheckout ? 'An earlier checkout is still being completed.'
+                                        : unpaidCheckout ? 'You have an unfinished checkout.'
                                         : foundingCheck.status === 'failed' ? 'We could not check whether a purchase is still being completed.'
                                         : 'Checking for a purchase still being completed.'}</p>
                                     <p className="text-sm">{unpaidCheckout
-                                        ? 'The figures below are your last confirmed plan. Choose the same changes and Review & pay to return to that checkout.'
+                                        ? 'The figures below are your last confirmed plan. If all the add-ons from that checkout are still available, select them again and choose Review & pay.'
                                         : 'The figures below are your last confirmed plan. Check again before making another purchase; checking never charges you.'}</p>
                                     {foundingCheck.status !== 'checking' && <button type="button" className="btn btn-blue-ghost mt-2" onClick={foundingCheck.retry}>Check purchase status</button>}
                                 </div>
@@ -602,7 +626,7 @@ const SubscriptionPage: React.FC = () => {
                                             <div className="mt-3 text-sm" role="status" data-testid="clinician-billing-pending">
                                                 <p>Your saved changes are included in this monthly total.</p>
                                                 <p>We are updating your bill.</p>
-                                                <button type="button" className="btn btn-blue-ghost mt-2" onClick={() => { void refreshBilling(); checkCredits(); }}>Check billing again</button>
+                                                <button type="button" className="btn btn-blue-ghost mt-2" onClick={() => { void refreshBilling(); refreshReceipts(); }}>Check billing again</button>
                                             </div>
                                         )}
                                         {/* ⚠️ On Free Basic this states what is INCLUDED. ⛔ Not an upgrade
@@ -718,6 +742,10 @@ const SubscriptionPage: React.FC = () => {
                             </div>
                         </section>
 
+                        <InsuranceClaimsFundingPanel organizationId={billingOwner.practiceId}
+                            generation={billingOwner.generation} isAdmin={isAdminViewer && !billingOwner.actingAsId}
+                            refreshSubscription={refreshBilling} />
+
                         {/* ── ⑤ RECEIPTS LIVE IN THE PRODUCT (decision 11) ──────────────────────────
                             🔻 THIS SECTION USED TO BE A LINK OUT, which is the one thing the design
                             forbids: Stripe's portal keeps the payment method and cancellation — the right
@@ -731,7 +759,7 @@ const SubscriptionPage: React.FC = () => {
                             subscription={isFreeBasic ? null : subscription} rows={rows} timeZone={practiceZone}
                             billCredits={isAdminViewer ? shownCredits ?? undefined : undefined}
                             checkingCredits={isAdminViewer && shownCredits === null && !committing && !checkoutSecret}
-                            onCheckCredits={isAdminViewer && !committing && !checkoutSecret ? checkCredits : undefined} />}
+                            onCheckCredits={isAdminViewer && !committing && !checkoutSecret ? refreshReceipts : undefined} />}
                         {showReceipts && (
                             <section className="mt-6 rounded-lg border border-border bg-card p-5">
                                 <h3 className="flex items-center gap-2 font-semibold text-ink-strong">
@@ -758,6 +786,13 @@ const SubscriptionPage: React.FC = () => {
                                             ? 'You do not have access to this practice’s receipts, so this list may be out of date.'
                                             : 'We couldn’t refresh your receipts just now, so this list may be out of date.'}
                                     </p>
+                                )}
+
+                                {shownReceiptRead?.status === 'loaded' && shownReceiptRead.refundsIncomplete && (
+                                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                                        <p className="text-sm text-muted-foreground">We couldn’t check all refunds.</p>
+                                        <button type="button" className="btn btn-blue-ghost-sm" onClick={refreshReceipts}>Check receipts again</button>
+                                    </div>
                                 )}
 
                                 {receipts?.length === 0 && !receiptsStale && (
@@ -789,6 +824,12 @@ const SubscriptionPage: React.FC = () => {
                                                             {described.dateLabel && (
                                                                 <p className="text-sm text-muted-foreground">{described.dateLabel}</p>
                                                             )}
+                                                            {described.refundLabels?.map((label, index) => (
+                                                                <p key={`${label}:${index}`} className="mt-1 text-sm font-medium text-ink-strong">{label}</p>
+                                                            ))}
+                                                            {described.adjustmentNote && (
+                                                                <p className="mt-1 text-sm text-muted-foreground">{described.adjustmentNote}</p>
+                                                            )}
                                                         </div>
                                                         <div className="flex items-center gap-3">
                                                             {/* ⚠️ Rendered only when known. An amount we could not
@@ -815,7 +856,7 @@ const SubscriptionPage: React.FC = () => {
                                         </ul>
                                         {/* ⛔ A capped list that does not say it is capped reads as the whole
                                             billing history. */}
-                                        {moreReceipts && (
+                                        {shownReceiptRead?.more && (
                                             <p className="mt-3 text-sm text-muted-foreground">
                                                 Showing your most recent receipts. Older ones are in your billing portal.
                                             </p>
@@ -894,7 +935,9 @@ const SubscriptionPage: React.FC = () => {
                                 ) : (
                                     <>
                                         <div className="font-semibold text-ink-strong">
-                                            {delta.deltaCents >= 0 ? '+' : '−'}{formatMoney(Math.abs(delta.deltaCents))}/mo
+                                            {delta.deltaCents === 0
+                                                ? 'Monthly price stays the same'
+                                                : `${delta.deltaCents > 0 ? '+' : '−'}${formatMoney(Math.abs(delta.deltaCents))}/mo`}
                                             {/* NOT added into the delta, and worded so it cannot be
                                                 read as part of it: the carriers' fee is billed on its
                                                 own invoice. */}
@@ -905,8 +948,8 @@ const SubscriptionPage: React.FC = () => {
                                             )}
                                         </div>
                                         <p className="text-sm text-muted-foreground">
-                                            New total {formatMoney(delta.newTotalCents)}/mo
-                                            {subscription?.nextChargeAt ? `, next charge ${chargeDateLabel(subscription.nextChargeAt, subscription.nextChargeInstant, practiceZone)}` : ''}
+                                            Monthly total {formatMoney(delta.newTotalCents)}/mo
+                                            {nextChangedCharge ? `, next charge ${nextChangedCharge}` : ''}
                                             {' · '}
                                             {delta.changedKeys.map((key) => rows.find((r) => r.key === key)?.name).filter(Boolean).join(', ')}
                                         </p>
@@ -925,7 +968,7 @@ const SubscriptionPage: React.FC = () => {
                                     /* A price that is still settling cannot be agreed to. The checkout
                                        reads the count fresh and would refuse anyway; an enabled control
                                        that leads to a refusal is the worst of the available options. */
-                                    disabled={committing || priceIsSettling || confirmingPurchase}
+                                    disabled={committing || priceIsSettling || confirmingPurchase || smsSelectionUnavailable}
                                     title={priceIsSettling
                                         ? 'Check the current price before you review this change.'
                                         : undefined}
@@ -957,7 +1000,7 @@ const SubscriptionPage: React.FC = () => {
                     }}
                 />
             )}
-            <AlertDialog open={pendingConfirm} onOpenChange={setPendingConfirm}>
+            <AlertDialog open={pendingConfirm && !smsSelectionUnavailable} onOpenChange={setPendingConfirm}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
                         <AlertDialogTitle>
@@ -972,15 +1015,33 @@ const SubscriptionPage: React.FC = () => {
                                 {delta.changedKeys.map((key) => rows.find((r) => r.key === key)?.name).filter(Boolean).join(', ')}
                                 {'. '}
                             </>}
-                            {delta.deltaCents >= 0
-                                ? `This adds ${formatMoney(Math.abs(delta.deltaCents))} per month`
-                                : `This takes ${formatMoney(Math.abs(delta.deltaCents))} per month off`}
-                            {delta.oneTimeCents > 0
-                                ? `, and a one-time ${formatMoney(delta.oneTimeCents)} carrier registration charged on its own invoice when SMS is turned on, unless your current registration is already paid for`
-                                : ''}
-                            {`, taking your subscription to ${formatMoney(delta.newTotalCents)} per month`}
-                            {subscription?.nextChargeAt ? `, next charged ${chargeDateLabel(subscription.nextChargeAt, subscription.nextChargeInstant, practiceZone)}` : ''}
+                            {delta.deltaCents === 0
+                                ? `Your monthly price stays at ${formatMoney(delta.newTotalCents)}`
+                                : <>
+                                    {delta.deltaCents > 0
+                                        ? `This adds ${formatMoney(delta.deltaCents)} per month`
+                                        : `This takes ${formatMoney(-delta.deltaCents)} per month off`}
+                                    {`, taking your subscription to ${formatMoney(delta.newTotalCents)} per month`}
+                                </>}
+                            {nextChangedCharge ? `, next charged ${nextChangedCharge}` : ''}
                             {'.'}
+                            {delta.changedKeys.includes('directPatientPayments') && draft.directPatientPayments === 0 && (
+                                <span className="mt-2 block">
+                                    When Direct patient payments are off, patients cannot start new online payments. They can finish a checkout they already opened.
+                                </span>
+                            )}
+                            {delta.oneTimeCents > 0 && (
+                                <span className="mt-2 block">
+                                    SMS messaging may add a one-time {formatMoney(delta.oneTimeCents)} carrier registration charged on its own invoice when SMS is turned on, unless your current registration is already paid for.
+                                </span>
+                            )}
+                            {turningOffRow && delta.deltaCents < 0 && (
+                                <span className="mt-2 block">
+                                    If this ends your paid subscription, unused time may be refunded to your original payment method.
+                                    Any confirmed refund appears on the original receipt.
+                                    If your paid subscription continues, any credit for unused time goes toward a future bill.
+                                </span>
+                            )}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     {isFreeBasic && <PracticeBillingAddress address={address} checked={usePracticeAddress} onChange={setUsePracticeAddress} />}
@@ -1027,7 +1088,7 @@ const SubscriptionPage: React.FC = () => {
                     recovery.dismiss(secret);
                     setCheckoutOutcome(null);
                     setCheckoutSecret(null);
-                    checkCredits();
+                    refreshReceipts();
                 }}
             />
         </div>

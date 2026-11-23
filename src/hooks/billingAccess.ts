@@ -15,31 +15,18 @@ export const NO_BILLING_ACCESS: BillingAccess = { canView: false, canPay: false 
 /** A patient always has full access to their OWN money - changes nothing for the self case. */
 export const SELF_BILLING_ACCESS: BillingAccess = { canView: true, canPay: true };
 
-/**
- * Resolve the billing access that applies to whoever's record is currently on screen.
- *
- * Three cases, in order:
- * 1. The displayed patient IS the logged-in patient full self access. Unchanged by.
- * 2. The displayed patient is someone the caller proxies that proxy row's granted flags.
- * 3. Anything else - no displayed patient, no matching proxy row, a still-loading list, or a row from a
- * pre-028 deployment with no flags at all DENIED.
- *
- * Case 3 is the whole point: this is a UX gate over a server boundary, so "I don't know yet" and "not
- * granted" must look identical. Showing a surface optimistically would render a page whose every request
- * 403s; hiding it costs at most one render while the proxy list loads.
- */
+/** Self uses the signed-in patient. Shared billing uses the exact active link for the displayed patient. */
 export const resolveBillingAccess = (
     displayedPatientId: string | undefined,
     loggedInPatientId: string | undefined,
     proxies: MyProxy[] | undefined,
+    actingLinkId?: string,
 ): BillingAccess => {
-    if (!displayedPatientId) return NO_BILLING_ACCESS;
+    if (!displayedPatientId || !loggedInPatientId) return NO_BILLING_ACCESS;
+    if (!actingLinkId) return displayedPatientId === loggedInPatientId ? SELF_BILLING_ACCESS : NO_BILLING_ACCESS;
 
-    if (loggedInPatientId && displayedPatientId === loggedInPatientId) {
-        return SELF_BILLING_ACCESS;
-    }
-
-    const proxy = (proxies ?? []).find((entry) => entry.subjectPatientId === displayedPatientId);
+    const proxy = proxies?.find((entry) => entry.subjectPatientId === displayedPatientId
+        && entry.relatedPersonId === actingLinkId);
     if (!proxy) return NO_BILLING_ACCESS;
 
     const canView = proxy.allowBillingView === true;

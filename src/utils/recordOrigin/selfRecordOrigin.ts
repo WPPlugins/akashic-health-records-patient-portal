@@ -125,6 +125,8 @@ export function findLatestChangeByOthers(
             event.action === UPDATE
             && event.resourceType === 'Patient'
             && event.resourceId === patientId
+            && !event.practiceLinkOnly
+            && (event.outcome === undefined || event.outcome === '0')
             && Boolean(event.actorReference)
             && !readers.includes(event.actorReference),
     );
@@ -176,11 +178,25 @@ export async function findLatestChangeByOthersPaged(
     return undefined;
 }
 
-export function describeLatestChangeByOthers(change: SelfRecordOrigin | undefined): string | undefined {
+/**
+ * `subject` is set when a caregiver reads someone else's record. The feed names the patient's own edits "You",
+ * which is the patient, so those are given the patient's name and "their record". With no name it says "the patient".
+ */
+export function describeLatestChangeByOthers(
+    change: SelfRecordOrigin | undefined,
+    subject?: { patientId: string; name?: string },
+): string | undefined {
     if (!change) return undefined;
 
     const on = dateText(change.recorded);
+    const when = on ? ` on ${on}` : '';
+    const close = '. Open History on a section to see what changed.';
+    const name = subject?.name?.trim();
+    if (subject && change.actorReference === `Patient/${subject.patientId}`) {
+        return `${name || 'The patient'} updated their record${when}${close}`;
+    }
     const who = change.actorName || 'Someone at your practice';
     const at = change.organizationName ? ` at ${change.organizationName}` : '';
-    return `${who}${at} updated your record${on ? ` on ${on}` : ''}. Open History on a section to see what changed.`;
+    const record = subject ? (name ? `${name}'s record` : "the patient's record") : 'your record';
+    return `${who}${at} updated ${record}${when}${close}`;
 }

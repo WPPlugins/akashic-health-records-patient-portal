@@ -409,6 +409,8 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
     // A listing that failed is not an empty inbox. Under the search, the failure and Retry are centred in the list pane.
     const listingUnreadable = threadListingFailed && communicationErrorRetryable !== false && filteredInboxRequests.length === 0;
 
+    const inboxSearchLabel = 'Search by colleague name';
+
     const renderInboxList = () => {
         if (listingUnreadable) {
             return (
@@ -424,16 +426,17 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
         }
 
         if (filteredInboxRequests.length === 0) {
+            const searchingByName = searchTerm.trim() !== '';
             return (
-                // (B26) - this one READ correctly ("Directory" collides with nothing), but it is
-                // phrased the same way as its sibling for the same reason: name the action, not the tab.
                 <div className="my-auto pt-[100px]">
                     <EmptyState
                         icon={MessageSquareText}
-                        title={searchTerm ? 'No matching conversations' : 'No conversations yet'}
-                        description={searchTerm
-                            ? 'Try a different search term'
-                            : 'Open the Directory to choose a colleague and start a chat.'}
+                        title={searchingByName ? 'No conversations with that name' : 'No conversations yet'}
+                        description={searchingByName
+                            ? 'Try another colleague name.'
+                            : standalone
+                                ? 'Open Colleagues to choose someone and start a chat.'
+                                : 'Choose New message to start a chat with a colleague.'}
                         data-testid="colleagues-inbox-empty"
                     />
                 </div>
@@ -466,7 +469,7 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
                     const lastActive = formatRelativeTime(
                         threadLastActivity(getMessagesForRequest(communicationRequest)),
                         now,
-                    ) || '--';
+                    ) || '';
 
                     return (
                         <div
@@ -715,15 +718,16 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
                             <BackToConversationsButton onClick={() => setActiveTab('inbox')} />
                         )}
                         {standalone && (
-                            <label className="ahr-mm-findlabel" htmlFor="ahr-mm-find">{activeTab === 'staff' ? 'Find a colleague' : 'Find a conversation'}</label>
+                            <label className="ahr-mm-findlabel" htmlFor="ahr-mm-find">{activeTab === 'staff' ? 'Find a colleague' : inboxSearchLabel}</label>
                         )}
                         <div className="ahr-mm-searchrow">
                             <InputGroup className="ahr-mm-search py-5 mb-3">
                                 <InputGroupInput
                                     id={standalone ? 'ahr-mm-find' : undefined}
-                                    placeholder={standalone
-                                        ? (activeTab === 'staff' ? 'Search colleagues by name' : 'Search by colleague name')
-                                        : (activeTab === 'staff' ? 'Search colleagues…' : 'Search messages…')}
+                                    aria-label={!standalone && activeTab === 'inbox' ? inboxSearchLabel : undefined}
+                                    placeholder={activeTab === 'staff'
+                                        ? (standalone ? 'Search colleagues by name' : 'Search colleagues…')
+                                        : (standalone ? undefined : inboxSearchLabel)}
                                     value={searchTerm}
                                     onChange={(e) => setSearchTerm(e.target.value)}
                                 />

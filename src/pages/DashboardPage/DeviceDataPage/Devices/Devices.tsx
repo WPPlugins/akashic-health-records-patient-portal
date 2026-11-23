@@ -19,6 +19,7 @@ import { CLINICIAN_SEAT_REQUIRED_REASON } from "../../../../utils/recordEditabil
 const Devices = () => {
   const navigate = useNavigate();
   const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
   const { loading, error, devicesList } = useFhirDevices();
   const [selectedDevice, setSelectedDevice] = useState<Device | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
@@ -71,8 +72,9 @@ const Devices = () => {
         <div className="mb-2 lg:mb-0 sm:mb-0">
           <h2 className="font-bold text-xl">Devices</h2>
           <p className="text-sm">
-            View and manage medical devices, implants, and associated
-            traceability information.{" "}
+            {isPatientOrProxy
+              ? "Medical devices and implants in your record."
+              : "View and manage medical devices, implants, and associated traceability information."}
           </p>
         </div>
         <div className="flex justify-end text-end">
@@ -109,7 +111,11 @@ const Devices = () => {
           <Radio strokeWidth={1} size={50} className="mx-auto mb-5" />
           <p className="text-lg font-bold">No devices yet</p>
           <p>
-            A care team adds devices to the record. They show here once added.
+            {!isAuthorizedToEdit()
+              ? "A care team adds devices to the record. They show here once added."
+              : isPatientOrProxy
+                ? "Add a device or implant you have, or your care team can add it."
+                : "Add a device or implant with Add."}
           </p>
         </div>
       ) : loading ? (

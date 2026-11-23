@@ -114,7 +114,7 @@ export const usePhotoUploadService = () => {
             filename,
             ...(patientId ? { patientId } : {}),
             ...(orderId ? { orderId } : {}),
-            ...(taskId ? { taskId } : {}),
+            ...(taskId ? { taskId, requestedFileRecovery: 1 } : {}),
         }, { ...transport });
     }, [post]);
 

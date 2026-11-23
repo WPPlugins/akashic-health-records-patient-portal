@@ -1,4 +1,5 @@
 import { deferredView } from "../../../components/DeferredView/DeferredView";
+import { DeskBookingDescription } from "../ReceptionistHomePage/DeskBookingDescription";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAcceptedTeamVisits, teamVisitEvents } from '../../../hooks/useAcceptedTeamVisits';
 import { Spinner } from "../../../components/ui/spinner";
@@ -25,6 +26,7 @@ import type {
     Schedule,
     Slot,
 } from 'fhir/r4';
+import { confirmedPins, pinSavedBlock, savedBlockFor, type SavedBlockPins } from '../../../utils/booking/savedBlockPins';
 import { CalendarDays, ChevronLeft, ChevronRight, List as ListIcon, Plus } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { readFrontDeskAction } from '../../../components/PortalFrameHeader/frontDeskHeaderAction';
@@ -46,13 +48,15 @@ import { ALL_LOCATIONS_KEY, filterAppointmentsToLocation, locationFilterOptions 
 import { useFhirPractitioners, useFhirSchedules, useRouteAuthorization } from '../../../hooks';
 import { useFhirLocations } from '../../../hooks/useFhirLocations.tsx';
 import { useIsTabletOrNarrower } from '../../../hooks/useIsPhoneWidth';
-import { useVisitsUnderway } from './useVisitsUnderway';
+import { useVisitRecordRead } from '../../../hooks/useVisitRecords';
+import { hasUnstartedVisitRecord } from '../../../utils/visitState';
+import { getAppointmentStatusDisplay } from './appointmentStatusDisplay';
 import { scheduleSiteFor } from '../../../utils/booking/physicalSite';
 import {
     resolveAppointmentPatientLabel,
     useAppointmentPatientNames,
 } from '../../../hooks/useAppointmentPatientNames';
-import { resolveAppointmentPractitionerLabel } from '../../../utils/appointmentParticipants.ts';
+import { resolveAppointmentPractitionerLabel, resolvePractitionerLabel } from '../../../utils/appointmentParticipants.ts';
 import {
     Dialog,
     DialogContent,
@@ -66,6 +70,7 @@ import ReceptionistPatientQuickViewDialog from '../ReceptionistHomePage/Receptio
 import { holdBroadcastAppointment } from '../ReceptionistHomePage/receptionistAppointmentBroadcast.ts';
 import {
     getAppointmentPatientId,
+    otherPatientTasks,
     useReceptionistAppointmentSupport,
     useReceptionistPatientAppointments,
 } from '../ReceptionistHomePage/useReceptionistAppointmentSupport.ts';
@@ -74,14 +79,12 @@ import {
     type CancelledBy,
     checkStatusChange,
     STATUS_CHANGE_SUPERSEDED,
-    getAppointmentArrivalTimeliness,
     getReceptionistAppointmentStatus,
 } from '../ReceptionistHomePage/receptionistAppointmentStatus.ts';
 import { latestKnown } from '../../../hooks/useAppointmentEditBasis';
 import { newestById } from '../../../utils/writeThroughHold';
 import type { ReceptionistAppointmentStatus } from '../ReceptionistHomePage/receptionistAppointmentStatus.ts';
 import { treatmentAgreementRefusal } from '../../../utils/treatmentAgreementRefusal';
-import { formatFhirHumanName } from '../../../utils/fhirHumanName.tsx';
 // / D3 - the toolbar's count and its qualifier read ONE view. No local counting here.
 import { selectCounts, countWhere } from '../../../utils/counting/countingSelector.ts';
 import { appointmentCountText } from './appointmentCountText';
@@ -111,11 +114,6 @@ import { revealWhenDrawn } from './revealWhenDrawn';
 
 type AppointmentViewMode = 'list' | 'calendar';
 type AppointmentRange = 'day' | 'week' | 'month' | 'year';
-
-type AppointmentStatusDisplay = {
-    key: string;
-    label: string;
-};
 
 
 const getReferenceId = (reference?: string) => {
@@ -151,21 +149,6 @@ const getPractitionerRoleForSchedule = (
         .find((role) => role.id === roleId);
 };
 
-const getPractitionerForSchedule = (
-    schedule: Schedule | null | undefined,
-    practitionersList: PractitionerWithRoles[],
-) => {
-    const roleId = getSchedulePractitionerRoleId(schedule);
-
-    if (!roleId) {
-        return undefined;
-    }
-
-    return practitionersList.find((practitionerWithRoles) =>
-        practitionerWithRoles.roles.some((role) => role.id === roleId),
-    );
-};
-
 const getSchedulePractitionerDisplay = (
     schedule: Schedule,
     practitionersList: PractitionerWithRoles[],
@@ -177,19 +160,8 @@ const getSchedulePractitionerDisplay = (
         actor.reference?.startsWith('PractitionerRole/'),
     );
 
-    const practitionerId = getReferenceId(practitionerActor?.reference);
-    const practitionerWithRoles =
-        getPractitionerForSchedule(schedule, practitionersList) ||
-        (practitionerId
-            ? practitionersList.find((item) => item.practitioner.id === practitionerId)
-            : undefined);
-
-    return formatFhirHumanName(practitionerWithRoles?.practitioner.name, {
-        emptyText:
-            practitionerActor?.display?.trim() ||
-            roleActor?.display ||
-            'Unnamed practitioner',
-    });
+    return resolvePractitionerLabel(roleActor, practitionersList, '')
+        || resolvePractitionerLabel(practitionerActor, practitionersList, 'Unnamed practitioner');
 };
 
 // THE LOCAL PRACTITIONER HELPER THAT STOOD HERE IS GONE - it now lives in
@@ -205,48 +177,8 @@ const getSchedulePractitionerDisplay = (
 // for three copies of one idea disagreeing; this is the next question, answered once.
 const getAppointmentTypeDisplay = (appointment: Appointment) => appointmentSubjectLine(appointment);
 
-const getAppointmentStatusDisplay = (
-    appointment: Appointment,
-    underway = false,
-): AppointmentStatusDisplay => {
-    switch (appointment.status) {
-        case 'booked':
-            return { key: 'booked', label: 'Booked' };
-        case 'arrived': {
-            const timeliness = getAppointmentArrivalTimeliness(appointment);
-            // The key keeps its arrival colour; the words follow the visit, as Home's do.
-            if (underway) return { key: timeliness === 'late' ? 'arrived-late' : 'arrived-on-time', label: 'In progress' };
-
-            return timeliness === 'late'
-                ? { key: 'arrived-late', label: 'Checked in — late' }
-                : { key: 'arrived-on-time', label: 'Checked in — on time' };
-        }
-        case 'cancelled':
-            return { key: 'cancelled', label: 'Cancelled' };
-        case 'noshow':
-            return { key: 'no-show', label: 'No Show' };
-        case 'checked-in':
-            return { key: 'checked-in', label: 'Checked In' };
-        // - "Completed", the word the receptionist's own status control and the appointment
-        // details dialog both use. `Fulfilled` was FHIR's term leaking onto a staff screen, and a third
-        // spelling of one status is how two people describing the same appointment disagree.
-        case 'fulfilled':
-            return { key: 'fulfilled', label: 'Completed' };
-        case 'pending':
-            return { key: 'pending', label: 'Requested' };
-        case 'proposed':
-            return { key: 'proposed', label: 'Requested' };
-        case 'waitlist':
-            return { key: 'waitlisted', label: 'Waitlisted' };
-        case 'entered-in-error':
-            return { key: 'entered-in-error', label: 'Entered in Error' };
-        default:
-            return { key: 'unknown', label: 'Unknown' };
-    }
-};
-
 const appointmentStatusMark = (key: string) => {
-    if (['arrived-late', 'no-show'].includes(key)) return 'var(--danger)';
+    if (['arrived-late', 'no-show', 'needs-checking'].includes(key)) return 'var(--danger)';
     if (key === 'fulfilled') return 'var(--primary)';
     if (['cancelled', 'entered-in-error', 'unknown'].includes(key)) return 'var(--faint)';
     return 'var(--sage)';
@@ -370,6 +302,7 @@ const AppointmentsPage = () => {
     const [, setPractitionerId] = useState<string | undefined>();
     const [appointments, setAppointments] = useState<Appointment[]>([]);
     const [appointmentScheduleIds, setAppointmentScheduleIds] = useState<Record<string, string>>({});
+    const [savedBlocks, setSavedBlocks] = useState<SavedBlockPins>({});
     const [showAvailability, setShowAvailability] = useState(true);
     /**
  * DERIVED, NOT FETCHED - and that change is what makes fix land here at all.
@@ -413,6 +346,7 @@ const AppointmentsPage = () => {
 
     const [showAppointmentModal, setShowAppointmentModal] = useState(false);
     const [showAppointmentDetails, setShowAppointmentDetails] = useState(false);
+    const [appointmentEditNotice, setAppointmentEditNotice] = useState<{ id: string; message: string }>();
     const [showAppointmentEdit, setShowAppointmentEdit] = useState(false);
     const [showPatientQuickView, setShowPatientQuickView] = useState(false);
     const [showBookingModal, setShowBookingModal] = useState(false);
@@ -498,6 +432,7 @@ const AppointmentsPage = () => {
 
     const {
         appointmentTasksById,
+        patientTasksById,
         taskErrorsByAppointmentId,
         loading: loadingAppointmentSupport,
         refresh: refreshAppointmentSupport,
@@ -513,6 +448,7 @@ const AppointmentsPage = () => {
     const selectedAppointmentTasksLoaded = selectedAppointmentId
         ? Object.prototype.hasOwnProperty.call(appointmentTasksById, selectedAppointmentId)
         : false;
+    const selectedOtherTasks = otherPatientTasks(selectedAppointment, patientTasksById, selectedAppointmentTasks);
 
     const findScheduleForAppointment = useCallback((appointment: Appointment) => {
         const practitionerReference = appointment.participant?.find((participant) =>
@@ -551,6 +487,13 @@ const AppointmentsPage = () => {
             );
         });
     }, [practitionersList, schedulesList]);
+
+    // The block the visit is booked on, read from its slot; the first block of the clinician is only the fallback.
+    const scheduleOfAppointment = useCallback((appointment: Appointment) => {
+        const scheduleId = appointment.id ? appointmentScheduleIds[appointment.id] : undefined;
+        return savedBlockFor(savedBlocks, appointment, scheduleId ? schedulesById.get(scheduleId) : undefined)
+            || findScheduleForAppointment(appointment);
+    }, [appointmentScheduleIds, findScheduleForAppointment, savedBlocks, schedulesById]);
 
     const loadAppointments = useCallback(async () => {
         if (!visibleRangeRef.current) {
@@ -690,6 +633,7 @@ const AppointmentsPage = () => {
             setAppointments(visibleAppointments);
             setAppointmentsFailed(false);
             setAppointmentScheduleIds(nextAppointmentScheduleIds);
+            setSavedBlocks((current) => confirmedPins(current, (id) => ({ scheduleId: nextAppointmentScheduleIds[id], appointment: nextAppointments.get(id) })));
 
             if (selectedSchedule) {
                 setSlotEvents(
@@ -853,7 +797,7 @@ const AppointmentsPage = () => {
         },
         onCancel: (appointment) => {
             openAppointment(appointment);
-            setSelectedAppointmentSchedule(findScheduleForAppointment(appointment));
+            setSelectedAppointmentSchedule(scheduleOfAppointment(appointment));
             setCancelFromRecordId(appointment.id);
         },
         onError: setError,
@@ -924,7 +868,11 @@ const AppointmentsPage = () => {
         [appointments, locationFilterKey],
     );
 
-    const visitsUnderway = useVisitsUnderway(shownAppointments);
+    const visitAppointments = showAppointmentDetails && selectedAppointment
+        ? [...shownAppointments.filter(appointment => appointment.id !== selectedAppointment.id), selectedAppointment]
+        : shownAppointments;
+    const { visits, checks } = useVisitRecordRead(visitAppointments);
+    const selectedVisitStatus = selectedAppointment?.id ? visits.get(selectedAppointment.id)?.status : undefined;
     const appointmentEvents = useMemo(
         () => shownAppointments.map((appointment): EventInput => {
             const scheduleId = appointment.id
@@ -948,7 +896,11 @@ const AppointmentsPage = () => {
             // happened to carry a denormalised display. 19 of 27 carry none.
             const patientName = resolveAppointmentPatientLabel(appointment, patientNames);
             const appointmentType = getAppointmentTypeDisplay(appointment);
-            const statusDisplay = getAppointmentStatusDisplay(appointment, Boolean(appointment.id && visitsUnderway.has(appointment.id)));
+            const statusDisplay = getAppointmentStatusDisplay(
+                appointment,
+                appointment.id ? visits.get(appointment.id)?.status : undefined,
+                appointment.id ? checks.get(appointment.id) : undefined,
+            );
             const baseEvent = transformAppointmentToFullCalendarEvent(appointment) as EventInput;
 
             return {
@@ -962,9 +914,9 @@ const AppointmentsPage = () => {
                     appointmentType,
                     appointmentStatusKey: statusDisplay.key,
                     appointmentStatusLabel: statusDisplay.label,
+                    cancelledLast: Number(appointment.status === 'cancelled'),
                     scheduleId,
-                    // The clinician's deck tags each row with where it happens; the desk's deck does not.
-                    where: isDesk ? undefined : appointmentWhere(appointment, locationsList),
+                    where: appointmentWhere(appointment, locationsList, isDesk),
                 },
                 classNames: [...((baseEvent.classNames as string[] | undefined) ?? []), `ahr-appt--${statusDisplay.key}`],
                 // A neutral block and a status-coloured mark, from the palette rather than fixed hues.
@@ -985,7 +937,8 @@ const AppointmentsPage = () => {
             transformAppointmentToFullCalendarEvent,
             isDesk,
             locationsList,
-            visitsUnderway,
+            visits,
+            checks,
         ],
     );
 
@@ -1104,9 +1057,9 @@ const AppointmentsPage = () => {
         const scheduleId = appointment.id
             ? appointmentScheduleIds[appointment.id]
             : undefined;
-        const schedule = scheduleId
+        const schedule = savedBlockFor(savedBlocks, appointment, undefined) || (scheduleId
             ? schedulesById.get(scheduleId) || findScheduleForAppointment(appointment)
-            : selectedSchedule || findScheduleForAppointment(appointment);
+            : selectedSchedule || findScheduleForAppointment(appointment));
 
         setSelectedAppointment(appointment);
         setSelectedAppointmentSchedule(schedule);
@@ -1180,12 +1133,14 @@ const AppointmentsPage = () => {
         if (!open) setCancelFromRecordId(undefined);
 
         if (!open) {
+            setAppointmentEditNotice(undefined);
             setAppointmentStatusError(undefined);
             setAppointmentStatusRefusal(undefined);
         }
     };
 
     const handleEditSelectedAppointment = () => {
+        setAppointmentEditNotice(undefined);
         setCancelFromRecordId(undefined);
         setShowPatientQuickView(false);
         setShowAppointmentDetails(false);
@@ -1257,17 +1212,25 @@ const AppointmentsPage = () => {
         )));
     }, []);
 
-    const handleEditedAppointmentUpdated = (updatedAppointment: Appointment) => {
+    const handleEditedAppointmentSaved = (saved: Appointment, previousStart?: string) => {
+        if (saved.id && selectedAppointment?.id === saved.id) {
+            const start = Date.parse(previousStart ?? '');
+            const savedStart = Date.parse(saved.start ?? '');
+            const moved = Number.isFinite(start) && Number.isFinite(savedStart) && start !== savedStart;
+            setAppointmentEditNotice({ id: saved.id, message: moved ? 'Appointment moved.' : 'Appointment saved.' });
+        }
+    };
+
+    const handleEditedAppointmentUpdated = (updatedAppointment: Appointment, savedOn?: Schedule) => {
         publishAppointment(updatedAppointment);
-        setSelectedAppointmentSchedule(findScheduleForAppointment(updatedAppointment));
+        if (savedOn) setSavedBlocks((current) => pinSavedBlock(current, updatedAppointment, savedOn));
+        setSelectedAppointmentSchedule(savedOn ?? scheduleOfAppointment(updatedAppointment));
         void loadAppointments();
         void refreshSelectedPatientAppointments();
     };
 
     const handleAppointmentEditCompleted = () => {
         handleCloseAppointmentEdit();
-        setSuccess('Appointment updated successfully.');
-        setTimeout(() => setSuccess(undefined), 3_000);
         void refreshAppointmentSupport();
         void refreshSelectedPatientAppointments();
     };
@@ -1286,6 +1249,7 @@ const AppointmentsPage = () => {
     // A new opening each time the details are shown, however they came back (Back from the patient, closing Edit).
     const detailsOpeningKey = useDetailsOpening(showAppointmentDetails, selectedAppointment?.id);
     const cancelledResave = useCancelledVisitResave(selectedAppointment, detailsOpeningKey, {
+        canCloseRecords: hasUnstartedVisitRecord(selectedVisitStatus),
         onSaved: handleCancelledVisitResaved,
         onReloaded: handleCancelledVisitReloaded,
     });
@@ -1344,7 +1308,7 @@ const AppointmentsPage = () => {
 
             if (followUps.length > 0) setAppointmentStatusNote(appointmentFollowUpLines(followUps));
             publishAppointment(updatedAppointment);
-            setSelectedAppointmentSchedule(findScheduleForAppointment(updatedAppointment));
+            setSelectedAppointmentSchedule(scheduleOfAppointment(updatedAppointment));
 
             void loadAppointments();
             void refreshSelectedPatientAppointments();
@@ -1366,12 +1330,12 @@ const AppointmentsPage = () => {
     }, [
         appointmentStatusUpdating,
         fetchAppointment,
-        findScheduleForAppointment,
         heldStatus,
         holdStatus,
         loadAppointments,
         publishAppointment,
         refreshSelectedPatientAppointments,
+        scheduleOfAppointment,
         selectedAppointment,
         statusScope,
         updateAppointment,
@@ -1544,9 +1508,7 @@ const AppointmentsPage = () => {
                                 )}
                                 <DialogContent className="ahr-desk-booking-dialog">
                                     <DialogTitle className="sr-only">Book Appointment</DialogTitle>
-                                    <DialogDescription className="sr-only">
-                                        Select a patient, practitioner, appointment type, date, and time.
-                                    </DialogDescription>
+                                    <DeskBookingDescription />
                                     <ReceptionistBookAppointment
                                         key={bookingPatient?.id ?? 'new'}
                                         initialPatient={bookingPatient}
@@ -1730,6 +1692,7 @@ const AppointmentsPage = () => {
                     ref={calendarRef}
                     plugins={[dayGridPlugin, timeGridPlugin, interactionPlugin, listPlugin]}
                     initialView="listDay"
+                    views={isDesk ? { listDay: { eventOrder: 'cancelledLast,start,-duration,allDay,title' } } : undefined}
                     headerToolbar={false}
                     height="auto"
                     slotDuration="00:30:00"
@@ -1803,8 +1766,10 @@ const AppointmentsPage = () => {
                 open={showAppointmentDetails}
                 initialCancel={Boolean(cancelFromRecordId && cancelFromRecordId === selectedAppointment?.id)}
                 appointment={selectedAppointment}
+                visitStatus={selectedVisitStatus}
                 patientNames={patientNames}
                 tasks={selectedAppointmentTasks}
+                otherTasks={selectedOtherTasks}
                 tasksLoading={
                     loadingAppointmentSupport &&
                     Boolean(selectedAppointmentId) &&
@@ -1828,6 +1793,8 @@ const AppointmentsPage = () => {
                 statusStale={heldStatus?.kind === 'stale'}
                 onReloadStatus={() => void handleReloadSelectedAppointment()}
                 statusNote={appointmentStatusNote}
+                editNotice={appointmentEditNotice?.id === selectedAppointment?.id
+                    ? appointmentEditNotice?.message : undefined}
                 cancelledResave={selectedAppointment?.status === 'cancelled' ? {
                     onResave: () => void cancelledResave.resave(),
                     saving: cancelledResave.saving,
@@ -1880,6 +1847,7 @@ const AppointmentsPage = () => {
                                     : undefined
                             }
                             onAppointmentUpdated={handleEditedAppointmentUpdated}
+                            onAppointmentSaved={handleEditedAppointmentSaved}
                             onTasksChanged={() => {
                                 void refreshAppointmentSupport();
                             }}

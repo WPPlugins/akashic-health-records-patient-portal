@@ -1,6 +1,7 @@
 import { useCallback, createContext, useContext, ReactNode } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
+import { useAuthServiceContext } from './AuthService.tsx';
 import { announceSupportTicketRaised } from '../utils/supportTicketRaised.ts';
 
 /**
@@ -16,11 +17,10 @@ import { announceSupportTicketRaised } from '../utils/supportTicketRaised.ts';
  * half of it.
  *
  * THE SERVER SIDE NOW EXISTS. The request below is the whole contract: one POST, a body with five
- * fields, and a ticket id and reference back - never the whole ticket, so a caller must not build one
- * out of this response.
+ * fields, and a receipt containing the ticket ID, reference and create-time recipient.
  *
  *     POST {fhirIdentityApi}/support/tickets
- *     { subject, body, workspace, route, lastQuestion? }  ->  { ticketId, reference }
+ *     { subject, body, workspace, route, lastQuestion? }  ->  { ticketId, reference, recipient }
  *
  * WHY `fhirIdentityApi`: a ticket is raised BY a person and about their account, not about a
  * patient's clinical record, so it belongs with the identity-scoped routes (proofing, related-person,
@@ -59,21 +59,34 @@ export type SupportTicketReceipt = {
     ticketId: string;
     /** The human reference to quote back - "AKS-1042". */
     reference: string;
+    /** Older versions of the endpoint omit the routing decision. */
+    recipient?: SupportTicketRecipient;
 };
 
+export type SupportTicketRecipient = { kind: 'akashic' } | { kind: 'practice'; name?: string };
+
 export const useSupportTicketService = () => {
-    const { post } = useHttpService();
+    const { get, post } = useHttpService();
+    const { currentOrganization } = useAuthServiceContext();
+    const organizationId = currentOrganization?.id;
+
+    const readSupportRecipient = useCallback(async (practiceId: string, signal: AbortSignal) => {
+        const answer = await get<{ recipient?: SupportTicketRecipient }>(
+            `${API_URL}/support/tickets?view=recipient`, { organizationId: practiceId, signal, cache: 'no-store' },
+        );
+        return answer?.recipient;
+    }, [get]);
 
     const submitSupportTicket = useCallback(
         async (draft: SupportTicketDraft): Promise<SupportTicketReceipt> => {
-            const receipt = await post<SupportTicketReceipt>(`${API_URL}/support/tickets`, draft);
+            const receipt = await post<SupportTicketReceipt>(`${API_URL}/support/tickets`, draft, { organizationId });
             announceSupportTicketRaised();
             return receipt;
         },
-        [post],
+        [post, organizationId],
     );
 
-    return { submitSupportTicket };
+    return { readSupportRecipient, submitSupportTicket };
 };
 
 const SupportTicketServiceContext = createContext<

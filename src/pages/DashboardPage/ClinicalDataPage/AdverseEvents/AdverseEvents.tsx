@@ -26,6 +26,7 @@ import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireO
 const AdverseEvents = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const seatStanding = useSeatStanding();
     const { getAdverseEventDisplay } = useAdverseEventServiceContext();
     const { loading, error, clearError, adverseEventsList, attempted } = useFhirAdverseEvents();
@@ -135,8 +136,8 @@ const AdverseEvents = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel="adverse events"
-                emptyMessage="No adverse events found."
+                resourceLabel={isPatientOrProxy ? "bad reactions" : "adverse events"}
+                emptyMessage={isPatientOrProxy ? "No bad reactions recorded." : "No adverse events found."}
                 onDismissError={clearError}
             />
 

@@ -153,7 +153,7 @@ const usePatientUnpaidInvoicesLoad = (): { unpaid: UnpaidInvoices | undefined; c
   // Only an answered "no" leaves bills out of what the home may claim; an unknown right is still being read.
   const check = useMemo((): PatientBillsCheck => {
     if (billing.failed) return { loading: false, failed: true };
-    if (billing.answered && !billing.canView) return { loading: false, failed: false };
+    if (billing.answered && !billing.canView) return { loading: false, failed: false, notShared: true };
     if (!unpaid) return { loading: true, failed: false };
     return { loading: false, failed: !unpaid.complete };
   }, [billing.failed, billing.answered, billing.canView, unpaid]);

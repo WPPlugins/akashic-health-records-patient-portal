@@ -121,28 +121,32 @@ const interpretationOf = (observation: Observation): { text?: string; reassuring
     };
 };
 
+export const isRemovedResultValue = (observation: Observation): boolean =>
+    observation.status === "entered-in-error" || observation.status === "cancelled";
+
 export const buildResultDetail = (
     report: DiagnosticReport,
     observations: readonly Observation[],
+    resolveVerified?: (reference: string | undefined) => Observation | undefined,
 ): ResultDetail => {
     const named = (report.result ?? []).map((reference) => reference.reference);
-    const held = (reference: string | undefined) => observations.find((observation) => pointsAt(reference, "Observation", observation));
+    const held = resolveVerified ?? ((reference: string | undefined) => observations.find((observation) => pointsAt(reference, "Observation", observation)));
     const visited = new Set<string>();
     const missing = new Set<string>();
     const members: Observation[] = [];
     let memberWithheld: string | undefined;
     const expand = (reference: string | undefined): void => {
-        const target = referenceTarget(reference, "Observation");
-        if (!target) return;
         const observation = held(reference);
-        if (!observation) {
-            missing.add(`${target.id}/${target.version ?? ""}`);
+        if (!observation?.id) {
+            // The verified resolver has already accounted for every missing reference.
+            const target = resolveVerified ? undefined : referenceTarget(reference, "Observation");
+            if (target) missing.add(`${target.id}/${target.version ?? ""}`);
             return;
         }
-        if (visited.has(target.id)) return;
-        visited.add(target.id);
+        if (visited.has(observation.id)) return;
+        visited.add(observation.id);
         memberWithheld ??= withheldText(observation);
-        if (observation.status === "entered-in-error") return;
+        if (isRemovedResultValue(observation)) return;
         const ownValue = Object.keys(observation).some((key) => key.startsWith("value"))
             || Boolean(observation.component?.length);
         if (ownValue || !observation.hasMember?.length) members.push(observation);

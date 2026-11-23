@@ -57,8 +57,11 @@ export const useSectionEditor = <D,>({ patient, pick, draftOf, apply, updatePati
   // Refused, out of date, or of unknown outcome: this opening saves nothing more.
   const [stale, setStale] = useState(false);
   const [reloading, setReloading] = useState(false);
+  // Set only once a write is confirmed; any later edit, cancel or change of patient clears it.
+  const [saved, setSaved] = useState(false);
 
   const close = () => {
+    setSaved(false);
     setEditing(false);
     setSaving(false);
     setReloading(false);
@@ -109,6 +112,7 @@ export const useSectionEditor = <D,>({ patient, pick, draftOf, apply, updatePati
         write: (candidate, basedOn) => updatePatient(candidate, basedOn, operation),
       });
       close();
+      setSaved(true);
     } catch (saveError) {
       if (isSaveRetired(saveError)) {
         retired = true;
@@ -155,5 +159,5 @@ export const useSectionEditor = <D,>({ patient, pick, draftOf, apply, updatePati
     }
   };
 
-  return { editing, draft, setDraft, opening, saving, error, stale, reloading, open, cancel, save, reload };
+  return { editing, draft, setDraft, opening, saving, saved, error, stale, reloading, open, cancel, save, reload };
 };

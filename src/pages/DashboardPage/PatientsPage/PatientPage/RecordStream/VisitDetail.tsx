@@ -1,6 +1,6 @@
 import { Fragment, useMemo } from "react";
 import { useNavigate, useOutletContext, useParams } from "react-router-dom";
-import { ChevronLeft, ChevronRight, FileClock, Video } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileClock, LoaderCircle, Video } from "lucide-react";
 
 import { useFhirEncounters } from "../../../../../hooks/useFhirEncounters";
 import { useFhirAppointments } from "../../../../../hooks/useFhirAppointments";
@@ -95,13 +95,13 @@ export const VisitDetail = () => {
     const { close } = useOutletContext<{ close: () => void }>();
 
     const { encountersList, loading: encountersLoading, error: encountersError } = useFhirEncounters();
-    const { observationsList, loading: observationsLoading, error: observationsError } = useFhirObservations();
-    const { clinicalImpressionsList, loading: impressionsLoading, error: impressionsError } = useFhirClinicalImpressions();
-    const { conditionsList, loading: conditionsLoading, error: conditionsError } = useFhirConditions();
-    const { documentReferencesList, loading: documentsLoading, error: documentsError } = useFhirDocumentReferences();
-    const { diagnosticReportsList, loading: reportsLoading, error: reportsError } = useFhirDiagnosticReports();
-    const { medicationRequestsList, loading: medicinesLoading, error: medicinesError } = useFhirMedicationRequests();
-    const { questionnaireResponsesList, loading: formsLoading, error: formsError } = useFhirQuestionnaireResponses();
+    const { observationsList, loading: observationsLoading, error: observationsError, incomplete: observationsIncomplete } = useFhirObservations();
+    const { clinicalImpressionsList, loading: impressionsLoading, error: impressionsError, incomplete: impressionsIncomplete } = useFhirClinicalImpressions();
+    const { conditionsList, loading: conditionsLoading, error: conditionsError, incomplete: conditionsIncomplete } = useFhirConditions();
+    const { documentReferencesList, loading: documentsLoading, error: documentsError, incomplete: documentsIncomplete } = useFhirDocumentReferences();
+    const { diagnosticReportsList, loading: reportsLoading, error: reportsError, incomplete: reportsIncomplete } = useFhirDiagnosticReports();
+    const { medicationRequestsList, loading: medicinesLoading, error: medicinesError, incomplete: medicinesIncomplete } = useFhirMedicationRequests();
+    const { questionnaireResponsesList, loading: formsLoading, error: formsError, incomplete: formsIncomplete } = useFhirQuestionnaireResponses();
     // The parts of this visit that could not be read, so their absence is never read as "nothing".
     const unreadParts = [
         impressionsError && 'notes',
@@ -111,6 +111,16 @@ export const VisitDetail = () => {
         reportsError && 'results',
         medicinesError && 'medicines',
         formsError && 'forms',
+    ].filter((part): part is string => Boolean(part));
+    // A part that answered only in part may hold more than it shows, so its silence is not "nothing" either.
+    const partialParts = [
+        impressionsIncomplete && !impressionsError && 'notes',
+        observationsIncomplete && !observationsError && 'readings',
+        conditionsIncomplete && !conditionsError && 'diagnoses',
+        documentsIncomplete && !documentsError && 'documents',
+        reportsIncomplete && !reportsError && 'results',
+        medicinesIncomplete && !medicinesError && 'medicines',
+        formsIncomplete && !formsError && 'forms',
     ].filter((part): part is string => Boolean(part));
 
     const forms = useMemo(
@@ -432,7 +442,20 @@ export const VisitDetail = () => {
                             {`Some of this visit could not be loaded (${unreadParts.join(', ')}). Please try again.`}
                         </p>
                     )}
-                    {unreadParts.length === 0 && detail.notes.length === 0 && detail.vitals.length === 0 && detail.readings.length === 0 && detail.diagnoses.length === 0
+                    {/* The visit opens as soon as it is read, but its notes, readings and the rest can still be on the way:
+                        nothing is called empty until every part has answered. */}
+                    {loading && (
+                        <p className="mt-6 flex items-center gap-2 text-sm text-ink-muted" role="status">
+                            <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                            Loading the rest of this visit…
+                        </p>
+                    )}
+                    {!loading && partialParts.length > 0 && (
+                        <p className="ak-notice ak-notice--sm mt-6" role="status">
+                            {`We could not load all of this visit (${partialParts.join(', ')}), so some of it may be missing.`}
+                        </p>
+                    )}
+                    {!loading && unreadParts.length === 0 && partialParts.length === 0 && detail.notes.length === 0 && detail.vitals.length === 0 && detail.readings.length === 0 && detail.diagnoses.length === 0
                         && detail.documents.length === 0 && detail.results.length === 0 && medicines.length === 0 && forms.length === 0 && (
                         <p className="mt-6 text-sm text-ink-muted">
                             Nothing was recorded at this visit yet. Notes and readings appear here once

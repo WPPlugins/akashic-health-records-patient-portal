@@ -56,6 +56,7 @@ export const PRACTICE_WIDE_EMPTY_SENTENCE = 'No staff schedules found for this p
 export const schedulesScopeCopy = (
     onlyOwnSchedules: boolean,
     mayViewAny = true,
+    mayManageUnfocused = false,
 ): SchedulesScopeCopy =>
     !mayViewAny
         ? {
@@ -72,7 +73,9 @@ export const schedulesScopeCopy = (
             // No hint: the practitioner deck draws none under your own week, and each row already says Bookable.
         }
         : {
-            subtitle: ORG_WIDE_SUBTITLE,
+            subtitle: mayManageUnfocused
+                ? `${ORG_WIDE_SUBTITLE} Select a staff member or a schedule entry, then choose Manage Schedule to edit working hours.`
+                : ORG_WIDE_SUBTITLE,
             noEvents: PRACTICE_WIDE_EMPTY_SENTENCE,
             showNotice: false,
             listHint: 'Select an entry to focus on that staff member. Working hours do not indicate free appointment slots.',

@@ -1,8 +1,10 @@
+import { PATIENT_PAGE_LABELS } from "../patientPageLabels";
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Loader2, Eye, PencilLine, LogIn, LogOut, Stethoscope, ChevronRight, Bell, VideoOff, Users } from 'lucide-react';
+import { Loader2, Eye, PencilLine, Link2, LogIn, LogOut, Stethoscope, ChevronRight, Bell, VideoOff, Users } from 'lucide-react';
 import { useMyHistoryService, type MyHistoryResponse } from '../../../services/MyHistoryService.tsx';
 import './MyHistoryPage.css';
 import { useActAs } from '../../../hooks/useActAs';
+import { patientAccountLabel } from '../../../utils/patientAccountLabel';
 import { forThisViewer, ownedRead, type ReadRequest } from '../../../utils/ownedRead';
 import { onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
 import { HttpError } from '../../../services/HttpService.tsx';
@@ -16,7 +18,7 @@ import {
 } from '../../../utils/history/describeHistoryWindow';
 import type { HistoryRow, MyHistoryEvent } from '../../../utils/history/collapseHistory';
 import { formatSessionDuration } from '../../../utils/history/formatSessionDuration';
-import { describeChange, DID_NOT_GO_THROUGH } from '../../../utils/history/describeChange';
+import { describeChange, describeImport, DID_NOT_GO_THROUGH } from '../../../utils/history/describeChange';
 import { HISTORY_TABS, filterRowsForTab } from '../../../utils/history/historyFilters';
 import type { HistoryTabId } from '../../../utils/history/historyFilters';
 import { diffResourceVersions } from '../../../utils/history/diffResourceVersions';
@@ -71,7 +73,7 @@ const HELPER_SESSION_WORDS = {
     timeout: 'Their session acting for you timed out',
 } as const;
 
-const describeRow = (row: HistoryRow): string => {
+const describeRow = (row: HistoryRow, actingForPatient: boolean): string => {
     // S2 - RENDER THE SERVER'S WORDING VERBATIM. "Signed out" (the user explicitly ended the
     // session) and "Session ended" (a TTL expired; nobody ever saw them leave) are different claims,
     // and only the server knows which one is true. Composing our own sentence here would either
@@ -104,9 +106,18 @@ const describeRow = (row: HistoryRow): string => {
     const disclosures = row.kind === 'access' ? row.detail.filter((each) => each.disclosure === 'assistant').length : 0;
     if (disclosures > 0 && disclosures === row.detail.length) return 'asked the assistant, which showed part of your record';
     if (disclosures > 0) return 'accessed your record, including asking the assistant';
+    const first = row.detail[0];
+    if (row.kind === 'change' && first?.practiceLinkOnly) {
+        const record = actingForPatient ? 'the patient’s record' : 'your record';
+        return didNotHappen(first.outcome)
+            ? `tried to link ${record} to a practice. It did not go through.`
+            : `linked ${record} to a practice`;
+    }
+    const imported = row.kind === 'change' ? describeImport(row.entityName, first?.action, first?.resourceType, first?.outcome) : null;
+    if (imported) return imported;
     return row.kind === 'access'
         ? 'accessed your record'
-        : describeChange(row.detail[0]?.action, row.detail[0]?.resourceType, row.detail[0]?.outcome);
+        : describeChange(row.detail[0]?.action, row.detail[0]?.resourceType, row.detail[0]?.outcome, row.detail[0]?.bookedAppointment);
 };
 
 // What a change row's expansion is showing. `unavailable` is a FIRST-CLASS state, not an error path:
@@ -239,7 +250,7 @@ const MyHistoryPage = () => {
             const first = response.events;
             firstPage.current.shown += 1;
             setEvents(first);
-            setRows(collapseHistory(first, { joinAttempts: true }));
+            setRows(collapseHistory(first, { joinAttempts: true, omitBookingHolds: true }));
             // The server says whether it has more; a short first page is not an empty record. An
             // absent flag falls back to the old length test rather than promising a page that may
             // not exist.
@@ -361,7 +372,7 @@ const MyHistoryPage = () => {
             // Re-collapse over the WHOLE set, never just the appended page: a session whose two ends
             // straddle a page boundary would otherwise never pair, and reads either side would form two
             // access rows instead of one.
-            setRows(collapseHistory(merged, { joinAttempts: true }));
+            setRows(collapseHistory(merged, { joinAttempts: true, omitBookingHolds: true }));
             // A short page is not the end of the record: take what the server says, infer only from a
             // server that says nothing, and call a cursor that did not move stalled rather than the end.
             const next = continuationOf(response, cursor, added.length > 0);
@@ -626,6 +637,7 @@ const MyHistoryPage = () => {
                 : <LogOut className="my-history-icon" aria-hidden="true" />;
         }
         if (row.kind === 'access') return <Eye className="my-history-icon" aria-hidden="true" />;
+        if (row.detail[0]?.practiceLinkOnly) return <Link2 className="my-history-icon" aria-hidden="true" />;
         return <PencilLine className="my-history-icon" aria-hidden="true" />;
     };
 
@@ -633,9 +645,9 @@ const MyHistoryPage = () => {
         <div className="my-history ak-page-body">
             {/* The page names itself with the nav row's words, so a destination and its screen agree. */}
             <div className="my-history-head">
-                <h1 className="ahr-view-title">My record activity</h1>
+                <h1 className="ahr-view-title">{patientAccountLabel(PATIENT_PAGE_LABELS["my-history"], actingAs)}</h1>
                 <p className="ak-page-title__sub">
-                    See who viewed or changed your record, and your visit history.
+                    {actingAs ? 'See who viewed or changed the patient’s record and find their visit history.' : 'See who viewed or changed your record, and your visit history.'}
                 </p>
 
                 {/* Filters over ONE stream, with All as the default - see historyFilters.ts. */}
@@ -724,7 +736,9 @@ const MyHistoryPage = () => {
             {visibleRows.map((row) => {
                 const key = historyRowKey(row);
                 const things = row.kind === 'access' ? groupAccessDetail(row.detail) : [];
-                const opens = row.kind === 'change' || things.length > 0;
+                const event = row.detail[0];
+                const opensChange = row.kind === 'change' && !event?.practiceLinkOnly
+                    && (event?.outcome === undefined || event.outcome === '0');
                 return (
                 <div key={key} className="my-history-row ak-row">
                     {rowIcon(row)}
@@ -733,7 +747,7 @@ const MyHistoryPage = () => {
                         {/* One line: actor inline, the organization trailing as context. */}
                         <p className="my-history-say">
                             <b>{row.actorName}</b>
-                            {actorSeparator(row)}{describeRow(row)}{' '}
+                            {actorSeparator(row)}{describeRow(row, Boolean(actingAs))}{' '}
                             <span className="my-history-when">
                                 · {formatTimeRange(row)}
                                 {/* Only the end of a helper's session carries a length. */}
@@ -742,7 +756,7 @@ const MyHistoryPage = () => {
                             </span>
                         </p>
 
-                        {row.kind === 'change' && expanded[key] && (() => {
+                        {opensChange && expanded[key] && (() => {
                             const detail = changeDetail[row.detail[0]?.id ?? ''];
                             if (!detail || detail.state === 'loading') {
                                 return <div className="my-history-exp"><p className="my-history-na">Loading the details…</p></div>;
@@ -775,15 +789,15 @@ const MyHistoryPage = () => {
                             </ul>
                         )}
                     </div>
-                    {opens && (
+                    {(opensChange || things.length > 0) && (
                         <button
                             type="button"
                             className="my-history-open"
                             aria-expanded={Boolean(expanded[key])}
-                            aria-label={row.kind === 'change' ? 'What changed?' : accessThingsLabel(things.length)}
+                            aria-label={opensChange ? 'What changed?' : accessThingsLabel(things.length)}
                             onClick={() => {
                                 setExpanded((current) => ({ ...current, [key]: !current[key] }));
-                                if (row.kind === 'change') void loadChangeDetail(row);
+                                if (opensChange) void loadChangeDetail(row);
                             }}
                         >
                             <ChevronRight aria-hidden="true" />

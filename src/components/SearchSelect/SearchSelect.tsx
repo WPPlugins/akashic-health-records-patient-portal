@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Search } from 'lucide-react';
 import './SearchSelect.css';
 
@@ -16,6 +16,7 @@ type SearchSelectProps = {
     placeholder: string;
     ariaLabel: string;
     noResultsText: string;
+    noResultsAction?: ReactNode;
     onValueChange: (value: string) => void;
     onSelect: (option: SearchSelectOption) => void;
     variant?: SearchSelectVariant;
@@ -31,6 +32,7 @@ const SearchSelect = ({
     placeholder,
     ariaLabel,
     noResultsText,
+    noResultsAction,
     onValueChange,
     onSelect,
     variant = 'search',
@@ -42,13 +44,16 @@ const SearchSelect = ({
     const listboxId = useRef(`ahr-search-select-${Math.random().toString(36).slice(2)}`);
     const hasQuery = value.trim().length > 0;
     const mayList = hasQuery || listOnFocus;
-    const showResults = isOpen && mayList;
+    const showEmptyAction = hasQuery && options.length === 0 && Boolean(noResultsAction);
+    const showResults = isOpen && mayList && !showEmptyAction;
+    const emptyDescriptionId = `${listboxId.current}-empty`;
     const hasSelection = Boolean(selectedLabel) && !hasQuery;
     const shownPlaceholder = selectedLabel || placeholder;
     const className = [
         'ahr-search-select',
         variant === 'plain' ? 'ahr-search-select--plain' : '',
         hasSelection ? 'ahr-search-select--has-selection' : '',
+        showEmptyAction ? 'ahr-search-select--empty-action' : '',
     ].filter(Boolean).join(' ');
 
     useEffect(() => {
@@ -90,6 +95,7 @@ const SearchSelect = ({
                 aria-autocomplete="list"
                 aria-expanded={showResults}
                 aria-controls={showResults ? listboxId.current : undefined}
+                aria-describedby={showEmptyAction ? emptyDescriptionId : undefined}
                 aria-activedescendant={
                     showResults && activeIndex >= 0
                         ? `${listboxId.current}-option-${activeIndex}`
@@ -151,12 +157,7 @@ const SearchSelect = ({
             />
 
             {showResults && (
-                <div
-                    id={listboxId.current}
-                    className="ahr-search-select__results"
-                    role="listbox"
-                    aria-label={ariaLabel}
-                >
+                <div id={listboxId.current} className="ahr-search-select__results" role="listbox" aria-label={ariaLabel}>
                     {options.length > 0 ? (
                         options.map((option, index) => (
                             <button
@@ -178,6 +179,12 @@ const SearchSelect = ({
                             {noResultsText}
                         </div>
                     )}
+                </div>
+            )}
+            {showEmptyAction && (
+                <div className="ahr-search-select__empty-action">
+                    <div id={emptyDescriptionId} className="ahr-search-select__empty" role="status">{noResultsText}</div>
+                    {noResultsAction}
                 </div>
             )}
         </div>

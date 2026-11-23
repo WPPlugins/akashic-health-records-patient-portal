@@ -295,7 +295,9 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
                         {teamFilter === 'open' ? 'No open collaboration teams' : 'No closed collaboration teams'}
                     </h2>
                     <p className="ak-empty__description">
-                        Collaboration teams you&apos;re invited onto will appear here once you accept.
+                        {teamFilter === 'open'
+                            ? <>Collaboration teams you&apos;re invited onto will appear here once you accept.</>
+                            : <>When a collaboration team you&apos;re on is closed, it moves here.</>}
                     </p>
                 </div>
             );
@@ -491,7 +493,8 @@ export const CollaborationTeamsPanel: React.FC<CollaborationTeamsPanelProps> = (
                                 onBack={() => setShowConversationMobile(false)}
                                 loading={active.loading}
                                 loadError={active.error}
-                                onRetryLoad={() => { void active.refetch(); }}
+                                loadRefused={active.readRefused}
+                                onRetryLoad={active.canRetry ? () => { void active.refetch(); } : undefined}
                             />
                         </div>
                     </div>

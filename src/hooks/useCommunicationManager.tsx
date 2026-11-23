@@ -29,7 +29,7 @@ interface UseCommunicationManagerOptions {
 
 interface UseCommunicationManagerReturn {
     /** How a counterparty's name read went in the current scope; absent while unread or in another scope. */
-    participantNameRead?: (id?: string) => NameRead | undefined;
+    participantNameRead?: (reference?: string) => NameRead | undefined;
     loading: boolean;
     error: string | undefined;
     /**

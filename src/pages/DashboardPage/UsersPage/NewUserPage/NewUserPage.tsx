@@ -275,6 +275,7 @@ const NewUserPage = () => {
     const [success, setSuccess] = useState<string | undefined>();
     const [error, setError] = useState<string | undefined>();
     const [existingStaffId, setExistingStaffId] = useState<string | undefined>();
+    const [replacement, setReplacement] = useState<{ id: string; email: string; holder: string }>();
     // An invitation the server held names a reference for help, under the press that was held.
     const [heldHelp, setHeldHelp] = useState<{ reference: string; opening: string } | undefined>();
     const errorRef = useRef<HTMLDivElement | null>(null);
@@ -309,6 +310,7 @@ const NewUserPage = () => {
     // Every refusal goes through here so none of them can be the one that forgets to move the eye. An
     // EMPTY message is a clear, not a refusal, so it must not advance the counter.
     const reportRefusal = useCallback((message: string | undefined) => {
+        setReplacement(undefined);
         setError(message);
         if (message) setRefusalSeq((sequence) => sequence + 1);
     }, []);
@@ -317,6 +319,8 @@ const NewUserPage = () => {
         if (!refusalSeq) return;
         return scrollToRefusal();
     }, [refusalSeq, scrollToRefusal]);
+
+    const reportInvalidSubmit = (errors: Record<string, unknown>) => reportRefusal(describeInvalidSubmit(errors));
 
     /**
  * - the human this NPI already belongs to, if any.
@@ -522,6 +526,9 @@ const NewUserPage = () => {
     // The seat note applies only to someone given the Practitioner workspace. Watched rather than
     // read once, so unticking Practitioner removes it in the same breath.
     const watchedWorkspaces = methods.watch('workspaces');
+    const inviteEmail = methods.watch('email')?.trim().toLowerCase();
+    const replacementShown = Boolean(replacement && replacement.email === inviteEmail
+        && replacement.holder === invitationOperationHolder('create') && !unresolved);
     const practitionerWorkspaceSelected = (watchedWorkspaces ?? [])
         .includes(getWorkspaceFormValue(STAFF_WORKSPACES.PRACTITIONER));
 
@@ -545,7 +552,7 @@ const NewUserPage = () => {
 
     const telecomFieldArray = useFieldArray({ control: control, name: 'telecom' });
 
-    const onSubmit = async (data: any) => {
+    const onSubmit = async (data: any, confirmReplacement = false) => {
         // EVERY REASON THIS FORM REFUSES, IN ONE CALL - see `submitBlockReason`. The one that is new
         // here is: until 2026-08-16 the form WARNED about a duplicate and then submitted
         // anyway. Adding a staff member on an NPI that already belonged to somebody produced a second
@@ -606,7 +613,7 @@ const NewUserPage = () => {
 
         if (recordsInvitationNeedsAccess(wpOrganization.current, reconciledCode, reconciledWorkspaces, recordsPermissionPending.current)) {
             inFlight.current = false;
-            reportRefusal('Save Records access before sending this invitation, or choose another workspace this person can use.');
+            reportRefusal('Save access to Records requests before sending this invitation, or choose another workspace this person can use.');
             return;
         }
 
@@ -618,8 +625,18 @@ const NewUserPage = () => {
 
         // An invitation, not a staff member: nothing joins the practice, and nobody gets access, until
         // the person accepts. The server re-checks the role it will bind.
+        const holder = invitationOperationHolder('create');
+        const pending = frozen.current;
+        if (confirmReplacement && (!replacement || replacement.email !== email.trim().toLowerCase()
+            || replacement.holder !== holder || unresolved)) {
+            inFlight.current = false;
+            reportRefusal('Save again to check the invitation for this email address.');
+            return;
+        }
+        const replaceInvitationId = pending?.request.replaceInvitationId ?? (confirmReplacement ? replacement?.id : undefined);
         const request = {
             kind: 'staff' as const,
+            ...(replaceInvitationId && { replaceInvitationId }),
             email,
             firstname,
             lastname,
@@ -648,8 +665,6 @@ const NewUserPage = () => {
         const digest = requestDigest(request);
 
         // A press whose answer is not known is repeated only as it was first sent; anything else waits for it.
-        const holder = invitationOperationHolder('create');
-        const pending = frozen.current;
         const held = heldInvitationOperation(holder);
         if (pending && pending.holder !== holder) {
             inFlight.current = false;
@@ -684,6 +699,7 @@ const NewUserPage = () => {
         setSuccess(undefined);
         setError(undefined);
         setExistingStaffId(undefined);
+        setReplacement(undefined);
         setHeldHelp(undefined);
         const save = saveScope.start();
 
@@ -701,15 +717,20 @@ const NewUserPage = () => {
             }
             // A refusal is an answer: this press saved and sent nothing, so it need not be checked.
             const refusal = error instanceof HttpError
-                ? error.body as { reason?: string; practitionerId?: string; recovery?: { reference?: unknown } } | undefined
+                ? error.body as { reason?: string; practitionerId?: string; invitationId?: unknown; recovery?: { reference?: unknown } } | undefined
                 : undefined;
             if (refusal?.reason !== 'operation-mismatch') {
                 releaseInvitationOperation(holder, operationId);
                 if (frozen.current?.operationId === operationId) frozen.current = undefined;
                 setUnresolved(undefined);
             }
-            console.error('Failed to create staff member:', error);
             if (refusal?.reason === 'already-staff') setExistingStaffId(refusal.practitionerId);
+            if (refusal?.reason === 'replaceable-invitation' && typeof refusal.invitationId === 'string') {
+                setReplacement({ id: refusal.invitationId, email: sent.email.trim().toLowerCase(), holder });
+                setRefusalSeq((sequence) => sequence + 1);
+                return;
+            }
+            console.error('Failed to create staff member:', error);
             if (refusal?.reason === 'invitation-claim-held' && typeof refusal.recovery?.reference === 'string') {
                 setHeldHelp({ reference: refusal.recovery.reference, opening: operationId });
             }
@@ -807,7 +828,7 @@ const NewUserPage = () => {
 
             {/* THE SECOND ARGUMENT TO handleSubmit IS THE POINT. Without it an invalid submit reports only
                 beside the offending field, which on this page is below the fold - so Save reads as inert. */}
-            <form onSubmit={handleSubmit((data) => onSubmit(data), (errors) => reportRefusal(describeInvalidSubmit(errors)))}>
+            <form onSubmit={handleSubmit((data) => onSubmit(data), reportInvalidSubmit)}>
                 <AppHeader showBackButton={true} backLabel="Staff" noBottomMargin>
                     
                     <button
@@ -834,7 +855,7 @@ const NewUserPage = () => {
                     </>
                 )}
 
-                {unresolved && !error && (
+                {unresolved && !error && !replacementShown && (
                     <>
                         <DismissibleAlert status="warning">
                             {heldInvitationNotice()}
@@ -849,7 +870,7 @@ const NewUserPage = () => {
                     </>
                 )}
 
-                {error && (
+                {(error || replacementShown) && (
                     <>
                         {/* Scrolled to rather than merely rendered. The alert sits above a long
                             scrollable form, so on a page somebody has scrolled down it would otherwise
@@ -857,8 +878,17 @@ const NewUserPage = () => {
                             silence, one element higher up. How it scrolls, and why 'nearest' was the
                             wrong request on a form this long, is on scrollToRefusal above. */}
                         <div ref={errorRef}>
-                            <DismissibleAlert status="error" onDismiss={() => setError(undefined)}>
-                                <div className="whitespace-pre-line">{error}</div>
+                            <DismissibleAlert status={replacementShown ? 'warning' : 'error'} onDismiss={() => reportRefusal(undefined)}>
+                                {error && <div className="whitespace-pre-line">{error}</div>}
+                                {replacementShown && (
+                                    <>
+                                        <p>There is already an invitation for this email address. Sending a new invite will close the old link.</p>
+                                        <button type="button" className="btn btn-green" disabled={submitting}
+                                                onClick={handleSubmit((data) => onSubmit(data, true), reportInvalidSubmit)}>
+                                            Send a new invite
+                                        </button>
+                                    </>
+                                )}
                                 {heldHelp && <HeldInvitationHelp reference={heldHelp.reference} opening={heldHelp.opening} />}
                                 {existingStaffId && (
                                     <button type="button" className="btn btn-blue" onClick={() => navigate(`../${existingStaffId}`, { relative: 'path' })}>
@@ -901,6 +931,10 @@ const NewUserPage = () => {
                                                             and the only one non-clinician staff have. */}
                                                         <InputControl
                                                                       {...field}
+                                                                      onChange={(event) => {
+                                                                          setReplacement(undefined);
+                                                                          field.onChange(event);
+                                                                      }}
                                                                       onBlur={() => {
                                                                           field.onBlur();
                                                                           void checkContactForExistingHuman({ email: field.value });

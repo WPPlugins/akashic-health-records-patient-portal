@@ -26,9 +26,11 @@ import { RowStatus } from "../../../../../components/ui/row-meta.tsx";
  */
 const PatientSetupTasks = ({
   tab,
+  subject,
   onCountsChange,
 }: {
   tab: "outstanding" | "completed";
+  subject?: string;
   /**
  * HOW MANY OF THESE ARE OWED AND HOW MANY ARE DONE, told to the host rather than counted twice.
  *
@@ -70,7 +72,7 @@ const PatientSetupTasks = ({
               their home page must not meet the same five items under a different name here. */}
           <p className="ak-card__title">Finish setting up</p>
           <p className="patient-task-group-sub">
-            Your account, not a visit - these carry across every practice you use.
+            {subject ? `These steps are for ${subject}'s account, not for one visit. They count at every practice.` : "These steps are for your account, not for one visit. They count at every practice you use."}
           </p>
         </div>
         {/* Counted over all five rather than over the tab, exactly as the visit groups are: the point
@@ -85,8 +87,8 @@ const PatientSetupTasks = ({
            a message, and the two absences here mean opposite things. */
         <p className="ak-empty ak-empty--compact">
           {tab === "completed"
-            ? "You have not finished any of these yet."
-            : "Your account is set up. Nothing here needs you."}
+            ? subject ? `No completed setup steps for ${subject} yet.` : "You have not finished any of these yet."
+            : subject ? `Account setup is complete for ${subject}.` : "Your account is set up. Nothing here needs you."}
         </p>
       )}
 

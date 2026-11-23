@@ -33,10 +33,11 @@ import { useSupportTicketRequests, type SupportTicketOutcome, type SupportTicket
 
 // Held above the panel, which unmounts on close, so reopening on the same page keeps the conversation.
 export const SetupHelpWidgetMount = () => {
-  const conversation = useAssistantConversation(assistantSubject(useLocation()));
   const { currentUser, currentOrganization } = useAuthServiceContext();
   const viewer = currentUser?.fhir?.id;
   const organizationId = currentOrganization?.id;
+  const requestOwner = viewer && organizationId ? `${viewer}|${organizationId}` : undefined;
+  const conversation = useAssistantConversation(assistantSubject(useLocation()), requestOwner);
   const [ticketRequest, setTicketRequest] = useState<SupportTicketRequest | undefined>();
   const [openRequests, setOpenRequests] = useState(0);
   // Who is told what became of the request being held: only the asker of that exact opening.
@@ -69,8 +70,8 @@ export const SetupHelpWidgetMount = () => {
     <SetupHelpWidget openRequests={openRequests} onOpenRefused={() => settle("refused")}>
       <AssistantPanel
         store={conversation}
-        ticketRequest={ticketRequest}
-        requestOwner={viewer && organizationId ? `${viewer}|${organizationId}` : undefined}
+        ticketRequest={ticketRequest?.viewer === viewer && ticketRequest?.organizationId === organizationId ? ticketRequest : undefined}
+        requestOwner={requestOwner}
         onTicketRequestTaken={(outcome, opening) => settle(outcome, opening)}
       />
     </SetupHelpWidget>

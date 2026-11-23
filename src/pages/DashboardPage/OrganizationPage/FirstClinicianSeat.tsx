@@ -58,10 +58,11 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
     setSaving(true);
     try {
       const role = await readPractitionerRole(practitionerRoleId);
-      const saved = await updatePractitionerRole(setClinicianEnabled(role, true), included ? { expectIncludedSeat: true } : {});
+      const saved = isClinicianEnabled(role) ? role
+        : await updatePractitionerRole(setClinicianEnabled(role, true), included ? { expectIncludedSeat: true } : {});
       // Your own seat opens Seeing patients in this session once a renewed token carries it.
       notifyPractitionerRolesChanged(saved);
-      void refreshBilling({ seatChanged: true });
+      void refreshBilling(isClinicianEnabled(role) ? undefined : { seatChanged: true });
       onAssigned();
     } catch (error) {
       if (isBillingLimitRefusal(error)) {
@@ -69,7 +70,7 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
         awaitingPayment.current = true;
       } else if (isSeatPriceChanged(error)) {
         setIncludedTaken(true);
-        await Promise.resolve(refreshBilling({ seatChanged: true })).catch(() => undefined);
+        await Promise.resolve(refreshBilling()).catch(() => undefined);
         setProblem("Your included clinician seat is already in use, so this seat is paid. Review the price below before you confirm.");
       } else if (!(error instanceof HttpError) && await readPractitionerRole(practitionerRoleId).then((read) => {
         if (isClinicianEnabled(read)) notifyPractitionerRolesChanged(read);
@@ -180,11 +181,8 @@ export const FirstClinicianSeat = ({ practitionerRoleId, name, eligibility, onAs
             {saving ? `Assigning${ELLIPSIS}` : "Assign paid seat"}
           </button>
         )}
-        {seatState === "unknown" && (
+        {(seatState === "unknown" || seatState === "settling") && (
           <button type="button" className="btn btn-blue" onClick={() => void refreshBilling()}>Try again</button>
-        )}
-        {seatState === "settling" && (
-          <button type="button" className="btn btn-blue" onClick={() => void refreshBilling({ seatChanged: true })}>Try again</button>
         )}
       </OverlayActions>
       <ClinicianSeatConfirmDialog open={confirming && seatState === "paid"} onOpenChange={setConfirming} seatCharge={seatCharge}

@@ -30,16 +30,21 @@ import {
   useFhirAppointments,
   useFhirPractitioners,
 } from "../../../../../hooks";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import PatientSetupTasks from "./PatientSetupTasks.tsx";
+import { caregiverRecordSubject } from "../../../../../utils/caregiverRecordSubject";
 import PatientTaskDialog from "../../../../../components/tasks/PatientTaskDialog.tsx";
 import PatientReferralDialog from "../../../../../components/tasks/PatientReferralDialog.tsx";
 import { usePatientReferrals } from "../../../../../hooks/usePatientReferrals.ts";
+import { useRereadOnReturn } from "../../../../../hooks/useRereadOnReturn";
+import { patientCacheGuard } from "../../../../../utils/cacheOwner";
+import { onViewerChange, viewerEpoch } from "../../../../../utils/writeThroughHold";
+import { isDeskTaskStatusUnconfirmed, isDiagnosticOrderTask, isFrontDeskWorkspace } from "../../../../../utils/deskDiagnosticTasks";
 import { referralDay, type PatientReferral } from "../../../../../utils/patientReferrals.ts";
 import { isStandingPlanInstruction } from "../../../../../utils/planActivity.ts";
 import PatientPacketPackages, { memberDoor, packetOfTask } from "../../../../../components/tasks/PatientPacketPackages.tsx";
 import { isPacketAssignmentTask } from "../../../../../utils/packetMembers.ts";
-import { NO_PACKETS, PacketSummaryReader, type PatientPacketSummaries } from "../../../../../hooks/usePatientPacketSummaries.ts";
+import { packetRefreshKey, usePatientPacketSummaries } from "../../../../../hooks/usePatientPacketSummaries.ts";
 import { Check, ChevronRight, Edit, FileCheck, FileText, Plus } from "lucide-react";
 import "./PatientTasks.css";
 import { DueLine, RowPriority, RowStatus, priorityWord } from "../../../../../components/ui/row-meta.tsx";
@@ -109,17 +114,64 @@ const PatientTasks = ({
   onStartAssignment?: (kind: TaskAssignmentKind) => void;
 }) => {
   const navigate = useNavigate();
-  const { userRole, USER_ROLES, actingAs } = useAuthServiceContext();
+  const auth = useAuthServiceContext();
+  const { userRole, USER_ROLES, actingAs } = auth;
   const { patientState } = usePatientServiceContext();
-  const { getTaskStatusDisplay } = useTaskServiceContext();
-  const { loading, error, refusalReason, tasksList, mayBeIncomplete, recheck } = useFhirTasks();
+  const { cachedForPatientId, cachedForViewerEpoch, getTaskStatusDisplay, setTasksList } = useTaskServiceContext();
+  const desk = isFrontDeskWorkspace(auth);
+  const { loading: reading, answered, error: readError, refusalReason, tasksList: cachedTasks, mayBeIncomplete, recheck } = useFhirTasks({ autoLoad: !desk });
+  const patientId = patientState?.id;
+  const subject = caregiverRecordSubject(actingAs);
+  const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+  const taskScope = `${viewer}|${patientId ?? ""}|${auth.selectedWorkspace ?? userRole ?? ""}`;
+  const deskReadScope = desk && patientId ? taskScope : undefined;
+  const [deskReadStartedFor, setDeskReadStartedFor] = useState<string>();
+  const deskEntryPending = desk && deskReadStartedFor !== deskReadScope;
+  const loading = reading || deskEntryPending || (desk && !answered);
+  const error = deskEntryPending ? undefined : readError;
+  const tasksList = useMemo(() => {
+    if (!desk) return cachedTasks;
+    const cachePatient = cachedForViewerEpoch === viewer ? cachedForPatientId : undefined;
+    const ownedTasks = patientCacheGuard(cachePatient, patientId).list(cachedTasks);
+    // Lab statuses need a fresh release decision. Ordinary rows can stay visible while the desk checks again.
+    return loading ? ownedTasks.filter(task => !isDiagnosticOrderTask(task)) : ownedTasks;
+  }, [cachedForPatientId, cachedForViewerEpoch, cachedTasks, desk, loading, patientId, viewer]);
+  const rereadDeskTasks = useRef(recheck);
+  rereadDeskTasks.current = recheck;
+  useEffect(() => {
+    setDeskReadStartedFor(deskReadScope);
+    if (deskReadScope) void rereadDeskTasks.current();
+  }, [deskReadScope]);
+  useRereadOnReturn(recheck, Boolean(deskReadScope));
+  const tasksReadComplete = answered && !loading && !error && !mayBeIncomplete;
   const appointmentRead = useFhirAppointments();
   const { appointmentsList } = appointmentRead;
-  const [selectedTask, setSelectedTask] = useState<Task | null>(null);
-  const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
-  // Each opening of the sheet is numbered; a close kept by an earlier opening never closes a later one.
+  const taskScopeRef = useRef(taskScope);
+  taskScopeRef.current = taskScope;
+  const [selection, setSelection] = useState<{ scope: string; opening: number; task: Task }>();
+  const detail = selection?.scope === taskScope ? selection : undefined;
+  const selectedTask = detail?.task;
+  const displayedTask = desk && selectedTask && isDiagnosticOrderTask(selectedTask)
+    ? tasksList.find(task => task.id === selectedTask.id) : selectedTask;
   const openingRef = useRef(0);
-  const [opening, setOpening] = useState(0);
+  useEffect(() => {
+    setSelection(current => current?.scope === taskScope ? current : undefined);
+  }, [taskScope]);
+  // A delayed update or close belongs to the opening that handed out the callback.
+  const ownsDetail = () => detail?.opening === openingRef.current
+    && taskScope === taskScopeRef.current && viewer === viewerEpoch();
+  const closeTaskDetails = () => {
+    if (!ownsDetail()) return;
+    openingRef.current += 1;
+    setSelection(undefined);
+  };
+  const updateTaskDetails = (task: Task) => {
+    if (!detail || !ownsDetail() || task.id !== detail.task.id) return;
+    setSelection(current => current?.opening === detail.opening ? { ...current, task } : current);
+    if (desk && isDiagnosticOrderTask(task)) {
+      setTasksList(current => ownsDetail() ? current.map(row => row.id === task.id ? task : row) : current);
+    }
+  };
   // The patient's own task, open over the list; a long form hands off from there to its page.
   const [dialogTaskId, setDialogTaskId] = useState<string | undefined>();
   const [showCustomTaskModal, setShowCustomTaskModal] = useState(false);
@@ -147,17 +199,13 @@ const PatientTasks = ({
     [],
   );
 
-  useFhirTaskBroadcast();
+  useFhirTaskBroadcast(desk ? recheck : undefined);
   useFhirTaskTargetedBroadcast({
-    task: selectedTask || undefined,
-    isOpen: showDisplayModal,
-    onUpdate: (updatedTask) => {
-      setSelectedTask(updatedTask);
-    },
-    onDelete: () => {
-      setShowDisplayModal(false);
-      setSelectedTask(null);
-    },
+    task: displayedTask,
+    isOpen: Boolean(detail),
+    opening: detail?.opening,
+    onUpdate: updateTaskDetails,
+    onDelete: closeTaskDetails,
   });
 
   const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(
@@ -185,12 +233,10 @@ const PatientTasks = ({
   // A packet's forms are listed once, under the packet, after the server has said what it holds and how far it is.
   // Until then, or if that read fails, they stay in the list as ordinary forms, so none goes missing. With no packet
   // form in the list there is nothing to group, and nothing is asked.
-  const packetRefresh = useMemo(
-    () => tasksList.filter((task: Task) => packetOfTask(task))
-      .map((task: Task) => `${task.id}:${task.status}:${task.meta?.versionId ?? ""}`).join(","),
-    [tasksList],
-  );
-  const [packetRead, setPacketRead] = useState<PatientPacketSummaries>(NO_PACKETS);
+  const packetRefresh = useMemo(() => packetRefreshKey(tasksList), [tasksList]);
+  const packetRead = usePatientPacketSummaries(patientState?.id, Boolean(packetRefresh), packetRefresh);
+  const packetsReadComplete = !packetRefresh || (!packetRead.refreshing && packetRead.packets !== undefined
+    && packetRead.complete && !packetRead.failed);
   const summarisedPackets = useMemo(
     () => new Set((packetRead.packets ?? []).map((packet) => packet.id)),
     [packetRead.packets],
@@ -254,6 +300,7 @@ const PatientTasks = ({
       ? audienceTasks.filter((task: Task) => task.status !== "completed")
       : audienceTasks;
   }, [showTaskTabs, taskTab, audienceTasks, isHomePage]);
+  const unconfirmedDeskTasks = desk ? audienceTasks.filter(isDeskTaskStatusUnconfirmed) : [];
 
   // ORDER MATTERS HERE AND IT IS NOT A STYLE POINT. These were written above `filteredTasks` and
   // that threw "Cannot access 'O' before initialization" on the patient's own Tasks page - a blank
@@ -270,53 +317,37 @@ const PatientTasks = ({
    * hiding work: it is a statement about the visit, not about what is currently on screen.
    */
   /**
-   * A VISIT YOU HAVE FINISHED SAYS SO, INSTEAD OF DISAPPEARING.
-   *
-   * Groups are built from the tasks the current tab shows, so a visit whose items are all done had no
-   * group at all - which makes "you have finished everything for this visit" and "there is no such
-   * visit" the same state on screen, at the one moment a patient most wants to be told they are done.
-   *
-   * So on Outstanding the groups are built from the whole audience and the finished ones are kept,
-   * rendering their heading with a ready line in place of rows.
-   *
-   * ONLY FUTURE VISITS, and only visits. A past visit's heading already says "still needed from your
-   * visit on ...", so a past visit with nothing still needed has nothing to say and goes. A date group
-   * is a deadline rather than an occasion - there is no event to be ready for - so an empty one is
-   * simply absent, exactly as before.
-   *
-   * AND ONLY VISITS THAT ARE STILL GOING TO HAPPEN. Measured on the re-walk: a cancelled
-   * appointment, its tasks correctly voided, was drawn with nothing left and therefore said "You're
-   * ready for this visit" - directly above the identical heading for the visit that IS happening,
-   * which had four things outstanding. See `isAbandonedVisit`.
+   * Keep empty Outstanding groups for future visits only when the task and packet reads are complete.
    */
   const taskGroups = useMemo(() => {
-    const shown = groupPatientTasks(filteredTasks, appointmentsList ?? []);
+    const shown = groupPatientTasks(filteredTasks, appointmentsList ?? [], Date.now(), noneBookedIsKnown);
     if (taskTab !== "outstanding") return shown;
 
     const now = Date.now();
-    return groupPatientTasks(audienceTasks, appointmentsList ?? [])
+    return groupPatientTasks(audienceTasks, appointmentsList ?? [], now, noneBookedIsKnown)
       .map((group) => shown.find((s) => s.key === group.key) ?? { ...group, tasks: [] })
       .filter((group) =>
         group.tasks.length > 0
-        || (group.kind === "appointment"
+        || (tasksReadComplete && packetsReadComplete && group.kind === "appointment"
             && Boolean(group.appointment?.start)
             && !isAbandonedVisit(group.appointment)
             && new Date(group.appointment!.start as string).getTime() >= now),
       );
-  }, [filteredTasks, audienceTasks, appointmentsList, taskTab]);
+  }, [filteredTasks, audienceTasks, appointmentsList, taskTab, noneBookedIsKnown, tasksReadComplete, packetsReadComplete]);
 
   const groupTotals = useMemo(() => {
     const totals = new Map<string, { total: number; done: number; cancelledOnly: boolean }>();
-    for (const group of groupPatientTasks(audienceTasks, appointmentsList ?? [])) {
-      const countable = group.tasks.filter((task) => task.status !== "cancelled");
+    for (const group of groupPatientTasks(audienceTasks, appointmentsList ?? [], Date.now(), noneBookedIsKnown)) {
+      const countable = group.tasks.filter(task => task.status !== "cancelled" && !isDeskTaskStatusUnconfirmed(task));
       totals.set(group.key, {
         total: countable.length,
-        done: countable.filter(isClosedTask).length,
-        cancelledOnly: group.tasks.length > 0 && countable.length === 0,
+        // Only a completed task is done; a failed one is closed but not done.
+        done: countable.filter(task => task.status === "completed").length,
+        cancelledOnly: group.tasks.length > 0 && group.tasks.every(task => task.status === "cancelled"),
       });
     }
     return totals;
-  }, [audienceTasks, appointmentsList]);
+  }, [audienceTasks, appointmentsList, noneBookedIsKnown]);
 
   /**
    * WHAT A ROW IS, IN THE THREE STATES THIS SCREEN ACTUALLY HAS.
@@ -392,9 +423,12 @@ const PatientTasks = ({
     return text;
   };
 
+  const confirmedGroupTotals = (group: PatientTaskGroup) =>
+    tasksReadComplete && packetsReadComplete ? groupTotals.get(group.key) : undefined;
+
   const groupCount = (group: PatientTaskGroup) => {
-    const totals = groupTotals.get(group.key);
-    if (!totals || totals.cancelledOnly) return "";
+    const totals = confirmedGroupTotals(group);
+    if (!totals?.total) return "";
     return `${totals.done} of ${totals.total} done`;
   };
 
@@ -415,16 +449,16 @@ const PatientTasks = ({
       // A PAST VISIT MUST NOT KEEP A FUTURE-SHAPED HEADING. "Everything for this visit" was vague
       // enough to survive a date that had passed; a bare date is not - a group headed "Sun, Sep 6"
       // sitting above Sep 9 tells a patient to prepare for something that already happened.
-      // The item is still real (a cancelled visit VOIDS its tasks instead), so the group stays and
-      // stops being preparation: it says the practice has not stopped wanting this, and where it
-      // came from.
-      return new Date(group.appointment.start).getTime() < Date.now()
-        ? `Still needed from your visit on ${when}`
-        : when;
+      const pastVisit = new Date(group.appointment.start).getTime() < Date.now();
+      if (!pastVisit) return when;
+      const totals = confirmedGroupTotals(group);
+      const allDone = totals && totals.total > 0 && totals.done === totals.total && !openPacketDueAt(group.appointment.id);
+      const prefix = allDone ? "From" : "Still needed from";
+      return `${prefix} ${subject ? subject + "’s" : "your"} visit on ${when}`;
     }
     if (group.kind === "appointment") return "This visit";
     if (group.kind === "date" && group.dueDate) return `Due ${formatGroupDay(group.dueDate)}`;
-    if (group.kind === "next-appointment") return "Due by your next appointment";
+    if (group.kind === "next-appointment") return subject ? `Due by ${subject}’s next appointment` : "Due by your next appointment";
     return "No deadline";
   };
 
@@ -507,16 +541,7 @@ const PatientTasks = ({
       return;
     }
 
-    openingRef.current += 1;
-    setOpening(openingRef.current);
-    setSelectedTask(task);
-    setShowDisplayModal(true);
-  };
-
-  const closeTaskDetails = (closing?: number) => {
-    if (closing !== undefined && closing !== openingRef.current) return;
-    setShowDisplayModal(false);
-    setSelectedTask(null);
+    setSelection({ scope: taskScope, opening: ++openingRef.current, task });
   };
 
   const editTask = (event: React.MouseEvent, task: Task) => {
@@ -565,7 +590,9 @@ const PatientTasks = ({
         {/* An unread referral list is not an empty one: a patient told there is nothing to do would not book it. */}
         {!error && !loading && referralsFailed && (
           <p role="alert" className="text-sm text-destructive">
-            We couldn't check your referrals just now. If a practice has referred you, it may not show here. Reload the page to try again.
+            {subject
+              ? `We couldn’t check referrals for ${subject}. Some referrals may be missing. Reload the page to try again.`
+              : "We couldn't check your referrals just now. If a practice has referred you, it may not show here. Reload the page to try again."}
           </p>
         )}
         {!error && !loading && referralRows.length > 0 && (
@@ -621,6 +648,7 @@ const PatientTasks = ({
             practices={practices}
             forPatient={isPatientOrProxy}
             onOpenTask={viewTask}
+            updating={Boolean(packetRead.refreshing)}
           />
         )}
 
@@ -633,6 +661,24 @@ const PatientTasks = ({
             </button>
           </div>
         )}
+        {unconfirmedDeskTasks.length > 0 && (
+          <div className="space-y-2 text-sm" role="status">
+            <p>Some task statuses could not be confirmed.</p>
+            {unconfirmedDeskTasks.map(task => (
+              <button key={task.id} type="button" className="btn btn-blue-ghost" onClick={() => viewTask(task)}>
+                {task.description}
+              </button>
+            ))}
+            <button type="button" className="btn btn-blue-ghost" onClick={() => void recheck()} disabled={loading}>
+              {loading ? "Checking…" : "Check again"}
+            </button>
+          </div>
+        )}
+        {desk && loading && !error && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {filteredTasks.length > 0 ? "Checking tasks…" : "Loading tasks…"}
+          </p>
+        )}
         {error ? (
           <EmptyState
             icon={FileCheck}
@@ -644,7 +690,7 @@ const PatientTasks = ({
               </Button>
             }
           />
-        ) : !loading && !mayBeIncomplete && filteredTasks.length === 0 && referralRows.length === 0 && !referralsFailed && packetsShown.length === 0 ? (
+        ) : tasksReadComplete && packetsReadComplete && unconfirmedDeskTasks.length === 0 && filteredTasks.length === 0 && referralRows.length === 0 && !referralsFailed && packetsShown.length === 0 ? (
           /* THE SHARED EmptyState. "No Tasks found" is the sentence a failed search returns, and the
  capital T was a resource type showing through on a patient's own screen.
  THE TWO AUDIENCES STAY SPLIT, which is why the branch survives the conversion: the patient
@@ -655,11 +701,11 @@ const PatientTasks = ({
             title={
               showTaskTabs && taskTab === "completed"
                 ? isPatientOrProxy && setupCompleted
-                  ? "Nothing finished with your practices yet"
+                  ? subject ? `No completed practice tasks for ${subject} yet` : "Nothing finished with your practices yet"
                   : "Nothing finished yet"
                 : isPatientOrProxy
                   ? setupOutstanding
-                    ? "Nothing from your practices right now"
+                    ? subject ? `No outstanding practice tasks for ${subject}` : "Nothing from your practices right now"
                     : "Nothing to do right now"
                   : audienceTasks.length
                     ? "Nothing outstanding"
@@ -667,21 +713,23 @@ const PatientTasks = ({
             }
             description={
               showTaskTabs && taskTab === "completed"
-                ? isPatientOrProxy && setupCompleted
-                  ? "What you have finished of your own setup steps is below."
-                  : "Anything you finish moves here, so you can check what you have already done."
+                ? isPatientOrProxy
+                  ? setupCompleted
+                    ? subject ? `Completed setup steps for ${subject} are below.` : "What you have finished of your own setup steps is below."
+                    : subject ? `Tasks that have ended for ${subject} appear here.` : "Anything you finish moves here, so you can check what you have already done."
+                  : "Tasks that have ended for this patient appear here."
                 : isPatientOrProxy
                   ? setupOutstanding
-                    ? "Your own setup steps are below. They apply to every practice you use."
-                    : "When a practice needs something from you — a form to fill in, information to confirm before a visit — it will appear here."
+                    ? subject ? `Account setup steps for ${subject} are below.` : "Your own setup steps are below. They apply to every practice you use."
+                    : subject ? `Forms and other tasks a practice requests for ${subject} will appear here.` : "When a practice needs something from you — a form to fill in, information to confirm before a visit — it will appear here."
                   : audienceTasks.length
                     ? "Everything assigned to this patient is finished."
                     : "This patient has not been assigned anything yet."
             }
             data-testid="patient-tasks-empty"
           />
-        ) : loading ? (
-          <div className="space-y-2 mt-3">
+        ) : loading && (!desk || filteredTasks.length === 0) ? (
+          <div className="space-y-2 mt-3" aria-hidden="true">
             {[...Array(4)].map((_, index) => (
               <div
                 key={index}
@@ -726,11 +774,9 @@ const PatientTasks = ({
                     </div>
                   )}
                   {group.tasks.length === 0 && !openPacketDueAt(group.appointment?.id) && (
-                    /* The promise "everything for this visit" used to make, cashed at the moment it
-                       comes true rather than announced on every group that had not yet. */
                     <p className="patient-task-group-ready ak-notice ak-notice--success ak-notice--sm">
                       <Check size={14} aria-hidden="true" />
-                      You&apos;re ready for this visit
+                      {subject ? `No tasks left to do for ${subject}’s visit` : "No tasks left to do for this visit"}
                     </p>
                   )}
                   {group.tasks.map((task: Task) => (
@@ -945,7 +991,7 @@ const PatientTasks = ({
             <div className="patient-task-group-head">
               <p className="patient-task-group-title ak-card__title">Standing instructions</p>
             </div>
-            <p className="patient-task-group-sub">From your care plans. Nothing to tick off.</p>
+            <p className="patient-task-group-sub">{subject ? `From care plans for ${subject}.` : "From your care plans."} Nothing to tick off.</p>
             {standingInstructions.map((task: Task) => (
               <div className="ak-card" key={task.id}>
                 <p className="ak-card__title">{task.description}</p>
@@ -964,30 +1010,30 @@ const PatientTasks = ({
             PATIENT OR PROXY ONLY: these are the patient's own housekeeping, computed from the
             record they hold, and the chart is not where anybody works them. */}
         {isPatientOrProxy && !loading && !error && (
-          <PatientSetupTasks tab={taskTab} onCountsChange={handleSetupCounts} />
+          <PatientSetupTasks tab={taskTab} subject={subject} onCountsChange={handleSetupCounts} />
         )}
 
-        {!embedded && selectedTask && (
+        {!embedded && displayedTask && (
           <Sheet
-            open={showDisplayModal}
+            open
             onOpenChange={(open: boolean) => {
               if (!open) closeTaskDetails();
             }}
           >
             <SheetContent className="sm:max-w-[700px] sm:min-w-[700px] w-4/4">
-              {isCustomTask(selectedTask) ? (
+              {isCustomTask(displayedTask) ? (
                 // The body pads only top and bottom; the patient's dialog insets it, so the sheet has to.
                 <div className="ak-overlay__body">
                   <CustomTaskDetails
-                    task={selectedTask}
-                    onTaskUpdated={setSelectedTask}
+                    task={displayedTask}
+                    onTaskUpdated={updateTaskDetails}
                   />
                 </div>
               ) : (
                 <FhirTaskDisplay
-                  task={selectedTask}
-                  isOpen={showDisplayModal}
-                  onClose={() => closeTaskDetails(opening)}
+                  task={displayedTask}
+                  isOpen
+                  onClose={closeTaskDetails}
                 />
               )}
             </SheetContent>
@@ -1000,7 +1046,6 @@ const PatientTasks = ({
   return (
     <div className={`p-2 space-y-2${namedByShell ? " patient-tasks-page" : ""}`}>
       {isPatientOrProxy && !embedded && <PatientPracticesReader onRead={readPractices} />}
-      {packetRefresh !== "" && <PacketSummaryReader patientId={patientState?.id} refresh={packetRefresh} onRead={setPacketRead} />}
       {!namedByShell && (
       <div className="flex flex-wrap justify-between items-center gap-3">
         <div className="mb-2 lg:mb-0 sm:mb-0 min-w-0 flex-1">
@@ -1008,9 +1053,11 @@ const PatientTasks = ({
             {isPatientOrProxy ? "Available Tasks" : "Patient Tasks"}
           </h2>
           <p className="text-sm">
-            {isPatientOrProxy
-              ? "Review and complete tasks assigned by your care team."
-              : "Review questionnaires and Custom Tasks assigned to this patient."}
+            {subject
+              ? `Review forms and other tasks assigned to ${subject}.`
+              : isPatientOrProxy
+              ? "Review and complete forms and other tasks."
+              : "Review forms and other tasks assigned to this patient."}
           </p>
         </div>
         {isAuthorizedToAssign() && (!embedded || onStartAssignment) && (

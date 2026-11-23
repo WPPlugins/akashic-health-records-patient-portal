@@ -193,6 +193,9 @@ const FhirCode = ({   label,
                                         is ui/custom-select-control, which keeps WP's prop contract. */}
                                     {/* Same reason as the combobox branch: the visible label above is
                                         not associated with this control. */}
+                                    {/* The form can only focus a field through its ref; the select keeps its own
+                                        button, so the ref hands over that button's focus. */}
+                                    <div ref={(element) => field.ref(element && { focus: () => element.querySelector('button')?.focus() })}>
                                     <CustomSelectControl label={displayLabel}
                                                          hideLabelFromVision
                                                          options={[
@@ -223,6 +226,7 @@ const FhirCode = ({   label,
                                                              // call site keeps sentinel exactly as it was.
                                                              field.onChange(clearable ? '' : undefined);
                                                          }}/>
+                                    </div>
                                     {loading && <ProgressBar className='wp-progress-bar'/>}
                                     {getNestedError(errors, context) && (
                                         <DismissibleAlert status="error" className="mt-1 text-sm">

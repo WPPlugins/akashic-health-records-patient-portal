@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { AppSpinner } from "../../../components";
 import { useReminderClearance } from "../../../components/Chat/useReminderClearance";
 import { Card } from "../../../components/ui/card";
@@ -17,6 +18,7 @@ import { useAuthServiceContext, useCollaborationTeamServiceContext, STATUS_LABEL
 import type { CollaborationTeam, TeamMembership } from "../../../services";
 import { isTeamDormant, teamDisplayStatus } from "../../../utils/collaborationTeamDormancy";
 import { useCollabTeamSummaries } from "../../../hooks/useCollabTeamSummaries";
+import { shownTeamMessage } from "../../../utils/collabTeamSummaries";
 import { TeamMessagePreview } from "../../../components/TeamMessagePreview/TeamMessagePreview";
 import { StartCaseConferenceButton } from "../../../components/video/StartCaseConferenceButton";
 import { useVideoServiceContext } from "../../../services/VideoService";
@@ -167,7 +169,7 @@ export const StaffCareTeamsPage = () => {
   };
 
   const handleLeave = async () => {
-    if (!leaveTarget) return;
+    if (!leaveTarget || !shownTeamMessage(summaries.get(leaveTarget.teamId))) return;
     const myMembership = getMyMembership(leaveTarget);
     if (!myMembership) return;
 
@@ -204,6 +206,8 @@ export const StaffCareTeamsPage = () => {
 
   // PRACTITIONER - public + aside; the hook combines unread/preview across both threads.
   const summaries = useCollabTeamSummaries(activeTeams, { includeAside: true });
+  const leaveOpen = !!leaveTarget && !!shownTeamMessage(summaries.get(leaveTarget.teamId));
+  useEffect(() => { if (leaveTarget && !leaveOpen) setLeaveTarget(null); }, [leaveTarget, leaveOpen]);
 
   // The running practice is named only when it is this one; another practice's name is not on hand.
   const practiceNameFor = (team: TeamWithMembers): string | undefined =>
@@ -225,6 +229,12 @@ export const StaffCareTeamsPage = () => {
   const renderActiveTeamCard = (team: TeamWithMembers) => {
     const note = participationNotes.get(team.teamId);
     const participating = note !== "not-a-participant";
+    const summary = summaries.get(team.teamId);
+    const readableSummary = shownTeamMessage(summary);
+    const canAct = team.status === "active" && participating && !!readableSummary;
+    const canOpenPreview = participating && readableSummary && readableSummary.timestamp > 0
+      && !!currentPractitionerRef
+      && team.members.some((member) => member.memberRef === currentPractitionerRef && member.state === "active");
     return (
     // S1c-c-2: on a team this practitioner is ACTIVE on, another member may still be
     // waiting on the patient's authorization. If that patient is in the office, this is where it
@@ -269,7 +279,16 @@ export const StaffCareTeamsPage = () => {
             {rosterPrefix(team)}
             <span className="whitespace-nowrap">{clinicianCountLabel(activeClinicianCount(team.members))}</span>
           </p>
-          <TeamMessagePreview summary={summaries.get(team.teamId)} now={now} />
+          {canOpenPreview ? (
+            <Link
+              to="/dashboard/staff-messages"
+              state={{ tab: "teams", openTeamId: team.teamId, openVariant: readableSummary.previewVariant ?? "public" }}
+              className="block rounded-sm hover:underline focus-visible:outline focus-visible:outline-2"
+            >
+              <span className="sr-only">Open conversation for {team.name}. </span>
+              <TeamMessagePreview summary={readableSummary} now={now} />
+            </Link>
+          ) : <TeamMessagePreview summary={summary} now={now} />}
         </div>
         {joinedTag(team)}
         {/* Card 079 T13: a case conference is the team's practitioners conferring ABOUT the patient,
@@ -286,7 +305,7 @@ export const StaffCareTeamsPage = () => {
             3A-TOUCH) is already satisfied by all three, so this is alignment and not a target
             size, and pinning a number here would go stale the next time the glyph size moves.
             Stretch derives the height from the tallest sibling instead. */}
-        {team.status === "active" && participating && (
+        {canAct && (
           <div className="ahr-team-row__actions flex shrink-0 items-stretch gap-2">
             <StartCaseConferenceButton teamId={team.teamId} />
             <InvitePractitionerButton
@@ -302,7 +321,7 @@ export const StaffCareTeamsPage = () => {
           </div>
         )}
       </Card>
-      {team.status === "active" && participating && (
+      {canAct && (
         <AttestPendingApprovals
           teamId={team.teamId}
           members={team.members}
@@ -313,7 +332,7 @@ export const StaffCareTeamsPage = () => {
         />
       )}
       {/* Invitations this team emailed to someone outside: an active member may resend or take one back. */}
-      {team.status === "active" && participating && (
+      {canAct && (
         <PendingExternalInvites
           teamId={team.teamId}
           members={team.members}
@@ -350,7 +369,13 @@ export const StaffCareTeamsPage = () => {
       ) : error ? (
         <p className="text-sm text-destructive">{error}</p>
       ) : teams.length === 0 ? (
-        <p className="ahr-teams-page__empty">You're not on any collaboration teams.</p>
+        <div className="flex flex-col gap-1">
+          <p className="ahr-teams-page__empty">You're not on any collaboration teams yet.</p>
+          <p className="ahr-teams-page__empty">
+            Patients start these teams from their own portal. The patient, or a clinician already on the team, can
+            invite you. When a clinician invites you, the patient approves it too. Your invitations show up here.
+          </p>
+        </div>
       ) : (
         <div className="space-y-6">
           {actionError && <p className="text-sm text-destructive">{actionError}</p>}
@@ -453,7 +478,7 @@ export const StaffCareTeamsPage = () => {
       )}
 
       <AlertDialog
-        open={leaveTarget !== null}
+        open={leaveOpen}
         onOpenChange={(open) => {
           if (!leaving && !open) setLeaveTarget(null);
         }}

@@ -15,6 +15,7 @@ import { usePatientServiceContext } from "../../services/PatientService";
 import { viewerEpoch } from "../../utils/writeThroughHold";
 import { useSectionEditor, type SectionUpdatePatient } from "./useSectionEditor";
 import { PROFILE_HISTORY, formatProfileAddress, profileAddressHistory } from "../../utils/fieldHistory/profileHistoryFields";
+import { patientContactEmailFallback } from "../../utils/patientContactCopy";
 
 /** What How to reach you edits, compared at save time against the latest read. */
 const reachYouOf = (patient: Patient) => ({ telecom: patient.telecom, address: patient.address });
@@ -61,6 +62,7 @@ interface ContactsProps {
   submitting: boolean;
   /** Shows the section without its Edit control. */
   readOnly?: boolean;
+  isProxyView?: boolean;
   setSubmitting: (submitting: boolean) => void;
 }
 
@@ -87,7 +89,7 @@ const Slot = ({ heading, children }: { heading: string; children: ReactNode }) =
 );
 
 /** How to reach you: primary and secondary phone and email, and addresses, edited as one section. */
-const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false }: ContactsProps) => {
+const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false, isProxyView = false }: ContactsProps) => {
   const { currentUser } = useAuthServiceContext();
   const [changeLoginOpen, setChangeLoginOpen] = useState(false);
   // The sign-in email is the account's identity, not a contact point: read-only here, changed through
@@ -113,7 +115,7 @@ const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false
   const saved = reachDraftOf(patient);
   // Saved over the record as it is now, only while this section is as it was when editing opened; a write that
   // loses a race is read and checked again, never written over another change here. See useSectionEditor.
-  const { editing, draft, setDraft, saving, error, stale, reloading, open, cancel, save, reload } = useSectionEditor<ReachDraft>({
+  const { editing, draft, setDraft, saving, saved: saveConfirmed, error, stale, reloading, open, cancel, save, reload } = useSectionEditor<ReachDraft>({
     patient,
     pick: reachYouOf,
     draftOf: reachDraftOf,
@@ -126,7 +128,7 @@ const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false
     },
     updatePatient,
     onSeen,
-    failure: "Your contact details were not saved",
+    failure: isProxyView ? "Contact details were not saved" : "Your contact details were not saved",
   });
 
   const input = (kind: "phones" | "emails", index: 0 | 1, label: string) => (
@@ -195,12 +197,13 @@ const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false
   return (
     <>
     <ProfileSection
-      title="How to reach you"
+      title={isProxyView ? "Contact details" : "How to reach you"}
       icon={<Phone aria-hidden="true" />}
       patientId={patient.id}
       canEdit={!readOnly && !submitting}
       editing={editing}
       saving={saving}
+      saved={saveConfirmed}
       error={error}
       stale={stale}
       reloading={reloading}
@@ -221,14 +224,14 @@ const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false
                 <span className="profile-fields__v profile-fields__v--dash">—</span>
               )}
             </ProfileField>
-            <ProfileField label="Email" path={PROFILE_HISTORY.email}>
+            <ProfileField label="Contact email" path={PROFILE_HISTORY.email}>
               {saved.emails[0] || saved.emails[1] ? (
                 <>
                   {saved.emails[0] && <Slot heading="Primary email">{saved.emails[0]}</Slot>}
                   {saved.emails[1] && <Slot heading="Secondary email">{saved.emails[1]}</Slot>}
                 </>
               ) : (
-                <span className="profile-fields__v profile-fields__v--dash">—</span>
+                <span className="profile-fields__v">{patientContactEmailFallback(patient)}</span>
               )}
             </ProfileField>
           </ProfileRow>

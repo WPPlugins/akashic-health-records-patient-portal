@@ -77,22 +77,21 @@ export const ChatAttachment = ({ file, isImage, mine, opening }: { file: ChatFil
 
   if (isImage && link) {
     return (
-      <div>
-        <button
-          type="button"
-          className="block max-w-full rounded-md p-0 border-0 bg-transparent cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-          onClick={() => void open()}
-        >
-          <img
-            src={link}
-            alt={file.name}
-            className="max-w-full max-h-72 rounded-md border border-border"
-          />
-        </button>
-        <div className={`mt-2 text-xs ${muted}`}>
-          {file.name} ({file.size})
-        </div>
-      </div>
+      // The picture and its name are one control, so the name opens the file as it does for any other attachment.
+      <button
+        type="button"
+        className="group block max-w-full rounded-md p-0 border-0 bg-transparent text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+        onClick={() => void open()}
+      >
+        <img
+          src={link}
+          alt=""
+          className="max-w-full max-h-72 rounded-md border border-border"
+        />
+        <span className={`mt-2 block text-xs [overflow-wrap:anywhere] ${muted}`}>
+          <span className="underline-offset-2 group-hover:underline">{file.name}</span> ({file.size})
+        </span>
+      </button>
     );
   }
 
@@ -104,7 +103,7 @@ export const ChatAttachment = ({ file, isImage, mine, opening }: { file: ChatFil
       }`}
     >
       <div
-        className={`flex h-9 w-9 items-center justify-center rounded-md ${
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md ${
           mine ? "bg-white/10 text-white" : "bg-background text-foreground"
         }`}
       >
@@ -115,12 +114,12 @@ export const ChatAttachment = ({ file, isImage, mine, opening }: { file: ChatFil
           <button
             type="button"
             onClick={() => void open()}
-            className="block max-w-full truncate text-left text-sm font-medium underline-offset-2 hover:underline"
+            className="block max-w-full whitespace-normal text-left text-sm font-medium underline-offset-2 hover:underline [overflow-wrap:anywhere]"
           >
             <span className={mine ? "text-white" : "text-foreground"}>{file.name}</span>
           </button>
         ) : (
-          <span className={`block truncate text-sm font-medium ${mine ? "text-white" : "text-foreground"}`}>{file.name}</span>
+          <span className={`block text-sm font-medium [overflow-wrap:anywhere] ${mine ? "text-white" : "text-foreground"}`}>{file.name}</span>
         )}
         <span className={`block text-xs ${muted}`}>{file.size}</span>
         {notice && <span role="status" className={`mt-1 block text-xs ${muted}`}>{notice}</span>}

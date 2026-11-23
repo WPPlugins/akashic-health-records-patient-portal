@@ -3,6 +3,8 @@
 export type PatientNavSubSection = { id: string; label: string };
 export type PatientNavSection = { id: string; label: string; subSections?: PatientNavSubSection[]; alsoActiveOn?: string[] };
 
+export const STAFF_INTAKE_FORMS_LABEL = "Intake forms";
+
 // Lean sections every staff workspace sees.
 export const BASE_STAFF_SECTIONS: PatientNavSection[] = [
   { id: "profile", label: "Profile" },
@@ -23,7 +25,7 @@ export const BASE_STAFF_SECTIONS: PatientNavSection[] = [
   // In BASE (not CHART) sections on purpose, for the same reason Access Log is: paperwork is
   // front-desk work before it is clinical work. A receptionist checking whether intake came back is
   // the commonest reader of both.
-  { id: "questionnaire-responses", label: "Form answers" },
+  { id: "questionnaire-responses", label: STAFF_INTAKE_FORMS_LABEL },
   { id: "documents", label: "Documents" },
   { id: "notes", label: "Internal Notes" },
   // - "who has been in this chart". In BASE (not CHART) sections on purpose: the server route
@@ -111,6 +113,8 @@ export const staffChartCrumbTrail = (
   const sections = [...BASE_STAFF_SECTIONS, ...CHART_SECTIONS, ...RECORD_SECTION_GROUPS, MANAGEMENT_SECTION];
   const section = sections.find((candidate) => candidate.id === first);
   const leaf = section?.subSections?.find((candidate) => candidate.id === second)?.label ?? section?.label;
+  // Record holds these lists and stays lit in the nav while one is open, so the trail says so.
+  if (leaf && section && RECORD_SECTION_GROUPS.includes(section)) trail.push({ path: `${chart}/record`, label: "Record" });
   if (leaf) trail.push({ path: `${chart}/${rest}`, label: leaf });
   return trail;
 };

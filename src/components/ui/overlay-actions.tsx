@@ -1,6 +1,7 @@
 // A sheet's pinned footer that forms in its scrolling body hand their actions to; outside a sheet they stay inline.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { cn } from "../../lib/utils";
 
 type FooterSlot = {
   target: HTMLDivElement | null;
@@ -22,10 +23,10 @@ export const OverlayFooterHost = ({ children }: { children: ReactNode }) => {
   return <Slot.Provider value={slot}>{children}</Slot.Provider>;
 };
 
-export const OverlayFooter = () => {
+export const OverlayFooter = ({ className }: { className?: string }) => {
   const slot = useContext(Slot);
   if (!slot || slot.claims === 0) return null;
-  return <div ref={slot.setTarget} className="ak-overlay__footer" />;
+  return <div ref={slot.setTarget} className={cn("ak-overlay__footer", className)} />;
 };
 
 // Submit buttons rendered here sit outside their <form> in the DOM, so they must name it with `form=`.

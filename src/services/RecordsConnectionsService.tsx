@@ -13,10 +13,12 @@ const sentUnder = (scope?: RecordsCallScope) =>
 
 /** What came of the connection a Connect again replaces, as the server says. */
 export type ReplacementOutcome = 'retired' | 'pending' | 'withdrawn' | 'not-replaced';
+export type ImportRestart = { connectionId: string; types: RetrievableType[] };
 
 export interface CompletedConnection {
     connection: RecordsConnection;
     replacement?: ReplacementOutcome;
+    restartImport?: ImportRestart;
 }
 
 const REPLACEMENT_OUTCOMES: readonly string[] = ['retired', 'pending', 'withdrawn', 'not-replaced'];
@@ -69,6 +71,7 @@ export type RecordsConnectionStatus = 'pending' | 'connected' | 'disconnected' |
 
 export interface RecordsConnection {
     connectionId: string;
+    reconnectOffer?: RecordsIssuer;
     vendorDisplay: string;
     environmentLabel: string;
     issuerDisplay: string;

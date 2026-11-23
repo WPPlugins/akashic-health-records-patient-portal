@@ -93,12 +93,20 @@ export const AvailableMeetingBanner = () => {
     // would have read the same sentence in production.
     const isClinician = currentUser?.fhir?.resourceType === 'Practitioner';
     const isVisit = available.context.startsWith('encounter#');
+    const practiceName = isVisit && typeof available.practiceName === 'string' ? available.practiceName.trim() : '';
     // A banner, NEVER a modal takeover - an available meeting must be neither able to hijack a live
     // call nor silently lost while the user is busy. Prominence while busy is a styling question, and
     // it is deliberately not solved by hiding.
     const busy = call.phase !== 'idle';
     // Not joinable yet, or not yet known to be: no Join, and the truth about why.
     const notYet = awaitsStart && readiness !== 'ready';
+    const namedVisitNotice = practiceName
+        ? notYet
+            ? `The video visit with ${practiceName} has not started yet. You can join once it does.`
+            : available.returning
+                ? `The video visit with ${practiceName} is still going.`
+                : `The video visit with ${practiceName} is ready to join.`
+        : undefined;
 
     // The meeting window treats as host only whoever holds this visit's encounter, so a host coming back
     // through here takes it up first, as Resume documentation does. A failed read still joins.
@@ -143,8 +151,8 @@ export const AvailableMeetingBanner = () => {
                 the visit they were in is gone. Naming it as the same visit is the reassurance.
                 ⛔ `returning` is server-derived and optional: absent means first invitation, which is the
                 wording that was already here and is never wrong for a newcomer. */}
-            <p className={`text-xs font-semibold sm:text-sm ${busy ? 'text-ink-strong' : 'text-sky-900 dark:text-sky-200'}`}>
-                {notYet
+            <p className={`min-w-0 break-words text-xs font-semibold sm:text-sm ${busy ? 'text-ink-strong' : 'text-sky-900 dark:text-sky-200'}`}>
+                {namedVisitNotice ?? (notYet
                     ? VISIT_NOT_STARTED_NOTICE
                     : available.returning
                     ? isVisit
@@ -154,7 +162,7 @@ export const AvailableMeetingBanner = () => {
                         ? 'A case conference is waiting for you to join.'
                         : isClinician
                             ? 'A video visit is ready for you to join.'
-                            : 'Your provider is waiting to start your visit.'}
+                            : 'Your provider is waiting to start your visit.')}
             </p>
             {/* No Decline. Not joining IS the refusal — nothing is sent, and the meeting simply stays
                 available until it ends. There is no state on the server for "this person said no". */}

@@ -18,13 +18,14 @@ import PracticeDoor from "./PracticeDoor";
 
 type PracticeCategoriesStepProps = {
   onDone: () => void;
+  onOpenServices?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 };
 
 // admin-v2 setup step 4. Categories are the practice types on the Organization, the same codes the
-// service editor and staff roles are scoped by. Each one saves as it is added; Done adding services
+// service editor and staff roles are scoped by. Each one saves as it is added; Done adding categories
 // records that the list is complete, which one saved category cannot say on its own.
-const PracticeCategoriesStep = ({ onDone, onDirtyChange }: PracticeCategoriesStepProps) => {
+const PracticeCategoriesStep = ({ onDone, onDirtyChange, onOpenServices }: PracticeCategoriesStepProps) => {
   const { currentOrganization } = useAuthServiceContext();
   const save = useSerializedOrganizationSave();
   const { categories, loading, error: loadError } = useServiceCategories();
@@ -108,9 +109,11 @@ const PracticeCategoriesStep = ({ onDone, onDirtyChange }: PracticeCategoriesSte
     <div className="flex flex-col gap-4">
       <p className="ak-page-title__sub">
         {savedCodes.length === 0
-          ? "Which types of care does your practice offer? Add every applicable top-level category. You will choose specific services when setting up your clinicians."
+          ? "Which types of care does your practice offer? Add every applicable top-level category."
           : "Include all top-level service categories your practice offers."}
       </p>
+      <p className="ak-page-title__sub">After adding categories, set up named services and add each service to a clinician’s schedule.</p>
+      {onOpenServices && <PracticeDoor icon={<ClipboardPlus />} title="Your services" detail="Names, prices and booking settings" onOpen={onOpenServices} />}
       {error && (
         <DismissibleAlert status="error" onDismiss={() => setError(undefined)}>
           {error}
@@ -155,11 +158,7 @@ const PracticeCategoriesStep = ({ onDone, onDirtyChange }: PracticeCategoriesSte
       )}
       {savedCodes.length > 0 && (
         <div className="flex flex-col gap-3.5">
-          <p className="ak-page-title__sub">
-            Missing a category? Add it now. Specific services, such as a new-patient visit or a follow-up, belong under these
-            categories in clinician setup.
-          </p>
-          <p className="ak-page-title__sub">When all your categories are listed, choose Done adding services.</p>
+          <p className="ak-page-title__sub">When all your categories are listed, choose Done adding categories.</p>
           <OverlayActions className="flex justify-end">
             <button
               type="button"
@@ -167,7 +166,7 @@ const PracticeCategoriesStep = ({ onDone, onDirtyChange }: PracticeCategoriesSte
               onClick={finish}
               disabled={saving || picked !== null}
             >
-              Done adding services
+              Done adding categories
             </button>
           </OverlayActions>
         </div>

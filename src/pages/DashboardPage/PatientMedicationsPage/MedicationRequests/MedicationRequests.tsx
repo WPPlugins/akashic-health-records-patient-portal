@@ -20,12 +20,14 @@ import { SourcePractice } from '../../../../components/ui/source-practice';
 import { MedicationCard } from '../../../../components/MedicationCard/MedicationCard';
 import { requestMeaning } from '../../../../utils/medicationMeaning';
 import { isFromAnotherHealthSystem } from '../../../../utils/personalRecordSource';
+import { caregiverRecordSubject } from '../../../../utils/caregiverRecordSubject';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 
 const MedicationRequests = () => {
   const { standing: recordStanding } = useChartRecordStanding();
   const navigate = useNavigate();
-  const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const { userRole, USER_ROLES, practitionerRoles, actingAs } = useAuthServiceContext();
+  const subject = caregiverRecordSubject(actingAs);
   const seatStanding = useSeatStanding();
   const { loading, error, answered, medicationRequestsList: allRequests, freshness: recordFreshness } = useFhirMedicationRequests();
   // WHOSE SCREEN THIS IS. The same component serves the patient and the clinician; both now see
@@ -129,7 +131,9 @@ const MedicationRequests = () => {
             Prescriptions
           </h2>
           <p className="text-sm">
-            {isPatientOrProxy
+            {subject
+              ? `Medicines prescribed for ${subject}, including prescriptions from other health records.`
+              : isPatientOrProxy
               ? "Medicines a clinician has prescribed for you, and prescriptions from your other records."
               : "Prescriptions and medication orders for patient treatment plans."}
           </p>
@@ -199,7 +203,9 @@ const MedicationRequests = () => {
           icon={FileText}
           title={isPatientOrProxy ? "No prescriptions yet" : availableRecordEmpty("No prescriptions yet", recordStanding, recordFreshness)}
           description={
-            isPatientOrProxy
+            subject
+              ? `Medicines prescribed for ${subject} appear here. To ask about one, message the prescribing practice.`
+              : isPatientOrProxy
               ? "Medicines a clinician prescribes for you appear here. To ask about one, message your practice."
               : "Prescribe one with Add above."
           }
@@ -229,7 +235,11 @@ const MedicationRequests = () => {
             <EmptyState
               icon={FileText}
               title={statusFilter === "current" ? "No active prescriptions" : "No stopped or completed prescriptions"}
-              description="Choose All to see other prescriptions."
+              action={(
+                <Button type="button" className="btn btn-blue-ghost" onClick={() => { setStatusFilter("all"); setSelectedMedicationRequest(null); }}>
+                  Show all prescriptions ({counts.all})
+                </Button>
+              )}
             />
           )}
           {medicationRequestsList.length !== 0 ? (

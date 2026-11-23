@@ -1,8 +1,8 @@
-import React, { useCallback, useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
 import { Spacer } from '../../../../../components/ui/spacer';
-import { useForm, FormProvider } from 'react-hook-form';
+import { useForm, FormProvider, useWatch, type FieldValues } from 'react-hook-form';
 import { MedicationRequest } from 'fhir/r4';
 import { Check, FileText } from 'lucide-react';
 import {
@@ -11,8 +11,9 @@ import {
     usePatientServiceContext
 } from '../../../../../services';
 import { AppHeader, AppSpinner, ProfileLayoutContainer, ScrollableTab, HistoryNavigator, FhirMedicationRequest, FhirMedicationRequestDisplay } from '../../../../../components';
+import { PrescriptionAllergySummary, PrescriptionAllergyWarning, prescriptionRxCui, usePrescriptionAllergyPreview } from '../../../../../components/PrescriptionAllergy/PrescriptionAllergyPanel';
 import { PrintableRegion, PrintRecord } from '../../../../../components/ui/print-record';
-import { useFhirMedicationRequestTargetedBroadcast } from '../../../../../hooks';
+import { useActiveEncounterReference, useFhirMedicationRequestTargetedBroadcast } from '../../../../../hooks';
 import { useArchive } from '../../../../../hooks/useArchive';
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
 import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
@@ -25,13 +26,19 @@ import { medicationRequestEdit } from '../../../../../utils/medicationRequestEdi
 import { OwnEntryQuestion } from '../../../../../components/ui/own-entry-question';
 import { useOwnEntryAnswer } from '../../../../../hooks/useOwnEntryAnswer';
 import { OWN_ENTRY_PRODUCERS } from '../../../../../utils/conditionContentClass';
+import { toLocalDateTimeInput } from '../../../../../utils/dateUtils';
+import { invalidSubmitMessage } from '../../../../../utils/forms/invalidSubmitMessage';
+import { referencedId } from '../../../../../utils/fhirReferencedId';
 
 const EditMedicationRequestPage: React.FC = () => {
-    const { medicationRequestId } = useParams<{ medicationRequestId: string }>();
+    const { id: chartPatientId, medicationRequestId, encounterStateId } = useParams<{
+        id: string; medicationRequestId: string; encounterStateId: string;
+    }>();
     const navigate = useNavigate();
     const { currentUser, userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
     const seatStanding = useSeatStanding();
     const { patientState, encounterState } = usePatientServiceContext();
+    const activeEncounter = useActiveEncounterReference();
     const {
         cachedForPatientId: medicationRequestsOwner,
         fetchMedicationRequest,
@@ -39,6 +46,7 @@ const EditMedicationRequestPage: React.FC = () => {
         transformFromFhirMedicationRequest,
         createMedicationRequest,
         updateMedicationRequest,
+        checkPrescriptionAllergies,
         archiveMedicationRequest,
         medicationRequestsList: rawMedicationRequestsList
     } = useMedicationRequestServiceContext();
@@ -75,9 +83,17 @@ const EditMedicationRequestPage: React.FC = () => {
     const isNew = medicationRequestId === 'new';
     const ownEntry = useOwnEntryAnswer(medicationRequestId, medicationRequest, isNew, OWN_ENTRY_PRODUCERS.MedicationRequest);
     const spacerMargin = '24px';
+    const chartVisit = patientState?.id && (!chartPatientId || chartPatientId === patientState.id)
+        && encounterStateId && encounterState?.id === encounterStateId
+        && referencedId(encounterState.subject?.reference, 'Patient') === patientState.id
+        ? encounterState : undefined;
+    const activeVisit = chartVisit?.status === 'in-progress' || chartVisit?.status === 'onleave' ? activeEncounter : undefined;
+    const seededVisit = useRef(false);
 
-    const methods = useForm({
+    const methods = useForm<FieldValues>({
         defaultValues: {
+            encounter: isNew ? activeVisit : undefined,
+            authoredOn: '',
             status: '',
             intent: '',
             priority: '',
@@ -93,7 +109,20 @@ const EditMedicationRequestPage: React.FC = () => {
         }
     });
 
-    const { handleSubmit, reset, formState: { dirtyFields } } = methods;
+    const { handleSubmit, reset, getValues, getFieldState, setValue, formState: { dirtyFields } } = methods;
+    const medicine = useWatch({ control: methods.control, name: 'medicationCodeableConcept' });
+    const allergyPreview = usePrescriptionAllergyPreview(mayWrite ? chartPatientId ?? patientState?.id : undefined,
+        prescriptionRxCui(medicine), checkPrescriptionAllergies);
+
+    useEffect(() => {
+        if (!isNew || !mayWrite || !activeVisit || seededVisit.current) return;
+        seededVisit.current = true;
+        const visitField = getFieldState('encounter');
+        if (!getValues('encounter') && !visitField.isDirty && !visitField.isTouched) setValue('encounter', activeVisit);
+        if (!getValues('authoredOn') && !getFieldState('authoredOn').isTouched) {
+            setValue('authoredOn', toLocalDateTimeInput(new Date()));
+        }
+    }, [isNew, mayWrite, activeVisit, getValues, getFieldState, setValue]);
 
     const init = useCallback((medicationRequest: MedicationRequest) => {
         reset(transformFromFhirMedicationRequest(medicationRequest));
@@ -136,21 +165,27 @@ const EditMedicationRequestPage: React.FC = () => {
         loadMedicationRequest();
     }, [medicationRequest, medicationRequestsList, medicationRequestId, fetchMedicationRequest, init]);
 
-    const onSubmit = async (data: any) => {
+    const onSubmit = async (data: FieldValues) => {
         if (isPatient) return;
 
-        if (!patientState) {
+        if (!patientState || (chartPatientId && patientState.id !== chartPatientId)) {
             setError('We could not find this patient. Close this and open the patient again.');
             return;
         }
+        if (isNew && encounterStateId && !chartVisit) {
+            setError('We could not confirm this visit. Reopen the visit before saving.');
+            return;
+        }
 
+        if (!allergyPreview.confirmSave(prescriptionRxCui(data.medicationCodeableConcept))) return;
         setSubmitting(true);
         setSuccess(undefined);
         setError(undefined);
 
         try {
             if (isNew) {
-                await createMedicationRequest(transformToFhirMedicationRequest(data, patientState, encounterState, currentUser?.fhir), undefined, ownEntry.source);
+                const recorder = currentUser?.fhir?.resourceType === 'Practitioner' ? currentUser.fhir : undefined;
+                await createMedicationRequest(transformToFhirMedicationRequest(data, patientState, chartVisit, recorder), undefined, ownEntry.source);
 
                 navigate('..', { relative: 'path' });
             } else {
@@ -164,7 +199,7 @@ const EditMedicationRequestPage: React.FC = () => {
 
             setSuccess(`Prescription ${isNew ? 'added' : 'saved'}.`);
             setTimeout(() => setSuccess(undefined), 3_000);
-        } catch (err: any) {
+        } catch (err: unknown) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} medication request:`, err);
             setError(describeWriteFailure(err, 'We could not save this record'));
         } finally {
@@ -183,7 +218,7 @@ const EditMedicationRequestPage: React.FC = () => {
             {(showHistory) => (
                 <FormProvider {...methods}>
 
-                    <form onSubmit={handleSubmit(onSubmit)}>
+                    <form onSubmit={handleSubmit(onSubmit, errors => setError(invalidSubmitMessage(errors)))}>
                         {/* A reader is told which medicine this is; the address only holds its id. */}
                         <AppHeader showBackButton={true} title={!mayWrite && medicationRequest ? medicationNameOf(medicationRequest) ?? unnamedRequest(medicationRequest) : undefined}>
 
@@ -267,12 +302,17 @@ const EditMedicationRequestPage: React.FC = () => {
                                     </PrintableRegion>
                                 ) : (
                                     <>
+                                        {mayWrite && <>
+                                            <PrescriptionAllergySummary patientId={chartPatientId ?? patientState?.id} />
+                                            <PrescriptionAllergyWarning preview={allergyPreview} />
+                                        </>}
                                         {ownEntry.asks && (
                                             <OwnEntryQuestion name="prescription-source" value={ownEntry.source} onChange={ownEntry.setSource}
                                                               editing={ownEntry.editing} disabled={submitting}/>
                                         )}
                                         <FhirMedicationRequest elevated={true}
                                                                originalRequest={medicationRequest}
+                                                               prefillRequester={isNew && mayWrite && ownEntry.source !== 'from-elsewhere'}
                                                                disabled={submitting}/>
                                     </>
                                 )}
@@ -300,4 +340,9 @@ const EditMedicationRequestPage: React.FC = () => {
     );
 };
 
-export default EditMedicationRequestPage;
+const MedicationRequestPage = () => {
+    const { id, encounterStateId, medicationRequestId } = useParams();
+    return <EditMedicationRequestPage key={JSON.stringify([id, encounterStateId, medicationRequestId])} />;
+};
+
+export default MedicationRequestPage;

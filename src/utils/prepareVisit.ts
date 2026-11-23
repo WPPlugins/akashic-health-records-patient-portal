@@ -27,6 +27,7 @@ export const isPrepareVisitAnswer = (body: unknown): body is PrepareVisitAnswer 
 export const PREPARE_VISIT_NOT_OPEN = 'This visit is no longer scheduled, so it was not opened.';
 export const PREPARE_VISIT_CLOSE_RECORDS = 'Its prepared record is still open: close it from the visit\'s details (Close leftover visit records).';
 export const PREPARE_VISIT_UNPROVED = 'Could not confirm this visit is still the one that was prepared, so it was not opened. Try again?';
+export const PREPARE_VISIT_HISTORY_UNREAD = 'We couldn’t check this booking’s history. Try again to open the video visit.';
 export const PREPARE_VISIT_ADOPT = 'This visit\'s prepared record was made before the visit was cancelled and booked again,'
     + ' so it could not be confirmed as this booking\'s. Use it for this booking?';
 export const PREPARE_VISIT_REDO_CHECK_IN = 'This visit was checked in before it was cancelled and booked again, so it was not opened.'
@@ -45,6 +46,9 @@ export const prepareVisitLine = (answer: Exclude<PrepareVisitAnswer, { result: '
         case 'generation-unproved':
             if (answer.owed === 'adopt-preparation') return { message: PREPARE_VISIT_ADOPT, next: 'adopt' };
             if (answer.owed === 'redo-check-in') return { message: PREPARE_VISIT_REDO_CHECK_IN };
+            if ((typeof answer.reason === 'string' && answer.reason.startsWith('history-')) || answer.reason === 'allowance-spent') {
+                return { message: PREPARE_VISIT_HISTORY_UNREAD, next: 'try-again' };
+            }
             return { message: PREPARE_VISIT_UNPROVED, next: 'try-again' };
         case 'needs-update-authority':
             return { message: PREPARE_VISIT_NEEDS_EDITOR };

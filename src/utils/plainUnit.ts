@@ -20,6 +20,11 @@ const PLAIN_UNITS: Record<string, string> = {
     'kg/m2': 'kg/m' + SQUARED,
     '{beats}/min': 'beats/min',
     '{breaths}/min': 'breaths/min',
+    '{PackYears}': 'pack-years',
+    '{pack-years}': 'pack-years',
+    'Years Used': 'years',
+    'Packs/Day': 'packs per day',
+    'packs/day': 'packs per day',
     '[iU]/L': 'IU/L',
     '[IU]/L': 'IU/L',
     '[iU]': 'IU',
@@ -36,10 +41,17 @@ const PLAIN_UNITS: Record<string, string> = {
     'meq/L': 'mEq/L',
 };
 
+// Worded only when nothing better was sent: a recorded "Beats / minute" is kept over these.
+const BARE_UNITS: Record<string, string> = { '/min': 'per minute', a: 'years' };
+
+// Own keys only: a saved unit such as "constructor" must not find an Object built-in.
+const listed = (units: Record<string, string>, unit: string): string | undefined =>
+    Object.prototype.hasOwnProperty.call(units, unit) ? units[unit] : undefined;
+
 /** A unit in the words people use, or the unit as recorded when it is not one of the coded forms above. */
 export const plainUnit = (unit: string | undefined): string => {
     const recorded = unit?.trim() ?? '';
-    return PLAIN_UNITS[recorded] ?? recorded;
+    return listed(PLAIN_UNITS, recorded) ?? listed(BARE_UNITS, recorded) ?? recorded;
 };
 
 /**
@@ -48,6 +60,7 @@ export const plainUnit = (unit: string | undefined): string => {
  */
 export const shownUnit = (quantity: { unit?: string; code?: string } | undefined): string => {
     const code = quantity?.code?.trim() ?? '';
-    if (PLAIN_UNITS[code]) return PLAIN_UNITS[code];
+    const coded = listed(PLAIN_UNITS, code);
+    if (coded) return coded;
     return plainUnit(quantity?.unit?.trim() || code);
 };

@@ -27,6 +27,8 @@ export interface VisitNote {
     text: string;
     /** Who wrote it, for the heading - *"What Dr. Reyes wrote"*. */
     author?: string;
+    /** The assessor recorded on the note, for staff author lookup. */
+    authorReference?: string;
     /** When it was written, for the stamp under it. */
     writtenAt?: string;
 }
@@ -179,6 +181,7 @@ export const buildVisitDetail = (
                 id: impression.id ?? "",
                 text: impression.summary?.trim() ?? "",
                 author: impression.assessor?.display?.trim(),
+                authorReference: impression.assessor?.reference,
                 writtenAt: impression.date,
             }))
             // ⛔ An impression with no summary is not a note the patient can read. Rendering an empty

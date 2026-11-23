@@ -3,7 +3,8 @@ import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { awaitWritten, startWrite } from '../utils/writeThroughHold';
 
-const API_URL = environment.fhirBaseApi;
+// The form-submissions routes are served by the intake stack (10-fhir-intake.yaml).
+const API_URL = environment.fhirIntakeApi;
 
 // ---------------------------------------------------------------------------
 // Wire-format types - mirror the `form-submissions` server contract exactly

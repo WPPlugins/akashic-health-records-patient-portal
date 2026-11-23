@@ -25,6 +25,7 @@ import StaffRecordDetail from "./StaffRecordDetail";
 import StaffRecordNow from "./StaffRecordNow";
 import ConditionHeader from "../RecordStream/ConditionHeader";
 import { dayOf, headlineOf } from "./staffRecordWords";
+import { useVisitPracticeNames } from "./useVisitPracticeNames";
 import "./StaffRecordView.css";
 
 type Lens = "now" | "history";
@@ -75,7 +76,8 @@ const PatientRecordView = ({ sections = [], patientId, birthDate }: StaffRecordV
   const staffPermission = useOptionalStaffPermissionServiceContext();
   const seesPatients = Boolean(USER_ROLES?.PRACTITIONER)
     && (staffPermission?.activeWorkspace ?? userRole) === USER_ROLES?.PRACTITIONER;
-  const { events, showPractice, loading, error, refused, partlyRefused, partlyFailed, refusedParts, measurementCount, incomplete } = usePatientRecordStream();
+  const { events: recordEvents, showPractice, loading, error, refused, partlyRefused, partlyFailed, refusedParts, measurementCount, incomplete } = usePatientRecordStream();
+  const events = useVisitPracticeNames(recordEvents, Boolean(patientId && !loading && !refused));
   // Answered as of a cutoff and not in full: never "nothing in this record", and a list is said to be possibly short.
   const incompleteNote = incomplete && (
     <p role="status" className="ak-notice ak-notice--sm mb-2" data-testid="staff-record-incomplete">

@@ -1,5 +1,6 @@
-import type { Extension, Patient } from 'fhir/r4';
+import type { ContactPoint, Extension, Patient } from 'fhir/r4';
 import { getLoginEmail } from '../utils/cognitoIdentity';
+import { PATIENT_PHONE_WRITTEN_VALUE_URL } from '../utils/phoneNumber';
 
 // Patient communication preferences (email/SMS/appointment-reminder consent), stored as a FHIR extension on the
 // Patient. Byte-identical URL + shape to the infra utils/communicationPreferences.ts. A channel is a sub-extension
@@ -142,7 +143,7 @@ export interface CommChannelMeta {
 
 export const CHANNELS: CommChannelMeta[] = [
     { key: 'email', label: 'Email notifications', description: 'Get account and care notifications by email.', disclaimer: EMAIL_DISCLAIMER, sendLive: true },
-    { key: 'sms', label: 'Text (SMS) messages', description: 'Get messages by text. Delivery coming soon.', disclaimer: SMS_DISCLAIMER, sendLive: false },
+    { key: 'sms', label: 'Text (SMS) messages', description: 'We do not send text messages yet. You can choose this now.', disclaimer: SMS_DISCLAIMER, sendLive: false },
     { key: 'appointmentReminders', label: 'Appointment reminders', description: 'Get reminders by email before appointments.', disclaimer: EMAIL_DISCLAIMER, sendLive: true },
     { key: 'promotional', label: 'Marketing and practice updates', description: 'Optional news and offers from your practice. Not yet being sent.', disclaimer: PROMOTIONAL_DISCLAIMER, sendLive: false },
 ];
@@ -312,6 +313,47 @@ export function listMobileNumbers(patient: Patient): string[] {
         .filter((d) => d.length > 0);
 }
 
+// The one US destination a text service can send to (as utils/e164.ts reads it), or undefined. Read from the number as
+// written: a + other than +1, or an extension, is refused before the digits are counted, so neither can pass as US.
+export const usDestination = (written: string | undefined): string | undefined => {
+    const text = (written ?? '').trim();
+    if (!/^\+?[\d().\s-]+$/.test(text)) return undefined;
+    const digits = digitsOnly(text);
+    if (text.startsWith('+')) return digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : undefined;
+    return digits.length === 10 ? digits : digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : undefined;
+};
+
+const profilePhoneSmsDestination = (point: ContactPoint): string | undefined =>
+    point.extension?.some(e => e.url === PATIENT_PHONE_WRITTEN_VALUE_URL) ? undefined : usDestination(point.value);
+
+const isCurrentPhone = (t: ContactPoint, now: number) => t.system === 'phone' && Boolean(t.value) && t.use !== 'old'
+    && !(t.period?.end && Date.parse(t.period.end) <= now) && !(t.period?.start && Date.parse(t.period.start) > now);
+
+/**
+ * Every current phone on the patient a text could go to, mobile first, in digits. One choice per destination, spelled
+ * as `keep` (the saved number) when it is one of them, else as the mobile entry has it; old or ended phones are left out.
+ */
+export function listPhoneNumbers(patient: Patient, now: number = Date.now(), keep?: string): string[] {
+    const phones = (patient.telecom ?? []).filter((t) => isCurrentPhone(t, now));
+    const mobileFirst = [...phones.filter((t) => t.use === 'mobile'), ...phones.filter((t) => t.use !== 'mobile')];
+    const kept = keep ? usDestination(keep) : undefined;
+    const seen = new Set<string>();
+    return mobileFirst.flatMap((t) => {
+        const destination = profilePhoneSmsDestination(t);
+        if (!destination || seen.has(destination)) return [];
+        seen.add(destination);
+        return [destination === kept && keep ? digitsOnly(keep) : digitsOnly(t.value)];
+    });
+}
+
+/** The saved text number, as stored, while a current mobile entry still matches it; otherwise nothing is chosen. */
+export function savedSmsChoice(patient: Patient, stored: string | undefined, now: number = Date.now()): string {
+    const destination = stored ? usDestination(stored) : undefined;
+    if (!stored || !destination) return '';
+    const held = (patient.telecom ?? []).some((t) => t.use === 'mobile' && isCurrentPhone(t, now) && profilePhoneSmsDestination(t) === destination);
+    return held ? stored : '';
+}
+
 /**
  * Select the number that receives SMS.
  *
@@ -319,8 +361,10 @@ export function listMobileNumbers(patient: Patient): string[] {
  * switching numbers must never inherit the previous number's trust.
  */
 export function setSmsNumber(
-    patient: Patient, value: string, options: { addToProfile?: boolean } = {},
+    patient: Patient, value: string, options: { addToProfile?: boolean; now?: number } = {},
 ): Patient {
+    const destination = usDestination(value);
+    if (!destination) throw new Error('Enter a U.S. phone number without an extension.');
     const digits = digitsOnly(value);
     const others = (patient.extension ?? []).filter(
         (e) => e.url !== PATIENT_SMS_NUMBER_EXTENSION_URL,
@@ -330,10 +374,12 @@ export function setSmsNumber(
     // (e.g. home/work) does not satisfy this -- append a mobile-tagged entry alongside it rather than
     // silently promoting/mutating the existing entry: the patient just asserted "this number is also
     // my mobile", and FHIR permits the same number under multiple `use` values. Reclassifying their
-    // existing home/work entry would be presuming intent they didn't express.
+    // existing home/work entry would be presuming intent they didn't express. Only a current mobile for the
+    // same destination counts; an ended one stays as history and a current copy is added.
     let telecom = patient.telecom ?? [];
     if (options.addToProfile
-        && !telecom.some((t) => t.system === 'phone' && t.use === 'mobile' && digitsOnly(t.value) === digits)) {
+        && !telecom.some((t) => t.use === 'mobile' && isCurrentPhone(t, options.now ?? Date.now())
+            && profilePhoneSmsDestination(t) === destination)) {
         telecom = [...telecom, { system: 'phone', value: digits, use: 'mobile' }];
     }
 
@@ -576,7 +622,7 @@ export function hasCarrierRestriction(patient: Patient, channel: CommChannel): b
     const active = pref?.carrierBlocks?.filter((block) => !block.clearedBy) ?? [];
     if (!active.length) return false;
     const stored = getSmsVerification(patient)?.digits;
-    const selected = stored && listMobileNumbers(patient).includes(stored) ? stored : undefined;
+    const selected = savedSmsChoice(patient, stored) || undefined;
     if (!selected) return true;
     const e164 = selected.length === 10 ? `1${selected}` : selected;
     return active.some((block) => block.stop.handset.replace(/\D/g, '') === e164);

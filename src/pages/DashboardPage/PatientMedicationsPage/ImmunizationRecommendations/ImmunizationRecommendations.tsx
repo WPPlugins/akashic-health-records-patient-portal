@@ -6,7 +6,7 @@ import { Flex, FlexItem, FlexBlock } from '../../../../components/ui/flex';
 import { Text } from '../../../../components/ui/text';
 import { Spacer } from '../../../../components/ui/spacer';
 // `calendar` and `check` still feed WordPress icon components on each row - a separate sweep.
-import { Pencil, Plus, Calendar as calendar, Check as check } from 'lucide-react';
+import { Pencil, Plus, Clock, Calendar as calendar, Check as check } from 'lucide-react';
 import { ImmunizationRecommendation, ImmunizationRecommendationRecommendation } from 'fhir/r4';
 import { AppSpinner, FhirImmunizationRecommendationDisplay, ScrollableTab } from '../../../../components';
 import { ResourceListStatus } from '../../../../components/ui/resource-list-status';
@@ -84,20 +84,19 @@ const ImmunizationRecommendations = () => {
 
     const isAuthorizedToEdit = () => roleAllowsEdit() && seat.mayEdit;
 
-    const getForecastStatusDisplay = (recommendation: ImmunizationRecommendationRecommendation): { text: string, color?: string } => {
-        if (!recommendation || !recommendation.forecastStatus) return { text: '' };
+    const getForecastStatusDisplay = (recommendation?: ImmunizationRecommendationRecommendation | null): { className?: string; icon: typeof check } => {
+        if (!recommendation || !recommendation.forecastStatus) return { icon: check };
 
-        const status = formatFhirCodeableConcept(recommendation.forecastStatus);
+        const status = formatFhirCodeableConcept(recommendation.forecastStatus).toLowerCase();
 
-        if (status.toLowerCase().includes('due')) {
-            return { text: status, color: '#e39700' };
-        } else if (status.toLowerCase().includes('overdue')) {
-            return { text: status, color: '#cc1818' };
-        } else if (status.toLowerCase().includes('complete')) {
-            return { text: status, color: '#00a32a' };
-        } else {
-            return { text: status };
+        if (status.includes('overdue')) {
+            return { className: 'ahr-row-status--danger', icon: Clock };
+        } else if (status.includes('due')) {
+            return { className: 'ahr-row-status--attention', icon: check };
+        } else if (status.includes('complete')) {
+            return { className: 'ahr-row-status--done', icon: check };
         }
+        return { icon: check };
     };
 
     const getNextDoseDate = (recommendation: ImmunizationRecommendationRecommendation): string => {
@@ -170,8 +169,7 @@ const ImmunizationRecommendations = () => {
                                     immunizationRecommendation.recommendation.length > 0 ?
                                         immunizationRecommendation.recommendation[0] : null;
 
-                                    const { text: forecastStatusText, color: forecastStatusColor } =
-                                        firstRecommendation ? getForecastStatusDisplay(firstRecommendation) : { text: '' };
+                                    const forecastStatusDisplay = getForecastStatusDisplay(firstRecommendation);
 
                                     const nextDoseDate = firstRecommendation ? getNextDoseDate(firstRecommendation) : '';
                                     const recommendationDate = immunizationRecommendation.date ?
@@ -185,10 +183,9 @@ const ImmunizationRecommendations = () => {
                                               onClick={() => viewImmunizationRecommendation(immunizationRecommendation)}>
                                             <Flex>
                                                 <FlexItem>
-                                                    <Icon icon={check}
+                                                    <Icon icon={forecastStatusDisplay.icon}
                                                           size={24}
-                                                          className="ahr-record-row__icon"
-                                                          style={{ color: forecastStatusColor }}/>
+                                                          className={['ahr-record-row__icon', forecastStatusDisplay.className].filter(Boolean).join(' ')}/>
                                                 </FlexItem>
                                                 <FlexBlock>
                                                     {/* Wraps: on a narrow row Edit moves below the whole title rather than being squeezed past the card's edge. */}

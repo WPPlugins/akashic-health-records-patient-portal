@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { Appointment, Task } from "fhir/r4";
 import { useFhirAppointments, useFhirTasks } from "../../../hooks";
-import { useCommunicationManager } from "../../../hooks/useCommunicationManager";
+import { usePatientInbox } from "../../../components/PatientInbox/patientInboxContext";
 import {
   isOutstandingTask,
   isPatientsOwnTask,
@@ -13,9 +13,12 @@ import { categorizePatientAppointments } from "../../../utils/patientAppointment
 import { buildPatientAccountSummary, type SummaryItem } from "./patientAccountSummary.ts";
 import { usePatientUnpaidInvoices } from "./usePatientUnpaidInvoices.tsx";
 import { exactOwedCents } from "./exactOwedCents";
+import { usePatientBillsCheck } from "./patientBillsCheck";
 import { openReferrals, usePatientHomeReferrals } from "./patientHomeReferrals.ts";
 import { isStandingPlanInstruction } from "../../../utils/planActivity.ts";
 import { mayMissRecentWrite } from "../../../utils/recentWritesUnresolved.ts";
+import { useVisitLookup } from '../../../hooks/useVisitRecords';
+import type { VisitOf } from '../../../utils/patientAppointmentCategorization';
 
 /**
  * Feeds the account summary from the sources the home ALREADY holds., slice 2.
@@ -50,8 +53,8 @@ import { mayMissRecentWrite } from "../../../utils/recentWritesUnresolved.ts";
  * at by exclusion, and B28's point (a cancelled appointment is not "scheduled") is that function's first
  * rule. What is gone is the second copy that could drift from it.
  */
-export const upcomingAppointments = (appointments: Appointment[], now: Date): Appointment[] =>
-  categorizePatientAppointments(appointments, now).upcoming;
+export const upcomingAppointments = (appointments: Appointment[], now: Date, visitOf?: VisitOf): Appointment[] =>
+  categorizePatientAppointments(appointments, now, visitOf).upcoming;
 
 const byStart = (a: Appointment, b: Appointment) =>
   new Date(a.start ?? 0).getTime() - new Date(b.start ?? 0).getTime();
@@ -75,6 +78,7 @@ export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] 
    * had one. Do not reach for the carry-the-written-record fix here.
    */
   const { appointmentsList, appointmentsBundle } = useFhirAppointments({ autoLoad: false });
+  const visitOf = useVisitLookup(appointmentsList ?? []);
   // TASKS LOADS ITSELF, AND IT HAS TO. This read `autoLoad: false` on the same reasoning as the line
   // above - "the home's own Tasks card loads these" - and that card is GONE: `HomePage.tsx` carries
   // `PatientTasks` commented out at both its import and its mount since the patient-portal rebuild.
@@ -106,41 +110,12 @@ export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] 
   const { patientState } = usePatientServiceContext();
   const tasksAnswered = Boolean(tasksBundle) && cachedForPatientId === patientState?.id;
   const tasksMayBeShort = mayMissRecentWrite(tasksBundle);
-  // `getCommunicationThread` IS HERE AS AN ARRIVAL TEST, NOT TO READ A THREAD. The unread count does
-  // not live on the request - `getUnreadCountForRequest` looks the id up in a SEPARATE threads map and
-  // returns 0 for a miss, so between the request list landing and the threads landing every thread
-  // reads as read. That window is not theoretical: measured in a browser 2026-08-31, the tile stated
-  // "0 unread" for 1.4s and then flipped to "1", with no reload and nothing else on the page changing.
-  //
-  // The two arrive separately BY CONSTRUCTION - the requests are set as soon as they are fetched, then
-  // one message search per request runs and the map is set ONCE, after all of them settle. So the map
-  // is the later of the two, always, and asking whether it holds an entry for every request is exactly
-  // "have the counts arrived".
-  //
-  // IT CANNOT HANG WAITING: initialization writes a thread for every request including the ones whose
-  // message fetch THREW, keyed by the request id it was passed. And a patient with no threads at all
-  // passes vacuously, so a genuine zero is still reachable, which is control 3 on this card.
-  const { patientCommunicationRequests, getUnreadCountForRequest, getCommunicationThread, communicationDataLoaded } =
-    useCommunicationManager();
-  // AND `communicationDataLoaded` IS THE HALF THAT THE THREAD TEST CANNOT COVER, measured in a browser
-  // 2026-08-31 against the first version of this guard.
-  //
-  // The request list initialises to `[]` in the service, so before anything is fetched it is TRUTHY and
-  // `.every()` over it is VACUOUSLY TRUE - the guard passed and the tile stated a confident 0 for three
-  // seconds, then correctly withheld once the requests landed, then showed 1. Half a fix reads as a whole
-  // one on any warm screen, which is how it survived its own tests.
-  //
-  // It is the same shape as the `appointmentsList &&` this file already carries a comment about: an empty
-  // array that cannot say whether anybody asked. Two questions, and BOTH have to be answered - has the
-  // load finished, and are the counts in hand for the requests it returned.
-  const messagesAnswered = communicationDataLoaded
-    && (patientCommunicationRequests ?? []).every(
-      (request) => getCommunicationThread(request.id as string) !== undefined,
-    );
+  const { inboxUnread, inboxUnreadStatus, oldestUnreadActivityAt } = usePatientInbox();
   // ONE LOAD, shared with the urgent banner. Two hooks each fetching would be two answers to one
   // question, on the surface where being wrong costs money -- see usePatientUnpaidInvoices, which
   // also carries why it FETCHES rather than reading the shared list.
   const unpaid = usePatientUnpaidInvoices();
+  const bills = usePatientBillsCheck();
   const { referrals } = usePatientHomeReferrals();
 
   return useMemo(() => {
@@ -157,20 +132,7 @@ export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] 
     // bundle is `null` until a response sets it, so it is what actually distinguishes "none" from
     // "not asked yet" - which is the distinction this whole block exists to make.
     const upcoming = appointmentsBundle
-      ? upcomingAppointments(appointmentsList, now).sort(byStart)
-      : undefined;
-
-    // THE SAME THIRD STATE THE OTHER THREE TILES GET, and this one had to be built rather than read.
-    // The optional chain above it looked like the guard the invoices tile has and was not: it only
-    // asks whether the REQUEST LIST arrived, and the number on screen comes from the threads map.
-    const messages: Countable[] | undefined = messagesAnswered
-      ? (patientCommunicationRequests ?? [])
-        .filter((request) => getUnreadCountForRequest(request.id as string) > 0)
-        .map((request) => ({
-          id: request.id as string,
-          // When the thread last moved - which is the age that matters, not when it was created.
-          since: request.meta?.lastUpdated ?? request.authoredOn,
-        }))
+      ? upcomingAppointments(appointmentsList, now, visitOf).sort(byStart)
       : undefined;
 
     // NOT `?? []` - the OPPOSITE, and it is the same defect wearing the other face. TaskService
@@ -193,9 +155,11 @@ export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] 
       {
         appointments: upcoming?.map((appointment) => ({ id: appointment.id as string })),
         nextAppointmentStart: upcoming?.[0]?.start,
-        messages,
+        messages: inboxUnreadStatus === "ready" ? { total: inboxUnread, oldestActivityAt: oldestUnreadActivityAt } : undefined,
+        messagesUnavailable: inboxUnreadStatus === "unavailable",
         tasks: tasksAndReferrals,
         // A list with a practice or page missing has no exact count; an unknown amount withholds the total.
+        invoiceStatus: bills.notShared ? "not-shared" : bills.failed ? "unavailable" : undefined,
         invoices: unpaid?.complete
           ? unpaid.invoices.map((invoice) => ({
             id: invoice.id,
@@ -205,5 +169,5 @@ export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] 
       },
       now,
     );
-  }, [appointmentsList, appointmentsBundle, tasksList, tasksAnswered, tasksMayBeShort, patientCommunicationRequests, messagesAnswered, getUnreadCountForRequest, unpaid, referrals, now]);
+  }, [appointmentsList, appointmentsBundle, visitOf, tasksList, tasksAnswered, tasksMayBeShort, inboxUnread, inboxUnreadStatus, oldestUnreadActivityAt, unpaid, bills.notShared, bills.failed, referrals, now]);
 };

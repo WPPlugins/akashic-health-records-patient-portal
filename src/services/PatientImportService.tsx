@@ -72,6 +72,8 @@ export interface PlannedImportRow {
     reason?: string;
     patientId?: string;
     candidates?: ImportCandidate[];
+    /** The name and birth date from this practice's own file. */
+    incoming?: { firstName: string; lastName: string; birthDate?: string };
     /** What this row was offered, as the server names it; an answer names it back. */
     offer?: string;
 }

@@ -8,7 +8,7 @@ interface Props {
     options: IValueSet[];
 }
 
-const PLACEHOLDER: CustomSelectOption = { key: '__placeholder__', name: 'Select…' };
+const PLACEHOLDER: CustomSelectOption = { key: '__placeholder__', name: 'Choose a field type' };
 
 // Field type in Field settings. Email address sits beside the item type it is stored as, and choosing it,
 // or leaving it, writes the type and the email rule together so the two never disagree.

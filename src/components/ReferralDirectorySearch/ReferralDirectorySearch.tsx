@@ -35,6 +35,7 @@ export interface ReferralTarget {
 
 interface ReferralDirectorySearchProps {
     onSelect: (target: ReferralTarget) => void;
+    onSelectPractitioner?: (practitioner: DirectoryPractitioner) => void;
     /** Offered when the registry cannot answer, so a referral is never blocked on a third party. */
     onEnterManually?: () => void;
     /** Also offer manual entry when the registry answers with nothing, as a send-out laboratory often is not listed by its common name. */
@@ -99,6 +100,7 @@ const ResultsSkeleton = () => (
 
 export const ReferralDirectorySearch = ({
     onSelect,
+    onSelectPractitioner,
     onEnterManually,
     manualOnNoMatch = false,
     chooseLabel = 'Refer to this organization',
@@ -111,6 +113,7 @@ export const ReferralDirectorySearch = ({
 
     const [organizations, setOrganizations] = useState<DirectoryResult<DirectoryOrganization>>();
     const [practitioners, setPractitioners] = useState<DirectoryResult<DirectoryPractitioner>>();
+    const [individualLookup, setIndividualLookup] = useState<{ npi: string; answer: DirectoryResult<DirectoryPractitioner> }>();
     const [chosen, setChosen] = useState<DirectoryOrganization>();
     const [loading, setLoading] = useState(false);
 
@@ -153,7 +156,18 @@ export const ReferralDirectorySearch = ({
 
     const onSubmitOrganizationSearch = (event: FormEvent) => {
         event.preventDefault();
-        void runOrganizationSearch(0);
+        if (loading) return;
+        const npi = organizationName.trim();
+        setIndividualLookup(undefined);
+        if (onSelectPractitioner && /^\d{10}$/.test(npi)) {
+            setOrganizations(undefined);
+            setLoading(true);
+            void searchPractitioners({ npi })
+                .then(answer => setIndividualLookup({ npi, answer }))
+                .finally(() => setLoading(false));
+        } else {
+            void runOrganizationSearch(0);
+        }
     };
 
     const onSubmitSpecialty = (event: FormEvent) => {
@@ -224,14 +238,15 @@ export const ReferralDirectorySearch = ({
         );
     }
 
+    const individual = individualLookup?.npi === organizationName.trim() ? individualLookup.answer : undefined;
     return (
         <div className="space-y-4">
             {/* On a phone the name takes its own line: beside State and Search it had about 125 px. */}
             <form onSubmit={onSubmitOrganizationSearch} className="flex flex-wrap gap-2">
                 <Input
-                    aria-label="Organization name"
+                    aria-label={onSelectPractitioner ? "Organization name or practitioner NPI" : "Organization name"}
                     className="basis-full sm:basis-0 sm:flex-1"
-                    placeholder="Hospital or practice name"
+                    placeholder={onSelectPractitioner ? "Practice name or practitioner NPI" : "Hospital or practice name"}
                     value={organizationName}
                     onChange={(event) => setOrganizationName(event.target.value)}
                 />
@@ -255,6 +270,29 @@ export const ReferralDirectorySearch = ({
             </form>
 
             {loading && !organizations && <ResultsSkeleton />}
+
+            {individual && !individual.available && (individual.reason === 'refused'
+                ? <Refused onEnterManually={onEnterManually} /> : <Unavailable onEnterManually={onEnterManually} />)}
+
+            {individual?.available && individual.results.length === 0 && (
+                <DismissibleAlert status="info">
+                    <div className="space-y-2">
+                        <p>No practitioner matched that NPI.</p>
+                        {manualOnNoMatch && onEnterManually && (
+                            <Button type="button" variant="outline" onClick={onEnterManually}>Enter the details manually</Button>
+                        )}
+                    </div>
+                </DismissibleAlert>
+            )}
+
+            {individual?.available && onSelectPractitioner && individual.results.map(practitioner => (
+                <button key={practitioner.npi} type="button" className="w-full rounded border p-3 text-left hover:bg-muted"
+                    onClick={() => onSelectPractitioner(practitioner)}>
+                    <span className="block font-medium">{practitioner.name}</span>
+                    <span className="block text-sm text-secondary">NPI {practitioner.npi}</span>
+                    <span className="block text-sm text-secondary">{addressLine(practitioner.location)}</span>
+                </button>
+            ))}
 
             {organizations && !organizations.available && (
                 organizations.reason === 'unavailable'

@@ -90,6 +90,8 @@ import { practiceAwaitingAgreements, type PracticeAwaitingAgreements } from '../
 import { ReviewPracticeAgreements } from '../../../../components/OrgAgreements/ReviewPracticeAgreements';
 import { useQuestionnaireAnswerHistory } from '../../../../hooks/useQuestionnaireAnswerHistory';
 import { AnswerHistoryNotice } from '../../../../components/QuestionnaireAnswers/AnswerHistoryNotice';
+import { caregiverRecordSubject } from '../../../../utils/caregiverRecordSubject';
+import { sentAnswersCopy, usedAtVisitRefusal } from './sentAnswersCopy';
 
 // `saveForLater` is gone with the button. It was left in the union after the control was removed, so
 // the dialog still carried a "Save for Later" label on a branch nothing could reach - a name for a
@@ -180,6 +182,8 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
     const auth = useAuthServiceContext();
     const { actingAs } = auth;
+    const recordSubject = caregiverRecordSubject(actingAs);
+    const sentCopy = sentAnswersCopy(recordSubject);
     const { patientState } = usePatientServiceContext();
     const { fetchTask, updateTask } = useTaskServiceContext();
     const {
@@ -535,7 +539,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
  */
         // A closed task may be written only while its answers are still amendable.
         if (isClosedTask(task) && amendableNow() !== true) {
-            const message = 'These answers were used at your visit, so they are part of your record now. Message the front desk if something in them is wrong.';
+            const message = usedAtVisitRefusal(recordSubject);
             setError(message);
             throw new Error(message);
         }
@@ -860,7 +864,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
         // Asked before the empty check and before the dialog: a patient whose answers are already on
         // record should not be walked through a confirmation for something that will be refused.
         if (task && isClosedTask(task) && amendableNow() !== true) {
-            setError('These answers were used at your visit, so they are part of your record now. Message the front desk if something in them is wrong.');
+            setError(usedAtVisitRefusal(recordSubject));
             return;
         }
 
@@ -1023,7 +1027,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
     const status: { label: string; tone: TaskStatusTone } =
         task.status === 'completed'
             ? {
-                label: amendable === false ? 'Part of your visit' : changedCount > 0 ? 'Sent · updated' : 'Sent',
+                label: amendable === false ? sentCopy.stage : changedCount > 0 ? 'Sent · updated' : 'Sent',
                 tone: 'done',
             }
             : {
@@ -1157,17 +1161,15 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
                         <>
                             {changedCount > 0 && (
                                 <p className="mb-2 text-sm leading-snug text-ink-muted" data-testid="questionnaire-updated-lede">
-                                    {`Updated ${formatLongDate(existingQuestionnaireResponse?.authored ?? task.lastModified)}. ${task.requester?.display || task.owner?.display || 'Your practice'} can see both what you sent first and what you changed.`}
+                                    {`Updated ${formatLongDate(existingQuestionnaireResponse?.authored ?? task.lastModified)}. ${task.requester?.display || task.owner?.display || 'Your practice'} can see both ${sentCopy.bothVersions}.`}
                                 </p>
                             )}
                             <DismissibleAlert status={changedQuestions ? 'info' : 'success'}>
                                 <span data-testid="questionnaire-submitted-state">
-                                    {submittedAt
-                                        ? `You submitted this questionnaire on ${submittedAt}.`
-                                        : 'You have submitted this questionnaire.'}
+                                    {sentCopy.submitted(submittedAt || undefined)}
                                     {changedQuestions && ` ${changedQuestions} The practice can see both versions.`}
-                                    {amendable === true && ' You can still change your answers until they are used at your visit.'}
-                                    {amendable === false && ' These answers were used at your visit, so they are part of your record now and cannot be edited here. If something in them is wrong, message the front desk.'}
+                                    {amendable === true && ` ${sentCopy.stillChangeable}`}
+                                    {amendable === false && ` ${sentCopy.usedAtVisit} and cannot be edited here. If something in them is wrong, message the front desk.`}
                                 </span>
                             </DismissibleAlert>
 
@@ -1289,10 +1291,12 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
  live form the reader may look at and not complete, which is what a disabled form actually means.
  */
                                     <Disabled>
-                                        <QuestionnairePreview elevated={true} hideTitle={embedded}/>
+                                        <QuestionnairePreview elevated hideTitle={embedded} showIntroduction/>
                                     </Disabled>
                                 ) : (
-                                    <fieldset disabled={closing} className="border-0 p-0 m-0 min-w-0"><QuestionnairePreview elevated={true} answerable hideTitle={embedded}/></fieldset>
+                                    <fieldset disabled={closing} className="border-0 p-0 m-0 min-w-0">
+                                        <QuestionnairePreview elevated answerable hideTitle={embedded} showIntroduction/>
+                                    </fieldset>
                                 )
                             ) : existingQuestionnaireResponse ? (
                                 // The form is gone but the answers are the patient's record: read them back as sent.

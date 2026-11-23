@@ -1,15 +1,15 @@
 import { useEffect } from "react";
 
-/** UI-only input for opening help with a scoped reference; it never submits anything. */
+/** Opens the form for a viewer and practice, optionally with an invitation reference. */
 export interface SupportTicketRequest {
-  reference: string;
+  reference?: string;
   viewer: string;
   organizationId: string;
   opening: string;
 }
 
-/** Reports the observed form outcome once, including a preserved draft or refusal to open. */
-export type SupportTicketOutcome = "filled" | "existing-draft" | "refused";
+/** Reports the observed form outcome once. */
+export type SupportTicketOutcome = "filled" | "existing-draft" | "existing-receipt" | "refused";
 
 type Taker = (request: SupportTicketRequest, onOutcome?: (outcome: SupportTicketOutcome) => void) => boolean;
 let taker: Taker | undefined;

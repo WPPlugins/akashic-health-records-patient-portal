@@ -141,12 +141,11 @@ const SignupPage = () => {
  */
                     setAskForSetupToken(true);
                     setError(
-                        'If a contractor set this practice up and named you its owner, open the Accept link we '
-                        + 'emailed you. Otherwise this practice needs its setup code to add its first administrator. '
-                        + 'If a contractor gave you a setup code, paste it below. If the '
-                        + 'practice was created on this website, sign in to WordPress as an '
-                        + 'administrator of this site and open this page again, because that is where the '
-                        + 'code is kept. Either way the practice itself is safe and nothing has been lost.',
+                        'If a contractor set up this practice and named you the owner, open the Accept link we emailed you. '
+                        + 'Otherwise this practice needs its setup code to add its first administrator. '
+                        + 'If a contractor gave you a setup code, paste it below. '
+                        + 'If the practice was made on this website, sign in to WordPress as a site administrator '
+                        + 'and open this page again. Your practice is safe and nothing was lost.',
                     );
                     setIsLoading(false);
                     return;
@@ -219,11 +218,10 @@ const SignupPage = () => {
  * practice can use it under their own address.
  */
                     setSuccess(
-                        'That email already has an Akashic account, so nothing has been added to it. '
-                        + 'The practice was created and an invitation is now waiting on that account — '
-                        + 'sign in to Akashic the way you normally do and accept it there. If that is '
-                        + 'not where you sign in, the setup code has not been used: whoever will '
-                        + 'administer this practice can sign up here with their own email address.',
+                        'That email already has an Akashic account. The practice was created, and an invitation '
+                        + 'is waiting on that account. Sign in to Akashic as you normally do and accept it there. '
+                        + 'If someone else will run this practice, they can sign up here with their own email. '
+                        + 'The setup code has not been used.',
                     );
                     return;
                 }
@@ -603,7 +601,7 @@ const SignupPage = () => {
                                             {fieldState.error && (
                                                 <div id="signup-code-error">
                                                     <DismissibleAlert status="error">
-                                                        Verification code is required
+                                                        Enter the code from your email
                                                     </DismissibleAlert>
                                                 </div>
                                             )}
@@ -680,7 +678,7 @@ const SignupPage = () => {
                             navigate('/login');
                         }}
                     >
-                        Already verified? Sign In
+                        Already confirmed your email? Sign in
                     </button>
                     <button
                         type="button"

@@ -6,7 +6,7 @@ import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
 import { InputControl } from '../../../components/ui/input-control';
 
 export const FindPractice = () => {
-    const { currentUser } = useAuthServiceContext();
+    const { currentUser, actingAs } = useAuthServiceContext();
     const { findPracticePortals } = useOrganizationServiceContext();
     const [query, setQuery] = useState('');
     const [busy, setBusy] = useState(false);
@@ -32,7 +32,11 @@ export const FindPractice = () => {
     return (
         <section className="ak-card my-4 p-4" aria-label="Find a practice">
             <h2 className="ak-section-title">Find a practice</h2>
-            <p className="text-sm text-ink-muted">Search for a practice’s patient portal. Opening it does not add a practice or give it access to your record.</p>
+            <p className="text-sm text-ink-muted">
+                Search for a practice’s patient portal. {actingAs
+                    ? 'Adding a practice and sharing the patient’s record are separate steps.'
+                    : 'Opening it does not add a practice or give it access to your record.'}
+            </p>
             <form onSubmit={search} className="mt-2 flex flex-wrap items-end gap-2">
                 <div className="min-w-0 flex-1">
                     <InputControl label="Practice name" value={query} maxLength={80} minLength={3}

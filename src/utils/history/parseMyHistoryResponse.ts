@@ -36,7 +36,7 @@ const OPTIONAL_STRINGS = [
     'action', 'resourceType', 'resourceId', 'actorReference', 'organizationName', 'organizationReference',
     'outcome', 'entityName', 'sessionId', 'disclosure', 'versionId',
 ] as const;
-const OPTIONAL_BOOLEANS = ['expandable', 'humanInitiated'] as const;
+const OPTIONAL_BOOLEANS = ['expandable', 'humanInitiated', 'bookedAppointment', 'practiceLinkOnly'] as const;
 const ASSOCIATIONS = new Set(['organization', 'none', 'unknown']);
 const SESSION_ENDS = new Set(['start', 'exit', 'timeout']);
 

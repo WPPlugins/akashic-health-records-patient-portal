@@ -148,6 +148,7 @@ export interface NewClinicianInvitation {
     npi?: string;
     personalMobile?: string;
     kind?: 'clinician' | 'staff';
+    replaceInvitationId?: string;
     practitionerRole?: PractitionerRole;
 }
 
@@ -190,7 +191,7 @@ export const useClinicianInvitationService = () => {
     }, [get]);
 
     /**
-     * An open invitation to the same inbox comes back as `existing` and nothing is sent again.
+     * Staff replacement names the old invite. An ordinary clinician invite can return an existing link.
      * `send: false` saves a draft; resend sends it later. The operation names this press, so its result can be read
      * back with `checkInvitationOperation` if the answer is lost.
      */

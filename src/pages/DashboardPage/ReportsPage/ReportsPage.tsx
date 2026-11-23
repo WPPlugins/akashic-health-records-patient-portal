@@ -1,5 +1,5 @@
 // The reports overview: one period and location scope every report destination.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { CalendarDays, ChevronRight } from 'lucide-react';
 import { Alert, AlertDescription } from '../../../components/ui/alert';
@@ -10,13 +10,14 @@ import {
     PRESET_LABELS,
     filtersFromSearch,
     presetRange,
+    reportQuery,
     searchFromFilters,
     type ReportFilters,
     type ReportPreset,
 } from './reportPeriod';
-import { useSchedulingReport, type SchedulingReport } from './schedulingReport';
-import { formatValue, usePracticeReport, type PracticeReport } from './practiceReport';
+import { formatValue, useReportsOverview, type PracticeReport, type ReportsOverview } from './practiceReport';
 import { REPORT_DEFINITIONS, type ReportDefinition, type ReportMeasure } from './reportDefinitions';
+import InsuranceUsageSection from '../BillingPage/InsuranceUsageSection';
 import './ReportsPage.css';
 
 const MAX_DAYS = 366;
@@ -30,30 +31,17 @@ export function rangeProblem(filters: ReportFilters): string | undefined {
     return undefined;
 }
 
-const count = (report: SchedulingReport | undefined, value: (report: SchedulingReport) => number) =>
-    report ? value(report).toLocaleString() : String.fromCharCode(0x2014);
-
 const DOT = ' ' + String.fromCharCode(0x00b7) + ' ';
 
-// Each destination reads its own headline counts, so one slow or refused report does not hold up the rest.
-const PracticeReportRow = ({ definition, filters }: { definition: ReportDefinition; filters: ReportFilters }) => {
+const PracticeReportRow = ({ definition, filters, totals }: {
+    definition: ReportDefinition;
+    filters: ReportFilters;
+    totals: PracticeReport['totals'] | null | undefined;
+}) => {
     const navigate = useNavigate();
-    const loadReport = usePracticeReport();
-    const [report, setReport] = useState<PracticeReport>();
-    const [failed, setFailed] = useState(false);
-
-    useEffect(() => {
-        let live = true;
-        setReport(undefined);
-        setFailed(false);
-        loadReport(definition.kind, { ...filters, compare: 'none' })
-            .then((result) => { if (live) setReport(result); })
-            .catch(() => { if (live) setFailed(true); });
-        return () => { live = false; };
-    }, [loadReport, definition, filters]);
-
+    const failed = totals === null;
     const Icon = definition.icon;
-    const value = (measure: ReportMeasure) => formatValue(report ? report.totals[measure.key] : null, measure.format);
+    const value = (measure: ReportMeasure) => formatValue(totals?.[measure.key], measure.format);
     return (
         <button
             type="button"
@@ -86,24 +74,34 @@ const ReportsPage = () => {
     const applied = useMemo(() => filtersFromSearch(new URLSearchParams(search)), [search]);
     const [draft, setDraft] = useState(applied);
     const [problem, setProblem] = useState<string>();
-    const loadScheduling = useSchedulingReport();
-    const [report, setReport] = useState<SchedulingReport>();
-    const [error, setError] = useState<string>();
+    const [refresh, setRefresh] = useState(0);
+    const loadOverview = useReportsOverview();
+    const query = reportQuery({ ...applied, compare: 'none' });
+    const key = `${refresh}:${query}`;
+    const active = useRef<{ key: string; load: typeof loadOverview; result: Promise<ReportsOverview> }>();
+    const [loaded, setLoaded] = useState<{
+        key: string; load: typeof loadOverview; report?: ReportsOverview; error?: string;
+    }>();
+    const visible = loaded?.key === key && loaded.load === loadOverview ? loaded : undefined;
+    const report = visible?.report;
+    const error = visible?.error ?? (report?.scheduling === null ? 'The scheduling report could not be loaded.' : undefined);
+    const count = (name: keyof NonNullable<ReportsOverview['scheduling']>) => formatValue(report?.scheduling?.[name]);
 
     useEffect(() => setDraft(applied), [applied]);
 
     useEffect(() => {
         let live = true;
-        setError(undefined);
-        loadScheduling({ ...applied, compare: 'none' })
-            .then((result) => { if (live) setReport(result); })
+        if (active.current?.key !== key || active.current.load !== loadOverview) {
+            active.current = { key, load: loadOverview, result: loadOverview(query) };
+        }
+        active.current.result
+            .then((report) => { if (live) setLoaded({ key, load: loadOverview, report }); })
             .catch((failure) => {
                 if (!live) return;
-                setReport(undefined);
-                setError(relayServerFailure(failure, 'The reports could not be loaded. Please try again.'));
+                setLoaded({ key, load: loadOverview, error: relayServerFailure(failure, 'The reports could not be loaded. Please try again.') });
             });
         return () => { live = false; };
-    }, [loadScheduling, applied]);
+    }, [key, loadOverview, query]);
 
     const choosePreset = (preset: ReportPreset) => {
         const range = presetRange(preset);
@@ -116,7 +114,11 @@ const ReportsPage = () => {
     const update = () => {
         const reason = rangeProblem(draft);
         setProblem(reason);
-        if (!reason) setParams(searchFromFilters(draft));
+        if (reason) return;
+        if (reportQuery({ ...draft, compare: 'none' }) === query && visible) {
+            setRefresh(current => current + 1);
+        }
+        setParams(searchFromFilters(draft));
     };
 
     return (
@@ -173,6 +175,8 @@ const ReportsPage = () => {
             </form>
             {problem ? <div className="ak-notice ak-notice--error mb-3" role="alert">{problem}</div> : null}
 
+            {!rangeProblem(applied) && <InsuranceUsageSection range={{ start: applied.start, end: applied.end }} refresh={refresh} />}
+
             {error ? (
                 <Alert variant="destructive" className="mb-3">
                     <AlertDescription>{error}</AlertDescription>
@@ -190,18 +194,18 @@ const ReportsPage = () => {
                         <b className="ak-card__title ak-card__title--lead">Scheduling &amp; access</b>
                         <span className="ak-card__meta report-about">Appointment outcomes and usable capacity</span>
                         <span className="ak-card__meta report-line">
-                            {count(report, (value) => value.totals.scheduled)} appointments &middot;{' '}
-                            {count(report, (value) => value.totals.completed)} completed &middot;{' '}
-                            {count(report, (value) => value.totals.noShow)} no-shows
+                            {count('scheduled')} appointments &middot;{' '}
+                            {count('completed')} completed &middot;{' '}
+                            {count('noShow')} no-shows
                         </span>
                     </span>
-                    <span className="metric"><b>{count(report, (value) => value.totals.scheduled)}</b><span className="ak-metric__label">appointments</span></span>
-                    <span className="metric good"><b>{count(report, (value) => value.totals.completed)}</b><span className="ak-metric__label">completed</span></span>
-                    <span className="metric bad"><b>{count(report, (value) => value.totals.noShow)}</b><span className="ak-metric__label">no-shows</span></span>
+                    <span className="metric"><b>{count('scheduled')}</b><span className="ak-metric__label">appointments</span></span>
+                    <span className="metric good"><b>{count('completed')}</b><span className="ak-metric__label">completed</span></span>
+                    <span className="metric bad"><b>{count('noShow')}</b><span className="ak-metric__label">no-shows</span></span>
                     <ChevronRight className="ak-chev" aria-hidden="true" />
                 </button>
                 {REPORT_DEFINITIONS.map((definition) => (
-                    <PracticeReportRow key={definition.kind} definition={definition} filters={applied} />
+                    <PracticeReportRow key={definition.kind} definition={definition} filters={applied} totals={report?.reports[definition.kind]} />
                 ))}
             </div>
 

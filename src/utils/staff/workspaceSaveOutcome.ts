@@ -1,3 +1,4 @@
+import type { PractitionerRole } from 'fhir/r4';
 import { relayServerFailure } from '../fetchFailureMessage';
 
 export interface WorkspaceSaveOutcome {
@@ -66,3 +67,20 @@ export const describeWorkspaceSaveOutcome = (params: {
             + (relayed ? ` ${relayed}` : ''),
     };
 };
+
+/** A refused seat grant must stop the workspace save before other roles can be written. */
+export async function saveWorkspaceRoles(
+    changes: ReadonlyArray<{ role: PractitionerRole; addsSeat: boolean }>,
+    save: (role: PractitionerRole) => Promise<PractitionerRole>,
+): Promise<PromiseSettledResult<PractitionerRole>[]> {
+    const granted = new Map<PractitionerRole, PromiseFulfilledResult<PractitionerRole>>();
+    for (const { role, addsSeat } of changes) {
+        if (!addsSeat) continue;
+        const [result] = await Promise.allSettled([save(role)]);
+        if (result.status === 'rejected') {
+            return changes.map(change => granted.get(change.role) ?? result);
+        }
+        granted.set(role, result);
+    }
+    return Promise.allSettled(changes.map(({ role }) => granted.get(role)?.value ?? save(role)));
+}

@@ -22,7 +22,7 @@ export type PatientMeasurement = {
 
 // Curated, plain-language set a patient can measure at home. Order is display order.
 export const PATIENT_MEASUREMENTS: PatientMeasurement[] = [
-  { key: 'blood-pressure', label: 'Blood pressure', inputType: 'bp', loinc: '85354-9', loincDisplay: 'Blood pressure panel', category: 'vital-signs', units: [{ code: 'mm[Hg]', display: 'mmHg' }], min: 40, max: 300 },
+  { key: 'blood-pressure', label: 'Blood pressure', inputType: 'bp', loinc: '85354-9', loincDisplay: 'Blood pressure', category: 'vital-signs', units: [{ code: 'mm[Hg]', display: 'mmHg' }], min: 40, max: 300 },
   { key: 'weight', label: 'Weight', inputType: 'single', loinc: '29463-7', loincDisplay: 'Body weight', category: 'vital-signs', units: [{ code: '[lb_av]', display: 'lb' }, { code: 'kg', display: 'kg' }], min: 1, max: 1000 },
   { key: 'glucose', label: 'Blood sugar', inputType: 'single', loinc: '2339-0', loincDisplay: 'Glucose', category: 'laboratory', units: [{ code: 'mg/dL', display: 'mg/dL' }, { code: 'mmol/L', display: 'mmol/L' }], min: 10, max: 1000 },
   { key: 'heart-rate', label: 'Heart rate', inputType: 'single', loinc: '8867-4', loincDisplay: 'Heart rate', category: 'vital-signs', units: [{ code: '/min', display: 'bpm' }], min: 20, max: 300 },

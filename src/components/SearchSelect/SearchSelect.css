@@ -112,3 +112,15 @@
     color: var(--ink-muted);
     font-size: 13px;
 }
+
+.ahr-search-select__empty-action {
+    margin-top: 4px;
+}
+
+.ahr-search-select__empty-action .ahr-search-select__empty {
+    padding: 0 0 4px;
+}
+
+.ahr-search-select--empty-action .ahr-search-select__icon {
+    top: calc(var(--ak-field-height, 40px) / 2);
+}

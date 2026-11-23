@@ -56,6 +56,7 @@ export const SITE_NOISE: ReadonlySet<string> = new Set([
   'clinic', 'clinics', 'center', 'centre', 'health', 'healthcare', 'medical', 'medicine',
   'office', 'offices', 'practice', 'family', 'care', 'group', 'associates', 'partners',
   'building', 'suite', 'campus', 'site', 'location', 'main', 'our', 'the', 'and', 'for',
+  'visit', 'visits', 'appointment', 'appointments',
 ]);
 
 /**

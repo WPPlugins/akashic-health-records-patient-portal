@@ -42,7 +42,7 @@ export const SETUP_STEP_COPY: Record<SetupStepId, StepCopy> = {
   },
   services: {
     todo: "Add your services",
-    todoDetail: "Choose Done adding services to complete this step. Each clinician's services and hours come next.",
+    todoDetail: "Choose Done adding categories to complete this step. Each clinician's services and hours come next.",
     next: "add your services",
     hint: "every top-level category of care your practice offers.",
     done: "Practice services added",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Location, Organization } from "fhir/r4";
 import { ToggleControl } from "../../../../components/ui/toggle-control";
 import { useAuthServiceContext } from "../../../../services/AuthService";
@@ -23,6 +23,11 @@ const heldAnswer = (rooming: boolean, version?: string) => `${rooming ? "on" : "
 const readHeld = (detail?: string) => {
   const [answer, version] = (detail ?? "").split("|");
   return { rooming: answer === "on", version: version || undefined };
+};
+// Only a record newer than the held write's basis settles it; an older or unversioned one proves nothing.
+const movedPast = (shown: string | undefined, basis: string | undefined) => {
+  const [now, then] = [Number(shown), Number(basis)];
+  return Boolean(shown && basis) && Number.isFinite(now) && Number.isFinite(then) && now > then;
 };
 
 // Whether this practice rooms patients. Unset follows its rooms; turning it off keeps every room.
@@ -50,6 +55,14 @@ export const PracticeRoomingSwitch = ({ organization, locations, canManage }: Pr
   const holder = settingsWriteHolder("practice-rooming");
   const unresolved = useUnresolvedSettingsWrite(holder);
   const held = unresolved?.state === "unconfirmed";
+  // The record on screen past the version a held write was based on settles it, as a Check would: that write has
+  // landed or can never land. Its answer was lost, and the practice's broadcast showed it saved while this said it
+  // could not confirm (walk, ed-1 clinic day).
+  const heldBasis = held ? readHeld(unresolved?.detail).version : undefined;
+  const shownVersion = organization.meta?.versionId;
+  useEffect(() => {
+    if (movedPast(shownVersion, heldBasis)) holdSettingsWrite(holder, undefined);
+  }, [heldBasis, shownVersion, holder]);
 
   if (!canManage) return null;
 
@@ -107,7 +120,7 @@ export const PracticeRoomingSwitch = ({ organization, locations, canManage }: Pr
         setNotice("We could not load this setting. Try again in a minute.");
         return;
       }
-      const moved = Boolean(based) && Boolean(record.meta?.versionId) && record.meta?.versionId !== based;
+      const moved = movedPast(record.meta?.versionId, based);
       // Admitted for this opening, where nothing else can be saved while the write is held, so the hold is still the
       // one this read was made for; a read from an earlier opening is retired before it gets here.
       if (startedWith && moved) holdSettingsWrite(heldFor, undefined);

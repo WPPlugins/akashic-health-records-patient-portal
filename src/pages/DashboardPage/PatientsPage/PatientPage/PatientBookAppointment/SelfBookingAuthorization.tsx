@@ -138,7 +138,7 @@ const SelfBookingAuthorization = forwardRef<SelfBookingAuthorizationHandle, Self
           setLoadErrorBy({ generation: forGeneration, value: denied
             ? { message: DENIED_MESSAGE, retryable: false }
             : {
-              message: "We could not check which agreements you still need. Booking waits until they load. Try again.",
+              message: "We could not check which agreements you still need. Try again.",
               retryable: true,
             } });
         }

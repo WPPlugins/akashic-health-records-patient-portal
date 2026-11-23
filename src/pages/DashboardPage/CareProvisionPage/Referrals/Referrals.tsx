@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ServiceRequest } from "fhir/r4";
 import { AlertCircle, Loader2, Plus, Send } from "lucide-react";
+import { Link } from "react-router-dom";
 
 import { Alert, AlertDescription } from "../../../../components/ui/alert";
 import { Badge } from "../../../../components/ui/badge";
@@ -10,6 +11,7 @@ import { EmptyState } from "../../../../components/ui/empty-state";
 import { usePatientServiceContext } from "../../../../services";
 import { useReferralWorkbenchService } from "../../../../services/ReferralWorkbenchService";
 import { formatFhirHumanName } from "../../../../utils/fhirHumanName";
+import { referencedId } from "../../../../utils/fhirReferencedId";
 import {
     readOrderClosureReason,
     readOrderInSystemDelivery,
@@ -189,20 +191,31 @@ const Referrals = () => {
             {orders && orders.length > 0 && (
                 <Card>
                     <CardContent className="space-y-0">
-                        {orders.map((order) => (
-                            <div
-                                key={order.id}
-                                className="flex items-start justify-between gap-3 border-b border-border py-3 last:border-b-0"
-                            >
-                                <div className="min-w-0 space-y-1">
-                                    <p className="truncate text-sm font-medium">{destinationOf(order)}</p>
-                                    <p className="text-xs text-secondary">
-                                        {order.reasonCode?.[0]?.text ?? "No reason recorded"}
-                                    </p>
+                        {orders.map((order) => {
+                            const visitId = referencedId(order.encounter?.reference, "Encounter");
+                            return (
+                                <div
+                                    key={order.id}
+                                    className="flex items-start justify-between gap-3 border-b border-border py-3 last:border-b-0"
+                                >
+                                    <div className="min-w-0 space-y-1">
+                                        <p className="truncate text-sm font-medium">{destinationOf(order)}</p>
+                                        <p className="text-xs text-secondary">
+                                            {order.reasonCode?.[0]?.text ?? "No reason recorded"}
+                                        </p>
+                                        {patientId && visitId && (
+                                            <Link
+                                                className="ak-link text-xs"
+                                                to={`/dashboard/patients/${encodeURIComponent(patientId)}/management/encounters/${visitId}`}
+                                            >
+                                                {order.encounter?.display?.trim() || "Placed at a visit"}
+                                            </Link>
+                                        )}
+                                    </div>
+                                    <Badge variant="outline" className="shrink-0">{stateLabel(order)}</Badge>
                                 </div>
-                                <Badge variant="outline" className="shrink-0">{stateLabel(order)}</Badge>
-                            </div>
-                        ))}
+                            );
+                        })}
                     </CardContent>
                 </Card>
             )}

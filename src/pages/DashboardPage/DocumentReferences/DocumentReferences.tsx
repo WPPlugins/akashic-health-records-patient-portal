@@ -73,7 +73,7 @@ const DOCUMENTS_COPY = {
   practice: {
     subtitle: "Files this practice keeps on its own account.",
     emptyDescription:
-      "Keep the practice's own paperwork here - licences, insurance certificates, signed policies and supplier contracts.",
+      "Keep the practice's own paperwork here - licenses, insurance certificates, signed policies and supplier contracts.",
   },
   patient: {
     subtitle: "Your documents on file.",

@@ -53,14 +53,16 @@ const unavailableNote = (count: number) => (count === 1
 /**
  * The patient's assigned packets, each named once with its forms in their assigned order and how many are submitted.
  * A form opens through the same task screen as any other; nothing here decides whether it may be answered.
+ * While a newer read is out, the packet and its forms stay, but no count or status from the older read is shown.
  */
-const PatientPacketPackages = ({ packets, tasks, appointments, practices, forPatient, onOpenTask }: {
+const PatientPacketPackages = ({ packets, tasks, appointments, practices, forPatient, onOpenTask, updating = false }: {
   packets: PacketSummary[];
   tasks: Task[];
   appointments: Appointment[];
   practices: Organization[];
   forPatient: boolean;
   onOpenTask: (task: Task) => void;
+  updating?: boolean;
 }) => (
   <>
     {packets.map((packet) => {
@@ -74,7 +76,7 @@ const PatientPacketPackages = ({ packets, tasks, appointments, practices, forPat
           <div className="patient-task-group-head">
             <p className="patient-task-group-title ak-card__title">{packet.title || "Forms from your practice"}</p>
             <span className="patient-task-group-count">
-              {`${packet.progress.submitted} of ${packet.progress.total} submitted`}
+              {updating ? "Updating…" : `${packet.progress.submitted} of ${packet.progress.total} submitted`}
             </span>
             {(practice || due || packet.lifecycle === "cancelled") && (
               <p className="patient-task-org-line ak-org-line">
@@ -83,14 +85,14 @@ const PatientPacketPackages = ({ packets, tasks, appointments, practices, forPat
               </p>
             )}
           </div>
-          {packet.progress.unavailable > 0 && (
+          {!updating && packet.progress.unavailable > 0 && (
             <p className="ak-notice ak-notice--sm" role="note">{unavailableNote(packet.progress.unavailable)}</p>
           )}
           {members.map((member) => {
             const task = memberDoor(packet, member, tasks, forPatient);
             const shown = memberWord(member, memberTask(packet, member, tasks, forPatient), forPatient);
             const title = member.title || `Form ${member.position}`;
-            const edge = shown.edge === "plain" ? "" : ` ak-card--${shown.edge}`;
+            const edge = updating || shown.edge === "plain" ? "" : ` ak-card--${shown.edge}`;
             return shown.opens && task ? (
               <button
                 type="button"
@@ -101,7 +103,7 @@ const PatientPacketPackages = ({ packets, tasks, appointments, practices, forPat
               >
                 <div className="ahr-list-card-head min-w-0 flex-1">
                   <p className="ak-card__title">{title}</p>
-                  <RowStatus tone={shown.tone}>{shown.word}</RowStatus>
+                  {!updating && <RowStatus tone={shown.tone}>{shown.word}</RowStatus>}
                 </div>
                 <ChevronRight size={16} strokeWidth={1.5} className="patient-task-chevron ak-chev" />
               </button>
@@ -109,7 +111,7 @@ const PatientPacketPackages = ({ packets, tasks, appointments, practices, forPat
               <div key={member.position} className={`ak-card ak-card--edge${edge}`} data-testid="patient-packet-member">
                 <div className="ahr-list-card-head">
                   <p className="ak-card__title">{title}</p>
-                  <RowStatus tone={shown.tone}>{shown.word}</RowStatus>
+                  {!updating && <RowStatus tone={shown.tone}>{shown.word}</RowStatus>}
                 </div>
               </div>
             );

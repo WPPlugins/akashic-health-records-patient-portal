@@ -25,6 +25,7 @@ import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireO
 const DetectedIssues = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+    const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const seatStanding = useSeatStanding();
     const { getDetectedIssueDisplay } = useDetectedIssueServiceContext();
     const { loading, error, clearError, detectedIssuesList, attempted } = useFhirDetectedIssues();
@@ -133,8 +134,8 @@ const DetectedIssues = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel="clinical alerts"
-                emptyMessage="No clinical alerts found."
+                resourceLabel={isPatientOrProxy ? "warnings" : "clinical alerts"}
+                emptyMessage={isPatientOrProxy ? "No warnings recorded." : "No clinical alerts found."}
                 onDismissError={clearError}
             />
 

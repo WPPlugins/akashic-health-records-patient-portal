@@ -9,7 +9,7 @@
 // activeUserRole) but are NOT the same ceremony - this one is sticky/unmissable by design since
 // acting-as can be entered from deep in the app, not just at login.
 import { useEffect, useRef } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { LogOut, UserRoundCog } from 'lucide-react';
 import { Button } from '../ui/button';
 import { useActAs } from '../../hooks/useActAs';
@@ -112,9 +112,11 @@ const ActingAsBanner = () => {
             >
                 <div className="flex items-center gap-2 min-w-0">
                     <UserRoundCog className="size-5 shrink-0" aria-hidden="true" />
+                    {/* Says where they are, never why: no server read can confirm a grant to this person has ended. */}
                     <span className="text-sm font-medium">
-                        You are no longer viewing <strong>{actingAsEnded.subjectName}</strong>&apos;s account.
-                        Anything you do now applies to your own record.
+                        You&apos;re back in your own account. Open{' '}
+                        <Link to="/dashboard/related-persons" className="underline underline-offset-2">Family &amp; caregivers</Link>
+                        {' '}to see who you can switch to.
                     </span>
                 </div>
                 <Button

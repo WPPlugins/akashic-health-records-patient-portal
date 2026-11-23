@@ -55,7 +55,7 @@ export const RelatedPersonModal: React.FC<RelatedPersonModalProps> = ({
     const resetInvite = invite.reset;
 
     const isNew = !relatedPerson;
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Related Person`;
+    const modalTitle = title || `${isNew ? 'Add a family member or caregiver' : 'Edit their details'}`;
 
     const methods = useForm({
         defaultValues: {
@@ -129,7 +129,7 @@ export const RelatedPersonModal: React.FC<RelatedPersonModalProps> = ({
 
     const onSubmit = async (data: any) => {
         if (!patientState) {
-            const errorMsg = 'Patient information is missing. Please try again.';
+            const errorMsg = 'We could not tell whose record this is. Reload the page and try again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
@@ -186,7 +186,7 @@ export const RelatedPersonModal: React.FC<RelatedPersonModalProps> = ({
                 if (!current()) return;
             }
 
-            const successMsg = `Related person ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = `${isNew ? 'Person added.' : 'Their details are saved.'}`;
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -199,7 +199,7 @@ export const RelatedPersonModal: React.FC<RelatedPersonModalProps> = ({
         } catch (err: any) {
             if (!current()) return;
             console.error(`Error ${isNew ? 'creating' : 'updating'} related person:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} related person`);
+            const errorMsg = describeWriteFailure(err, `We could not ${isNew ? 'add this person' : 'save their details'}`);
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

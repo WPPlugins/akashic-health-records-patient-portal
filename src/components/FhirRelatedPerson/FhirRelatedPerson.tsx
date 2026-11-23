@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "../ui/select";
 import { RelationValueSetList, relationshipType } from "./FhirRelations";
+import { RelationshipPicker } from "./RelationshipPicker";
 import {
   AuthorityTier,
   TIER_DESCRIPTIONS,
@@ -75,6 +76,7 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
   useFhirRelatedPersonBroadcast();
 
   useEffect(() => {
+    if (patientVoice) return;
     const loadValueSets = async () => {
       setLoading(true);
       try {
@@ -93,7 +95,7 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
     };
 
     loadValueSets();
-  }, [fetchValueSet, valueSetUrls]);
+  }, [fetchValueSet, patientVoice, valueSetUrls]);
 
   // The patient's invitation, as the family deck draws it: who, how they are related, what they may do.
   if (patientVoice) {
@@ -168,14 +170,12 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
         />
         <div className="ahr-family-invite-rel">
           {!isNew && <p className="text-sm text-ink-muted">This name is shown in your family &amp; caregivers list. It does not change their account name.</p>}
-          <FhirCodeableConcept
-            label="Relationship"
-            context="relationship"
-            groupedOptions={relatedPersonRelationshipType}
-            multiple={true}
-            loading={loading}
-            disabled={disabled}
-            useShadcn={true}
+          <Controller
+            name="relationship"
+            control={control}
+            render={({ field }) => (
+              <RelationshipPicker value={field.value} onChange={field.onChange} disabled={disabled} />
+            )}
           />
           <p className="text-sm text-ink-muted">Choose all relationships that apply. Your selections appear below the field.</p>
         </div>
@@ -263,13 +263,13 @@ export const FhirRelatedPerson: React.FC<FhirRelatedPersonProps> = ({
             <Controller
               name="email"
               control={control}
-              rules={{ required: isNew ? "Login Mail is required" : false }}
+              rules={{ required: isNew ? "Sign-in email is required" : false }}
               render={({ field, fieldState }) => (
                 <>
                   <Field>
-                    <FieldLabel>{patientVoice ? "Their email address" : "Login Mail"}</FieldLabel>
+                    <FieldLabel>{patientVoice ? "Their email address" : "Sign-in email"}</FieldLabel>
                     <Input
-                      placeholder="Enter mail"
+                      placeholder="Enter their email"
                       {...field}
                       className="rounded h-9"
                       disabled={disabled}

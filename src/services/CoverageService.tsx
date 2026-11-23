@@ -10,6 +10,8 @@ import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedR
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
+import { readBillingPatientCoverages } from './billingPatientCoverage';
+import { isStediPayerId, normalizeStediPayerId, readCoveragePayerDraft, writeCoveragePayors } from '../utils/stediPayerId';
 
 const API_URL = environment.fhirBaseApi;
 
@@ -40,6 +42,12 @@ export interface CoverageFormData {
  * A plain string is what an intake form asks for and what a receptionist reads off the card.
  */
     payorName: string;
+    stediPayerId: string;
+    stediPayerConflict?: boolean;
+    savedPayors?: Coverage['payor'];
+    storedType?: Coverage['type'];
+    storedTypeVersion?: string;
+    typeSelected?: boolean;
     groupNumber: string;
     planName: string;
     order: string;
@@ -65,9 +73,13 @@ export const RELATIONSHIP_OPTIONS = [
     { code: 'other', display: 'Other', system: 'http://terminology.hl7.org/CodeSystem/subscriber-relationship' },
 ];
 
-export const useCoverageService = () => {
+type BillingCoverageScope = { patient: Patient; organizationId: string };
+
+export const useCoverageService = (billingScope?: BillingCoverageScope) => {
     const { get, post, put, delete: del } = useHttpService();
-    const { patientState } = usePatientServiceContext();
+    const { patientState: chartPatient } = usePatientServiceContext();
+    const patientState = billingScope?.patient ?? chartPatient;
+    const billingPractice = billingScope?.organizationId;
     const {
         createReferenceObject,
         formatDate,
@@ -107,14 +119,14 @@ export const useCoverageService = () => {
     }, [patientState, cacheOwner.release]);
 
     const fetchCoverages = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<Coverage>> => {
-        return overlayHeldBundle('Coverage', await fetchAllPagesAsBundle<Coverage>((pageParam) => {
-            const params = new URLSearchParams();
-            params.append('_count', searchPageSize('50'));
-            params.append('beneficiary', patient.id as string);
-            if (pageParam) params.set('page', pageParam);
-            return get<Bundle<Coverage>>(`${API_URL}/Coverage?${params.toString()}`, options);
-        }), (resource) => refersToPatient(resource, patient.id)) as Bundle<Coverage>;
-    }, [get]);
+        const bundle = billingPractice ? await readBillingPatientCoverages(get, billingPractice, patient.id as string, options)
+            : await fetchAllPagesAsBundle<Coverage>((pageParam) => {
+                const params = new URLSearchParams({ _count: searchPageSize('50'), beneficiary: patient.id as string });
+                if (pageParam) params.set('page', pageParam);
+                return get<Bundle<Coverage>>(`${API_URL}/Coverage?${params}`, options);
+            });
+        return overlayHeldBundle('Coverage', bundle, (resource) => refersToPatient(resource, patient.id)) as Bundle<Coverage>;
+    }, [billingPractice, get]);
 
     const fetchCoveragesWithPolling = useCallback(async (patient: Patient, forceReload = false, expectedId?: string): Promise<Bundle<Coverage>> => {
         const now = Date.now();
@@ -176,8 +188,9 @@ export const useCoverageService = () => {
         return post<Coverage>(`${API_URL}/Coverage?${params.toString()}`, coverage);
     }, [post]);
 
-    const updateCoverage = useCallback(async (coverage: Coverage): Promise<Coverage> => {
-        return put<Coverage>(`${API_URL}/Coverage/${coverage.id}`, coverage);
+    const updateCoverage = useCallback(async (coverage: Coverage, resolvePayerTypeVersion?: string): Promise<Coverage> => {
+        const query = resolvePayerTypeVersion ? '?' + new URLSearchParams({ resolvePayerTypeVersion }) : '';
+        return put<Coverage>(`${API_URL}/Coverage/${coverage.id}${query}`, coverage);
     }, [put]);
 
     const deleteCoverage = useCallback(async (coverage: Coverage): Promise<void> => {
@@ -189,8 +202,15 @@ export const useCoverageService = () => {
     }, [put]);
 
     const transformToFhirCoverage = useCallback((formData: CoverageFormData, patient: Patient): Coverage => {
-        const { status, type, subscriberId, relationship, periodStart, periodEnd, payorName, groupNumber, planName, order, network } = formData;
+        const { status, type, subscriberId, relationship, periodStart, periodEnd, payorName, stediPayerId, groupNumber, planName, order, network } = formData;
         const isNoPayer = type?.code === 'UNINSURED' || type?.code === 'SELF';
+        const payerId = normalizeStediPayerId(stediPayerId);
+        if (!isNoPayer && formData.stediPayerConflict && !isStediPayerId(payerId)) {
+            throw new Error('Correct the Stedi payer ID before saving.');
+        }
+        const coverageType = !formData.typeSelected && formData.storedType
+            ? formData.storedType
+            : type && { coding: [{ system: type.system, code: type.code, display: type.display }], text: type.display };
 
         const classEntries: Coverage['class'] = [];
         if (!isNoPayer && groupNumber) {
@@ -211,18 +231,11 @@ export const useCoverageService = () => {
             status: isNoPayer ? 'active' : ((status as Coverage['status']) || 'active'),
             beneficiary: createReferenceObject('Patient', patient.id as string),
             subscriber: createReferenceObject('Patient', patient.id as string),
-            // A REFERENCE CARRYING ONLY A `display` - which is valid FHIR and means exactly what is
-            // true here: we know the insurer's NAME and we have not resolved it to a resource.
-            // No `reference: Organization/...`. Writing one would create an insurer as an Organization,
-            // and insurers are not care organizations - they then surface in every provider picker in
-            // the product. The old dropdown was what created them.
-            // `payor` is 1..* in R4, and a display-only reference satisfies that honestly.
+            // Keep the insurer name and its optional routing identifier on the same logical reference.
             payor: isNoPayer
                 ? [{ reference: `Patient/${patient.id}`, display: 'Self' }]
-                : payorName.trim() ? [{ display: payorName.trim() }] : [],
-            ...(type && {
-                type: { coding: [{ system: type.system, code: type.code, display: type.display }], text: type.display }
-            }),
+                : writeCoveragePayors(payorName, payerId, formData.savedPayors, formData.stediPayerConflict),
+            ...(coverageType && { type: coverageType }),
             ...(!isNoPayer && subscriberId && { subscriberId }),
             ...(!isNoPayer && relationship && {
                 relationship: { coding: [{ system: relationship.system, code: relationship.code, display: relationship.display }], text: relationship.display }
@@ -244,15 +257,13 @@ export const useCoverageService = () => {
     const transformFromFhirCoverage = useCallback((coverage: Coverage): CoverageFormData => {
         const groupClass = coverage.class?.find(c => c.type?.coding?.[0]?.code === 'group');
         const planClass = coverage.class?.find(c => c.type?.coding?.[0]?.code === 'plan');
-        const payorRef = coverage.payor?.[0];
-        // READS BOTH SHAPES ON PURPOSE. Coverage written before this change carries
-        // `reference: Organization/...` with the insurer's name in `display`, and the name is the part
-        // that matters - so an existing record still shows the right insurer without a migration.
-        // We never write a reference again; we just do not lose what is already there.
-        const payorName = payorRef?.display?.trim() ?? '';
+        const payer = readCoveragePayerDraft(coverage.payor);
+        const payorName = payer.savedPayors[0]?.display?.trim() ?? '';
 
         return {
             status: coverage.status || 'active',
+            storedType: coverage.type,
+            storedTypeVersion: coverage.meta?.versionId,
             type: coverage.type?.coding?.[0]
                 ? {
                     code: coverage.type.coding[0].code || '',
@@ -273,6 +284,7 @@ export const useCoverageService = () => {
             // "Self" is the sentinel the no-payer branch writes, not an insurer anybody typed -
             // echoing it back into the field would put the word "Self" in the insurance-company box.
             payorName: payorName === 'Self' ? '' : payorName,
+            ...payer,
             groupNumber: groupClass?.value || '',
             planName: planClass?.value || '',
             order: (coverage.order ?? 1).toString(),
@@ -283,7 +295,7 @@ export const useCoverageService = () => {
     const getCoverageDisplay = useCallback((coverage: Coverage): string => {
         if (isUninsuredCoverage(coverage)) return 'Uninsured';
         if (isSelfPayCoverage(coverage)) return 'Self Pay';
-        const payorName = coverage.payor?.[0]?.display || 'Unknown Payer';
+        const payorName = readCoveragePayerDraft(coverage.payor).savedPayors[0]?.display || 'Unknown Payer';
         const planClass = coverage.class?.find(c => c.type?.coding?.[0]?.code === 'plan');
         return `${payorName}${planClass?.value ? ` — ${planClass.value}` : ''}`;
     }, []);
@@ -319,8 +331,8 @@ export const useCoverageService = () => {
 
 const CoverageServiceContext = createContext<ReturnType<typeof useCoverageService> | undefined>(undefined);
 
-export const CoverageServiceProvider = ({ children }: { children: ReactNode }) => {
-    const coverageService = useCoverageService();
+export const CoverageServiceProvider = ({ children, billingScope }: { children: ReactNode; billingScope?: BillingCoverageScope }) => {
+    const coverageService = useCoverageService(billingScope);
     return (
         <CoverageServiceContext.Provider value={coverageService}>
             {children}

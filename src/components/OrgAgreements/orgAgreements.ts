@@ -14,6 +14,8 @@ import {
     ConsentInstrumentId,
 } from '../../config/consentInstruments';
 
+export const PRACTICE_AGREEMENTS_LABEL = 'Practice agreements';
+
 /**
  * The order the notice lists them in, taken from the drawing.
  *

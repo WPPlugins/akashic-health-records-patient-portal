@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "../../../components/ui/alert-dialog.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { HttpError } from "../../../services/HttpService.tsx";
 import {
@@ -47,7 +51,7 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
   const ended = useRef(false);
   const lives = useSaveScope(opening, () => { ended.current = true; setRetired(true); });
   const callScope = useRef<RecordsCallScope>();
-  const { listImports, startImport, getImport, decideCandidate } = useRecordsService(() => callScope.current);
+  const { listImports, startImport, getImport, decideCandidate, declineRemainingCandidates } = useRecordsService(() => callScope.current);
   const [record, setRecord] = useState<RecordsImport>();
   const [candidates, setCandidates] = useState<ImportCandidate[]>([]);
   // The import and attempt the items on screen were read for; another reading's items are never offered under this one.
@@ -61,6 +65,11 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
   // Only the matched patient's own birth date, and only while that patient is the one open here.
   const birthDate = useSubjectBirthDate(request.patient ? { subject: { reference: `Patient/${request.patient.id}` } } : undefined);
   const [busy, setBusy] = useState<string>();
+  const [bulkProgress, setBulkProgress] = useState(0);
+  const [bulkComplete, setBulkComplete] = useState<string>();
+  const bulkRunning = useRef(false);
+  const mayWorkNow = useRef(mayWork);
+  mayWorkNow.current = mayWork;
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   // A refused decision is said in its own item's row, where the person pressed the button.
@@ -248,7 +257,7 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
   };
 
   const decide = async (candidate: ImportCandidate, choice: Pick<CandidateDecision, "decision" | "edits" | "confirmed" | "acknowledged">) => {
-    if (!record || itemsOf !== readingOf(record)) return;
+    if (!record || itemsOf !== readingOf(record) || bulkRunning.current) return;
     const operationId = operationFor(candidate.candidateId, JSON.stringify(choice) + candidate.version + candidate.digest);
     setBusy(candidate.candidateId);
     setError(undefined);
@@ -283,6 +292,45 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
       } else if (failure instanceof HttpError && failure.status < 500 && !failure.awsErrorType && body?.message) setNotice(body.message);
       else failed(failure, "That item was not confirmed. Try again; it will not be added twice.");
     } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const declineRest = async () => {
+    if (!record || record.state !== "ready" || itemsOf !== readingOf(record) || busy || pagingNow.current
+      || bulkRunning.current || !mayWorkNow.current) return;
+    const { importId, attempt, version } = record;
+    const review = readingOf(record) + "#" + version;
+    const operationId = operationFor("decline-rest", review);
+    bulkRunning.current = true;
+    setBusy("decline-rest");
+    setBulkProgress(0);
+    setError(undefined);
+    setNotice(undefined);
+    setRefusedOn({});
+    let cursor: string | undefined;
+    let processed = 0;
+    try {
+      do {
+        if (!mayWorkNow.current) return;
+        const turn = await owned(() => declineRemainingCandidates(request.requestId, importId, {
+          attempt, expectedVersion: version, operationId, ...(cursor ? { cursor } : {}),
+        }), true, SAVE_DEADLINE_MS);
+        if (!turn) return;
+        if (turn.cursor && (turn.cursor === cursor || turn.processed < 1)) throw new Error("Some items may still need a decision. Review the list and try again.");
+        processed += turn.processed;
+        setBulkProgress(processed);
+        cursor = turn.cursor;
+      } while (cursor);
+      delete pending.current["decline-rest"];
+      setBulkComplete(review);
+      await loadItems(importId);
+      setNotice("Remaining items declined.");
+    } catch (failure) {
+      if (mayWorkNow.current) await loadItems(importId);
+      failed(failure, "Some items may still need a decision. Review the list and try again.");
+    } finally {
+      bulkRunning.current = false;
       setBusy(undefined);
     }
   };
@@ -354,16 +402,42 @@ const ImportReviewOpening = ({ request, intake, mayWork, opening }: Props & { op
               {mayWork && <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void begin()}>Read again</Button>}
             </div>
           )}
+          {mayWork && bulkComplete !== readingOf(record) + "#" + record.version && (nextPage || candidates.some((item) => item.decision === "pending")) && (
+            <div className="records-actions">
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button className="btn btn-blue-ghost" disabled={Boolean(busy) || paging}>Decline the rest</Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Decline the remaining items?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      This declines every item from this original that still needs a decision, including items on later pages.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction variant="destructive" onClick={() => void declineRest()}>Decline remaining items</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+              {busy === "decline-rest" && (
+                <p className="records-note" role="status">
+                  Declining remaining items. {bulkProgress > 0 && `Checked ${bulkProgress} items so far.`}
+                </p>
+              )}
+            </div>
+          )}
           <ul className="records-import__list">
             {candidates.map((candidate) => (
-              <ImportCandidateRow key={candidate.candidateId} candidate={candidate} blocked={blocked} refused={refusedOn[candidate.candidateId]} birthDate={birthDate} mayDecide={mayWork}
+              <ImportCandidateRow key={candidate.candidateId} candidate={candidate} blocked={blocked} refused={refusedOn[candidate.candidateId]} birthDate={birthDate} mayDecide={mayWork && busy !== "decline-rest"}
                 busy={busy === candidate.candidateId} onDecide={(choice) => void decide(candidate, choice)} />
             ))}
           </ul>
           {nextPage && (
             <div className="records-actions">
               <p className="records-note">Showing {candidates.length} of {record.counts?.candidates ?? candidates.length}.</p>
-              <Button className="btn btn-blue-ghost" disabled={paging} onClick={() => void loadMore()}>
+              <Button className="btn btn-blue-ghost" disabled={paging || busy === "decline-rest"} onClick={() => void loadMore()}>
                 {paging && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}More records to review
               </Button>
             </div>

@@ -36,15 +36,9 @@ export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
     resolved: "Resolved",
 };
 
-/**
- * Only three Badge variants read reliably in this app - `default`, `destructive` and `outline`.
- * `secondary` is the one this app already had to repair at the token level once, and a ghost/link
- * badge is not a status chip. `answered` is the state most worth the reader's eye here: a contractor
- * has replied and the ball is back with the practice, so it takes the strongest variant available.
- */
-export const TICKET_STATUS_VARIANT: Record<TicketStatus, "default" | "destructive" | "outline"> = {
+export const TICKET_STATUS_VARIANT: Record<TicketStatus, "default" | "success" | "outline"> = {
     open: "outline",
-    answered: "destructive",
+    answered: "success",
     resolved: "default",
 };
 
@@ -62,7 +56,7 @@ export type TicketHolder = "contractor" | "akashic";
  * the opened ticket both need this, not just one of them.
  */
 export const TICKET_HOLDER_LABELS: Record<TicketHolder, string> = {
-    contractor: "Your contractor",
+    contractor: "Practice support",
     akashic: "Akashic support",
 };
 

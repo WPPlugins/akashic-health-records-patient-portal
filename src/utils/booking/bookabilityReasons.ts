@@ -41,7 +41,8 @@ export type BookabilityBlocker =
   // Band 3 — does it yield times?
   | 'BLOCK_NO_HOURS'
   | 'BLOCK_NO_PLANNING_HORIZON'
-  | 'BLOCK_HORIZON_EXPIRED';
+  | 'BLOCK_HORIZON_EXPIRED'
+  | 'BLOCK_NO_ONLINE_START';
 
 // Config that is silently BROADER than the org probably intended. These are NOT errors and are NOT being
 // removed - they are what lets a small practice skip steps. They are reported because they are invisible.
@@ -70,6 +71,7 @@ export const BLOCKER_ORDER: readonly BookabilityBlocker[] = [
   'BLOCK_NO_HOURS',
   'BLOCK_NO_PLANNING_HORIZON',
   'BLOCK_HORIZON_EXPIRED',
+  'BLOCK_NO_ONLINE_START',
 ] as const;
 
 // THE DISTINCTION THAT KEEPS THIS HONEST: a GAP is something missing or broken; a BY-DESIGN blocker is a

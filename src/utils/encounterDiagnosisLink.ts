@@ -1,4 +1,38 @@
-import type { Encounter, Reference } from 'fhir/r4';
+import type { Condition, Encounter, Reference } from 'fhir/r4';
+
+export type CoordinateDiagnosisLink = (
+    condition: Condition,
+    link: () => Promise<{ before?: Encounter; saved: Encounter }>,
+) => Promise<void>;
+
+export interface VisitDiagnosisCreation {
+    encounter: Encounter;
+    coordinateLink?: CoordinateDiagnosisLink;
+}
+
+type DiagnosisRow = { condition?: { reference?: Reference | null }[] | null; use?: unknown; rank?: unknown };
+
+export function draftWithSavedDiagnosis(
+    draft: Record<string, unknown>, savedForm: Record<string, unknown>, rowIndex: number, reference: string,
+): Record<string, unknown> {
+    const rows = Array.isArray(draft.diagnosis) ? draft.diagnosis as DiagnosisRow[] : [];
+    const savedRows = Array.isArray(savedForm.diagnosis) ? savedForm.diagnosis as DiagnosisRow[] : [];
+    const matches = (row: DiagnosisRow) => row.condition?.some(link => link.reference?.reference === reference);
+    const linked = savedRows.find(matches);
+    if (!linked || rows.some(matches)) return { ...draft, meta: savedForm.meta };
+    const row = rows[rowIndex];
+    // The empty row launched the modal. Keep any draft role/rank, and never replace another diagnosis.
+    const replace = row && !row.condition?.some(link => link.reference?.reference);
+    const diagnosis = replace
+        ? rows.map((item, index) => index === rowIndex ? {
+            ...item,
+            condition: linked.condition,
+            use: item.use ?? linked.use,
+            rank: item.rank == null || item.rank === '' ? linked.rank : item.rank,
+        } : item)
+        : [...rows, linked];
+    return { ...draft, meta: savedForm.meta, diagnosis };
+}
 
 /**
  * Add a diagnosis to a visit, or say there is nothing to add.

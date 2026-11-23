@@ -12,6 +12,7 @@ import {
 import { FhirHealthcareService } from '../components';
 import { useFhirHealthcareServiceTargetedBroadcast } from '../hooks';
 import { preserveHealthcareServiceExtensions } from '../config/healthcareServiceExtensions';
+import { applyServiceDefaultDuration, visitLengthMinutesOf, visitLengthValuesOf } from '../config/appointmentDuration';
 import { describeWriteFailure } from '../utils/fetchFailureMessage';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
 import { defaultHoursRows } from '../utils/defaultHoursRows';
@@ -48,7 +49,7 @@ export const HealthcareServiceModal: React.FC<HealthcareServiceModalProps> = ({
     const [photo, setPhoto] = useState<Attachment | undefined>();
 
     const isNew = !healthcareService;
-    const modalTitle = title || `${isNew ? 'Create' : 'Edit'} Healthcare Service`;
+    const modalTitle = title || (isNew ? 'Add a service' : 'Edit service');
 
     const methods = useForm({
         defaultValues: {
@@ -74,7 +75,8 @@ export const HealthcareServiceModal: React.FC<HealthcareServiceModalProps> = ({
             telecom: [],
             endpoint: [],
             photo: null,
-            identifier: []
+            identifier: [],
+            ...visitLengthValuesOf(undefined),
         }
     });
 
@@ -88,7 +90,7 @@ export const HealthcareServiceModal: React.FC<HealthcareServiceModalProps> = ({
 
     const init = useCallback((healthcareService: HealthcareService) => {
         const { photo: healthcareServicePhoto, formData } = transformFromFhirHealthcareService(healthcareService);
-        reset(formData);
+        reset({ ...formData, ...visitLengthValuesOf(healthcareService) });
         setPhoto(healthcareServicePhoto);
     }, [transformFromFhirHealthcareService, reset]);
 
@@ -111,7 +113,7 @@ export const HealthcareServiceModal: React.FC<HealthcareServiceModalProps> = ({
 
     const onSubmit = async (data: any) => {
         if (!wpOrganization.current) {
-            const errorMsg = 'Organization information is missing. Please try again.';
+            const errorMsg = 'We could not find your practice. Try again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
@@ -125,22 +127,26 @@ export const HealthcareServiceModal: React.FC<HealthcareServiceModalProps> = ({
             let result: HealthcareService;
 
             if (isNew) {
-                result = await createHealthcareService(transformToFhirHealthcareService(data, photo, wpOrganization.current as Organization));
+                result = await createHealthcareService(applyServiceDefaultDuration(
+                    transformToFhirHealthcareService(data, photo, wpOrganization.current as Organization),
+                    visitLengthMinutesOf(data),
+                ));
             } else {
                 // The transform emits no `extension`; carry the existing service's extensions
                 // (duration, self-bookable, price) through so this edit doesn't wipe them.
-                result = await updateHealthcareService(
+                result = await updateHealthcareService(applyServiceDefaultDuration(
                     preserveHealthcareServiceExtensions(
                         {
                             id: healthcareService?.id,
                             ...transformToFhirHealthcareService(data, photo)
                         },
                         healthcareService
-                    )
-                );
+                    ),
+                    visitLengthMinutesOf(data),
+                ));
             }
 
-            const successMsg = `Healthcare service ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMsg = isNew ? 'Service added.' : 'Service saved.';
             setSuccess(successMsg);
             onSuccess?.(result);
 
@@ -150,7 +156,7 @@ export const HealthcareServiceModal: React.FC<HealthcareServiceModalProps> = ({
             }, 1500);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} healthcare service:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} healthcare service`);
+            const errorMsg = describeWriteFailure(err, `We could not ${isNew ? 'add' : 'save'} this service`);
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {

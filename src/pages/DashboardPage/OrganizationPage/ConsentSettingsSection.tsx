@@ -430,8 +430,7 @@ const AgreementEditor = ({
                     <h4 className="text-sm font-medium text-ink">What patients read now</h4>
                     {effective && !previewFailed && (
                         <p className="ak-field-help" data-testid={`agreement-preview-source-${instrument}`}>
-                            {effective.version === 0 ? 'Platform default wording' : "Your practice's wording"}
-                            {` · version ${effective.version}`}
+                            {effective.version === 0 ? "Akashic's standard wording" : `Your practice's wording · version ${effective.version}`}
                         </p>
                     )}
                     <div

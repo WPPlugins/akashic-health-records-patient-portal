@@ -7,14 +7,14 @@ export interface AppointmentWhere {
 }
 
 /** Where a visit happens, from the practice Locations it names; nothing when none is known. */
-export const appointmentWhere = (appointment: Appointment, locations: Location[]): AppointmentWhere | undefined => {
+export const appointmentWhere = (appointment: Appointment, locations: Location[], desk = false): AppointmentWhere | undefined => {
     const named = (appointment.participant ?? [])
         .map((participant) => participant.actor?.reference)
         .filter((reference): reference is string => Boolean(reference?.startsWith('Location/')))
         .map((reference) => locations.find((location) => location.id === reference.slice('Location/'.length)))
         .filter((location): location is Location => Boolean(location));
-    const virtual = named.find(isVirtualLocation);
-    if (virtual) return { label: 'Telehealth', virtual: true };
+    if (named.some(isVirtualLocation)) return { label: desk ? 'Video' : 'Telehealth', virtual: true };
+    if (desk) return undefined;
     const site = named.find((location) => Boolean(location.name?.trim()));
     return site ? { label: (site.name as string).trim(), virtual: false } : undefined;
 };

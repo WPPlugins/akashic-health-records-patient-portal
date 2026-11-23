@@ -21,7 +21,7 @@ export const connectionRecoveryWords = (connection: RecordsConnection): string |
     return "Access ran out. Connect again before reading records.";
   if (connection.reconnectReason === "renewal-unknown")
     return "We could not renew access. Connect again before reading records.";
-  if (connection.reconnectReason === "credentials-unusable")
+  if (connection.reconnectReason === "credentials-unusable" || connection.reconnectReason === "refresh-invalid-grant")
     return "Access to this health system ended. Connect again before reading records.";
   if (connection.reconnectReason === "registration-changed")
     return "The setup between Akashic and this health system changed. Connect again before reading records.";
@@ -110,6 +110,10 @@ export const withdrawalOwed = (connection: RecordsConnection): boolean => connec
 /** Replaced by one that is listed and connected: that one is in use, and switching this one off is still owed. */
 export const replacedInUse = (connection: RecordsConnection, listed: readonly RecordsConnection[]): boolean =>
   Boolean(connection.replacing) && listed.some((other) => other.connectionId === connection.replacing && other.status === "connected");
+
+export const canReconnect = (connection: RecordsConnection, listed: readonly RecordsConnection[]): boolean =>
+  (connection.status === "needs-reconnect" || (connection.status === "connected" && connection.identity?.action === "reconnect"))
+  && !replacedInUse(connection, listed);
 
 export const REPLACED_IN_USE = "A new connection to this system is in use. Switch this one off to finish replacing it.";
 

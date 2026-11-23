@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
 import { EarlierSaveNotice } from '../../../../components/EarlierSaveNotice/EarlierSaveNotice';
 import { useEffect, useRef, useState } from "react";
 import { isRecordChanged } from '../../../../utils/recordChanged';
@@ -23,11 +24,14 @@ import { useGoalRows, type GoalListItem } from "./useGoalRows";
 import { mayEditRecord } from '../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../utils/seatStanding';
 import { useIsPhoneWidth } from '../../../../hooks/useIsPhoneWidth';
+import { caregiverRecordSubject } from '../../../../utils/caregiverRecordSubject';
 import "./Goals.css";
 
 const Goals = () => {
   const navigate = useNavigate();
-  const { userRole, USER_ROLES, practitionerRoles } = useAuthServiceContext();
+  const { userRole, USER_ROLES, practitionerRoles, actingAs } = useAuthServiceContext();
+  const subject = caregiverRecordSubject(actingAs);
+  const noActiveGoals = subject ? `No active health goals for ${subject}.` : undefined;
   const seatStanding = useSeatStanding();
   const viewerIsPatient = useViewerIsPatient();
   const { loading: goalsLoading, error, attempted, goalsList, loadGoals, uncheckedGoals = [], recheckGoal } = useFhirGoals();
@@ -309,7 +313,7 @@ const Goals = () => {
           <ChevronLeft className="size-4" aria-hidden="true" />
           All goals
         </button>
-        <h1 className="ahr-view-title">Goals</h1>
+        <h1 className="ahr-view-title">{PATIENT_PAGE_LABELS.goals}</h1>
         {/* The same order as the laptop: the drawn view, then the fields and their history. */}
         {uncheckedNotice(selectedGoal)}
         {goalDetail}
@@ -323,7 +327,7 @@ const Goals = () => {
       <div className={viewerIsPatient ? "ak-gl__head" : "ak-gl-staff__head"}>
         <div className={viewerIsPatient ? "mb-2 lg:mb-0 sm:mb-0" : undefined}>
           {/* The staff chart's band and trail already name the page, so its deck draws no title here. */}
-          {viewerIsPatient ? <h1 className="ahr-view-title">Goals</h1> : <h2 className="sr-only">Goals</h2>}
+          {viewerIsPatient ? <h1 className="ahr-view-title">{PATIENT_PAGE_LABELS.goals}</h1> : <h2 className="sr-only">Goals</h2>}
         </div>
         <div className="flex justify-end text-end">
           {/* SAID, NOT WITHHELD. A control that simply disappears reads as a broken screen or as a
@@ -400,9 +404,9 @@ const Goals = () => {
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
           <p className="text-lg font-bold">No goals found</p>
           <p>
-            {viewerIsPatient
+            {noActiveGoals ?? (viewerIsPatient
               ? 'You have no active health goals.'
-              : "No health goals yet. Add a goal for this patient's care."}
+              : "No health goals yet. Add a goal for this patient's care.")}
           </p>
         </div>
       ) : loading ? (
@@ -453,7 +457,7 @@ const Goals = () => {
                   </div>
                   {shownItems.length > 0
                     ? renderSection('', shownItems)
-                    : <p className="ak-gl__none">{showing === 'reached' ? 'No goal has been reached yet.' : 'Nothing you are working towards right now.'}</p>}
+                    : <p className="ak-gl__none">{showing === 'reached' ? 'No goal has been reached yet.' : noActiveGoals ?? 'Nothing you are working towards right now.'}</p>}
                 </div>
                 <div className="ak-gl__col">
                   {paneItem && (

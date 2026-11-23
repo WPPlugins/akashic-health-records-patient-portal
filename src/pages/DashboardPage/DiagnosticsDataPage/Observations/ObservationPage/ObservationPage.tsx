@@ -400,7 +400,7 @@ const EditObservationPage: React.FC = () => {
     const settleEarlier = async (outcome: Promise<EarlierOutcome>) => {
         const result = await outcome;
         if (result?.saved) navigate('..', { relative: 'path' });
-        else if (result) setError('The earlier save was not accepted, so nothing from it was saved.');
+        else if (result) setError('Your last save did not go through. Nothing from it was saved.');
     };
 
     const onSubmit = async (data: any) => {

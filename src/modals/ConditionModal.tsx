@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Flex, FlexItem } from '../components/ui/flex';
 import { DismissibleAlert } from '../components/ui/dismissible-alert';
-import { Modal } from '../components/ui/wp-modal-shim';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { useOverlayPresentation } from '../lib/overlayPresentation';
 import { useForm, FormProvider } from 'react-hook-form';
 import { Condition, Encounter } from 'fhir/r4';
 import {
@@ -13,10 +13,11 @@ import {
 } from '../services';
 import { FhirCondition } from '../components';
 import { useFhirConditionTargetedBroadcast } from '../hooks';
-import { describeWriteFailure } from '../utils/fetchFailureMessage';
-import { DiagnosisVisitLinkError, DIAGNOSIS_NOT_LINKED_MESSAGE } from '../services/ConditionService';
+import { describeConditionWriteFailure, describeWriteFailure } from '../utils/fetchFailureMessage';
+import { DiagnosisVisitLinkError, DIAGNOSIS_NOT_LINKED_MESSAGE, PROBLEM_LIST_CATEGORY } from '../services/ConditionService';
 import { invalidSubmitMessage } from '../utils/forms/invalidSubmitMessage';
 import { activeEncounterDefault } from '../utils/activeEncounterDefault';
+import type { VisitDiagnosisCreation } from '../utils/encounterDiagnosisLink';
 import { isSaveRetired, outcomeUnknown, useSaveScope, TIMED_OUT_MAY_HAVE_SAVED } from '../utils/saveOperation';
 
 interface ConditionModalProps {
@@ -26,6 +27,7 @@ interface ConditionModalProps {
     onSuccess?: (condition: Condition) => void;
     onError?: (error: string) => void;
     title?: string;
+    visitDiagnosis?: VisitDiagnosisCreation;
 }
 
 export const ConditionModal: React.FC<ConditionModalProps> = ({
@@ -34,7 +36,8 @@ export const ConditionModal: React.FC<ConditionModalProps> = ({
                                                                   condition,
                                                                   onSuccess,
                                                                   onError,
-                                                                  title
+                                                                  title,
+                                                                  visitDiagnosis
                                                               }) => {
     const { currentUser } = useAuthServiceContext();
     const { patientState, encounterState } = usePatientServiceContext();
@@ -85,9 +88,10 @@ export const ConditionModal: React.FC<ConditionModalProps> = ({
      * first committed frame; a field that renders empty and then fills in is the same defect with a
      * shorter duration.
      */
+    const defaultEncounter = visitDiagnosis?.encounter ?? encounterState;
     const activeEncounterReference = activeEncounterDefault(
-        encounterState,
-        (id) => createReferenceObject('Encounter', id, getEncounterDisplay(encounterState as Encounter)),
+        defaultEncounter,
+        (id) => createReferenceObject('Encounter', id, getEncounterDisplay(defaultEncounter as Encounter)),
     );
 
     const baseCondition = {
@@ -149,7 +153,7 @@ export const ConditionModal: React.FC<ConditionModalProps> = ({
             }
         } else if (conditionProfile === 'us-core-condition-problems-health-concerns') {
             if (isNew) {
-                reset({ ...baseCondition, ...usCoreConditionProblemsHealthConcernsProfile });
+                reset({ ...baseCondition, ...usCoreConditionProblemsHealthConcernsProfile, category: [PROBLEM_LIST_CATEGORY] });
             }
         }
     }, [conditionProfile, reset]);
@@ -191,7 +195,10 @@ export const ConditionModal: React.FC<ConditionModalProps> = ({
             let result: Condition;
 
             if (isNew) {
-                result = await operation.step(() => createCondition(transformToFhirCondition(data, patientState, encounterState, currentUser?.fhir), operation.transport), true);
+                result = await operation.step(() => createCondition(
+                    transformToFhirCondition(data, patientState, defaultEncounter, currentUser?.fhir),
+                    operation.transport, visitDiagnosis?.coordinateLink,
+                ), true);
             } else {
                 result = await operation.step(() => updateCondition({
                     id: condition?.id,
@@ -231,7 +238,7 @@ export const ConditionModal: React.FC<ConditionModalProps> = ({
             }
 
             console.error(`Error ${isNew ? 'creating' : 'updating'} condition:`, err);
-            const errorMsg = describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} condition`);
+            const errorMsg = describeConditionWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} condition`);
             setError(errorMsg);
             onError?.(errorMsg);
         } finally {
@@ -247,7 +254,7 @@ export const ConditionModal: React.FC<ConditionModalProps> = ({
         setSubmitting(true);
         setError(undefined);
         try {
-            await operation.step(() => linkDiagnosisToItsEncounter(stored, operation.transport), true);
+            await operation.step(() => linkDiagnosisToItsEncounter(stored, operation.transport, visitDiagnosis?.coordinateLink), true);
             setUnlinked(undefined);
             setSuccess('The diagnosis is now linked to this visit.');
             closing.current = setTimeout(() => {
@@ -264,88 +271,88 @@ export const ConditionModal: React.FC<ConditionModalProps> = ({
         }
     };
 
+    // A phone sheet spans the screen; the desktop width would pin it short.
+    const sheet = useOverlayPresentation() === 'sheet';
     if (!isOpen) return null;
 
     return (
-        <Modal
-            title={modalTitle}
-            onRequestClose={onClose}
-            size="large"
-            style={{ maxWidth: '900px' }}
-            headerActions={[
-                <Flex justify="end">
-                    <FlexItem>
-                        {/* NOTHING VALIDATES THIS FORM, so `handleSubmit` submits whatever is there -
-                            including nothing at all. Measured on staging: with no profile chosen, Create
-                            wrote a Condition carrying only subject, recorder and encounter - no `code`,
-                            no `clinicalStatus`, no `verificationStatus` - the dialog closed, and a
-                            diagnosis with no diagnosis in it landed on the patient's clinical record.
-                            The screen then read "No problems recorded yet", so nothing on it disagreed.
-
-                            The profile is what DECIDES the fields: until one is picked the form renders
-                            none, so there is no field for a validation rule to hang off and nothing for
-                            `shouldFocusError` to send the eye to. That is why this is checked here
-                            rather than as a rule - it is a precondition of the form existing, not a
-                            missing value inside it.
-
-                            Reported, not disabled. A greyed-out Create says a clinician did something
-                            wrong without saying what, and the fix on this card is a report on failure
-                            rather than another silent gate. */}
-                        {unlinked ? (
-                            <button type="button" className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
-                                    onClick={() => void linkToVisit()} disabled={submitting}>
-                                Link to this visit
-                            </button>
-                        ) : (
-                        <button
-                            type="button"
-                            className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
-                            onClick={() => {
-                                if (isNew && !conditionProfile) {
-                                    setSuccess(undefined);
-                                    setError(
-                                        'Choose what kind of diagnosis this is first — use "Select condition'
-                                        + ' profile" below. Nothing has been saved.',
-                                    );
-                                    return;
-                                }
-                                void handleSubmit(onSubmit, onInvalid)();
-                            }}
-                            disabled={submitting || (isNew && createUnconfirmed)}
-                        >
-                            {isNew ? 'Create' : 'Update'}
-                        </button>
+        <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+            <DialogContent className="sm:max-w-3xl" style={sheet ? undefined : { maxWidth: '900px' }} aria-describedby={undefined}>
+                <DialogHeader>
+                    <DialogTitle className="pr-8">{modalTitle}</DialogTitle>
+                </DialogHeader>
+                <FormProvider {...methods}>
+                    <form>
+                        {success && (
+                            <DismissibleAlert status="success" onDismiss={() => setSuccess(undefined)} className="mb-4">
+                                {success}
+                            </DismissibleAlert>
                         )}
-                    </FlexItem>
-                </Flex>
-            ]}
-        >
-            <FormProvider {...methods}>
-                <form>
-                    {success && (
-                        <DismissibleAlert status="success" onDismiss={() => setSuccess(undefined)} className="mb-4">
-                            {success}
-                        </DismissibleAlert>
-                    )}
 
+                        <div style={{ paddingBottom: 16 }}>
+                            <FhirCondition isNew={isNew}
+                                           visitEncounter={visitDiagnosis?.encounter}
+                                           conditionProfile={conditionProfile}
+                                           onConditionProfileSelect={(profile: string) => setConditionProfile(profile)}
+                                           elevated={false}
+                                           disabled={submitting}
+                                           enableInlineActions={false}/>
+                        </div>
+                    </form>
+                </FormProvider>
+                {/* After the fields, as every other save in the product. Feedback sits inside the sticky footer
+                    so a phone sheet cannot scroll the footer over it. */}
+                <DialogFooter className="flex-col sm:flex-col">
                     {error && (
-                        <DismissibleAlert status="error" onDismiss={() => setError(undefined)} className="mb-4">
+                        <DismissibleAlert status="error" onDismiss={() => setError(undefined)}>
                             {error}
                         </DismissibleAlert>
                     )}
+                    {unlinked && <p role="alert" className="text-sm">{DIAGNOSIS_NOT_LINKED_MESSAGE}</p>}
+                    <div className="flex flex-col sm:flex-row sm:justify-end">
+                    {/* NOTHING VALIDATES THIS FORM, so `handleSubmit` submits whatever is there -
+                        including nothing at all. Measured on staging: with no profile chosen, Create
+                        wrote a Condition carrying only subject, recorder and encounter - no `code`,
+                        no `clinicalStatus`, no `verificationStatus` - the dialog closed, and a
+                        diagnosis with no diagnosis in it landed on the patient's clinical record.
+                        The screen then read "No problems recorded yet", so nothing on it disagreed.
 
-                    {unlinked && <p role="alert" className="mb-4 text-sm">{DIAGNOSIS_NOT_LINKED_MESSAGE}</p>}
+                        The profile is what DECIDES the fields: until one is picked the form renders
+                        none, so there is no field for a validation rule to hang off and nothing for
+                        `shouldFocusError` to send the eye to. That is why this is checked here
+                        rather than as a rule - it is a precondition of the form existing, not a
+                        missing value inside it.
 
-                    <div style={{ paddingBottom: 16 }}>
-                        <FhirCondition isNew={isNew}
-                                       conditionProfile={conditionProfile}
-                                       onConditionProfileSelect={(profile: string) => setConditionProfile(profile)}
-                                       elevated={false}
-                                       disabled={submitting}
-                                       enableInlineActions={false}/>
+                        Reported, not disabled. A greyed-out Create says a clinician did something
+                        wrong without saying what, and the fix on this card is a report on failure
+                        rather than another silent gate. */}
+                    {unlinked ? (
+                        <button type="button" className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
+                                onClick={() => void linkToVisit()} disabled={submitting}>
+                            Link to this visit
+                        </button>
+                    ) : (
+                    <button
+                        type="button"
+                        className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
+                        onClick={() => {
+                            if (isNew && !conditionProfile) {
+                                setSuccess(undefined);
+                                setError(
+                                    'Choose a condition type before saving. Nothing was saved.',
+                                );
+                                return;
+                            }
+                            void handleSubmit(onSubmit, onInvalid)();
+                        }}
+                        disabled={submitting || (isNew && createUnconfirmed)}
+                    >
+                        {isNew ? 'Create' : 'Update'}
+                    </button>
+                    )}
                     </div>
-                </form>
-            </FormProvider>
-        </Modal>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
     );
 };

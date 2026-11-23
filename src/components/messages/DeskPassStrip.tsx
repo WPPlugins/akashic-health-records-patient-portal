@@ -58,7 +58,7 @@ export const DeskPassStrip = ({ threadId, patientName, intendedFor, passes, staf
       )}
       {passes.map((held) => (
         <p key={held.practitionerId} className="ak-field-help">
-          {"Passed to " + (nameFor(held.practitionerId) ?? "a colleague") + ". Only staff can see this."}
+          {"Passed to " + (nameFor(held.practitionerId) ?? "a colleague") + " to read. The patient cannot see this, and the front desk still replies."}
         </p>
       ))}
       {options.length > 0 && (

@@ -1,4 +1,6 @@
 import { authSessionId, credentials } from '../services/authStorage';
+import { RETRIEVABLE_TYPES, type ImportRestart, type RecordsConnection, type RetrievableType } from '../services/RecordsConnectionsService';
+import { environment } from '../environments/environment';
 import { onViewerChange, writeThroughViewer } from './writeThroughHold';
 
 // The one-time claim and attempt id the server's callback adds when it sends the browser back to the practice's
@@ -54,7 +56,7 @@ export interface PersonalConnectionStart {
     epoch: string;
     sessionOrigin: string;
     actor: string;
-    practice?: never;
+    practice?: string;
     portal: string;
     clientId: string;
     returnOrigin: string;
@@ -62,6 +64,7 @@ export interface PersonalConnectionStart {
     opening: string;
     expiresAt: number;
     issuer?: PersonalConnectionIssuer;
+    replacesConnectionId?: string;
 }
 export interface PersonalConnectionIssuer {
     issuerId: string;
@@ -83,16 +86,25 @@ export const personalConnectionIssuer = (value: unknown): PersonalConnectionIssu
     };
 };
 export type ConnectionStart = PracticeConnectionStart | PersonalConnectionStart;
+const validConnectionId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(id);
+const importRestartOf = (retry: ImportRestart | undefined): ImportRestart | undefined =>
+    retry && validConnectionId(retry.connectionId)
+        && Array.isArray(retry.types) && retry.types.length > 0 && retry.types.length <= RETRIEVABLE_TYPES.length
+        && retry.types.every(type => RETRIEVABLE_TYPES.includes(type)) && new Set(retry.types).size === retry.types.length
+        ? { connectionId: retry.connectionId, types: [...retry.types] } : undefined;
+
 const sanitizedPersonalStart = (value: PersonalConnectionStart): PersonalConnectionStart | undefined => {
     if (value?.schema !== 2 || value.scope?.kind !== 'personal' || !value.scope.patientId || value.actor !== 'Patient/' + value.scope.patientId
         || !/^[A-Za-z0-9_-]{16,80}$/.test(value.attemptId) || !Number.isFinite(value.expiresAt)
         || [value.epoch, value.sessionOrigin, value.portal, value.clientId, value.returnOrigin, value.returnPath, value.opening].some(part => typeof part !== 'string' || !part)
+        || (value.practice !== undefined && !/^[A-Za-z0-9.-]{1,64}$/.test(value.practice))
         || !/^https:\/\//.test(value.returnOrigin)) return undefined;
     const issuer = personalConnectionIssuer(value.issuer);
     return { schema: 2, scope: { kind: 'personal', patientId: value.scope.patientId }, actor: value.actor, attemptId: value.attemptId,
         epoch: value.epoch, sessionOrigin: value.sessionOrigin, portal: value.portal, clientId: value.clientId,
         returnOrigin: value.returnOrigin, returnPath: value.returnPath, opening: value.opening, expiresAt: value.expiresAt,
-        ...(issuer ? { issuer } : {}) };
+        ...(value.practice ? { practice: value.practice } : {}), ...(issuer ? { issuer } : {}),
+        ...(validConnectionId(value.replacesConnectionId) ? { replacesConnectionId: value.replacesConnectionId } : {}) };
 };
 
 
@@ -110,18 +122,46 @@ const STARTS = 'akashic_connection_starts';
 const RETURNED = 'akashic_connection_return';
 let personalReturn: CapturedReturn | undefined;
 let personalCaptureViewer: string | null | undefined;
+let reconnectedImport: { start: PersonalConnectionStart; connectionId: string; types: RetrievableType[] } | undefined;
 onViewerChange(() => {
+    reconnectedImport = undefined;
     const start = personalReturn?.start;
     if (start?.schema !== 2) return;
     // A cold return may hydrate its committed viewer once; later changes retire it.
     const view = credentials().current();
-    if (start?.schema === 2 && personalCaptureViewer === null && writeThroughViewer() === start.scope.patientId + '||'
-        && authSessionId() === start.epoch && view.state === 'signed-in' && view.session.tuple.clientId === start.clientId
-        && sessionOriginOf(view.session.tuple.accessToken) === start.sessionOrigin) {
-        personalCaptureViewer = writeThroughViewer(); return;
+    const viewer = writeThroughViewer();
+    const patient = start.scope.patientId + '||';
+    if (personalCaptureViewer === null && authSessionId() === start.epoch && view.state === 'signed-in'
+        && view.session.tuple.clientId === start.clientId && sessionOriginOf(view.session.tuple.accessToken) === start.sessionOrigin) {
+        if (viewer === patient + (start.practice ?? '')) { personalCaptureViewer = viewer; return; }
+        // Patient and portal can hydrate separately on the first render after the vendor returns.
+        if (start.practice && viewer === patient) return;
     }
     personalReturn = undefined;
 });
+
+// After the return is proved, keep the request only in this page load. A reload or a later sign-in cannot start it.
+export const keepReconnectedImport = (start: PersonalConnectionStart, connection: RecordsConnection, saved?: ImportRestart): boolean => {
+    const retry = importRestartOf(saved);
+    if (!retry || retry.connectionId !== start.replacesConnectionId || start.expiresAt <= Date.now() || connection.status !== 'connected'
+        || connection.replaces !== retry.connectionId || !connection.connectionId || connection.connectionId === retry.connectionId
+        || connection.owner !== start.actor || connection.localPatient !== start.scope.patientId || connection.audience !== 'patient'
+        || !start.issuer || connection.issuerId !== start.issuer.issuerId) return false;
+    reconnectedImport = { start, connectionId: connection.connectionId, types: retry.types };
+    return true;
+};
+
+export const takeReconnectedImport = (attemptId: string, actor: string, practice?: string) => {
+    const next = reconnectedImport;
+    if (!next || next.start.attemptId !== attemptId) return undefined;
+    reconnectedImport = undefined;
+    const { start, connectionId, types } = next;
+    const view = credentials().current();
+    if (start.expiresAt <= Date.now() || start.actor !== actor || start.practice !== practice || start.epoch !== authSessionId() || start.portal !== environment.sessionPortal
+        || start.returnOrigin !== window.location.origin || view.state !== 'signed-in' || view.session.tuple.expiresAt <= Date.now()
+        || view.session.tuple.clientId !== start.clientId || sessionOriginOf(view.session.tuple.accessToken) !== start.sessionOrigin) return undefined;
+    return { connectionId, types };
+};
 const MAX_STARTS = 5;
 // This lifetime gates callback capabilities; personal status identities outlive it until settlement.
 export const CONNECTION_START_LIFETIME_MS = 15 * 60 * 1000;
@@ -263,13 +303,13 @@ export const sessionOriginOf = (accessToken: string | undefined): string | undef
     }
 };
 
-export type PersonalConnectionBinding = Pick<PersonalConnectionStart, 'actor' | 'scope' | 'epoch' | 'sessionOrigin' | 'portal' | 'clientId' | 'returnOrigin' | 'returnPath'>;
+export type PersonalConnectionBinding = Pick<PersonalConnectionStart, 'actor' | 'scope' | 'practice' | 'epoch' | 'sessionOrigin' | 'portal' | 'clientId' | 'returnOrigin' | 'returnPath'>;
 const samePersonalBinding = (start: ConnectionStart, binding: PersonalConnectionBinding): start is PersonalConnectionStart => start?.schema === 2
     && start.actor === binding.actor && start.scope?.kind === 'personal' && start.scope.patientId === binding.scope.patientId
     && start.actor === 'Patient/' + start.scope.patientId && start.epoch === binding.epoch && Boolean(start.epoch)
     && start.sessionOrigin === binding.sessionOrigin && Boolean(start.sessionOrigin) && start.portal === binding.portal
     && start.clientId === binding.clientId && Boolean(start.clientId) && start.returnOrigin === binding.returnOrigin
-    && start.returnPath === binding.returnPath && typeof start.opening === 'string' && Boolean(start.opening)
+    && start.returnPath === binding.returnPath && start.practice === binding.practice && typeof start.opening === 'string' && Boolean(start.opening)
     && typeof start.attemptId === 'string' && /^[A-Za-z0-9_-]{16,80}$/.test(start.attemptId);
 export const personalConnectionAttempts = (binding: PersonalConnectionBinding, _now = Date.now(), store = tab()): PersonalConnectionStart[] => {
     const returned = capturedConnectionReturn(store)?.start;

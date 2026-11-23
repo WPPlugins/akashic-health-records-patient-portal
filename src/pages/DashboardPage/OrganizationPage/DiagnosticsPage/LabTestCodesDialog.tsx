@@ -130,7 +130,7 @@ const Pairing = ({ connection, onClose, saveTestMappings }: {
         <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
             <DialogContent className="diagnostics-editor diagnostics-pairing">
                 <DialogHeader>
-                    <DialogTitle>{(connection.name ?? "Laboratory") + " \u00b7 catalogue & test codes"}</DialogTitle>
+                    <DialogTitle>{(connection.name ?? "Laboratory") + " \u00b7 catalog & test codes"}</DialogTitle>
                     <DialogDescription>
                         Match each test to this laboratory's order code. Electronic ordering is available only after someone reviews the match.
                     </DialogDescription>
@@ -150,7 +150,7 @@ const Pairing = ({ connection, onClose, saveTestMappings }: {
                         <TabsTrigger value="manual">Enter manually</TabsTrigger>
                     </TabsList>
                     <TabsContent value="upload" className="diagnostics-field">
-                        <Label htmlFor="lab-catalogue-file">Their catalogue, as CSV</Label>
+                        <Label htmlFor="lab-catalogue-file">Their catalog, as CSV</Label>
                         <Input id="lab-catalogue-file" type="file" accept=".csv,text/csv" onChange={(e) => void upload(e)} />
                         <p className="diagnostics-note">
                             Three columns: their order code, their test name, LOINC code. A line is matched
@@ -169,15 +169,15 @@ const Pairing = ({ connection, onClose, saveTestMappings }: {
                 {loading ? (
                     <p className="diagnostics-note diagnostics-loading">
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        {"Loading your test catalogue\u2026"}
+                        {"Loading your test catalog\u2026"}
                     </p>
                 ) : catalogueError ? (
                     <p className="ak-notice ak-notice--error" role="alert">{catalogueError}</p>
                 ) : rows.length === 0 ? (
                     <EmptyState
                         size="compact"
-                        title="Your catalogue has no laboratory test with a standard code yet."
-                        description="Add one under Our test catalogue first."
+                        title="Your catalog has no laboratory test with a standard code yet."
+                        description="Add one under Our test catalog first."
                     />
                 ) : (
                     <div className="diagnostics-pairings-scroll">

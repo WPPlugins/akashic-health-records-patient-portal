@@ -68,7 +68,7 @@ export const useOwedWork = (isPractitioner: boolean): OwedWorkState => {
     const resultsUnreadable = resultsAwaitingReview === RESULTS_UNREADABLE;
     const resultsRefused = resultsAwaitingReview === RESULTS_REFUSED;
     const resultRows = Array.isArray(resultsAwaitingReview) ? resultsAwaitingReview : undefined;
-    const { awaitingReplyRows, awaitingReplyCount, loading: messagesLoading, sendReply, dismissThread } = useOverviewMessageFeed();
+    const { awaitingReplyRows, awaitingReplyCount, loading: messagesLoading, sendReply, dismissThread, inboxRead, teamReadsIncomplete } = useOverviewMessageFeed();
     const [drafts, setDrafts] = useState<ScribeDraftSummary[] | undefined>(undefined);
     const [clock, setClock] = useState(() => Date.now());
 
@@ -142,6 +142,10 @@ export const useOwedWork = (isPractitioner: boolean): OwedWorkState => {
                 // `undefined` WHILE LOADING, not 0. The feed reports zero for "no threads" and for
                 // "still asking", and only the first of those may contribute to an all-clear.
                 messagesAwaitingReply: messagesLoading ? undefined : awaitingReplyCount,
+                messagesUnreadable: inboxRead === 'failed',
+                messagesRefused: inboxRead === 'refused',
+                // A refused team thread is as missing as a failed one.
+                messagesPartial: inboxRead === 'partial' || Boolean(teamReadsIncomplete),
                 resultsAwaitingReview: resultRows?.length,
                 resultsUnreadable,
                 resultsRefused,
@@ -149,7 +153,7 @@ export const useOwedWork = (isPractitioner: boolean): OwedWorkState => {
             },
             clock,
         ),
-        [drafts, clock, awaitingReplyCount, messagesLoading, resultRows, resultsUnreadable, resultsRefused, resultsPartial],
+        [drafts, clock, awaitingReplyCount, messagesLoading, inboxRead, teamReadsIncomplete, resultRows, resultsUnreadable, resultsRefused, resultsPartial],
     );
 
     // The SAME predicate the count came from, not a second reading of "owed". Two filters that agree

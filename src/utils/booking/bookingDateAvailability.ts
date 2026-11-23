@@ -40,6 +40,8 @@ export interface DateAvailabilityInput {
     now: Date;
     /** The appointment length being booked. A window shorter than this cannot hold it. */
     durationMinutes: number;
+    /** The last moment an appointment may start, as the time picker cuts it off. Omitted, no limit. */
+    latest?: Date;
     /** The clock the date is read on. Omitted, the viewer's own. */
     timeZone?: string | null;
 }
@@ -69,7 +71,7 @@ export const bookableWindows = <T extends AvailabilityEventLike>(events: T[]): T
 export const dateHasBookableWindow = (
     dateISO: string,
     windows: AvailabilityWindow[],
-    { now, durationMinutes, timeZone }: DateAvailabilityInput,
+    { now, durationMinutes, timeZone, latest }: DateAvailabilityInput,
 ): boolean => {
     if (!dateISO || windows.length === 0) return false;
 
@@ -90,6 +92,7 @@ export const dateHasBookableWindow = (
 
         // It must START on this date - that is what makes it an option in a DATE picker.
         if (earliestStart >= dayEnd.getTime()) return false;
+        if (latest && earliestStart > latest.getTime()) return false;
 
         // CORRECTED by a mutation run: the end was clipped to midnight too, and that is wrong. The rule
         // the time picker applies is that the appointment fits inside ONE WINDOW - it says nothing about

@@ -69,11 +69,15 @@ export const parseSearchBirthDate = (term: string): string | undefined => {
     return undefined;
 };
 
+const WRITTEN_EXTENSION = /^([\d\s().+-]*\d)\s*,?\s*(?:ext(?:ension)?\.?\s*[:#]?|x|#)\s*\d+$/i;
+const TEL_LINK = /^tel:(\+?[\d().-]+)(?:;ext=\d+)?$/i;
+
 /**
  * Which handle to search on, in the order that makes each test answerable.
  *
- * The phone rule is unchanged from what it replaces: only digits and phone punctuation, and at least
- * three digits. It simply no longer sees the dates that used to reach it.
+ * A phone is digits and phone punctuation with at least three digits, or a number written the way a record
+ * shows it: a trailing extension (`, ext. 42`, ` x42`, or a hash sign) or a `tel:` link. All its digits are searched,
+ * which is how a number with an extension is stored.
  */
 export const patientSearchHandle = (searchTerm: string): PatientSearchHandle => {
     const trimmed = searchTerm.trim();
@@ -83,6 +87,10 @@ export const patientSearchHandle = (searchTerm: string): PatientSearchHandle => 
 
     const phoneDigits = trimmed.replace(/\D/g, '');
     if (/^[\d\s().+-]+$/.test(trimmed) && phoneDigits.length >= 3) {
+        return { kind: 'phone', value: phoneDigits };
+    }
+    const withExtension = WRITTEN_EXTENSION.exec(trimmed) ?? TEL_LINK.exec(trimmed);
+    if (withExtension && withExtension[1].replace(/\D/g, '').length >= 7) {
         return { kind: 'phone', value: phoneDigits };
     }
 

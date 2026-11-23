@@ -2,7 +2,7 @@ import type { Communication, CommunicationRequest } from 'fhir/r4';
 
 export type ThreadMessageReadState = 'pending' | 'complete' | 'partial' | 'failed' | 'refused';
 
-export const messagePreview = (request: CommunicationRequest, messages: Communication[], state: ThreadMessageReadState = 'pending'): string => {
+export const messagePreview = (request: CommunicationRequest, messages: readonly Communication[], state: ThreadMessageReadState = 'pending'): string | undefined => {
     if (state === 'refused') return 'You cannot view this message.';
     const sorted = [...messages].sort((a, b) => new Date(b.sent || b.meta?.lastUpdated || '').getTime()
         - new Date(a.sent || a.meta?.lastUpdated || '').getTime());
@@ -10,8 +10,8 @@ export const messagePreview = (request: CommunicationRequest, messages: Communic
     if (text?.trim()) return text.trim();
     const note = request.note?.[0]?.text?.trim();
     if (note) return note;
-    if (state === 'pending') return 'Loading message...';
+    if (state === 'pending' && messages.length === 0) return undefined;
     if (state === 'failed') return 'Message preview could not load. Open the conversation.';
     if (state === 'partial') return 'Open the conversation to load the full message.';
-    return 'No message preview available.';
+    return messages.length === 0 ? 'No messages yet' : 'Open conversation';
 };

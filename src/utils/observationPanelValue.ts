@@ -2,6 +2,7 @@ import type { Observation, ObservationComponent, Quantity } from 'fhir/r4';
 import { BLOOD_PRESSURE } from './pairedObservation';
 import { keepStoredQuantity, unitChoice } from './observationEdit';
 import { shownUnit } from './plainUnit';
+import { formatDateTime, formatPeriod } from './dateUtils';
 
 // A LOINC term (8480-6); Parts (LP...) and answers (LA...) cannot code an observation.
 const LOINC_TERM = /^[0-9]{1,7}-[0-9]$/;
@@ -50,13 +51,28 @@ const loincCodesOf = (concept: Coded): string[] =>
 const loincCodeOf = (concept: Coded): string | undefined => loincCodesOf(concept)[0];
 const codedAs = (concept: Coded, code: string): boolean => loincCodesOf(concept).includes(code);
 
-const BLOOD_PRESSURE_PANELS = new Set([BLOOD_PRESSURE.panel.code, '55284-4']);
+const BLOOD_PRESSURE_PANELS = new Set([BLOOD_PRESSURE.panel.code, '35094-2', '55284-4']);
 const BLOOD_PRESSURE_PROFILE = 'http://hl7.org/fhir/us/core/StructureDefinition/us-core-blood-pressure';
 
 /** A blood pressure by what the observation is, from any of its codings, whether or not its halves carry values. */
 export const isBloodPressurePanel = (observation: Observation): boolean =>
     loincCodesOf(observation.code).some((code) => BLOOD_PRESSURE_PANELS.has(code))
     || (observation.meta?.profile ?? []).includes(BLOOD_PRESSURE_PROFILE);
+
+const GENERATED_BLOOD_PRESSURE_TITLES = new Set([
+    'blood pressure',
+    'blood pressure panel',
+    'blood pressure panel with all children optional',
+]);
+
+/** Use the short panel title when the record only has a generated name. */
+export const plainReadingName = (observation: Observation, name: string): string => {
+    if (!isBloodPressurePanel(observation)) return name;
+    const recordedNames = [observation.code?.text, ...(observation.code?.coding ?? []).map(coding => coding.display)];
+    return recordedNames.map(label => label?.trim()).find(label =>
+        label && !GENERATED_BLOOD_PRESSURE_TITLES.has(label.toLowerCase()),
+    ) ?? 'Blood pressure';
+};
 
 /** A quantity as recorded, its comparator kept: "<128 mm[Hg]". */
 export const quantityText = (quantity: Quantity | undefined, withUnit = true): string | undefined => {
@@ -93,9 +109,9 @@ export const componentValueText = (component: ObservationComponent): string | un
             : `${quantityText(numerator, false) ?? ''}:${quantityText(denominator, false) ?? ''}`;
     }
     if (component.valueTime !== undefined) return component.valueTime;
-    if (component.valueDateTime !== undefined) return component.valueDateTime;
-    if (component.valuePeriod) return `${component.valuePeriod.start ?? ''} to ${component.valuePeriod.end ?? ''}`;
-    if (component.valueSampledData) return 'sampled data, not shown here';
+    if (component.valueDateTime !== undefined) return formatDateTime(component.valueDateTime) || component.valueDateTime;
+    if (component.valuePeriod) return formatPeriod(component.valuePeriod.start, component.valuePeriod.end) || undefined;
+    if (component.valueSampledData) return '(individual measurements cannot be shown here)';
     return undefined;
 };
 
@@ -109,7 +125,40 @@ const componentStatus = (component: ObservationComponent): string => {
     const reason = conceptText(component.dataAbsentReason);
     return reason ? `unavailable (${reason})` : 'not recorded';
 };
-const componentText = (component: ObservationComponent): string => `${nameOf(component)} ${componentStatus(component)}`;
+/** Display labels and quantities for coded tobacco measurements. A label alone cannot identify the measurement. */
+export const smokingComponentDisplay = (component: ObservationComponent): { label: string; measurement?: string } | undefined => {
+    const code = component.code;
+    const quantity = component.valueQuantity;
+    const amount = quantityText(quantity, false);
+    const unit = shownUnit(quantity).toLowerCase();
+
+    if (code?.coding?.some((coding) => coding.system === 'http://snomed.info/sct' && coding.code === '401201003')) {
+        return amount !== undefined && unit === 'pack-years'
+            ? { label: 'Cigarette exposure', measurement: `${amount} cigarette pack-years` }
+            : { label: 'Cigarette pack-years' };
+    }
+
+    if (codedAs(code, '88029-4')) {
+        return amount !== undefined && (unit === 'years' || unit === 'year')
+            ? { label: 'Duration', measurement: `${amount} years of tobacco use` }
+            : { label: 'Tobacco use duration' };
+    }
+
+    if (codedAs(code, '8663-7')) {
+        const codedPacksPerDay = quantity?.system === 'http://snomed.info/sct' && quantity.code === '228963008'
+            && (!quantity.unit?.trim() || unit === 'packets/day');
+        return amount !== undefined && (unit === 'packs per day' || unit === 'pack per day' || codedPacksPerDay)
+            ? { label: 'Reported cigarette use', measurement: `${amount} packs per day` }
+            : { label: 'Reported cigarette use' };
+    }
+
+    return undefined;
+};
+
+const componentText = (component: ObservationComponent): string => {
+    const smoking = smokingComponentDisplay(component);
+    return smoking?.measurement ?? `${smoking?.label ?? nameOf(component)} ${componentStatus(component)}`;
+};
 
 const BLOOD_PRESSURE_HALVES = BLOOD_PRESSURE.halves;
 /** One component coded as both halves: one measurement cannot be both pressures, so it is neither. */
@@ -127,11 +176,13 @@ const describeOther = (component: ObservationComponent): string => (codedAsBothH
  * each half has one recorded number. A half recorded twice with different values is named as conflicting,
  * with every value, in an order that does not depend on the record's. Other measurements in the panel follow.
  */
-export const bloodPressureReading = (observation: Observation): string | undefined => {
+// `wordOther` lets a screen word the extra measurements its own way; the two halves are always said here.
+export const bloodPressureReading = (observation: Observation, wordOther?: (component: ObservationComponent) => string): string | undefined => {
     if (!isBloodPressurePanel(observation)) return undefined;
     const halves = halvesOf(observation);
     const claimed = new Set(halves.flat());
-    const others = (observation.component ?? []).filter((component) => !claimed.has(component)).map(describeOther);
+    const others = (observation.component ?? []).filter((component) => !claimed.has(component))
+        .map((component) => (wordOther && !codedAsBothHalves(component) ? wordOther(component) : describeOther(component)));
     const said = halves.map((list) => [...new Set(list.map(componentStatus))].sort());
     const [high, low] = halves.map((list, index) => (said[index].length === 1 ? list[0]?.valueQuantity : undefined));
     const highUnit = shownUnit(high);
@@ -157,9 +208,17 @@ export const componentReadings = (observation: Observation): string | undefined 
     return parts.length > 0 ? parts.join(', ') : undefined;
 };
 
-/** A recorded value this form cannot edit as a number, if the component holds one. */
-export const otherValueArm = (component: ObservationComponent | undefined): string | undefined =>
-    component && !component.valueQuantity && componentValueText(component) !== undefined ? 'a recorded value that is not a number' : undefined;
+/**
+ * A recorded value this form cannot edit as a number, if the component holds one. Decided by the stored value field,
+ * not by whether it can be worded: a component holds one value, so a number typed over any other kind would be a second.
+ * A primitive stored only as its metadata (`_valueDateTime` with an extension and no value) is a stored value too.
+ */
+export const otherValueArm = (component: ObservationComponent | undefined): string | undefined => {
+    if (!component || component.valueQuantity) return undefined;
+    const stored = Object.entries(component).some(([key, value]) =>
+        (key.startsWith('value') || key.startsWith('_value')) && value !== undefined && value !== null);
+    return stored ? 'a recorded value that is not a number' : undefined;
+};
 
 export const PAIR_EDIT_REFUSED = 'This reading holds more than this form can change. Ask your care team to update it.';
 export const MEASUREMENT_CHANGE_REFUSED = "This reading is a blood pressure. Record a different measurement as a new reading.";

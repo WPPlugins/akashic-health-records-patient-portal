@@ -44,6 +44,12 @@ export interface RecordProposal {
     prefilled: Record<string, unknown>;
 }
 
+/** The directions actually supplied for a prescription proposal. */
+export const prescriptionDirections = (proposal: Pick<RecordProposal, 'kind' | 'prefilled'>): string | undefined => {
+    const directions = proposal.prefilled?.dosageInstruction;
+    return proposal.kind === 'medication' && typeof directions === 'string' ? directions.trim() || undefined : undefined;
+};
+
 /**
  * Pending until a human decides. There is no third automatic outcome, deliberately - the whole model is
  * that the system proposes and a person disposes.

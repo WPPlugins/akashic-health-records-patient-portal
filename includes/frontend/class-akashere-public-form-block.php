@@ -76,8 +76,7 @@ class AKASHERE_Public_Form_Block {
      * @return array<int, array{handle: string, label: string}>
      */
     private function get_form_options() {
-        $forms = get_option('akashere_public_forms', array());
-        $forms = is_array($forms) ? $forms : array();
+        $forms = AKASHERE_Public_Forms::get_picker_forms();
 
         $options = array();
         foreach ($forms as $form) {

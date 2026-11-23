@@ -1,5 +1,5 @@
 import { isAsOfIncomplete } from '../utils/searchTruncation';
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { usePatientServiceContext, useAppointmentServiceContext } from '../services';
 
 import { describeFetchFailure } from '../utils/fetchFailureMessage';
@@ -9,12 +9,17 @@ interface UseFhirAppointmentsOptions {
     autoLoad?: boolean;
     errorMessage?: string;
     forceReload?: boolean;
+    refreshOnEntry?: boolean;
 }
 
 interface UseFhirAppointmentsReturn {
     /** Served as of a cutoff and not in full: what it left out is unknown, never none. */
     incomplete: boolean;
     loading: boolean;
+    /** This reader's own read is in flight; `loading` also covers a cache that is not yet this patient's. */
+    reading: boolean;
+    /** The current list already shows a cancellation acknowledged by the server. */
+    showingConfirmedCancellation: boolean;
     error: string | undefined;
     /** A different reader may have failed while the previous bundle remains cached. */
     refreshFailed: boolean;
@@ -33,7 +38,8 @@ export const useFhirAppointments = (options: UseFhirAppointmentsOptions = {}): U
     const {
         autoLoad = true,
         errorMessage = "Failed to load appointments",
-        forceReload = false
+        forceReload = false,
+        refreshOnEntry = false,
     } = options;
 
     const { patientState } = usePatientServiceContext();
@@ -42,14 +48,17 @@ export const useFhirAppointments = (options: UseFhirAppointmentsOptions = {}): U
         fetchAppointmentsWithPolling,
         appointmentsBundle,
         appointmentsList,
+        confirmedCancellationId,
         appointmentsFailedFor,
         shouldReload
     } = useAppointmentServiceContext();
 
+    const refreshedPatientId = useRef<string>();
+    const entryPatientId = autoLoad && refreshOnEntry ? patientState?.id : undefined;
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | undefined>();
 
-    const loadAppointments = useCallback(async () => {
+    const loadAppointments = useCallback(async (fresh = false) => {
         if (!patientState) {
             return;
         }
@@ -58,7 +67,8 @@ export const useFhirAppointments = (options: UseFhirAppointmentsOptions = {}): U
         setError(undefined);
 
         try {
-            await fetchAppointmentsWithPolling(patientState);
+            if (fresh === true) await fetchAppointmentsWithPolling(patientState, true);
+            else await fetchAppointmentsWithPolling(patientState);
         } catch (err) {
             console.error('Failed to load appointments:', err);
             setError(describeFetchFailure(err, errorMessage));
@@ -103,16 +113,23 @@ export const useFhirAppointments = (options: UseFhirAppointmentsOptions = {}): U
         if (!autoLoad) return;
         if (!patientState) return;
 
-        if (!appointmentsBundle || cachedForPatientId !== patientState.id || shouldReload || forceReload) {
-            loadAppointments();
+        const fresh = entryPatientId !== undefined && refreshedPatientId.current !== entryPatientId;
+        if (fresh) refreshedPatientId.current = entryPatientId;
+        if (fresh || !appointmentsBundle || cachedForPatientId !== patientState.id || shouldReload || forceReload) {
+            void loadAppointments(fresh);
         }
-    }, [autoLoad, patientState, appointmentsBundle, cachedForPatientId, shouldReload, forceReload, loadAppointments]);
+    }, [autoLoad, patientState, appointmentsBundle, cachedForPatientId, shouldReload, forceReload, entryPatientId, loadAppointments]);
 
     // The cache outlives a change of patient: hand out only the patient asked about.
     const guard = patientCacheGuard(cachedForPatientId, patientState?.id);
+    const needsEntryRefresh = entryPatientId !== undefined && refreshedPatientId.current !== entryPatientId;
 
     return {
-        loading: guard.loading(loading, Boolean(error)),
+        loading: guard.loading(loading || needsEntryRefresh, Boolean(error)),
+        reading: loading,
+        showingConfirmedCancellation: guard.owned && Boolean(confirmedCancellationId && appointmentsList?.some(
+            appointment => appointment.id === confirmedCancellationId && appointment.status === 'cancelled'
+        )),
         error,
         refreshFailed: Boolean(patientState?.id && appointmentsFailedFor === patientState.id),
         stale: Boolean(shouldReload),

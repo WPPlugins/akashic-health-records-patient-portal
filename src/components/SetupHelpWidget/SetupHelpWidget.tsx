@@ -127,15 +127,17 @@ const useAssistantIntro = () => {
   return [intro, () => setIntro(false)] as const;
 };
 
-const AssistantTip = ({ intro, endIntro, children }: { intro: boolean; endIntro: () => void; children: React.ReactNode }) => {
+const AssistantTip = ({ intro, endIntro, narrow, children }: { intro: boolean; endIntro: () => void; narrow: boolean; children: React.ReactNode }) => {
   const [hovered, setHovered] = useState(false);
   return (
     <Tooltip
       text={ASSISTANT_TIP}
       delay={300}
-      open={intro || hovered}
+      open={intro || (!narrow && hovered)}
+      side="bottom"
+      className="ahr-assistant-tip pointer-events-none"
       onOpenChange={(next) => {
-        setHovered(next);
+        setHovered(next && !narrow);
         if (!next) endIntro();
       }}
     >
@@ -394,6 +396,7 @@ export const SetupHelpWidget = ({
             : "relative grid min-h-[34px] min-w-[34px] shrink-0 place-items-center rounded-[7px] hover:bg-accent"
         }
         onClick={() => {
+          endIntro();
           if (!callLive) setOpen(true);
         }}
       >
@@ -412,13 +415,13 @@ export const SetupHelpWidget = ({
     return (
       <>
         {crumbSlot ? (
-          createPortal(<AssistantTip intro={intro && !open} endIntro={endIntro}>{phoneTrigger}</AssistantTip>, crumbSlot)
+          createPortal(<AssistantTip intro={intro && !open} endIntro={endIntro} narrow={narrow}>{phoneTrigger}</AssistantTip>, crumbSlot)
         ) : (
           <div
             data-testid="setup-help-widget"
             className="absolute right-4 top-full z-30 flex flex-col items-end"
           >
-            <AssistantTip intro={intro && !open} endIntro={endIntro}>{phoneTrigger}</AssistantTip>
+            <AssistantTip intro={intro && !open} endIntro={endIntro} narrow={narrow}>{phoneTrigger}</AssistantTip>
           </div>
         )}
 
@@ -464,7 +467,7 @@ export const SetupHelpWidget = ({
       aria-expanded={open}
       // On the crumb row it is the icon alone, so the name and the tooltip carry the words.
       aria-label="Open the assistant"
-      onClick={() => setOpen((wasOpen) => !wasOpen)}
+      onClick={() => { endIntro(); setOpen((wasOpen) => !wasOpen); }}
       className={
         crumbSlot
           ? "grid min-h-[34px] min-w-[34px] shrink-0 place-items-center rounded-[7px] border border-transparent bg-transparent hover:bg-accent"
@@ -575,7 +578,7 @@ export const SetupHelpWidget = ({
  */
   const slideOut = !open ? null : hasAkashicPortalHost() ? createPortal(panel, getAkashicPortalContainer()) : panel;
 
-  const tippedTab = <AssistantTip intro={intro && !open} endIntro={endIntro}>{supportTab}</AssistantTip>;
+  const tippedTab = <AssistantTip intro={intro && !open} endIntro={endIntro} narrow={narrow}>{supportTab}</AssistantTip>;
 
   const crumbAssistant = (
     <>

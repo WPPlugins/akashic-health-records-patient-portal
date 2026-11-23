@@ -20,13 +20,19 @@ const pathUnder = (reference: string, bases: readonly string[]): string | undefi
   return undefined;
 };
 
-// The id a reference names only when it is the current version of a `type` resource: `Type/id`, or an absolute url
-// under one of this deployment's own FHIR bases. Another server's url, and versioned, contained or queried forms, name nothing.
-export const referencedId = (reference: string | undefined, type: string, localBases: readonly string[] = LOCAL_BASES): string | undefined => {
+// A relative reference or an absolute reference under this deployment's FHIR bases.
+export const referencedTarget = (reference: string | undefined, type: string, localBases: readonly string[] = LOCAL_BASES): { id: string; version?: string } | undefined => {
   if (typeof reference !== "string" || !reference) return undefined;
   const absolute = /^[A-Za-z][A-Za-z0-9+.-]*:/.test(reference);
   if (!absolute && (reference.includes("?") || reference.includes("#"))) return undefined;
   const path = absolute ? pathUnder(reference, localBases) : reference;
   const parts = path?.split("/") ?? [];
-  return parts.length === 2 && parts[0] === type && FHIR_ID.test(parts[1]) ? parts[1] : undefined;
+  if (parts[0] !== type || !FHIR_ID.test(parts[1] ?? "")) return undefined;
+  const id = parts[1];
+  if (parts.length === 2) return { id };
+  if (parts.length === 4 && parts[2] === "_history" && FHIR_ID.test(parts[3])) return { id, version: parts[3] };
+  return undefined;
 };
+
+export const referencedId = (reference: string | undefined, type: string, localBases?: readonly string[]): string | undefined =>
+  referencedTarget(reference, type, localBases)?.id;

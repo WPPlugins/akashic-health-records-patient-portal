@@ -180,10 +180,15 @@
 }
 
 #akashic-health-records-patient-portal-root .ahr-reg__foot .btn {
+  min-width: 0;
+  max-width: 100%;
   min-height: 30px;
-  padding: 0 12px;
+  padding: 5px 12px;
   border-radius: 2px;
   font-size: 13px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* A possible existing record: the deck's .dwarn, an amber note with its rule on the left. */

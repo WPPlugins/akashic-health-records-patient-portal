@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../patientPageLabels";
 import { MY_PROFILE_PATH, patientHomeDestinations, type PatientDestination, type SidebarMenuItem } from "../patientNav.tsx";
 
 /**
@@ -73,7 +74,7 @@ export const PATIENT_HOME_DOORS: PatientHomeDoor[] = [
     // itself is settled across four surfaces - this door, the nav item, the breadcrumb and the page's
     // own heading - by Spencer on 2026-08-25: *"my visits & results say 'My Visits & Results'."*
     // Changing it here alone is how a patient taps one name and arrives at another.
-    label: "My Visits & Results",
+    label: PATIENT_PAGE_LABELS["my-records"],
     note: "Notes, lab results, medications, conditions",
     // The record INDEX is owned explicitly, not just by the prefix below that prefix carries a
     // trailing slash, so it never matched `/dashboard/patient` itself. Invisible until gave the
@@ -89,7 +90,7 @@ export const PATIENT_HOME_DOORS: PatientHomeDoor[] = [
     landsOn: "/dashboard/patient",
   },
   { id: "billing", label: "Bills & payments", owns: ["/dashboard/my-invoices"] },
-  { id: "insurance", label: "Insurance", owns: ["/dashboard/patient/insurance"] },
+  { id: "insurance", label: PATIENT_PAGE_LABELS.insurance, owns: ["/dashboard/patient/insurance"] },
   // `my-history` - "who has seen my record" - sits with the patient's own account rather than with
   // the clinical record: it answers a question about THEM, not about their care. `settings` likewise;
   // the coverage test against the real nav is what turned it up, unplaced.
@@ -103,10 +104,8 @@ export const PATIENT_HOME_DOORS: PatientHomeDoor[] = [
   // reasoning that gave it a menu item, applied to the other surface.
   {
     id: "details",
-    label: "My details",
-    // Lands on MY_PROFILE_PATH, the page the drawer's "Edit my profile" opens. It used to land on
-    // `/dashboard/patient/profile`, the same page drawn inside the record shell and titled "My Visits &
-    // Results". That path stays owned here so its crumb and door still agree if anyone arrives on it.
+    label: PATIENT_PAGE_LABELS.profile,
+    // Keep the record's profile URL associated with the same home destination.
     owns: [
       MY_PROFILE_PATH,
       "/dashboard/patient/profile",

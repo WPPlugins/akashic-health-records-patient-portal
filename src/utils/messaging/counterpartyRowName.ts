@@ -1,3 +1,4 @@
+import type { Reference } from 'fhir/r4';
 import { WITHHELD_COLLEAGUE_NAME } from '../staff/withheldColleague';
 
 /** How the read of the counterparty's own record went. */
@@ -6,6 +7,7 @@ export type NameRead =
     | { status: 'loaded'; name: string }
     | { status: 'failed' }
     | { status: 'refused' };
+export type NameReadFor = (reference?: string) => NameRead | undefined;
 
 /** What an inbox row draws where the name goes: a name, a placeholder while it loads, or a sentence saying why not. */
 export type RowName =
@@ -50,6 +52,16 @@ export const counterpartyRowName = ({
         default:
             return { kind: 'pending' };
     }
+};
+
+/** Listed threads carry name outcomes from their own read. Show loading only for a read still underway. */
+export const listedCounterpartyRowName = (reference?: Reference, readFor?: NameReadFor): RowName => {
+    const [resourceType, id] = reference?.reference?.split('/') ?? [];
+    const read = readFor?.(reference?.reference);
+    const name = counterpartyRowName({ display: reference?.display, id, resourceType, read });
+    return name.kind === 'pending' && read?.status !== 'pending'
+        ? { kind: 'unavailable', text: 'Name unavailable' }
+        : name;
 };
 
 /**

@@ -1,6 +1,6 @@
 import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
 import { isSaveRetired, type SaveTransport } from '../utils/saveOperation';
-import { compareVersions, holdWrite, isWithheldReceipt, overlayHeldBundle, sameViewerSince, startWrite, writtenSince } from '../utils/writeThroughHold';
+import { compareVersions, holdWrite, isWithheldReceipt, overlayHeldBundle, sameViewerSince, startWrite, viewerEpoch, writtenSince } from '../utils/writeThroughHold';
 import { ifMatch } from '../utils/recordChanged';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
 import {
@@ -21,6 +21,7 @@ import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { useHttpService } from './HttpService.tsx';
 import { useOptionalAuthServiceContext } from './AuthService.tsx';
+import { DESK_TASK_STATUS_UNCONFIRMED, FRONT_DESK_TASK_QUERY, isDeskTaskStatusUnconfirmed, isDiagnosticOrderTask, isFrontDeskWorkspace } from '../utils/deskDiagnosticTasks';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
@@ -46,8 +47,12 @@ import {
     promotePendingAnswer,
     newSendMark,
     pendingAnswerMark,
+    pendingAnswerUpload,
+    pendingLegacyAnswer,
+    isTransientRequestedUpload,
     pendingAnswerFor,
     refusalSavedAnswer,
+    refusalRetiredUpload,
     refusedBeforeSending,
     SAVED_NOT_SETTLED,
     SAVED_PRIVATE,
@@ -114,6 +119,14 @@ export class WithdrawalRetired extends Error {
     constructor() {
         super('The withdrawal belongs to a viewer who has gone.');
         this.name = 'WithdrawalRetired';
+    }
+}
+
+/** The server saved the Task but withheld it from this reader: a saved write with no record to show or cache. */
+export class TaskWithheld extends Error {
+    constructor() {
+        super('The task was saved, but it cannot be shown here.');
+        this.name = 'TaskWithheld';
     }
 }
 
@@ -387,13 +400,12 @@ export const dueLineForStaff = (line: string): string =>
 
 
 /**
- * An open task owed by the next visit that no visit this reader can see answers yet. A task with no due
- * extension is in this mode by default, so it has a deadline even though it names no date.
+ * An open task owed by the next visit when that visit cannot be resolved. A stored due date can
+ * outlive the visit, so it does not decide whether the task still needs doing.
  */
 export const awaitsUnresolvedNextAppointment = (task: Task, resolvedAppointment?: Appointment): boolean =>
     !isClosedTask(task) &&
     !resolvedAppointment &&
-    !task.restriction?.period?.end &&
     getCustomTaskDueMode(task) === 'next-appointment';
 
 /**
@@ -435,6 +447,50 @@ export const getAppointmentDueLabel = (
     return start > now ? 'next appointment on' : 'this visit';
 };
 
+/**
+ * Whether the task itself links this visit. Only then may its clinician be named: a visit found by the task's
+ * due time can be a cancelled one, or one of two at the same start.
+ */
+export const taskLinksAppointment = (task: Task, appointment?: Appointment): boolean =>
+    Boolean(appointment?.id) && getTaskAppointmentId(task) === appointment?.id;
+
+// The label stored on the task's visit link, readable. The server stores "Appointment <ISO start>", which is shown
+// before the visits load; that becomes the date and time.
+const storedAppointmentStart = (task: Task): string | undefined =>
+    getTaskAppointmentReference(task)?.display?.trim().match(/^Appointment (\d{4}-\d{2}-\d{2}T\S+)$/)?.[1];
+
+/**
+ * The stored start of the visit a next-appointment task is bound to, while that visit is not in hand. It stands
+ * only while the visit list is unread or incomplete: a complete list without that visit means the time is
+ * stale, so the generic wording stands until the binding updates. The due line and its heading share this.
+ */
+export const boundNextAppointmentStart = (
+    task: Task,
+    resolvedAppointment: Appointment | undefined,
+    noneBookedIsKnown: boolean,
+): string | undefined => {
+    if (resolvedAppointment || noneBookedIsKnown || getCustomTaskDueMode(task) !== 'next-appointment') return undefined;
+    const start = storedAppointmentStart(task);
+    return start && !Number.isNaN(Date.parse(start)) ? start : undefined;
+};
+
+/** When a task is due, by the same rule as its due line: a next visit's time comes from the visit, never the task. */
+export const taskDueInstant = (
+    task: Task,
+    resolvedAppointment: Appointment | undefined,
+    noneBookedIsKnown: boolean,
+): string | undefined => {
+    if (resolvedAppointment?.start) return resolvedAppointment.start;
+    const bound = boundNextAppointmentStart(task, resolvedAppointment, noneBookedIsKnown);
+    if (bound) return bound;
+    return getCustomTaskDueMode(task) === 'next-appointment' ? undefined : task.restriction?.period?.end;
+};
+
+const storedAppointmentLabel = (task: Task): string | undefined => {
+    const start = storedAppointmentStart(task);
+    return start ? formatCustomTaskDueDate(start) : getTaskAppointmentReference(task)?.display?.trim();
+};
+
 export const getCustomTaskDueDisplay = (
     task: Task,
     resolvedAppointment?: Appointment,
@@ -443,15 +499,22 @@ export const getCustomTaskDueDisplay = (
 ): string => {
     const dueMode = getCustomTaskDueMode(task);
     const dueDate = resolvedAppointment?.start || task.restriction?.period?.end;
+    // A linked visit is named in full; one matched by the due time is named by that time only.
     const appointmentDisplay = resolvedAppointment
-        ? getAppointmentReferenceDisplay(resolvedAppointment)
-        : getTaskAppointmentReference(task)?.display?.trim();
+        ? (taskLinksAppointment(task, resolvedAppointment)
+            ? getAppointmentReferenceDisplay(resolvedAppointment)
+            : resolvedAppointment.start && formatCustomTaskDueDate(resolvedAppointment.start))
+        : storedAppointmentLabel(task);
 
     // A tail that already names WHEN stands alone; one that trails off takes the date. "Due by: your
     // next appointment" is a complete sentence, where "Due by: appointment on" is not.
     const getAppointmentDueSummary = (label: string): string => {
-        if (label === DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT || label === 'this visit') {
+        if (label === DUE_BY_UNSCHEDULED_NEXT_APPOINTMENT) {
             return `Due by: ${label}`;
+        }
+        // A patient can have two visits in a day, so "this visit" names which one.
+        if (label === 'this visit') {
+            return appointmentDisplay ? `Due by: this visit on ${appointmentDisplay}` : 'Due by: this visit';
         }
 
         if (appointmentDisplay) {
@@ -464,6 +527,11 @@ export const getCustomTaskDueDisplay = (
             ? `Due by: ${label} ${formatCustomTaskDueDate(dueDate)}`
             : 'Due by: your appointment';
     };
+
+    const boundStart = boundNextAppointmentStart(task, resolvedAppointment, noneBookedIsKnown);
+    if (boundStart) {
+        return getAppointmentDueSummary(Date.parse(boundStart) > now ? 'next appointment on' : 'this visit');
+    }
 
     if (dueMode === 'next-appointment' && !resolvedAppointment && (task.restriction?.period?.end || !noneBookedIsKnown || !followsSoonestUpcomingAppointment(task))) {
         return 'Due by: ' + DUE_BY_NEXT_APPOINTMENT;
@@ -642,7 +710,7 @@ export const isOutstandingTask = (task: Task): boolean =>
     ACTIVE_TASK_STATUSES.has(task.status);
 
 export const isClosedTask = (task: Task): boolean =>
-    !ACTIVE_TASK_STATUSES.has(task.status);
+    !ACTIVE_TASK_STATUSES.has(task.status) && !isDeskTaskStatusUnconfirmed(task);
 
 const getTaskDueTimestamp = (task: Task): number | undefined => {
     const dueDate = task.restriction?.period?.end;
@@ -830,10 +898,18 @@ export const getTaskStatusDisplay = (task: Task): string =>
     // 'Status unknown' is the honest answer for a code we have no words for - never the raw code, which
     // is the original defect (`task.status.replace(/-/g, ' ')` title-cased: the enum wearing the shape of
     // a deliberate label).
-    statusLabel(task.status) ?? 'Status unknown';
+    isDeskTaskStatusUnconfirmed(task) ? DESK_TASK_STATUS_UNCONFIRMED : statusLabel(task.status) ?? 'Status unknown';
+
+const EMPTY_CACHED_TASKS: Task[] = [];
 
 export const useTaskService = () => {
     const { get, post, put, delete: del } = useHttpService();
+    const auth = useOptionalAuthServiceContext();
+    const frontDesk = isFrontDeskWorkspace(auth);
+    const liveView = useRef({ frontDesk });
+    if (liveView.current.frontDesk !== frontDesk) liveView.current = { frontDesk };
+    const [cachedView, setCachedView] = useState(liveView.current);
+    const cacheInView = cachedView === liveView.current;
     const { patientState } = usePatientServiceContext();
     const {
         transformToCodeableConcept,
@@ -886,8 +962,10 @@ export const useTaskService = () => {
     }, [patientState, cacheOwner.release]);
 
     const fetchTasks = useCallback(async (patient: Patient, transport?: SaveTransport, options?: ReadOptions): Promise<Bundle<Task>> => {
+        const view = liveView.current;
+        const desk = view.frontDesk;
         const bundle = await fetchAllPagesAsBundle<Task>((pageParam) => {
-            const params = new URLSearchParams();
+            const params = new URLSearchParams(desk ? FRONT_DESK_TASK_QUERY : '');
 
             params.append('_count', searchPageSize('100'));
             params.append('patient', patient.id as string);
@@ -896,6 +974,7 @@ export const useTaskService = () => {
 
             return get<Bundle<Task>>(`${API_URL}/Task?${params.toString()}`, withRead({ ...transport }, options));
         });
+        if (view !== liveView.current) return { ...bundle, entry: [], total: 0 };
 
         /*
          * THE HOLD WAS ONLY ON THE POLLING VARIANT, and this is the plain one - which is what the care
@@ -908,10 +987,11 @@ export const useTaskService = () => {
          * leaves every caller of the plain one exactly as broken.
          */
         return overlayHeldBundle('Task', bundle, (task) => {
+            if (desk && isDiagnosticOrderTask(task)) return false;
             const extracted = extractReferenceId(task.for);
             const taskPatientId = Array.isArray(extracted) ? extracted[0] : extracted;
             return taskPatientId === patient.id;
-        }) as Bundle<Task>;
+        }, undefined, desk ? isDiagnosticOrderTask : undefined) as Bundle<Task>;
     }, [get, extractReferenceId]);
 
     const fetchTasksWithPolling = useCallback(async (patient: Patient, forceReload = false): Promise<Bundle<Task>> => {
@@ -922,12 +1002,13 @@ export const useTaskService = () => {
         // cacheOwner.isFor is the load-bearing clause: a fresh bundle belonging to the PREVIOUS
         // patient satisfies every other condition here and would be returned as a hit.
         // A list the API said may be missing a recent change is asked again rather than served as the answer.
-        if (!forceReload && !shouldReload && !writtenSince('Task', lastFetchTimeRef.current) && tasksBundleRef.current && cacheFresh && cacheOwner.isCurrentFor(patient.id)
+        if (cachedView === liveView.current && !forceReload && !shouldReload && !writtenSince('Task', lastFetchTimeRef.current) && tasksBundleRef.current && cacheFresh && cacheOwner.isCurrentFor(patient.id)
             && !mayMissRecentWrite(tasksBundleRef.current)) {
             return tasksBundleRef.current;
         }
 
         const operation = cacheOwner.begin();
+        const view = liveView.current;
 
         /*
          * WHAT USED TO BE HERE AND WHY IT COULD NOT WORK. A retry loop polled this search up to ten
@@ -953,13 +1034,15 @@ export const useTaskService = () => {
             bundle = await fetchTasks(patient);
         } catch (failure) {
             // A retired read's failure is not the current list's.
-            if (cacheOwner.publishes(operation)) setTasksFailedFor(patient.id);
+            if (view === liveView.current && cacheOwner.publishes(operation)) setTasksFailedFor(patient.id);
             throw failure;
         }
         // The bundle already carries this viewer's held writes (fetchTasks), so it is published as it is.
+        if (view !== liveView.current) return { ...bundle, entry: [], total: 0 };
         if (!cacheOwner.publishes(operation)) return cacheOwner.answerFor(operation, bundle);
         setTasksFailedFor(undefined);
         setTasksBundle(bundle);
+        setCachedView(view);
         setTasksList(unpackBundle(bundle).filter((r) => !isArchived(r)));
         setLastUpserted(null);
         setShouldReload(false);
@@ -971,19 +1054,28 @@ export const useTaskService = () => {
         return bundle;
         // `lastUpserted` is no longer read here - the hold replaced the wait for it - so it is not a
         // dependency. It is still SET by a write, because it is what the write has to say.
-    }, [fetchTasks, unpackBundle, extractReferenceId, shouldReload]);
+    }, [fetchTasks, unpackBundle, shouldReload, cachedView]);
 
     const fetchTask = useCallback(async (id: string, options?: { fresh?: boolean }): Promise<Task> => {
-        const cachedTask = !options?.fresh && cacheOwner.isCurrent(cacheOwner.claimed) ? tasksList.find(task => task.id === id) : undefined;
+        const view = liveView.current;
+        const cachedTask = cachedView === view && !options?.fresh && cacheOwner.isCurrent(cacheOwner.claimed)
+            ? tasksList.find(task => task.id === id) : undefined;
         if (cachedTask) {
             return cachedTask;
         }
 
-        return get<Task>(`${API_URL}/Task/${id}`);
-    }, [get, tasksList]);
+        const query = view.frontDesk ? `?${FRONT_DESK_TASK_QUERY}` : '';
+        const task = await get<Task>(`${API_URL}/Task/${id}${query}`);
+        if (view !== liveView.current) throw new DOMException('Task workspace changed', 'AbortError');
+        return task;
+    }, [get, tasksList, cachedView]);
 
     const fetchTaskHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Task>> => {
-        return get<Bundle<Task>>(`${API_URL}/Task/${id}/_history`, options);
+        const view = liveView.current;
+        const query = view.frontDesk ? `?${FRONT_DESK_TASK_QUERY}` : '';
+        const bundle = await get<Bundle<Task>>(`${API_URL}/Task/${id}/_history${query}`, options);
+        if (view !== liveView.current) throw new DOMException('Task workspace changed', 'AbortError');
+        return bundle;
     }, [get]);
 
     // One operation id per assignment until it is saved, so pressing again after a lost answer finds the first Task.
@@ -1008,8 +1100,14 @@ export const useTaskService = () => {
         const assignment = JSON.stringify({ ...intent, meta: askedMeta });
         let operationId = pendingCreates.current.get(assignment);
         if (!operationId) { operationId = crypto.randomUUID(); pendingCreates.current.set(assignment, operationId); }
-        const createdTask = await post<Task>(`${API_URL}/Task?${params.toString()}`, task,
+        const answer = await post<Task | { state?: string; withheld?: boolean }>(`${API_URL}/Task?${params.toString()}`, task,
             { headers: { 'X-Operation-Id': operationId }, ...transport });
+        // A withheld receipt keeps its operation, so asking again matches the saved write rather than adding one.
+        if ((answer as Task | undefined)?.resourceType !== 'Task') {
+            transport?.admit('answer');
+            throw new TaskWithheld();
+        }
+        const createdTask = answer as Task;
         pendingCreates.current.delete(assignment);
         // Not shown for an action retired while it was answered.
         transport?.admit('answer');
@@ -1098,9 +1196,12 @@ export const useTaskService = () => {
         const startedIn = startWrite();
         // Only the send held when this check began is settled by its answer; one kept since stays held.
         const held = options?.held ?? pendingAnswerMark(options?.scope);
+        const priorUploadKey = pendingAnswerUpload(options?.scope, held)?.attachment.url;
+        const priorHold = held && !priorUploadKey ? (pendingLegacyAnswer(options?.scope, held) ? 'legacy' : 'unclassified') : undefined;
+        const evidence = priorUploadKey ? { priorUploadKey } : priorHold ? { priorHold } : {};
         let answer: unknown;
         try {
-            answer = await put<unknown>(`${SETTLE_API_URL}/Task/${taskId}/settle-answer`, {}, { ...options?.transport });
+            answer = await put<unknown>(`${SETTLE_API_URL}/Task/${taskId}/settle-answer`, evidence, { ...options?.transport });
         } catch (error) {
             if (answerRefusalCode(error) === 'NO_SAVED_ANSWER') {
                 forgetPendingAnswer(options?.scope, held);
@@ -1439,7 +1540,7 @@ const deleteTask = useCallback(async (task: Task): Promise<Task> => {
     const completeDocumentRequestTask = useCallback(async (
         task: Task,
         attachment: Attachment,
-        options?: { onSaved?: (message: string) => void; transport?: Partial<SaveTransport>; scope?: AnswerScope },
+        options?: { onSaved?: (message: string) => void; transport?: Partial<SaveTransport>; scope?: AnswerScope; retryMark?: string },
     ): Promise<Task> => {
         if (!isCustomTask(task)) {
             throw new Error('Only Custom Tasks can be completed with this action.');
@@ -1447,20 +1548,26 @@ const deleteTask = useCallback(async (task: Task): Promise<Task> => {
         const transport = options?.transport;
         const scope = options?.scope;
         const settle = { transport, scope };
+        const retry = options?.retryMark;
+        const original = retry && retry === pendingAnswerMark(scope) && retry.startsWith('unknown:') ? pendingAnswerUpload(scope, retry) : undefined;
+        if (retry && (!isTransientRequestedUpload(original?.attachment.url) || !original?.openedVersion || original.openedVersion !== task.meta?.versionId)) {
+            throw new Error(SEND_UNCONFIRMED);
+        }
 
         // A send this viewer already made for this request is settled, never resent; only the server's proof that
         // nothing is filed lets a new file go.
-        if (pendingAnswerFor(scope)) {
+        if (!retry && pendingAnswerFor(scope)) {
             const settled = await settleDocumentRequestTask(task, settle);
             if (settled) return settled;
         }
 
-        const document = buildRequestedDocument(task, attachment, {
+        const selected = original?.attachment ?? attachment;
+        const document = buildRequestedDocument(task, selected, {
             now: new Date().toISOString(),
             appointmentReference: getTaskAppointmentReference(task),
         });
 
-        const send = newSendMark();
+        const send = retry ? retry.slice('unknown:'.length) : newSendMark();
         let sent = false;
         let filed: unknown;
         try {
@@ -1470,7 +1577,13 @@ const deleteTask = useCallback(async (task: Task): Promise<Task> => {
                 onSend: () => {
                     transport?.onSend?.();
                     sent = true;
-                    keepPendingAnswer(scope, 'unknown', send);
+                    if (!retry) {
+                        const { url, title, contentType, size, creation } = selected;
+                        keepPendingAnswer(scope, 'unknown', send, {
+                            attachment: { url, ...(isTransientRequestedUpload(url) ? { title, contentType, size, creation } : {}) },
+                            openedVersion: task.meta?.versionId,
+                        });
+                    }
                 },
             });
         } catch (error) {
@@ -1487,7 +1600,7 @@ const deleteTask = useCallback(async (task: Task): Promise<Task> => {
                 promotePendingAnswer(scope, send);
                 throw new Error(unsettledAnswerText(error));
             }
-            if (refusedBeforeSending(error)) {
+            if (retry ? refusalRetiredUpload(error, original?.attachment.url) : refusedBeforeSending(error)) {
                 forgetPendingAnswer(scope, 'unknown:' + send);
                 throw error;
             }
@@ -1538,7 +1651,7 @@ const markCustomTaskUnable = useCallback(async (task: Task, explanation: string)
     const uncertainWithdrawalsRef = useRef(new Set<string>());
     // The unknown attempt per Task, so closing the form never loses it; only an outcome that settles it removes it.
     const unresolvedWithdrawalsRef = useRef(new Map<string, UnresolvedWithdrawal>());
-    const actingAsSessionRef = useOptionalAuthServiceContext()?.actingAsSessionRef;
+    const actingAsSessionRef = auth?.actingAsSessionRef;
     const actingAsSession = useCallback((): number => actingAsSessionRef?.current ?? 0, [actingAsSessionRef]);
 
     // An attempt is live while its viewer is unchanged and the acting-as session it began in is still the current one.
@@ -1847,17 +1960,19 @@ const markCustomTaskUnable = useCallback(async (task: Task, explanation: string)
         return `${description}${status}${dateSuffix}`;
     };
 
+    const cacheOwnedHere = cacheInView && cacheOwner.isFor(cacheOwner.ownerId);
     return {
         // WHO THE CACHED LIST IS FOR, so a consumer can ask whether it belongs to the patient on
         // screen rather than trusting an app-wide context with no patient in its name.
-        cachedForPatientId: cacheOwner.ownerId,
-        tasksFailedFor,
-        tasksBundle,
-        tasksList,
+        cachedForPatientId: cacheOwnedHere ? cacheOwner.ownerId : undefined,
+        cachedForViewerEpoch: cacheOwnedHere ? viewerEpoch() : undefined,
+        tasksFailedFor: cacheInView ? tasksFailedFor : undefined,
+        tasksBundle: cacheInView ? tasksBundle : null,
+        tasksList: cacheInView ? tasksList : EMPTY_CACHED_TASKS,
         setTasksList,
         shouldReload,
         setShouldReload,
-        lastUpserted,
+        lastUpserted: cacheInView ? lastUpserted : null,
         setLastUpserted,
         unsaved,
         setUnsaved,

@@ -1,6 +1,7 @@
 import { ReactNode, useState, useCallback, createContext, useContext } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
+import { useAuthServiceContext } from './AuthService.tsx';
 
 const API_URL = environment.fhirIdentityApi;
 
@@ -34,16 +35,24 @@ export interface DuplicateMatchDismissResponse {
 
 export const useDuplicateMatchService = () => {
     const { get, post } = useHttpService();
+    const { actingAsRef, actingAsSessionRef } = useAuthServiceContext();
 
     const [openMatches, setOpenMatches] = useState<DuplicateMatchSummary[]>([]);
 
     const fetchOpenMatches = useCallback(async (): Promise<DuplicateMatchSummary[]> => {
-        const matches = await get<DuplicateMatchSummary[]>(`${API_URL}/DuplicateMatch`);
+        const session = actingAsSessionRef.current;
+        const admit = () => {
+            if (actingAsRef.current || actingAsSessionRef.current !== session) {
+                throw new DOMException('The patient account changed.', 'AbortError');
+            }
+        };
+        const matches = await get<DuplicateMatchSummary[]>(`${API_URL}/DuplicateMatch`, { admit });
+        admit();
 
         setOpenMatches(matches);
 
         return matches;
-    }, [get]);
+    }, [get, actingAsRef, actingAsSessionRef]);
 
     const requestChallenge = useCallback((matchId: string): Promise<DuplicateMatchChallengeResponse> => {
         return post<DuplicateMatchChallengeResponse>(`${API_URL}/DuplicateMatch/challenge`, { matchId });

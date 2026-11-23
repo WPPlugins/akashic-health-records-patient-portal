@@ -306,7 +306,7 @@ export const FhirHistory = <T extends Resource>({
         try {
             const questionnaire: Questionnaire = await fetchAnsweredQuestionnaire(version);
             if (!owned()) return;
-            const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, version);
+            const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, version, 'recorded');
 
             responseReset(transformedQuestionnaire);
             setOpenedVersion(version);
@@ -568,7 +568,8 @@ export const FhirHistory = <T extends Resource>({
                                   onClose={closeModal}
                                   onRequestCorrection={mayRequestConditionCorrection ? handleRequestConditionCorrection : undefined}
                                   correctionError={correctionError}
-                                  correctionRecovery={correctionRecovery}/>
+                                  correctionRecovery={correctionRecovery}
+                                  forPatient={isPatientRequestingCorrection}/>
 
             {/* Procedure */}
             <FhirProcedureDisplay procedure={(selectedItem as Resource) as Procedure}

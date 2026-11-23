@@ -152,7 +152,7 @@ export const RedeemClaimCodeDialog = ({
     <Dialog open={open} onOpenChange={close}>
       <DialogContent className="ak-dialog referral-rfdlg max-w-none gap-0 p-0">
         <DialogHeader className="ak-overlay__header">
-          <DialogTitle>Enter a claim code</DialogTitle>
+          <DialogTitle>Add referral with a code</DialogTitle>
           {/* THE SAME CORRECTION AS THE OUTCOME MESSAGES BELOW, and it belongs here more than there: this
               is read BEFORE the code is entered, so it is what sets the expectation the outcome would
               otherwise have to walk back. It used to say the referral "opens on your side, in your inbound
@@ -164,13 +164,13 @@ export const RedeemClaimCodeDialog = ({
               8-character code field stretched to 1256px. A max-w-* on DialogContent cannot fix it; the
               id-scoped rule wins on specificity, so the cap has to sit on the content. */}
           <DialogDescription className="ak-overlay__description max-w-[28rem]">
-            Enter the code from the referring practice to claim the referral. It becomes yours immediately and appears in your inbound queue within a couple of minutes.
+            Use the code from the practice that sent the referral. The referral appears in your incoming list within a few minutes.
           </DialogDescription>
         </DialogHeader>
 
         <div className="ak-overlay__body space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="referral-claim-code">Claim code</Label>
+            <Label htmlFor="referral-claim-code">Referral code</Label>
             <Input
               id="referral-claim-code"
               value={code}

@@ -39,9 +39,10 @@ export interface TooltipProps {
   /** Controlled open state, for a tooltip shown without a hover. */
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  side?: React.ComponentProps<typeof TooltipPrimitive.Content>["side"]
 }
 
-function Tooltip({ text, delay = 700, children, className, open, onOpenChange }: TooltipProps) {
+function Tooltip({ text, delay = 700, children, className, open, onOpenChange, side }: TooltipProps) {
   if (!text) return <>{children}</>
 
   return (
@@ -52,6 +53,7 @@ function Tooltip({ text, delay = 700, children, className, open, onOpenChange }:
           <TooltipPrimitive.Content
             data-slot="tooltip-content"
             sideOffset={4}
+            side={side}
             className={cn(
               Z_POPOVER_CLASS,
               "bg-popover text-popover-foreground border-border max-w-xs rounded-md border px-2.5 py-1.5 text-sm shadow-md",

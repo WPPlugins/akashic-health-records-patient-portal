@@ -48,3 +48,7 @@
 #akashic-health-records-patient-portal-root[data-akashic-mount="frontend"] .ahr-assistant-close {
   margin: -9px -9px 0 0;
 }
+
+#akashic-health-records-patient-portal-root [data-radix-popper-content-wrapper]:has(> .ahr-assistant-tip) {
+  pointer-events: none;
+}

@@ -7,6 +7,7 @@ import { HttpError } from "../../../services/HttpService";
 import {
   useShareAccessService,
   type ShareAccessService,
+  type ShareClaimant,
   type ShareStatus,
   type ShownCode,
   type SignedAuthorization,
@@ -15,6 +16,33 @@ import "./ShareAccessDialog.css";
 
 const POLL_MS = 3000;
 const DOT = " \u00b7 ";
+
+const signingTime = (signedAt: string) => {
+  const instant = new Date(signedAt);
+  if (!signedAt || Number.isNaN(instant.getTime())) return undefined;
+  return {
+    utc: instant.toISOString(),
+    local: instant.toLocaleString("en-US", {
+      year: "numeric", month: "short", day: "numeric",
+      hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+    }),
+  };
+};
+
+const signedTextForView = ({ signedAt, signedText }: SignedAuthorization) => {
+  const time = signingTime(signedAt);
+  if (!time) return signedText;
+
+  // Localize only the generated signature line when it agrees with the stored instant.
+  const prefix = "\nSigned electronically on ";
+  const footer = prefix + time.utc.slice(0, 10) + " at " + time.utc.slice(11, 19) + " UTC.";
+  return signedText.endsWith(footer)
+    ? signedText.slice(0, -footer.length) + prefix + time.local + "."
+    : signedText;
+};
+
+const recipientName = (claimant?: ShareClaimant) =>
+  claimant?.accountName?.trim() || claimant?.accountEmail || "this practitioner";
 
 type Phase =
   | { kind: "intro" }
@@ -54,12 +82,13 @@ interface ShareAccessDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   service: ShareAccessService;
+  onApproved?: (teamId?: string) => void;
   onOpenTeam: (teamId: string) => void;
 }
 
 // Share ongoing access by code: show a code, wait for a practitioner to claim it, then approve or
 // decline the claimant the server describes. Approval signs the release document shown here.
-export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: ShareAccessDialogProps) => {
+export const ShareAccessDialog = ({ open, onOpenChange, service, onApproved, onOpenTeam }: ShareAccessDialogProps) => {
   const { showCode, readStatus, decide, readAuthorizations } = service;
   const [phase, setPhase] = useState<Phase>({ kind: "intro" });
   const [busy, setBusy] = useState(false);
@@ -150,7 +179,10 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
       setPhase(result.state === "approved"
         ? { kind: "approved", teamId: result.teamId, name, offerRef }
         : { kind: "ended", message: ENDED[result.state] ?? ENDED.none });
-      if (result.state === "approved") loadCopies();
+      if (result.state === "approved") {
+        loadCopies();
+        onApproved?.(result.teamId);
+      }
     } catch (failure) {
       // This offer has moved on elsewhere: its controls go, and nothing is retried against a newer one.
       if (failure instanceof HttpError && failure.status === 409) {
@@ -163,7 +195,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
     } finally {
       setBusy(false);
     }
-  }, [loadCopies]);
+  }, [loadCopies, onApproved]);
 
   // A code nobody has claimed is withdrawn when the screen closes, so it cannot be used unseen.
   const close = (next: boolean) => {
@@ -178,11 +210,13 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
     ? { offerRef: phase.status.offerRef ?? "", claimRef: phase.status.claimRef ?? "" }
     : undefined;
 
+  const showHistory = phase.kind !== "showing" && (copies.length > 0 || copiesFailed);
+
   const toggleSignedCopy = async (offerRef: string) => {
     if (signedCopy !== null) return setSignedCopy(null);
     try {
       const copy = (await readAuthorizations()).authorizations.find((signed) => signed.offerRef === offerRef);
-      setSignedCopy(copy ? copy.signedText : "Your signed copy could not be found. Try again in a moment.");
+      setSignedCopy(copy ? signedTextForView(copy) : "Your signed copy could not be found. Try again in a moment.");
     } catch (failure) {
       setError(refusalOf(failure, "Your signed copy could not be opened. Try again."));
     }
@@ -202,15 +236,16 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
 
         {phase.kind === "intro" && (
           <ul className="share-access-terms">
-            <li>They see your name and can reach you straight away. They see a structured summary of your clinical information, including what is added later, until you stop sharing. Notes, documents, images and attachments are not shared.</li>
-            <li>They can message you and join case conferences about your care. They cannot book or start visits.</li>
+            <li>After you approve, they can message you and see a summary of your health record. It can include new information until you stop sharing.</li>
+            <li>This share leaves out records brought in from other health systems, notes, documents, images, and attachments.</li>
+            <li>They can join case conferences about your care. They cannot book or start visits.</li>
             <li>Substance use treatment records, psychotherapy notes and other specially protected records are not shared.</li>
             <li>Nothing is shared until you see who used the code and approve them.</li>
           </ul>
         )}
 
         {/* Every signed copy stays reachable whatever the current offer is doing; only a code on screen hides them. */}
-        {phase.kind !== "showing" && (copies.length > 0 || copiesFailed) && (
+        {showHistory && (
           <div className="share-access-history">
             <button type="button" className="btn btn-stripped share-access-history-title" onClick={() => setShowCopies((shown) => !shown)}>
               {`Your signed authorizations${copies.length ? ` (${copies.length})` : ""}`}
@@ -223,25 +258,28 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
               </p>
             )}
             {showCopies && <ul>
-              {copies.map((copy) => (
-                <li key={copy.offerRef}>
-                  <span>
-                    {[copy.recipient.registryName, `NPI ${copy.recipient.npi}`, `signed ${copy.signedAt.slice(0, 10)}`].join(DOT)}
-                    {copy.state === "approving" && " (not finished)"}
-                  </span>
-                  <span className="share-access-history-actions">
-                    <button type="button" className="btn btn-stripped" onClick={() => setOpenCopy(openCopy === copy.offerRef ? null : copy.offerRef)}>
-                      {openCopy === copy.offerRef ? "Hide" : "Read"}
-                    </button>
-                    {copy.state === "approved" && (
-                      <button type="button" className="btn btn-stripped" onClick={() => onOpenTeam(copy.teamId)}>
-                        Open the team
+              {copies.map((copy) => {
+                const time = signingTime(copy.signedAt);
+                return (
+                  <li key={copy.offerRef}>
+                    <span>
+                      {[copy.recipient.registryName, `NPI ${copy.recipient.npi}`, time && `signed ${time.local}`].filter(Boolean).join(DOT)}
+                      {copy.state === "approving" && " (not finished)"}
+                    </span>
+                    <span className="share-access-history-actions">
+                      <button type="button" className="btn btn-stripped" onClick={() => setOpenCopy(openCopy === copy.offerRef ? null : copy.offerRef)}>
+                        {openCopy === copy.offerRef ? "Hide" : "Read"}
                       </button>
-                    )}
-                  </span>
-                  {openCopy === copy.offerRef && <pre className="share-access-document">{copy.signedText}</pre>}
-                </li>
-              ))}
+                      {copy.state === "approved" && (
+                        <button type="button" className="btn btn-stripped" onClick={() => onOpenTeam(copy.teamId)}>
+                          Open the team
+                        </button>
+                      )}
+                    </span>
+                    {openCopy === copy.offerRef && <pre className="share-access-document">{signedTextForView(copy)}</pre>}
+                  </li>
+                );
+              })}
             </ul>}
           </div>
         )}
@@ -280,7 +318,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
             {showDocument && <pre className="share-access-document">{document.text}</pre>}
             <label className="share-access-agree">
               <Checkbox checked={agreed} onCheckedChange={(checked) => setAgreed(checked === true)} />
-              <span>I have read the authorization and agree to share my record with {claimant.registryName}.</span>
+              <span>I have read the authorization and agree to share my record with {recipientName(claimant)}.</span>
             </label>
           </div>
         )}
@@ -291,7 +329,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
 
         {phase.kind === "finishing" && (
           <p className="share-access-note" role="status">
-            You approved sharing with {phase.status.claimant?.registryName ?? "this practitioner"}, but it did not finish. Finish it
+            You approved sharing with {recipientName(phase.status.claimant)}, but it did not finish. Finish it
             with the authorization you already signed.
           </p>
         )}
@@ -301,7 +339,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
             <p className="share-access-note" role="status">
               {phase.name} can now message you and join case conferences about your care. You can stop sharing from the team at any time.
             </p>
-            {availability && <p className="share-access-note">{availability}</p>}
+            {!showHistory && availability && <p className="share-access-note">{availability}</p>}
             <button type="button" className="btn btn-stripped share-access-doc-toggle" onClick={() => void toggleSignedCopy(phase.offerRef)}>
               {signedCopy !== null ? "Hide your signed authorization" : "Read your signed authorization"}
             </button>
@@ -331,7 +369,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
               onClick={() =>
                 act(
                   () => decide({ decision: "approve", ...refs, version: phase.status.version!, documentHash: phase.status.documentHash! }),
-                  phase.status.claimant?.registryName ?? "The practitioner",
+                  recipientName(phase.status.claimant),
                   refs.offerRef,
                 )
               }
@@ -355,7 +393,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onOpenTeam }: S
                   onClick={() =>
                     act(
                       () => decide({ decision: "approve", ...refs, version: phase.status.version!, documentHash: document.hash }),
-                      claimant.registryName,
+                      recipientName(claimant),
                       refs.offerRef,
                     )
                   }

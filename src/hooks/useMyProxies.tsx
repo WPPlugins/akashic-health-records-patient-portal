@@ -156,11 +156,18 @@ export class ProxyListIncompleteError extends Error {
     }
 }
 
+const proxyLookupIds = (accountId?: string, activeLinkId?: string): string[] => {
+    if (!accountId) return [];
+    const awaiting = awaitedLinkIds(accountId);
+    // The selected link can be current by ID before the search includes it.
+    return activeLinkId ? [...new Set([activeLinkId, ...awaiting])] : awaiting;
+};
+
 /** One read of the caller's OWN list, never as the person they are acting for, with whether it is whole. */
 export const readMyProxiesSnapshot = async (
-    get: ReturnType<typeof useHttpService>['get'], signal?: AbortSignal, accountId?: string, admit?: () => void,
+    get: ReturnType<typeof useHttpService>['get'], signal?: AbortSignal, accountId?: string, admit?: () => void, activeLinkId?: string,
 ): Promise<MyProxiesSnapshot> => {
-    const awaiting = accountId ? awaitedLinkIds(accountId) : [];
+    const awaiting = proxyLookupIds(accountId, activeLinkId);
     const query = awaiting.length ? `?awaiting=${awaiting.map(encodeURIComponent).join(',')}` : '';
     const response = await get<MyProxiesResponse>(
         `${environment.fhirGuardianshipApi}/my-proxies${query}`,
@@ -175,9 +182,9 @@ export const readMyProxiesSnapshot = async (
 
 /** The whole list, for a caller that reads absence as an answer; a partial one is refused rather than handed out. */
 export const readMyProxies = async (
-    get: ReturnType<typeof useHttpService>['get'], signal?: AbortSignal, accountId?: string, admit?: () => void,
+    get: ReturnType<typeof useHttpService>['get'], signal?: AbortSignal, accountId?: string, admit?: () => void, activeLinkId?: string,
 ): Promise<MyProxy[]> => {
-    const snapshot = await readMyProxiesSnapshot(get, signal, accountId, admit);
+    const snapshot = await readMyProxiesSnapshot(get, signal, accountId, admit, activeLinkId);
     if (!snapshot.complete) throw new ProxyListIncompleteError();
     return snapshot.proxies;
 };
@@ -197,10 +204,10 @@ const noteFreshRead = (accountId: string | undefined, seq: number) => {
 onAcceptedLinkReadFinished(noteFreshRead);
 
 const automaticRead = (
-    get: ReturnType<typeof useHttpService>['get'], session: object | undefined, practiceId: string | undefined, accountId: string | undefined,
+    get: ReturnType<typeof useHttpService>['get'], session: object | undefined, practiceId: string | undefined, accountId: string | undefined, activeLinkId?: string,
 ): SharedRead => {
     if (accountStretch.account !== accountId) accountStretch = { account: accountId, n: accountStretch.n + 1 };
-    const awaiting = accountId ? [...awaitedLinkIds(accountId)].sort().join(',') : '';
+    const awaiting = proxyLookupIds(accountId, activeLinkId).join(',');
     const key = [accountId ?? '', accountStretch.n, viewerEpoch(), practiceId ?? '', awaiting].join('|');
     const owner = session ?? get;
     let held = inFlight.get(owner);
@@ -215,7 +222,7 @@ const automaticRead = (
     const expiry = setTimeout(() => controller.abort(), PROXY_REREAD_DEADLINE_MS);
     const shared: SharedRead = {
         seq: nextProxyReadSeq(),
-        read: withinDeadline(readMyProxiesSnapshot(get, controller.signal, accountId), PROXY_REREAD_DEADLINE_MS, 'my-proxies read'),
+        read: withinDeadline(readMyProxiesSnapshot(get, controller.signal, accountId, undefined, activeLinkId), PROXY_REREAD_DEADLINE_MS, 'my-proxies read'),
         owners: 1,
         drop: () => {
             if (table.get(key) === shared) table.delete(key);
@@ -251,6 +258,8 @@ interface UseMyProxiesReturn {
     listAnswered: boolean;
     /** The newest read of the list failed: what it showed may no longer hold, so nothing guardian-only is offered. */
     latestUnconfirmed: boolean;
+    /** The newest read failed outright, so every row shown is from before it and may no longer hold. */
+    latestFailed: boolean;
     isLoading: boolean;
     error: string | undefined;
     refetch: (signal?: AbortSignal, deadlineMs?: number) => Promise<void>;
@@ -271,13 +280,15 @@ interface UseMyProxiesReturn {
     retryAcceptedLink: () => Promise<void>;
 }
 
-export const useMyProxies = (): UseMyProxiesReturn => {
+export const useMyProxies = ({ enabled = true }: { enabled?: boolean } = {}): UseMyProxiesReturn => {
     const { currentUser, actingAs, getValidToken, wpOrganization } = useAuthServiceContext();
     const { get } = useHttpService();
     const accountId = currentUser?.fhir?.id;
+    const activeLinkId = actingAs?.relatedPersonId;
 
     const [proxies, setProxies] = useState<MyProxy[]>([]);
     const [latestUnconfirmed, setLatestUnconfirmed] = useState(false);
+    const [latestFailed, setLatestFailed] = useState(false);
     // The account whose list has answered at least once.
     const [answeredFor, setAnsweredFor] = useState<string | undefined>();
     // Whether the list on screen came whole: a partial one decides no account's absence.
@@ -317,7 +328,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
     // session drives getValidToken -> refresh -> logout -> window.location.reload() ->
     // remount -> refetch, forever (see reference-app-provider-auth-gate memory; mirrors how
     // useFhirRelatedPersons gates on patientState).
-    const isSelfPatient = currentUser?.fhir?.resourceType === 'Patient';
+    const isSelfPatient = enabled && currentUser?.fhir?.resourceType === 'Patient';
 
     /**
      * Returns what it stored, so a caller can decide on the RESPONSE rather than on React state.
@@ -336,7 +347,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
 
         // An automatic read may share one in flight; any other is its own, and is noted as fresh for the account.
         const shared = automatic && !signal
-            ? automaticRead(get, getValidToken, wpOrganization?.current?.id ?? undefined, accountRef.current)
+            ? automaticRead(get, getValidToken, wpOrganization?.current?.id ?? undefined, accountRef.current, activeLinkId)
             : undefined;
         const leave = shared ? holdOf(shared) : undefined;
         if (leave) holds.current.add(leave);
@@ -353,7 +364,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
         }
 
         try {
-            const snapshot = await withinDeadline(shared?.read ?? readMyProxiesSnapshot(get, signal, accountRef.current), deadlineMs, 'my-proxies read');
+            const snapshot = await withinDeadline(shared?.read ?? readMyProxiesSnapshot(get, signal, accountRef.current, undefined, activeLinkId), deadlineMs, 'my-proxies read');
             const next = snapshot.proxies;
             if (!mounted.current) return next;
             if (forAccount === accountGen.current.gen) {
@@ -370,6 +381,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
                     setProxies(next);
                     setShownWhole(snapshot.complete);
                     setLatestUnconfirmed(!snapshot.complete);
+                    setLatestFailed(false);
                     setError(undefined);
                     if (snapshot.complete) recheckPresentLink(accountRef.current, next);
                 }
@@ -379,7 +391,10 @@ export const useMyProxies = (): UseMyProxiesReturn => {
             const newest = current() && seq >= decidedSeq.current;
             if (current()) decidedSeq.current = Math.max(decidedSeq.current, seq);
             console.error('Failed to load my-proxies list:', err);
-            if (newest) setLatestUnconfirmed(true);
+            if (newest) {
+                setLatestUnconfirmed(true);
+                setLatestFailed(true);
+            }
             if (!quiet && newest) setError(describeFetchFailure(err, 'Failed to load switch-into list'));
             return [];
         } finally {
@@ -392,7 +407,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
                 setIsLoading(false);
             }
         }
-    }, [isSelfPatient, get, accountId, getValidToken, wpOrganization]);
+    }, [isSelfPatient, get, accountId, getValidToken, wpOrganization, activeLinkId]);
 
     /** The open list reading itself again: bounded, and quiet (see `fetchProxiesReturning`). */
     const rereadQuietly = useCallback(async (signal?: AbortSignal) => {
@@ -409,7 +424,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
         noteFreshRead(accountRef.current, seq);
         const forAccount = accountGen.current.gen;
         try {
-            const snapshot = await withinDeadline(readMyProxiesSnapshot(get, signal, accountRef.current), deadlineMs, 'my-proxies read');
+            const snapshot = await withinDeadline(readMyProxiesSnapshot(get, signal, accountRef.current, undefined, activeLinkId), deadlineMs, 'my-proxies read');
             const next = snapshot.proxies;
             // An answer the asking operation has given up decides nothing, even one that arrived in full.
             if (signal?.aborted || forAccount !== accountGen.current.gen || seq < decidedSeq.current) return { status: 'unconfirmed' };
@@ -417,6 +432,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
             // A confirmation is a read like any other: the newest one decides whether standing is known. A partial
             // one shows what it has and confirms nothing: no account's absence, and no standing, is decided by it.
             setLatestUnconfirmed(!snapshot.complete);
+            setLatestFailed(false);
             if (seq > shownSeq.current) {
                 shownSeq.current = seq;
                 setAnsweredFor(accountRef.current);
@@ -429,11 +445,12 @@ export const useMyProxies = (): UseMyProxiesReturn => {
             if (ours && seq >= decidedSeq.current) {
                 decidedSeq.current = seq;
                 setLatestUnconfirmed(true);
+                setLatestFailed(true);
             }
             console.error('Failed to confirm my-proxies list:', err);
             return ours ? { status: 'unavailable' } : { status: 'unconfirmed' };
         }
-    }, [isSelfPatient, get]);
+    }, [isSelfPatient, get, activeLinkId]);
 
     // Another account: nothing of the last one's loading or failure is this one's. Before the read below starts.
     useEffect(() => {
@@ -560,7 +577,7 @@ export const useMyProxies = (): UseMyProxiesReturn => {
     );
 
     return {
-        proxies, listAnswered: !!accountId && answeredFor === accountId && shownWhole, latestUnconfirmed, isLoading, error, refetch: fetchProxies, rereadQuietly, confirmProxies, refetchUntilPresent, refetchUntilHasLogin,
+        proxies, listAnswered: !!accountId && answeredFor === accountId && shownWhole, latestUnconfirmed, latestFailed, isLoading, error, refetch: fetchProxies, rereadQuietly, confirmProxies, refetchUntilPresent, refetchUntilHasLogin,
         acceptedLink, retryAcceptedLink,
     };
 };

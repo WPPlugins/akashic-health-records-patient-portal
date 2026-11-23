@@ -46,7 +46,7 @@ export const buildVitalObservations = (values: VitalsInput, patientId: string, e
   // Blood pressure panel - only when both sides entered.
   if (isNum(values.systolic) && isNum(values.diastolic)) {
     out.push({
-      ...base('85354-9', 'Blood pressure panel', patientId, encounterId, nowIso),
+      ...base('85354-9', 'Blood pressure', patientId, encounterId, nowIso),
       component: [
         { code: { coding: [{ system: LOINC, code: '8480-6', display: 'Systolic blood pressure' }] }, valueQuantity: qty(values.systolic, 'mmHg', 'mm[Hg]') },
         { code: { coding: [{ system: LOINC, code: '8462-4', display: 'Diastolic blood pressure' }] }, valueQuantity: qty(values.diastolic, 'mmHg', 'mm[Hg]') },

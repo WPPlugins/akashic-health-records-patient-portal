@@ -1,6 +1,6 @@
 import React from 'react';
 import { ContactPoint } from 'fhir/r4';
-import { formatPhoneNumber } from './phoneNumber';
+import { formatPhoneNumber, writtenPhoneValue } from './phoneNumber';
 import { Text } from '../components/ui/text';
 
 interface FHIRContactPointDisplayProps {
@@ -17,7 +17,9 @@ const formatSingleContactPoint = (contact: ContactPoint, system?: 'phone' | 'ema
     }
 
     const contactSystem = system || contact.system;
-    const value: string = contactSystem === 'email' ? contact.value : formatPhoneNumber(contact.value);
+    const value = contactSystem === 'phone'
+        ? formatPhoneNumber(writtenPhoneValue(contact) ?? '')
+        : contactSystem === 'email' ? contact.value : formatPhoneNumber(contact.value);
 
     if (contact.use) {
         return `${value} (${contact.use})`;

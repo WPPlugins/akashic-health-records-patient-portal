@@ -125,6 +125,7 @@ export const overlayWrites = <T extends Versioned>(
     complete = true,
     searchStarted?: number,
     onSettle?: () => void,
+    preferSearched?: (resource: T) => boolean,
 ): T[] => {
     held.forEach((entry, id) => { lapse(held, id, entry, now); });
     // A search with no known start answers no other search, but the entry stays until it expires, so a late write
@@ -138,6 +139,10 @@ export const overlayWrites = <T extends Versioned>(
     const searchedIds = new Set(searched.map((resource) => resource.id));
     const shown: T[] = [];
     for (const resource of searched) {
+        if (preferSearched?.(resource)) {
+            shown.push(resource);
+            continue;
+        }
         let entry = resource.id ? held.get(resource.id) : undefined;
         // A returned result's latest read decision - held back or readable, the version, and the start of the search
         // that read it - stands over every answer it supersedes, whoever wrote the result: an older version, or the same
@@ -511,9 +516,10 @@ export const overlayHeld = <T extends Versioned>(
     now = Date.now(),
     complete = true,
     searchStarted?: number,
+    preferSearched?: (resource: T) => boolean,
 ): T[] => {
     expire(resourceType, now);
-    return overlayWrites(holdOf(resourceType) as WriteHold<T>, searched, belongs, now, complete, searchStarted, () => bump(resourceType));
+    return overlayWrites(holdOf(resourceType) as WriteHold<T>, searched, belongs, now, complete, searchStarted, () => bump(resourceType), preferSearched);
 };
 
 /** False for a search that stopped at a page cap or still names a next page, or one served as of a cutoff and not in
@@ -530,6 +536,7 @@ export const overlayHeldBundle = <T extends Versioned>(
     bundle: { entry?: { resource?: T }[]; total?: number; link?: { relation?: string }[] },
     belongs: (resource: T) => boolean,
     now = Date.now(),
+    preferSearched?: (resource: T) => boolean,
 ): typeof bundle => {
     const started = searchStarts.get(bundle);
     if (started !== undefined && !sameViewerSince(started)) return { ...bundle, entry: [], ...(bundle.total === undefined ? {} : { total: 0 }) };
@@ -538,26 +545,30 @@ export const overlayHeldBundle = <T extends Versioned>(
     // it or settled by it.
     if (isAsOfIncomplete(bundle)) return bundle;
     const searched = (bundle.entry ?? []).map((entry) => entry.resource).filter((resource): resource is T => resource !== undefined);
-    const shown = overlayHeld(resourceType, searched, belongs, now, searchIsComplete(bundle), started);
+    const shown = overlayHeld(resourceType, searched, belongs, now, searchIsComplete(bundle), started, preferSearched);
     if (shown.length === searched.length && shown.every((resource, index) => resource === searched[index])) return bundle;
     const overlaid = { ...bundle, entry: shown.map((resource) => ({ resource })), ...(bundle.total === undefined ? {} : { total: shown.length }) };
     searchedBehind.set(overlaid, bundle);
     return overlaid;
 };
 
-// One page of a paged or filtered search: a held write updates or hides a row the page lists, but is never added,
-// since one page cannot say which page or filter a new row belongs to, and never settles a delete. The total keeps
-// counting every page, less the rows hidden here.
+// A held write updates or hides an indexed row. A caller can admit additional writes when its query and page
+// boundaries establish where they belong.
 export const overlayHeldPage = <T extends Versioned>(
     resourceType: string,
     bundle: { entry?: { resource?: T }[]; total?: number; link?: { relation?: string }[] },
     now = Date.now(),
+    belongsOnPage?: (resource: T) => boolean,
 ): typeof bundle => {
     const listed = new Set((bundle.entry ?? []).map((entry) => entry.resource?.id));
-    const overlaid = overlayHeldBundle(resourceType, bundle, (resource) => listed.has(resource.id), now);
+    const overlaid = overlayHeldBundle(resourceType, bundle, (resource) =>
+        listed.has(resource.id) || belongsOnPage?.(resource) === true, now);
     const started = searchStarts.get(bundle);
     if (overlaid === bundle || bundle.total === undefined || (started !== undefined && !sameViewerSince(started))) return overlaid;
-    overlaid.total = Math.max(0, bundle.total - ((bundle.entry?.length ?? 0) - (overlaid.entry?.length ?? 0)));
+    const visibleIndexed = belongsOnPage
+        ? overlaid.entry?.filter(({ resource }) => listed.has(resource?.id)).length
+        : overlaid.entry?.length;
+    overlaid.total = Math.max(0, bundle.total - ((bundle.entry?.length ?? 0) - (visibleIndexed ?? 0)));
     return overlaid;
 };
 

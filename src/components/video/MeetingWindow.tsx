@@ -275,8 +275,10 @@ interface MeetingThreadPanelProps {
     onRetryReceipts?: () => void;
     /** Not admitted to the room yet: nothing has been read, so nothing is claimed about it. */
     waiting?: boolean;
-    /** The server said this viewer is not in the conversation, as opposed to the read failing. */
+    /** The server said this viewer is not in the conversation, as opposed to the read failing. Nothing is sent then. */
     refused?: boolean;
+    /** What a refusal says; the visit's own wording unless a team thread supplies its own. */
+    refusedDetail?: string;
     /** The room's entitlement has not caught up with the meeting yet (`room:'pending'`, or a 503
  * `ROOM_PUBLICATION_PENDING` read). The call stays usable; only the conversation is still arriving. */
     pending?: boolean;
@@ -293,7 +295,7 @@ interface MeetingThreadPanelProps {
  * reused rather than re-invented here): a failed read must never render as "no messages", which
  * would be a false statement about the visit's record - the viewer cannot tell "could not load" from
  * "nobody has said anything" unless the two are spelled differently on screen. */
-const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused = false, pending = false, onRetry, selfReference, onSend, refusal, recovery, placeholder, threadId, onRead, receiptsUnconfirmed = false, onRetryReceipts }: MeetingThreadPanelProps) => {
+export const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused = false, refusedDetail = 'Only people admitted to this visit can read its messages.', pending = false, onRetry, selfReference, onSend, refusal, recovery, placeholder, threadId, onRead, receiptsUnconfirmed = false, onRetryReceipts }: MeetingThreadPanelProps) => {
     useEffect(() => {
         if (!onRead || !selfReference) return;
         const updated = withReadReceipts(messages, selfReference, new Date().toISOString());
@@ -340,7 +342,7 @@ const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused
                third person. This says the same load-bearing thing the shared one does - an absent
                list is not a finding of absence - to somebody standing in the room. */
             failureDetail={refused
-                ? 'Only people admitted to this visit can read its messages.'
+                ? refusedDetail
                 : 'Anything already said is still in this visit; this is a problem '
                     + 'showing the messages, not a sign that nobody has spoken.'}
             resourceLabel="messages"
@@ -396,7 +398,7 @@ const MeetingThreadPanel = ({ messages, loading, error, waiting = false, refused
             </p>
         )}
         {recovery && <div className="mx-2 mb-1"><EarlierSendCheck recovery={recovery} /></div>}
-        <MeetingMessageComposer threadId={threadId} onSend={onSend} placeholder={placeholder} blocked={recovery?.waits} onOpening={recovery?.reopen} />
+        {!refused && <MeetingMessageComposer threadId={threadId} onSend={onSend} placeholder={placeholder} blocked={recovery?.waits} onOpening={recovery?.reopen} />}
     </div>
     );
 };
@@ -1483,6 +1485,8 @@ export const MeetingWindow = () => {
                                 messages={asideMode ? collabAsideThread.messages : collabPublicThread.messages}
                                 loading={asideMode ? collabAsideThread.loading : collabPublicThread.loading}
                                 error={asideMode ? collabAsideThread.error : collabPublicThread.error}
+                                refused={(asideMode ? collabAsideThread : collabPublicThread).readRefused}
+                                refusedDetail={'You don’t have access to this team’s messages.'}
                                 selfReference={selfReference}
                                 onSend={handleSendTeamMessage}
                                 recovery={teamRecovery}

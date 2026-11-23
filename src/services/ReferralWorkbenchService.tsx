@@ -27,9 +27,9 @@ import { toRow, type ReferralQueueResponse, type ReferralQueueRow } from '../hoo
 // a call whose token carried both of its scopes. When adding a route here, grep the templates for
 // its path rather than matching it to a name.
 
-// Declared in 02-fhir-base: /referral/inbound, /referral/{id}/contact, /claim-code, /fax, /link,
-// /state, /referral/queue.
-const REFERRAL_API_URL = environment.fhirBaseApi;
+// Declared in 10-fhir-intake: /referral/inbound, /referral/{id}/contact, /claim-code, /fax, /link,
+// /state, /fax-preview, /referral/queue and /referral-claim/redeem.
+const REFERRAL_API_URL = environment.fhirIntakeApi;
 
 // Declared in 03-fhir-clinical: /referral/{id}/patient-candidates, /referral/{id}/redeliver,
 // /referral/{id}/withdraw, ServiceRequest search, create and read-by-id, the referral
@@ -108,6 +108,7 @@ export type ReferralContactMethod = 'in-system' | 'fax' | 'phone';
 export interface ReferralContactAttempt {
     id?: string;
     recordedBy?: string;
+    recordedByDisplay?: string;
     method: ReferralContactMethod;
     /** Where it went - a fax number, a phone number, or the organization it reached in-system. */
     recipient?: string;
@@ -234,6 +235,7 @@ export interface ReferralFaxResult {
  * state. And no `requester` - the server derives it from the caller, which is the only honest source.
  */
 export interface PlaceReferralRequest {
+    toType?: 'Practitioner';
     patientId: string;
     /**
  * The ICD-10-CM diagnosis the referral is for, when the clinician found one.
@@ -585,6 +587,7 @@ export const useReferralWorkbenchService = () => {
  */
                     performer: [{
                         display: request.toDisplay,
+                        ...(request.toType ? { type: request.toType } : {}),
                         ...recipientContactExtension(request.toContact),
                         ...(request.toNpi
                             ? {

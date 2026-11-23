@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { onStaffInvitationsChanged } from "../../../utils/staffInvitationChanges";
+import { heldPractitionerRoles } from "../../../utils/heldPractitionerRoles";
 import { useRereadOnReturn } from "../../../hooks/useRereadOnReturn";
 import { OverlayActions } from "../../../components/ui/overlay-actions";
 import { Input } from "../../../components/ui/input";
@@ -44,6 +45,10 @@ import { HeldInvitationHelp } from "../../../components/SetupHelpWidget/HeldInvi
 
 type Read = "checking" | "failed" | ClinicianInvitation[];
 type Mode = "invite" | "self";
+type SeatTarget = Omit<React.ComponentProps<typeof FirstClinicianSeat>, "onAssigned" | "onBack">;
+type SeatRead = { pending: boolean; seated?: boolean };
+
+const seatKey = (roleId: string, practitionerId?: string): string => JSON.stringify([roleId, practitionerId]);
 
 const EMPTY: NewClinicianInvitation = { firstname: "", lastname: "", email: "", npi: "", personalMobile: "" };
 const INVITEE_ELIGIBLE = "Invitation accepted, signed in, and practitioner role confirmed for this practice.";
@@ -70,7 +75,8 @@ export const FirstClinicianPanel = ({
   // Lets the host sheet retitle itself for appointment setup; the panel then drops its own heading.
   onSetupChange?: (inSetup: boolean) => void;
   // Lets the host sheet title each mode the way the approved frames do.
-  onModeChange?: (mode: Mode) => void;
+  /** The mode, and the words for the self path: an owner who is already a clinician sets up their own appointments. */
+  onModeChange?: (mode: Mode, selfLabel: string) => void;
   onSeatChange?: (inSeat: boolean) => void;
   /** Called after an invitation is created, so a checklist beside this panel can show it as sent. */
   onInvitationsChange?: () => void;
@@ -114,7 +120,7 @@ export const FirstClinicianPanel = ({
   // Every invitation press belongs to this panel and the person signed in: once either moves on, nothing it learns is shown.
   const inviteScope = useSaveScope("first-clinician-invitations");
   const [selfRole, setSelfRole] = useState<{ practitionerId: string; practitionerRoleId: string; seatKnown: boolean } | null>(null);
-  const [seatFor, setSeatFor] = useState<Omit<React.ComponentProps<typeof FirstClinicianSeat>, "onAssigned" | "onBack"> | null>(null);
+  const [seatFor, setSeatFor] = useState<SeatTarget | null>(null);
   const [setupFor, setSetupFor] = useState<{ practitionerId: string; practitionerRoleId: string; name: string } | null>(null);
   const [setupDirty, setSetupDirty] = useState(false);
   // A saved setup stays on screen; dropping back to the role form asked for a role already held.
@@ -122,6 +128,55 @@ export const FirstClinicianPanel = ({
 
   const { readPractitionerRole } = usePractitionerRoleServiceContext();
   const { practitionerRoles: ownRoles, currentOrganization } = useAuthServiceContext();
+  const organizationId = currentOrganization?.id;
+  const invitations = useMemo(() => Array.isArray(read) ? openClinicianInvitations(read) : [], [read]);
+  const seatReads = useMemo(() => new Map<string, SeatRead>(), [organizationId]);
+  const liveSeatReads = useRef<typeof seatReads | null>(null);
+  useLayoutEffect(() => {
+    liveSeatReads.current = seatReads;
+    return () => { liveSeatReads.current = null; };
+  }, [seatReads]);
+  const inviteSeatKeys = useRef(new Set<string>());
+  // A refreshed list may still name the role being checked. Retire a read only when its target leaves the list.
+  useLayoutEffect(() => {
+    if (read === "checking") return;
+    const keys = new Set(invitations.flatMap((invite) =>
+      invite.status === "accepted" && invite.practitionerRoleId ? [seatKey(invite.practitionerRoleId, invite.practitionerId)] : []));
+    for (const key of inviteSeatKeys.current) if (!keys.has(key)) seatReads.delete(key);
+    inviteSeatKeys.current = keys;
+  }, [invitations, read, seatReads]);
+  const [seatAnswers, setSeatAnswers] = useState<{ reads: typeof seatReads; values: Record<string, SeatRead> }>();
+  const seats = seatAnswers?.reads === seatReads ? seatAnswers.values : {};
+
+  // A new check for the same role supersedes the older one, including a background check still in flight.
+  const checkRoleSeat = useCallback(async (practitionerRoleId: string, practitionerId?: string) => {
+    const key = seatKey(practitionerRoleId, practitionerId);
+    const request: SeatRead = { pending: true };
+    seatReads.set(key, request);
+    const belongs = () => liveSeatReads.current === seatReads && seatReads.get(key) === request;
+    try {
+      const role = await readPractitionerRole(practitionerRoleId);
+      if (!belongs()) return undefined;
+      if (role?.resourceType !== "PractitionerRole" || role.id !== practitionerRoleId || role.active === false
+        || (role.practitioner?.reference && practitionerId && role.practitioner.reference !== `Practitioner/${practitionerId}`)
+        || (role.organization?.reference && role.organization.reference !== `Organization/${organizationId}`)) {
+        throw new Error("The invited clinician's role could not be confirmed.");
+      }
+      request.seated = isClinicianEnabled(role);
+      return request.seated;
+    } catch (error) {
+      if (belongs()) throw error;
+      return undefined;
+    } finally {
+      if (belongs()) {
+        request.pending = false;
+        setSeatAnswers((previous) => ({
+          reads: seatReads,
+          values: { ...(previous?.reads === seatReads ? previous.values : {}), [key]: request },
+        }));
+      }
+    }
+  }, [organizationId, readPractitionerRole, seatReads]);
 
   // A role that already holds a seat goes straight to appointment setup: offering the seat again would
   // price a second one for somebody already seated.
@@ -131,21 +186,21 @@ export const FirstClinicianPanel = ({
     setBusyId(null);
     return ++opening.current;
   };
-  const openSeatOrSetup = async (target: NonNullable<typeof seatFor>, seatAllowed = true) => {
+  const checkSeatAndContinue = async (target: SeatTarget, intent: "check" | "open" = "open") => {
     const turn = supersede();
     setProblem(null);
     setBusyId(target.practitionerRoleId);
     try {
-      const role = await readPractitionerRole(target.practitionerRoleId);
-      if (turn !== opening.current) return;
-      if (isClinicianEnabled(role)) {
+      const seated = await checkRoleSeat(target.practitionerRoleId, target.practitionerId);
+      if (turn !== opening.current || liveSeatReads.current !== seatReads || seated === undefined || intent === "check") return;
+      if (seated) {
         setSelfRole(null);
         setSetupFor({ practitionerId: target.practitionerId, practitionerRoleId: target.practitionerRoleId, name: target.name });
-      } else if (seatAllowed) {
+      } else if (mayAssignSeat) {
         setSeatFor(target);
       }
     } catch (error) {
-      if (turn === opening.current) setProblem(describeFetchFailure(error, "This clinician's seat could not be checked"));
+      if (turn === opening.current && liveSeatReads.current === seatReads) setProblem(describeFetchFailure(error, "This clinician's seat could not be checked"));
     } finally {
       if (turn === opening.current) setBusyId(null);
     }
@@ -154,7 +209,6 @@ export const FirstClinicianPanel = ({
   const dirty = Object.values(draft).some((value) => Boolean(value?.trim())) || Boolean(selfNpi.trim()) || (setupFor !== null && setupDirty);
   useDirtyReport(dirty, onDirtyChange);
   useEffect(() => { onSetupChange?.(setupFor !== null || saved !== null); }, [setupFor, saved, onSetupChange]);
-  useEffect(() => { onModeChange?.(mode); }, [mode, onModeChange]);
   useEffect(() => { onSeatChange?.(seatFor !== null); }, [seatFor, onSeatChange]);
 
   // Only the latest read or change of the list is shown, so a slow older answer cannot undo a newer one.
@@ -200,16 +254,13 @@ export const FirstClinicianPanel = ({
   }, [waiting, recheck]);
 
   // An accepted invitation says nothing about the seat; the invitee's role does, so read it per list.
-  const [seats, setSeats] = useState<Record<string, boolean | undefined>>({});
   useEffect(() => {
-    if (!Array.isArray(read)) return;
-    let live = true;
-    const roleIds = [...new Set(read.filter((i) => i.status === "accepted" && i.practitionerRoleId).map((i) => i.practitionerRoleId as string))];
-    void Promise.all(roleIds.map(async (id) => [id, await readPractitionerRole(id).then(isClinicianEnabled, () => undefined)] as const))
-      .then((pairs) => { if (live) setSeats(Object.fromEntries(pairs)); });
-    return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [read]);
+    for (const invitation of invitations) {
+      const id = invitation.practitionerRoleId;
+      if (invitation.status !== "accepted" || !id || seatReads.get(seatKey(id, invitation.practitionerId))?.pending) continue;
+      void checkRoleSeat(id, invitation.practitionerId).catch(() => undefined);
+    }
+  }, [invitations, checkRoleSeat, seatReads]);
 
   const replace = (next: ClinicianInvitation) => {
     listTurn.current += 1;
@@ -485,14 +536,15 @@ export const FirstClinicianPanel = ({
 
   // After a reload the role made here is known only from the account, and adding it again is refused, so it is
   // picked up instead. Only a role with nothing but clinical codes is the self-made one, not an owner's Admin role.
-  const ownClinicalRole = ownRoles.find((role) => role.id && role.active !== false
-    && role.organization?.reference === `Organization/${currentOrganization?.id}`
+  // Only roles held now count: an ended or future clinical role neither names the action nor is picked up.
+  const heldHere = heldPractitionerRoles(ownRoles)
+    .filter((role) => role.organization?.reference === `Organization/${currentOrganization?.id}`);
+  const ownClinicalRole = heldHere.find((role) => role.id
     && Boolean(role.code?.length)
     && role.code!.every((code) => code.coding?.length && code.coding.every((coding) => coding.code && CLINICAL_ORGANIZATION_ROLE_CODES.has(coding.code))));
   // Someone who already holds a clinical role here is offered their own setup, not to become a clinician.
-  const ownIsClinician = ownRoles.some((role) => role.active !== false
-    && role.organization?.reference === `Organization/${currentOrganization?.id}`
-    && (role.code ?? []).some((code) => (code.coding ?? []).some((coding) => coding.code && CLINICAL_ORGANIZATION_ROLE_CODES.has(coding.code))));
+  const ownIsClinician = heldHere.some((role) => (role.code ?? []).some((code) => (code.coding ?? []).some((coding) => coding.code && CLINICAL_ORGANIZATION_ROLE_CODES.has(coding.code))));
+  const selfLabel = ownIsClinician ? "Set up my own appointments" : "Make myself the first clinician";
   const chooseSelf = async () => {
     const turn = supersede();
     setProblem(null);
@@ -528,7 +580,7 @@ export const FirstClinicianPanel = ({
     const invitation = read.find((i) => i.practitionerRoleId === resumeRoleId && i.practitionerId);
     if (!invitation) return;
     resumed.current = true;
-    void openSeatOrSetup({ practitionerId: invitation.practitionerId as string, practitionerRoleId: resumeRoleId, name: `${invitation.firstname} ${invitation.lastname} · ${invitation.email}`, eligibility: INVITEE_ELIGIBLE }, mayAssignSeat);
+    void checkSeatAndContinue({ practitionerId: invitation.practitionerId as string, practitionerRoleId: resumeRoleId, name: `${invitation.firstname} ${invitation.lastname} · ${invitation.email}`, eligibility: INVITEE_ELIGIBLE });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumeRoleId, read]);
 
@@ -564,10 +616,16 @@ export const FirstClinicianPanel = ({
   );
 
   // A receptionist invited from Staff is not who this step waits on (R1 #6/#48).
-  const invitations = Array.isArray(read) ? openClinicianInvitations(read) : [];
   const formOpen = mode === "invite" && Array.isArray(read) && (showForm || invitations.length === 0);
   // A pending invitation leaves the seat open, so the owner can still take it; a seated clinician fills it.
-  const offerSelf = ownIsClinician || !invitations.some((i) => i.practitionerRoleId && seats[i.practitionerRoleId] === true);
+  useEffect(() => { onModeChange?.(mode, selfLabel); }, [mode, selfLabel, onModeChange]);
+  const seatedFor = ({ practitionerRoleId, practitionerId }: ClinicianInvitation) => {
+    if (!practitionerRoleId) return undefined;
+    const key = seatKey(practitionerRoleId, practitionerId);
+    const answer = seats[key];
+    return seatReads.get(key) === answer ? answer?.seated : undefined;
+  };
+  const offerSelf = ownIsClinician || !invitations.some((invite) => seatedFor(invite) === true);
   const composing = formOpen || (mode === "self" && !selfRole);
 
   if (setupFor) {
@@ -655,8 +713,12 @@ export const FirstClinicianPanel = ({
       {!composing && invitations.length > 0 && (
         <div className="ahr-list-stack first-clinician__list">
           {invitations.map((invitation) => {
-            const state = invitationStateOf(invitation, { seated: invitation.practitionerRoleId ? seats[invitation.practitionerRoleId] : undefined });
-            const busy = busyId === invitation.id;
+            const state = invitationStateOf(invitation, { seated: seatedFor(invitation) });
+            const target = invitation.practitionerId && invitation.practitionerRoleId ? {
+              practitionerId: invitation.practitionerId, practitionerRoleId: invitation.practitionerRoleId,
+              name: `${invitation.firstname} ${invitation.lastname} · ${invitation.email}`, eligibility: INVITEE_ELIGIBLE,
+            } : undefined;
+            const busy = busyId === invitation.id || busyId === target?.practitionerRoleId;
             return (
               <div key={invitation.id} className="ahr-list-card">
                 <div className="ahr-list-card-head">
@@ -695,21 +757,27 @@ export const FirstClinicianPanel = ({
                       Send a new link
                     </button>
                   )}
+                  {state.action === "check-seat" && target && (
+                    <button type="button" className="btn btn-blue-ghost" disabled={busy}
+                      onClick={() => void checkSeatAndContinue(target, "check")}>
+                      Check seat status
+                    </button>
+                  )}
                   {state.action === "assign-seat" && !mayAssignSeat && <p className="first-clinician__detail">{SEAT_NEEDS_THE_GRANT}</p>}
-                  {state.action === "assign-seat" && mayAssignSeat && invitation.practitionerId && invitation.practitionerRoleId && (
+                  {state.action === "assign-seat" && mayAssignSeat && target && (
                     <button
                       type="button"
                       className="btn btn-blue"
-                      disabled={busy} onClick={() => void openSeatOrSetup({ practitionerId: invitation.practitionerId as string, practitionerRoleId: invitation.practitionerRoleId as string, name: `${invitation.firstname} ${invitation.lastname} · ${invitation.email}`, eligibility: INVITEE_ELIGIBLE })}
+                      disabled={busy} onClick={() => void checkSeatAndContinue(target)}
                     >
                       Assign a seat to {invitation.firstname} {invitation.lastname}
                     </button>
                   )}
-                  {state.action === "set-up" && invitation.practitionerId && invitation.practitionerRoleId && (
+                  {state.action === "set-up" && target && (
                     <button
                       type="button"
                       className="btn btn-blue"
-                      disabled={busy} onClick={() => void openSeatOrSetup({ practitionerId: invitation.practitionerId as string, practitionerRoleId: invitation.practitionerRoleId as string, name: `${invitation.firstname} ${invitation.lastname} · ${invitation.email}`, eligibility: INVITEE_ELIGIBLE })}
+                      disabled={busy} onClick={() => void checkSeatAndContinue(target)}
                     >
                       Set up appointments
                     </button>
@@ -738,7 +806,7 @@ export const FirstClinicianPanel = ({
           {offerSelf && (
           <p className="first-clinician__switch">
             <button type="button" className="first-clinician__link" onClick={() => void chooseSelf()} disabled={saving}>
-              {ownIsClinician ? "Set up my own appointments" : "Make myself the first clinician"}
+              {selfLabel}
             </button>
           </p>
           )}
@@ -770,7 +838,7 @@ export const FirstClinicianPanel = ({
           {offerSelf && (
           <p className="first-clinician__switch">
             <button type="button" className="first-clinician__link" onClick={() => void chooseSelf()} disabled={saving}>
-              {ownIsClinician ? "Set up my own appointments" : "Make myself the first clinician"}
+              {selfLabel}
             </button>
           </p>
           )}
@@ -844,7 +912,7 @@ export const FirstClinicianPanel = ({
           {mayAssignSeat && <button
             type="button"
             className="btn btn-blue"
-            disabled={busyId !== null} onClick={() => void openSeatOrSetup({ practitionerId: selfRole.practitionerId, practitionerRoleId: selfRole.practitionerRoleId, name: "You", eligibility: SELF_ELIGIBLE })}
+            disabled={busyId !== null} onClick={() => void checkSeatAndContinue({ practitionerId: selfRole.practitionerId, practitionerRoleId: selfRole.practitionerRoleId, name: "You", eligibility: SELF_ELIGIBLE })}
           >
             {selfRole.seatKnown ? "Assign my clinician seat" : "Try again"}
           </button>}

@@ -1,4 +1,3 @@
-import { nativeAuthorOf, OWN_ENTRY_PRODUCERS } from '../../../utils/conditionContentClass';
 import type { EntrySource } from '../../../utils/ownEntryBody';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
 import type { ClinicalImpression, Patient, Practitioner, Reference, RelatedPerson } from 'fhir/r4';
@@ -107,7 +106,7 @@ interface NoteEntry {
   refused?: NoteRefusal;
   /** The record's note as last reviewed on purpose, for the editor to show beside the text. */
   savedText?: string;
-  /** The basis was taken from a review, not a confirmed save: the text is written over it before the note counts as saved. */
+  /** A deliberate review supplied the saved basis. A regular Save still checks its version before writing. */
   reviewed?: boolean;
   /**
  * Which opening (viewer, practice, patient, visit) established the merged marker, the loaded note and the last
@@ -176,8 +175,8 @@ export const noteAuthorOf = (user?: Patient | Practitioner | RelatedPerson): Ref
     ? { reference: `Practitioner/${user.id}`, display: formatFhirHumanName(user.name) }
     : undefined;
 
-export function useEncounterNotesStore(author?: Reference, organizationId?: string): EncounterNotesApi {
-  const { fetchClinicalImpressions, fetchClinicalImpression, createClinicalImpression, updateClinicalImpression } =
+export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
+  const { fetchClinicalImpressions, fetchClinicalImpression, createClinicalImpression, updateClinicalImpression, completeClinicalImpression } =
     useClinicalImpressionServiceContext();
   const { unpackBundle } = useFhirServiceContext();
 
@@ -185,9 +184,7 @@ export function useEncounterNotesStore(author?: Reference, organizationId?: stri
   // Read at the moment of creation, so the api identity does not change when the session resolves.
   const authorRef = useRef(author);
   authorRef.current = author;
-  const organizationRef = useRef(organizationId);
-  organizationRef.current = organizationId;
-  const loadingRef = useRef<Record<string, Promise<void>>>({});
+  const loadingRef = useRef<Partial<Record<string, Promise<void>>>>({});
   // The entries belong to the person signed in, as who they act for, at the practice they are in. Another of those
   // starts from nothing: no earlier text, loaded note or load under way becomes theirs, and a late load or answer
   // lands only on the entries it was made for.
@@ -359,7 +356,7 @@ export function useEncounterNotesStore(author?: Reference, organizationId?: stri
     // opening). Its answer is a server fact, but it is put on the entry, and the draft cleared, only while both hold.
     const owns = () => entriesRef.current[encounterId] === entry && stillOpen(transport);
     const drafts = draftServiceRef.current;
-    // A review is not a save: after one, the text is written over what was reviewed even if it reads the same.
+    // A regular Save after review still writes over the version that was checked.
     if (value === entry.committedSummary && !entry.reviewed && (!finishing || entry.note?.status === 'completed')) return 'noop'; // nothing changed since the last write
     if (!value.trim()) {
       if (finishing && entry.note?.id) throw new Error('Your note has unsaved changes. Check it before finishing.');
@@ -377,11 +374,13 @@ export function useEncounterNotesStore(author?: Reference, organizationId?: stri
  * successful save as a failure and invite them to press Save again.
  */
     const unchanged = value === entry.committedSummary && !entry.reviewed;
-    const original = nativeAuthorOf(entry.note, OWN_ENTRY_PRODUCERS.ClinicalImpression);
-    const completionSource: EntrySource | undefined = finishing && unchanged && original
-      && (!organizationRef.current || original.organization === `Organization/${organizationRef.current}`) ? 'my-own-entry' : undefined;
-    const source = entry.source ?? completionSource;
-    if (finishing && !source) {
+    // Finish can use the freshly checked note when its actual saved text matches the draft.
+    const matchesReviewed = entry.reviewed && entry.note?.summary === value;
+    const finishSavedNote = finishing && (unchanged || matchesReviewed) && Boolean(entry.note?.id)
+      && (entry.note?.status === 'in-progress' || entry.note?.status === 'completed');
+    const completionConfirmed = finishSavedNote && entry.note?.status === 'completed';
+    const source = entry.source;
+    if (finishing && !finishSavedNote && !source) {
       const error = new Error("Choose where the note's information came from before finishing the visit.");
       error.name = 'NoteSourceRequiredError';
       throw error;
@@ -406,9 +405,13 @@ export function useEncounterNotesStore(author?: Reference, organizationId?: stri
 
     if (entry.note?.id) {
       const sent: ClinicalImpression = { ...entry.note, summary: value, ...(finishing ? { status: 'completed' } : {}), ...(!finishing || !unchanged ? { date: new Date().toISOString() } : {}) };
-      let saved: ClinicalImpression;
+      let saved = entry.note;
       try {
-        saved = await updateClinicalImpression(sent, entry.note.meta?.versionId, transport, source);
+        if (!completionConfirmed) {
+          saved = finishSavedNote
+            ? await completeClinicalImpression(entry.note.id, entry.note.meta?.versionId, transport)
+            : await updateClinicalImpression(sent, entry.note.meta?.versionId, transport, source);
+        }
       } catch (error) {
         // Refused, or sent with no answer (or cancelled after it may have left): the text, its server draft and the
         // basis all stay, and nothing more is sent from here until the saved note is reviewed.
@@ -419,7 +422,8 @@ export function useEncounterNotesStore(author?: Reference, organizationId?: stri
         throw error;
       }
       if (!owns()) throw new SaveRetiredError();
-      if (finishing && (saved?.id !== sent.id || saved.status !== 'completed' || saved.summary !== value)) {
+      if (finishing && (saved?.id !== sent.id || saved.status !== 'completed' || saved.summary !== value
+        || saved.subject?.reference !== sent.subject.reference || saved.encounter?.reference !== sent.encounter?.reference)) {
         entry.refused = 'unconfirmed';
         throw new NoteNeedsReviewError('unconfirmed');
       }
@@ -432,7 +436,7 @@ export function useEncounterNotesStore(author?: Reference, organizationId?: stri
       if (carried) entry.committedDraft = carried;
       await dropServerDraft();
       if (finishing && entry.draft !== value) throw new Error('Your note changed while it was being saved. Save your changes before finishing.');
-      return 'updated';
+      return completionConfirmed ? 'noop' : 'updated';
     }
     let created: ClinicalImpression;
     try {
@@ -462,30 +466,29 @@ export function useEncounterNotesStore(author?: Reference, organizationId?: stri
     await dropServerDraft();
     if (finishing && entry.draft !== value) throw new Error('Your note changed while it was being saved. Save your changes before finishing.');
     return 'created';
-  }, [createClinicalImpression, updateClinicalImpression]);
+  }, [createClinicalImpression, updateClinicalImpression, completeClinicalImpression]);
 
   /**
  * The record's note, read fresh, becomes the basis of the next save: a deliberate act after a refused or unconfirmed
- * save. The text is left alone, so the clinician compares and decides. Reading is not saving: a matching note says
- * how the record stands now, not which save wrote it, so the note stays unsaved until a save over it is confirmed,
- * and nothing is resolved or cleared here.
+ * save. The text is left alone, so the clinician compares and decides. This read records the current version
+ * and status. A later Finish can use the checked status when the saved text matches the draft.
  */
   const reviewSaved = useCallback(async (encounterId: string, transport?: SaveTransport) => {
     const entry = entriesRef.current[encounterId];
     if (!entry) return;
-    const id = entry.note?.id;
-    let latest: ClinicalImpression;
-    if (id) latest = await fetchClinicalImpression(id, true, transport);
-    else {
+    let id = entry.note?.id;
+    if (!id) {
       if (!entry.patientId) return;
       const bundle = await fetchClinicalImpressions({ resourceType: 'Patient', id: entry.patientId }, transport);
       const candidates = (unpackBundle(bundle) as ClinicalImpression[]).filter((note) => !isArchived(note)
         && note.subject.reference === `Patient/${entry.patientId}` && note.encounter?.reference === `Encounter/${encounterId}`);
-      if (candidates.length !== 1) throw new Error('The saved note could not be identified. Reload the visit and check its record.');
-      latest = await fetchClinicalImpression(candidates[0].id as string, true, transport);
+      if (candidates.length !== 1 || !candidates[0].id) throw new Error('The saved note could not be identified. Reload the visit and check its record.');
+      id = candidates[0].id;
     }
+    const latest = await fetchClinicalImpression(id, true, transport);
     if (entriesRef.current[encounterId] !== entry || !stillOpen(transport)) return;
-    if (isArchived(latest) || latest.subject.reference !== `Patient/${entry.patientId}` || latest.encounter?.reference !== `Encounter/${encounterId}`) {
+    if (latest.resourceType !== 'ClinicalImpression' || latest.id !== id || isArchived(latest)
+      || latest.subject?.reference !== `Patient/${entry.patientId}` || latest.encounter?.reference !== `Encounter/${encounterId}`) {
       throw new Error('The saved note no longer belongs to this visit. Reload the visit to check its record.');
     }
     entry.note = latest;

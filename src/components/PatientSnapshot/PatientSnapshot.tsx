@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 
 import { usePatientServiceContext } from '../../services';
 import { usePatientSnapshot } from '../../hooks/usePatientSnapshot';
+import { formatFhirDateTimeForDisplay } from '../../utils/fhirDateTimeDisplay';
 import { SnapshotChart, Spinner } from './SnapshotChart';
 
 /** Format a Date as a `YYYY-MM-DDTHH:mm` string in the user's LOCAL wall-clock time. */
@@ -34,7 +35,7 @@ export function PatientSnapshot() {
     const formattedAsOf = useMemo(() => {
         if (!asOfLocal) return '';
         const d = new Date(asOfLocal);
-        return Number.isNaN(d.getTime()) ? '' : d.toLocaleString();
+        return Number.isNaN(d.getTime()) ? '' : formatFhirDateTimeForDisplay(d.toISOString());
     }, [asOfLocal]);
 
     const { results, running } = usePatientSnapshot(patientState, asOfIso);

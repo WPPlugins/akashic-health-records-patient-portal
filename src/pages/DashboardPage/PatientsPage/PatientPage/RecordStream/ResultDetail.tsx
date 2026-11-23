@@ -19,6 +19,7 @@ import { whoSaid,
 import { createdAtOrganization } from "../../../../../utils/createdAtOrganization";
 import { FieldHistoryProvider } from "../../../../../components/FieldHistory/FieldHistoryProvider";
 import { BoundValue } from "./BoundValue";
+import { plainTestName } from "../../../../../utils/plainTestName";
 import { ShowFieldHistoryToggle } from "../../../../../components/FieldHistory/ShowFieldHistoryToggle";
 import "./RecordStream.css";
 import { PrintRecord, PrintableRegion } from "../../../../../components/ui/print-record";
@@ -238,7 +239,10 @@ export const ResultDetail = ({ resultId: givenId, onBack, backLabel = "My Visits
     );
 
     const detail = useMemo(
-        () => (report ? buildResultDetail(report, observations) : undefined),
+        () => {
+            const built = report ? buildResultDetail(report, observations) : undefined;
+            return built && { ...built, title: plainTestName(built.title), lines: built.lines.map((line) => ({ ...line, label: plainTestName(line.label) })) };
+        },
         [report, observations],
     );
     // Values on screen from an earlier read are as stale as the report when their own re-read fails.

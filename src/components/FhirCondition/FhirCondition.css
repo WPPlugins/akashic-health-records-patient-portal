@@ -1,0 +1,17 @@
+/* A visit's name runs long. The chosen one wraps on the closed field so it can be read without opening it. */
+#akashic-health-records-patient-portal-root .ahr-condition-visit [data-slot="select-trigger"] {
+    height: auto;
+    min-height: 36px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    white-space: normal;
+    text-align: left;
+}
+
+#akashic-health-records-patient-portal-root .ahr-condition-visit [data-slot="select-trigger"] > [data-slot="select-value"] {
+    display: block;
+    overflow: visible;
+    -webkit-line-clamp: unset;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}

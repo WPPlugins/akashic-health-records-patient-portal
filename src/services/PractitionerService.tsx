@@ -15,6 +15,7 @@ import { useFhirServiceContext } from './FhirService.tsx';
 import { useHttpService } from './HttpService.tsx';
 import { useAuthServiceContext } from './AuthService.tsx';
 import { onPractitionerRolesChanged } from '../utils/practitionerRolesChanged';
+import type { ReadRequest } from '../utils/ownedRead';
 import { staffAfterRoleWrite, staffWithHeldRoleWrites } from '../utils/staff/rolesAfterWrite';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { isRetryableFailure } from '../utils/fetchFailureMessage';
@@ -176,7 +177,7 @@ export const usePractitionerService = () => {
  * one. Widening the helper's own constraint would have removed that check for every real FHIR
  * read in the product to accommodate the single composed one.
  */
-    const fetchPractitioners = useCallback(async (organizationId?: string): Promise<Bundle<PractitionerWithRoles>> => {
+    const fetchPractitioners = useCallback(async (organizationId?: string, request?: ReadRequest): Promise<Bundle<PractitionerWithRoles>> => {
         const started = startSearch();
         const scope = organizationId ?? wpOrganization.current?.id;
         return overlayHeldStaff(await (
@@ -205,7 +206,7 @@ export const usePractitionerService = () => {
 
             return get<Bundle<PractitionerWithRoles>>(
                 `${API_URL}/Practitioner?${params.toString()}`,
-                { organizationId },
+                { organizationId, ...request },
             );
         })
         ), started, scope);

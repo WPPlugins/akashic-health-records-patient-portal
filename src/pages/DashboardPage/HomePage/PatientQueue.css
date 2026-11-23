@@ -134,12 +134,10 @@
 #akashic-health-records-patient-portal-root .ahr-queue-list {
   --queue-task: #6b21a8;
   --queue-message: #1d4ed8;
-  --queue-appointment: #4338ca;
   --queue-payment: #0f766e;
 }
 #akashic-health-records-patient-portal-root .ahr-queue-card[data-kind="form"] { border-left-color: var(--queue-task); }
 #akashic-health-records-patient-portal-root .ahr-queue-card[data-kind="message"] { border-left-color: var(--queue-message); }
-#akashic-health-records-patient-portal-root .ahr-queue-card[data-kind="appointment"] { border-left-color: var(--queue-appointment); }
 #akashic-health-records-patient-portal-root .ahr-queue-card[data-kind="payment"] { border-left-color: var(--queue-payment); }
 
 #akashic-health-records-patient-portal-root .ahr-kind-chip {
@@ -156,7 +154,6 @@
   white-space: nowrap;
 }
 #akashic-health-records-patient-portal-root .ahr-kind-chip[data-kind="message"] { --chip: var(--queue-message); }
-#akashic-health-records-patient-portal-root .ahr-kind-chip[data-kind="appointment"] { --chip: var(--queue-appointment); }
 #akashic-health-records-patient-portal-root .ahr-kind-chip[data-kind="payment"] { --chip: var(--queue-payment); }
 
 /* The org line clips, so a doctor that wraps leaves its leading dot outside the line. */

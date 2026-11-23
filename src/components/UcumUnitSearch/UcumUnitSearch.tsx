@@ -16,6 +16,8 @@ interface UcumUnitSearchProps {
     disabled?: boolean;
     placeholder?: string;
     helperText?: string;
+    /** Called when the person picks a unit, even the one already shown. */
+    onPick?: () => void;
 }
 
 interface UcumApiResponse {
@@ -29,7 +31,8 @@ const UcumUnitSearch: React.FC<UcumUnitSearchProps> = ({
                                                            multiple = true,
                                                            required = false,
                                                            disabled = false,
-                                                           placeholder = 'Search for units...'
+                                                           placeholder = 'Search for units...',
+                                                           onPick,
                                                        }) => {
     const { control } = useFormContext();
     const [options, setOptions] = useState<IValueSet[]>([]);
@@ -118,7 +121,11 @@ const UcumUnitSearch: React.FC<UcumUnitSearchProps> = ({
                             handleSearchChange(selectedOption);
                         }
 
-                        const comboboxOptions: ComboboxControlOption[] = options.map(option => ({
+                        // The stored unit stays visible even when the search has not returned it, so what will be saved is what is shown.
+                        const shown = field.value && selectedOption && !options.some(option => option.code === selectedOption)
+                            ? [field.value as IValueSet, ...options]
+                            : options;
+                        const comboboxOptions: ComboboxControlOption[] = shown.map(option => ({
                             value: option.code,
                             label: `${option.code} - ${option.display}`
                         }));
@@ -132,7 +139,8 @@ const UcumUnitSearch: React.FC<UcumUnitSearchProps> = ({
                                                  isLoading={loading}
                                                  options={comboboxOptions}
                                                  onChange={(value: string | null | undefined) => {
-                                                     const selectedOption = options.find(option => option.code === value);
+                                                     const selectedOption = shown.find(option => option.code === value);
+                                                     onPick?.();
                                                      field.onChange(selectedOption);
                                                  }}
                                                  onFilterValueChange={handleSearchChange}

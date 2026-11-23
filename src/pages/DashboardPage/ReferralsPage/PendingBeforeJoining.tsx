@@ -31,7 +31,7 @@ const PendingBeforeJoining = ({ refreshKey = 0, scope }: { refreshKey?: number; 
     const ticket = ++latest.current;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const read = (failures: number) => {
-      get<{ pending?: Pending[] }>(`${environment.fhirBaseApi}/referral-pending-for-us`)
+      get<{ pending?: Pending[] }>(`${environment.fhirIntakeApi}/referral-pending-for-us`)
         .then((response) => {
           if (ticket !== latest.current) return;
           setPending(response?.pending ?? []);
@@ -76,7 +76,7 @@ const PendingBeforeJoining = ({ refreshKey = 0, scope }: { refreshKey?: number; 
             </li>
           ))}
         </ul>
-        <p className="mt-1">Ask them for the claim code, then choose Enter a claim code.</p>
+        <p className="mt-1">Ask the practice that sent the referral for its code. Then choose Add referral with a code.</p>
       </AlertDescription>
     </Alert>
   );

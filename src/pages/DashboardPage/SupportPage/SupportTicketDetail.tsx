@@ -36,11 +36,11 @@ import { formatDateTime } from "../../../utils/dateUtils";
  * from both. This reads `event.side`, the side that WROTE that message, rather than inferring from
  * who holds the ticket now: a hand-back or a link ending is exactly the moment those two stop
  * agreeing, and re-labelling an old reply to match a new holder would misattribute who actually wrote
- * it. "Your contractor" and "Akashic support" are the same two words `moveDescription` below uses for
+ * it. "Practice support" and "Akashic support" are the same two words `moveDescription` below uses for
  * the same two destinations, so the thread reads as one vocabulary throughout.
  */
 const speakerLabel = (event: SupportTicketThreadEvent): string => {
-    if (event.side === "contractor") return event.authorName ? `${event.authorName} · Your contractor` : "Your contractor";
+    if (event.side === "contractor") return event.authorName ? `${event.authorName} · Practice support` : "Practice support";
     if (event.side === "akashic") return event.authorName ? `${event.authorName} · Akashic support` : "Akashic support";
     return event.authorName || "Your practice";
 };
@@ -52,14 +52,14 @@ const speakerLabel = (event: SupportTicketThreadEvent): string => {
  * practice and their contractor, and this thread is not the place to characterise it.
  */
 const moveDescription = (event: SupportTicketThreadEvent): string => {
-    const destination = event.movedTo === "AKASHIC" ? "Akashic support" : "your contractor";
+    const destination = event.movedTo === "AKASHIC" ? "Akashic support" : "Practice support";
     switch (event.kind) {
         case "escalation":
             return `Escalated to ${destination}.`;
         case "hand-back":
             return `Handed back to ${destination}.`;
         case "link-ended":
-            return "Moved to Akashic support because the contractor relationship ended.";
+            return "Moved to Akashic support because Practice support no longer handles this practice's tickets.";
         default:
             return "This ticket's owner changed.";
     }

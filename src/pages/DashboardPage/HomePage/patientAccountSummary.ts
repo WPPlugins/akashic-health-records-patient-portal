@@ -1,4 +1,5 @@
 import { selectCounts, type Countable, type CountingView } from "../../../utils/counting/countingSelector";
+import { formatRelativeTime } from "../../../utils/formatRelativeTime";
 
 /**
  * The patient home's account summary - four counts that ARE the navigation., design D3/D3b.
@@ -20,6 +21,7 @@ import { selectCounts, type Countable, type CountingView } from "../../../utils/
  */
 
 export type SummaryItemId = "appointments" | "messages" | "tasks" | "invoices";
+type TileStatus = "not-shared" | "unavailable";
 
 export type SummaryItem = {
   id: SummaryItemId;
@@ -53,25 +55,24 @@ export type SummaryItem = {
  * for "oldest 64d", and guessing one is how a comma ends up amber.
  */
   fact?: { lead?: string; value: string };
+  status?: TileStatus;
   to: string;
 };
 
-/**
- * EVERY SOURCE IS `readonly Countable[] | undefined`, and `undefined` is load-bearing: it means the
- * answer has not arrived, which is a different fact from an empty list. An empty array is a real answer
- * ("nothing waiting"); `undefined` is the absence of one.
- */
+/** An absent source leaves the corresponding count unknown. */
 export type AccountSummaryInput = {
   /** Scheduled, still-upcoming appointments. */
   appointments: readonly Countable[] | undefined;
   /** ISO start of the next one - "Next" alone hides that there are others, so it is the FACT, not the count. */
   nextAppointmentStart?: string;
-  /** Unread messages. `since` carries when each arrived, which is what "oldest 3d" reads. */
-  messages: readonly Countable[] | undefined;
+  /** The inbox's total and oldest last-activity time among conversations with unread messages. */
+  messages: { total: number; oldestActivityAt?: number } | undefined;
+  messagesUnavailable?: boolean;
   /** Forms and questionnaires waiting on the patient. */
   tasks: readonly Countable[] | undefined;
   /** Unpaid invoices, each carrying `amountCents`. */
   invoices: readonly Countable[] | undefined;
+  invoiceStatus?: TileStatus;
 };
 
 const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
@@ -125,9 +126,12 @@ export const buildPatientAccountSummary = (
   // `selectCounts` is still the ONE selector - D3 is untouched. What changes is that a source which
   // has not arrived is not handed to it at all, because there is nothing to count yet.
   const appointments = input.appointments && selectCounts(input.appointments, { now });
-  const messages = input.messages && selectCounts(input.messages, { now });
+  const messages = input.messages;
+  const oldestMessageActivity = messages?.oldestActivityAt
+    ? formatRelativeTime(messages.oldestActivityAt, now.getTime())
+    : undefined;
   const tasks = input.tasks && selectCounts(input.tasks, { now });
-  const invoices = input.invoices && selectCounts(input.invoices, { now });
+  const invoices = !input.invoiceStatus && input.invoices ? selectCounts(input.invoices, { now }) : undefined;
 
   // THE LABEL PLURALISES ON THE COUNT, so an unknown count has no number to pluralise on. The PLURAL
   // form is the honest default: "invoices unpaid" with no number reads as a heading, while "invoice
@@ -163,8 +167,9 @@ export const buildPatientAccountSummary = (
       // THE COUNT IS STILL UNREAD, and that is the settled split - a patient's badge counts what
       // arrived and has not been read, while staff counts count what is awaiting a reply. Only the
       // wording moved here; nothing about what is being counted changed.
-      label: labelFor(messages, "new message", "new messages"),
-      fact: messages && oldestFact(messages),
+      label: messages?.total === 1 ? "new message" : "new messages",
+      fact: oldestMessageActivity ? { lead: "Oldest unread:", value: oldestMessageActivity } : undefined,
+      status: input.messagesUnavailable ? "unavailable" : undefined,
       to: "/dashboard/messages",
     },
     {
@@ -192,7 +197,8 @@ export const buildPatientAccountSummary = (
     {
       id: "invoices",
       count: invoices?.total,
-      label: labelFor(invoices, "unpaid invoice", "unpaid invoices"),
+      label: input.invoiceStatus === "not-shared" ? "Bills & payments" : labelFor(invoices, "unpaid invoice", "unpaid invoices"),
+      status: input.invoiceStatus,
       // Age is the practice's question; the AMOUNT is the patient's.
       // And a total is never shown against an unknown count - "$245.00" beside a blank is the same
       // false certainty in the other direction.
@@ -208,20 +214,3 @@ export const buildPatientAccountSummary = (
   // longer see, and the shape of the band is what makes it learnable.
   return items;
 };
-
-/**
- * The four views, exposed so a caller can assert the arithmetic rather than take this module's word
- * for it - and so the ranked queue reads the SAME derivation rather than a second one.
- */
-export const accountSummaryViews = (
-  input: AccountSummaryInput,
-  now: Date = new Date(),
-): Record<SummaryItemId, CountingView> => ({
-  // A not-yet-loaded source counts as EMPTY here, and that is correct for this function specifically:
-  // it exposes the arithmetic, and the arithmetic over nothing is zero. The distinction between "none"
-  // and "not known yet" belongs to the RENDERED item, which is where a false zero misleads a patient.
-  appointments: selectCounts(input.appointments ?? [], { now }),
-  messages: selectCounts(input.messages ?? [], { now }),
-  tasks: selectCounts(input.tasks ?? [], { now }),
-  invoices: selectCounts(input.invoices ?? [], { now }),
-});

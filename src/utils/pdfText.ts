@@ -17,6 +17,8 @@
 // trail are all valid records of the wrong document. So this function's contract is: hand back text for
 // a human to read. It has no access to a save.
 
+import type { PDFPageProxy } from 'pdfjs-dist';
+
 /** What a caller gets back. `text` is never empty on success - see `NoTextLayerError`. */
 export interface ExtractedPdfText {
     text: string;
@@ -39,6 +41,11 @@ export class NoTextLayerError extends Error {
         super('This PDF has no text in it - it looks like a scan or a picture of a document.');
         this.name = 'NoTextLayerError';
     }
+}
+
+export async function readPdfPageText(page: PDFPageProxy): Promise<string> {
+    const { items } = await page.getTextContent();
+    return items.map((item) => 'str' in item ? item.str + (item.hasEOL ? '\n' : '') : '').join('');
 }
 
 /**
@@ -64,21 +71,7 @@ export async function extractPdfText(file: File): Promise<ExtractedPdfText> {
 
     const pages: string[] = [];
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
-        const page = await document.getPage(pageNumber);
-        const content = await page.getTextContent();
-
-        // Items carry an `str` and a flag for whether a line ended after them. Using the flag rather
-        // than joining on spaces is what keeps paragraphs from running together into one line - the
-        // difference between text a human can proof-read and a wall they will skim.
-        const pageText = content.items
-            .map((item) => {
-                const textItem = item as { str?: unknown; hasEOL?: unknown };
-                const str = typeof textItem.str === 'string' ? textItem.str : '';
-                return textItem.hasEOL === true ? `${str}\n` : str;
-            })
-            .join('');
-
-        pages.push(pageText);
+        pages.push(await readPdfPageText(await document.getPage(pageNumber)));
     }
 
     // Pages joined by a blank line. A page break is not a paragraph break, but it is closer to one than

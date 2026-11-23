@@ -1,6 +1,6 @@
 import { scannedPhotoSrc } from '../../../utils/fhirPhoto';
 import { useActAs } from "../../../hooks/useActAs";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { FAMILY_SAVED, familySaveFailure, familySaveProblem, type FamilySaveProblem } from "./familySaveFailure";
 import { RelatedPerson, Attachment, HumanName } from "fhir/r4";
 import { useForm, FormProvider } from "react-hook-form";
@@ -18,7 +18,7 @@ import { useRereadWhileSeen } from "../../../hooks/useRereadWhileSeen";
 import { describeProxyCannotManageRelatedPersons, mayManageRelatedPersonsAsProxy, proxyStanding } from "../../../utils/proxyFormAuthority";
 import { GUARDIAN_KEEPS_GRANT_MESSAGE, guardianKeepsGrant } from "../../../utils/guardianKeepsGrant";
 import { AddDependentDialog, ActivateChildDialog, InviteCoGuardianDialog, type GuardianStanding } from "./DependentActions";
-import { viewerEpoch } from "../../../utils/writeThroughHold";
+import { onViewerChange, viewerEpoch } from "../../../utils/writeThroughHold";
 import { RecordGuardianDialog } from "./RecordGuardianDialog";
 import { TakeoverContactPrompt } from "./TakeoverContactPrompt";
 import {
@@ -42,9 +42,10 @@ import {
   type InviteGrants,
 } from "../../../services/relatedPersonInvite";
 import { useInviteAuthority } from "../../../hooks/useInviteAuthority";
+import type { UseRelatedPersonIdentityResult } from "../../../hooks/useRelatedPersonIdentity";
 import { useRereadWhileInvited } from "../../../hooks/useRereadWhileInvited";
 import { useLifetime } from "../../../hooks/useLifetime";
-import { onViewerChange } from "../../../utils/writeThroughHold";
+import { useListOwner, type ListOwner } from "../../../hooks/useListOwner";
 import { invitationMailNotice, type InvitationMail } from "../../../services/invitationMail";
 import ConfirmActAsDialog from "../../../components/ActAs/ConfirmActAsDialog.tsx";
 import { ArrowLeftRight, Circle, HandHeart, MessageSquare, ScanEye, Minus, Plus, Receipt, SquareArrowRight, UserRoundPen, UserRoundPlus, Users } from "lucide-react";
@@ -95,6 +96,11 @@ export const RelatedPersonRow = ({
   ended = false,
   selected = false,
   subjectIsMinor = false,
+  identity,
+  followFirstSignIn = false,
+  rereadOnReturn = false,
+  confirmedJoins,
+  schedulingFormsDuringProofing = false,
 }: {
   relatedPerson: RelatedPerson;
   onSelect: (relatedPerson: RelatedPerson) => void;
@@ -106,10 +112,21 @@ export const RelatedPersonRow = ({
   ended?: boolean;
   /** The person open beside the list. */
   selected?: boolean;
+  /** The projection already read for a person whose details are open. */
+  identity?: UseRelatedPersonIdentityResult;
+  followFirstSignIn?: boolean;
+  /** Read the identity again when the patient comes back, so the row's verification badge is current. */
+  rereadOnReturn?: boolean;
+  confirmedJoins?: Map<string, boolean>;
+  schedulingFormsDuringProofing?: boolean;
 }) => {
-  const { name: projectedName, loading, proofingStatus, joined } = useRelatedPersonIdentity(relatedPerson.id, relatedPerson.name);
-
   const inviteAnswer = inviteAnswerOf(relatedPerson);
+  const ownIdentity = useRelatedPersonIdentity(identity ? undefined : relatedPerson.id, relatedPerson.name, {
+    followFirstSignIn: followFirstSignIn && inviteAnswer === "accepted" && !ended,
+    confirmedJoins,
+    rereadOnReturn,
+  });
+  const { name: projectedName, loading, proofingStatus, joined } = identity ?? ownIdentity;
   const declinedAt = declinedAtOf(relatedPerson);
 
   // The tier, an open invitation and a missing verification are pills, as the board draws them (.tierpill,
@@ -139,7 +156,9 @@ export const RelatedPersonRow = ({
         <Circle className="size-3 fill-current" aria-hidden="true" />Active
       </span>
     ) : !loading && shouldShowPendingProofingBadge(tier, proofingStatus, subjectIsMinor) ? (
-      <span className="ak-pill ak-pill--warn" data-testid="access-not-verified">Not verified</span>
+      <span className="ak-pill ak-pill--warn ahr-family-proofing" data-testid="access-not-verified">
+        {schedulingFormsDuringProofing && `${TIER_LABELS["scheduling-forms"]} now. `}Full proxy after they verify
+      </span>
     ) : (
       <span className={`ak-pill${tier === "full-proxy" ? " ak-pill--ok" : ""}`} data-testid="access-tier">
         {TIER_LABELS[tier]}
@@ -250,7 +269,7 @@ const AcceptedLinkLine = ({ link, onRetry }: { link: AcceptedLinkSnapshot; onRet
   if (link.status === "refused") {
     return (
       <p role="alert" className="ahr-family-note" data-testid="accepted-link-refused">
-        {saved}, but this list was refused to your account.
+        {saved}, but your account is not allowed to open this list.
       </p>
     );
   }
@@ -375,7 +394,7 @@ export const MyProxiesSection = () => {
       <EmptyState
         icon={Users}
         title="You don't have access to anyone else's account"
-        description="If you look after a child or another adult, you can add them here and manage their care alongside your own."
+        description="Add a child you care for."
         action={<AddDependentDialog onCreated={announceAddedChild} />}
         data-testid="my-proxies-empty"
       />
@@ -420,11 +439,16 @@ export const MyProxiesSection = () => {
               You can see {subjectLabel}&rsquo;s record, but not book or fill in forms for them.
               {proxy.tierReducedForProofing ? (
                 <>
-                  {" "}They gave you more than this, and it starts once you finish verifying your identity.
+                  {" "}They gave you more access than this. It starts once you finish verifying your identity, because full access lets you act on their record.
                 </>
               ) : null}
             </p>
           )}
+            {proxy.careTier === "scheduling-forms" && proxy.tierReducedForProofing === true && (
+              <p className="ahr-family-note">
+                You can still book visits and fill in forms for {subjectLabel}. Verify your identity to use full caregiver access.
+              </p>
+            )}
           {proxy.careTier === "assist-only" && proxy.allowBillingView === true && (
             <PersonAction
               icon={Receipt}
@@ -598,6 +622,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
  * reading this page through the chart has one direction and keeps the plain stacked layout.
  */
   const showDirectionTabs = isRoot && isPatient;
+  const inviteLabel = showDirectionTabs ? "Invite a caregiver" : "Invite someone";
   const [direction, setDirection] = useState<RelatedDirection>("outbound");
   const { patientState } = usePatientServiceContext();
   const subjectIsMinor = isMinorPatient(patientState);
@@ -622,8 +647,19 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
 
   const { loading, error, refused } = useFhirRelatedPersons();
 
-  const [selectedRelatedPerson, setSelectedRelatedPerson] =
-    useState<RelatedPerson | null>(null);
+  const { owner: familyOwner, live: isLiveFamilyOwner } = useListOwner(patientState?.id);
+  // Opening the phone sheet transfers the read for this link. Keep its last confirmed first-sign-in answer.
+  const confirmedJoins = useMemo(() => new Map<string, boolean>(), [familyOwner]);
+  const [selection, setSelection] = useState<{ owner: ListOwner; person: RelatedPerson } | null>(null);
+  const selectedRelatedPerson = selection?.owner === familyOwner && relatedPersonsGuard.owned ? selection.person : null;
+  const setSelectedRelatedPerson = useCallback((next: SetStateAction<RelatedPerson | null>) => {
+    if (!isLiveFamilyOwner(familyOwner)) return;
+    setSelection(previous => {
+      if (!isLiveFamilyOwner(familyOwner)) return previous;
+      const person = typeof next === "function" ? next(previous?.owner === familyOwner ? previous.person : null) : next;
+      return person ? { owner: familyOwner, person } : null;
+    });
+  }, [familyOwner, isLiveFamilyOwner]);
   const [showDisplaySheet, setShowDisplaySheet] = useState<boolean>(false);
   // The person sheet shows their details, or what they may do.
   const [sheetView, setSheetView] = useState<"details" | "permissions" | "activity">("details");
@@ -647,19 +683,30 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
   const shownPerson = showDirectionTabs && wide
     ? uniqueRelatedPersonsList.find((person) => person.id === selectedRelatedPerson?.id) ?? uniqueRelatedPersonsList[0] ?? null
     : selectedRelatedPerson;
+
+  // The grants list and first-sign-in refresh belong to the patient's own view.
+  const ownerReadsGrants = mayManage && !actingAs;
+  const [grants, setGrants] = useState<AuthorityGrant[] | null>(null);
+  const shownIdentity = useRelatedPersonIdentity(
+    !showDirectionTabs || direction === "inbound" ? shownPerson?.id : undefined,
+    shownPerson?.name,
+    {
+      followFirstSignIn: ownerReadsGrants && inviteAnswerOf(shownPerson) === "accepted" && !endedFor(grants, shownPerson?.id),
+      confirmedJoins,
+      rereadOnReturn: ownerReadsGrants,
+    },
+  );
   const {
     name: selectedName,
     proofingStatus: shownProofing,
     loading: shownIdentityLoading,
     failed: shownIdentityFailed,
     joined: shownJoined,
-  } = useRelatedPersonIdentity(shownPerson?.id, shownPerson?.name);
+  } = shownIdentity;
 
   // Each row's tier comes from the patient's own grants; unread grants leave the rows without one.
   // The grants list is the owner's alone: a switched-in helper never reads it, and an answer that
   // lands after switching in is dropped.
-  const ownerReadsGrants = mayManage && !actingAs;
-  const [grants, setGrants] = useState<AuthorityGrant[] | null>(null);
   // Whether the list says what it knows of every link (a server that reports `complete`), so an absent link is unknown.
   const [grantsReportStates, setGrantsReportStates] = useState(false);
   const grantsRead = useRef(0);
@@ -1216,11 +1263,16 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                 tier={tierShownFor(relatedPerson.id)}
                 ended={endedFor(grants, relatedPerson.id)}
                 selected={showDirectionTabs && wide && shownPerson?.id === relatedPerson.id}
+                identity={shownPerson?.id === relatedPerson.id ? shownIdentity : undefined}
+                followFirstSignIn={ownerReadsGrants}
+                rereadOnReturn={ownerReadsGrants}
+                confirmedJoins={confirmedJoins}
+                schedulingFormsDuringProofing={grantFor(relatedPerson.id)?.schedulingFormsDuringProofing}
               />
             ))}
           </div>
           {showDirectionTabs && mayManage && (
-            <AddRow label="Invite someone" onClick={handleAddClick} testId="invite-someone" />
+            <AddRow label={inviteLabel} onClick={handleAddClick} testId="invite-someone" />
           )}
         </div>
         {showDirectionTabs && wide && shownPerson && (
@@ -1271,14 +1323,22 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
             who they can switch INTO. Gated on `isPatient`, the current account's own role, so it never
             renders for staff reading a patient's related persons; useMyProxies mirrors the same gate. */}
         {isPatient && (!showDirectionTabs || direction === "outbound") && (
-          <section aria-label="Accounts I can access">
+          <section aria-label="People I help">
             {!showDirectionTabs && (<div>
-              <h3 className="ak-section-title">Accounts I can access</h3>
+              <h3 className="ak-section-title">People I help</h3>
               <p className="text-sm text-secondary">
-                Related-person accounts you have permission to switch into.
+                Accounts of people you help. You can switch into them.
               </p>
             </div>)}
-            {actingAs ? <OwnAccountOnly subjectName={actingAs.subjectName} /> : <MyProxiesSection />}
+            {actingAs ? <OwnAccountOnly subjectName={actingAs.subjectName} /> : (
+              <>
+                <MyProxiesSection />
+                <details className="mt-3 text-sm">
+                  <summary className="ak-link cursor-pointer">Help an adult</summary>
+                  <p className="mt-2">Ask them to open Family &amp; caregivers in their own account and select Invite a caregiver.</p>
+                </details>
+              </>
+            )}
           </section>
         )}
 
@@ -1322,7 +1382,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
             <Users className="h-16 w-16 text-secondary mt-6" />
             <div>
               <h3 className="ak-section-title mb-3">
-                Could not load relative persons
+                We could not load this list
               </h3>
               <p className="text-muted-foreground">Try again later.</p>
             </div>
@@ -1338,7 +1398,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
              chart a clinician opens. Guarded by `!loading`, so it cannot speak for an unanswered list. */
           <EmptyState
             icon={Users}
-            title={isPatient ? "Nobody added yet" : "No related persons added yet"}
+            title={isPatient ? "Nobody added yet" : "No family members or caregivers added yet"}
             description={
               isPatient
                 ? "Add family members or caregivers who help with your care or whom a practice should contact."
@@ -1347,7 +1407,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
             action={mayManage ? (
               <div className="flex flex-wrap justify-center items-center gap-2">
                 <Button className="bg-primary" onClick={handleAddClick}>
-                  <Plus /> Invite someone
+                  <Plus /> {inviteLabel}
                 </Button>
                 <NobodyToAdd />
               </div>
@@ -1413,7 +1473,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
 
         {/* Sheet component for displaying Related Person details */}
         {!showDirectionTabs && (
-        <Sheet open={showDisplaySheet} onOpenChange={setShowDisplaySheet}>
+        <Sheet open={showDisplaySheet && !!selectedRelatedPerson} onOpenChange={setShowDisplaySheet}>
           <SheetContent className="ak-panel gap-0 sm:max-w-none" side="right">
             {mayManagePerson(selectedRelatedPerson) && selectedRelatedPerson && sheetView === "permissions" ? (
               <>
@@ -1439,7 +1499,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
             ) : (
               <>
                 <SheetHeader className="ak-overlay__header">
-                  <SheetTitle>{isPatient ? "Their details" : "Related Person Details"}</SheetTitle>
+                  <SheetTitle>{isPatient ? "Their details" : "Family member or caregiver"}</SheetTitle>
                   <SheetDescription className="sr-only">Who this person is and what they may do.</SheetDescription>
                 </SheetHeader>
                 {/* The details are the body, not the header's description: a description is drawn small and muted. */}
@@ -1487,8 +1547,8 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
             <DialogHeader>
               <DialogTitle>
                 {editingRelatedPerson
-                  ? (isPatient ? "Edit their details" : "Edit Related Person")
-                  : (isPatient ? "Invite someone" : "New Related Person")}
+                  ? "Edit their details"
+                  : (isPatient ? inviteLabel : "Add a family member or caregiver")}
               </DialogTitle>
               {isPatient && isNew && (
                 <DialogDescription>They’ll receive an email explaining how to sign in and use the access you choose.</DialogDescription>
@@ -1562,11 +1622,11 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
             <Dialog open={showDeleteModal && !editingEnded} onOpenChange={setShowDeleteModal}>
               <DialogContent className="sm:max-w-md lg:p-6 md:p-6 p-3">
                 <DialogHeader className="text-start">
-                  <DialogTitle>{isPatient ? "Remove this person" : "Delete Related Person"}</DialogTitle>
+                  <DialogTitle>{isPatient ? "Remove this person" : "Remove this person"}</DialogTitle>
                   <DialogDescription>
                     {isPatient
                       ? "They will no longer be listed on your record, and any access you gave them ends. This cannot be undone."
-                      : "Are you sure you want to delete this related person? This action cannot be undone."}
+                      : "Remove this person? Any access they had ends. This cannot be undone."}
                   </DialogDescription>
                 </DialogHeader>
                 <div className="flex justify-end gap-2 mt-4">
@@ -1610,10 +1670,18 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
           {showDirectionTabs && (
             <Tabs value={direction} onValueChange={(value) => setDirection(value as RelatedDirection)}>
               <TabsList variant="line" className="ahr-family-tabs">
-                <TabsTrigger value="outbound">Accounts I can access</TabsTrigger>
-                <TabsTrigger value="inbound">Who can access me</TabsTrigger>
+                <TabsTrigger value="outbound">People I help</TabsTrigger>
+                <TabsTrigger value="inbound">{actingAs ? "People who help them" : "People who help me"}</TabsTrigger>
               </TabsList>
             </Tabs>
+          )}
+          {showDirectionTabs && direction === "outbound" && mayManage && !actingAs && (
+            <Button type="button" onClick={() => {
+              setDirection("inbound");
+              handleAddClick();
+            }}>
+              <Plus /> {inviteLabel}
+            </Button>
           )}
         </div>
         {renderContent()}

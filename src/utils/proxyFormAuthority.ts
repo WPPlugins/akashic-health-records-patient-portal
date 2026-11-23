@@ -96,7 +96,7 @@ export const describeProxyCannotChangePreferences = (subjectName: string | undef
     const who = subjectName?.trim() ? subjectName.trim() : 'this person';
 
     return `You can see how Akashic contacts ${who} but cannot change it. `
-        + 'They can change that in their own portal, under Family & caregivers.';
+        + 'They can change it in their own portal, under Profile & settings, then Settings.';
 };
 
 /**
@@ -106,12 +106,17 @@ export const describeProxyCannotChangePreferences = (subjectName: string | undef
  */
 export const mayBookAsProxy = (tier: ProxyStanding): boolean => mayCompleteFormsAsProxy(tier);
 
-/** What booking says to a helper who may not book, before they fill anything in. */
-export const describeProxyCannotBook = (subjectName: string | undefined): string => {
+/**
+ * What booking says to a helper who may not book, before they fill anything in. Only an assist-only
+ * helper can still see appointments; a helper whose link is gone is not told they can.
+ */
+export const describeProxyCannotBook = (subjectName: string | undefined, tier?: ProxyStanding): string => {
     const who = subjectName?.trim() ? subjectName.trim() : 'this person';
+    const limit = tier === 'none'
+        ? `You cannot book for ${who}. `
+        : `You can see ${who}'s appointments but cannot book for them. `;
 
-    return `You can see ${who}'s appointments but cannot book for them. `
-        + 'They can change that in their own portal, under Family & caregivers.';
+    return limit + 'They can change that in their own portal, under Family & caregivers.';
 };
 
 /**

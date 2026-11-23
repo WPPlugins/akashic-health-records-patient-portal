@@ -1,4 +1,5 @@
 import { readingsDayQuery, type RecordEvent } from "../../../../../utils/patientRecordStream";
+import { visitTimeOf } from "../../../../../utils/visitTimeOf";
 
 const KIND_WORD: Record<RecordEvent["kind"], string> = {
     visit: "Visit",
@@ -30,7 +31,7 @@ export const chartPathOf = (event: RecordEvent): string | undefined => {
 };
 
 export const headlineOf = (event: RecordEvent): string =>
-    [event.lead ?? KIND_WORD[event.kind], event.title].filter(Boolean).join(" · ");
+    [event.lead ?? KIND_WORD[event.kind], visitTimeOf(event), event.title].filter(Boolean).join(" · ");
 
 const parse = (when?: string): Date | undefined => {
     if (!when) return undefined;

@@ -10,9 +10,8 @@
   overflow: hidden;
 }
 
-/* Profile is the deck's narrower Quick View (524 x 736); the list sections take its 610px one. */
-#akashic-health-records-patient-portal-root [data-slot="dialog-content"].ahr-qv[data-section="profile"] {
-  width: 524px;
+#akashic-health-records-patient-portal-root [data-slot="dialog-content"].ahr-qv--workspace {
+  height: 736px;
 }
 
 #akashic-health-records-patient-portal-root .ahr-qv > [data-slot="dialog-close"] {
@@ -92,7 +91,13 @@
   flex: none;
   margin: 0 16px;
   overflow-x: auto;
+  position: relative;
   scrollbar-width: none;
+}
+
+#akashic-health-records-patient-portal-root .ahr-qv__strip > .ak-tabs {
+  width: max-content;
+  max-width: none;
 }
 
 #akashic-health-records-patient-portal-root .ahr-qv__body {
@@ -275,6 +280,10 @@
     translate: none;
   }
 
+  #akashic-health-records-patient-portal-root [data-slot="dialog-content"].ahr-qv--workspace {
+    height: calc(100dvh - 52px);
+  }
+
   #akashic-health-records-patient-portal-root .ahr-qv .ahr-qv__head {
     gap: 12px;
     padding: 14px 56px 14px 16px;
@@ -304,7 +313,4 @@
 }
 #akashic-health-records-patient-portal-root .ahr-qv__strip[data-sections="select"] > .ak-tabs-mobile {
   display: block;
-}
-#akashic-health-records-patient-portal-root .ahr-qv__strip {
-  position: relative;
 }

@@ -69,16 +69,20 @@ export const useLocationService = () => {
         return Promise.all(deleteRequests);
     }, [del]);
 
-    const fetchLocations = useCallback(async (organization: Organization): Promise<Bundle<Location>> => {
+    const fetchLocations = useCallback(async (organization: Organization, locationId?: string): Promise<Bundle<Location>> => {
         return fetchAllPagesAsBundle<Location>((pageParam) => {
             let params = new URLSearchParams();
 
             params.append('_count', searchPageSize('100'));
             params.append('organization', organization.id as string);
+            if (locationId) params.append('_id', locationId);
             if (pageParam) params.set('page', pageParam);
 
             return get<Bundle<Location>>(`${API_URL}/Location?${params.toString()}`, { organizationId: organization.id });
-        }).then((bundle) => overlayHeldBundle('Location', bundle, (resource) => resource.managingOrganization?.reference === `Organization/${organization.id}`) as Bundle<Location>);
+        }).then(bundle => overlayHeldBundle('Location', bundle, resource =>
+            resource.managingOrganization?.reference === `Organization/${organization.id}`
+            && (!locationId || resource.id === locationId),
+        ) as Bundle<Location>);
     }, [get]);
 
     // `fresh`: the record as stored now, never the cached copy - what a refused save shows as "saved now".

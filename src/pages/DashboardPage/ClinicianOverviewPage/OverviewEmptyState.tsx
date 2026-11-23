@@ -46,9 +46,11 @@ interface Props {
   tier: ClinicalTier;
   work: OwedWork;
   onOpenOwed: (id: OwedId) => void;
+  /** The patients to start with, drawn under "Choose a patient to start." in place of the picture. */
+  readyRows?: React.ReactNode;
 }
 
-export const OverviewEmptyState: React.FC<Props> = ({ loading, items, tier, work, onOpenOwed }) => {
+export const OverviewEmptyState: React.FC<Props> = ({ loading, items, tier, work, onOpenOwed, readyRows }) => {
   const state = overviewEmptyState({ loading, items, tier, work });
   if (!state) return null;
 
@@ -57,7 +59,7 @@ export const OverviewEmptyState: React.FC<Props> = ({ loading, items, tier, work
   let duo = false;
   if (state.kind === 'ready') {
     message = 'Choose a patient to start.';
-    icons = <ClipboardPlus strokeWidth={ICON_STROKE} data-icon="clipboard-plus" />;
+    icons = readyRows ? null : <ClipboardPlus strokeWidth={ICON_STROKE} data-icon="clipboard-plus" />;
   } else if (state.kind === 'caught-up') {
     message = 'You’re all caught up for the day!';
     duo = true;
@@ -90,6 +92,7 @@ export const OverviewEmptyState: React.FC<Props> = ({ loading, items, tier, work
     <div className="ak-clinday__emptypanel">
       <div className="ak-clinday__emptystate">
         <p className="ak-clinday__emptymsg">{message}</p>
+        {state.kind === 'ready' && readyRows}
         {icons && (
           <div className={`ak-clinday__emptyicon${duo ? ' ak-clinday__emptyicon--duo' : ''}`} aria-hidden="true">
             {icons}

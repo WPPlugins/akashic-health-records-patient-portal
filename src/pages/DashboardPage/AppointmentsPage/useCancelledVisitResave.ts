@@ -43,7 +43,11 @@ type Hold = { kind: ResaveStanding | 'sent'; opening?: string };
 export const useCancelledVisitResave = (
     visit: Appointment | undefined,
     opening: string | undefined,
-    { onSaved, onReloaded }: { onSaved: (saved: Appointment) => void; onReloaded: (current: Appointment) => void },
+    { canCloseRecords, onSaved, onReloaded }: {
+        canCloseRecords: boolean;
+        onSaved: (saved: Appointment) => void;
+        onReloaded: (current: Appointment) => void;
+    },
 ): CancelledVisitResave => {
     const { updateAppointment, fetchAppointment } = useAppointmentServiceContext();
     const [saving, setSaving] = useState(false);
@@ -70,7 +74,7 @@ export const useCancelledVisitResave = (
     });
 
     const resave = useCallback(async () => {
-        if (!opening || !visit?.id || visit.status !== 'cancelled' || saving || hold) return;
+        if (!canCloseRecords || !opening || !visit?.id || visit.status !== 'cancelled' || saving || hold) return;
         const visitId = visit.id;
         const say = (next: Said) => setSaidFor({ ...next, opening });
         setSaving(true);
@@ -111,7 +115,7 @@ export const useCancelledVisitResave = (
         } finally {
             if (operation.belongs()) setSaving(false);
         }
-    }, [opening, visit, saving, hold, scope, updateAppointment, onSaved]);
+    }, [canCloseRecords, opening, visit, saving, hold, scope, updateAppointment, onSaved]);
 
     const reload = useCallback(async () => {
         if (!opening || !visit?.id || saving || !hold) return;

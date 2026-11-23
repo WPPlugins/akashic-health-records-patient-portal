@@ -66,9 +66,8 @@ export function locationTimeZoneOf(location: Location | null | undefined): strin
     return code && code.trim() ? code.trim() : null;
 }
 
-/** The Location's zone when this runtime can keep time in it; a missing or unknown zone is `null`. */
-export function validLocationTimeZoneOf(location: Location | null | undefined): string | null {
-    const zone = locationTimeZoneOf(location);
+/** `zone` when this runtime can keep time in it; a missing or unknown zone is `null`. */
+export function usableTimeZone(zone: string | null | undefined): string | null {
     if (!zone) return null;
     try {
         new Intl.DateTimeFormat('en-US', { timeZone: zone });
@@ -76,6 +75,11 @@ export function validLocationTimeZoneOf(location: Location | null | undefined): 
     } catch {
         return null;
     }
+}
+
+/** The Location's zone when this runtime can keep time in it; a missing or unknown zone is `null`. */
+export function validLocationTimeZoneOf(location: Location | null | undefined): string | null {
+    return usableTimeZone(locationTimeZoneOf(location));
 }
 
 /**
@@ -88,7 +92,7 @@ export function validLocationTimeZoneOf(location: Location | null | undefined): 
  * For Spencer's case - a west-coast patient booking an east-coast therapist - the therapist's
  * physical site is what carries Eastern, and the video visit inherits it.
  *
- * Returns `null` when neither is configured. Callers must NOT silently fall back to the viewer's
+ * Returns `null` when neither is configured, or when the clock that applies cannot be read. Callers must NOT silently fall back to the viewer's
  * zone: that fallback is precisely the defect this module exists to remove, and it fails in the
  * direction that books appointments outside the practice's opening hours.
  */
@@ -96,7 +100,9 @@ export function resolveBookingTimeZone(args: {
     site?: Location | null;
     organization?: Organization | null;
 }): string | null {
-    return locationTimeZoneOf(args.site) ?? practiceTimeZoneOf(args.organization);
+    const siteZone = locationTimeZoneOf(args.site);
+    // An unreadable site clock is unknown; borrowing the organization's would book on a guessed clock.
+    return siteZone ? usableTimeZone(siteZone) : usableTimeZone(practiceTimeZoneOf(args.organization));
 }
 
 /**

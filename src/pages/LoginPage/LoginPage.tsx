@@ -26,6 +26,7 @@ type AuthMode = 'signin' | 'signin-otp' | 'patient-selection';
 const RESEND_COOLDOWN_MS = 30_000;
 const CODE_REFUSED = 'We couldn’t sign you in with that code. Start again with your email address. '
     + 'If you expected access to this practice, contact your practice.';
+const STAFF_INVITATION_HELP = 'If you still need to accept an invitation, open the link in that email first.';
 
 // Failures any address can meet. An unknown or already-confirmed address fails differently, and
 // showing that would say whether it has an account, so those read as a send.
@@ -131,6 +132,7 @@ const LoginPage = () => {
 
     // StrictMode can repeat the initializer, so consume the handoff only after render.
     const [handoffOnArrival] = useState(peekSignInHandoff);
+    const [signupRequest, setSignupRequest] = useState(handoffOnArrival.signupRequested === true && handoffOnArrival.sendCode === true);
     const afterSignIn = portalArrivalReturnPath?.startsWith('/') ? portalArrivalReturnPath
         : handoffOnArrival.helperInvitation ? '/dashboard/related-persons' : requestedReturnPath;
     const notificationArrival = Boolean(getNotificationLinkToken());
@@ -458,6 +460,7 @@ const LoginPage = () => {
 
         switch (authMode) {
             case 'signin':
+                setSignupRequest(false);
                 return handleSignIn(data);
             case 'signin-otp':
                 return handleOtpVerification(data);
@@ -468,6 +471,7 @@ const LoginPage = () => {
 
     const switchMode = (mode: AuthMode) => {
         setAuthMode(mode);
+        if (mode === 'signin') setSignupRequest(false);
         setError('');
         setCodeRefused(false);
         setCodeSubmitted(false);
@@ -484,7 +488,7 @@ const LoginPage = () => {
             case 'signin':
                 return 'Sign in';
             case 'signin-otp':
-                return 'Check your email';
+                return isPatientExperience() || addressConfirmed ? 'Check your email' : 'Invitation or sign-in code';
             case 'patient-selection':
                 return 'Choose a patient';
             default:
@@ -564,7 +568,9 @@ const LoginPage = () => {
                                             type="password"
                                             autoComplete="current-password"
                                             label="Password (optional)"
-                                            help="Leave blank and we’ll email you a one-time code instead."/>
+                                            help={isPatientExperience()
+                                                ? 'Leave blank and we’ll email you a one-time code instead.'
+                                                : 'Leave this blank to use an email code.'}/>
                                     )}/>
 
                         <Spacer margin={spacerMargin}/>
@@ -614,8 +620,7 @@ const LoginPage = () => {
                             promise the server does not keep, and it is a server-side value this client
                             cannot read at runtime.
                         */}
-                        {/* Conditional on every path: a refused address reaches this step too, so the wording
-                            must neither claim a send nor differ from a real one. */}
+                        {/* A refused address reaches this step too, so both outcomes use the same instructions. */}
                         {!error && sendFailed && (
                             <DismissibleAlert status="error">
                                 We could not send a code just now. Choose Send a new code to try again.
@@ -626,15 +631,18 @@ const LoginPage = () => {
                             <p className="login-code-sent" role="status">
                                 {addressConfirmed
                                     ? `Your email address is confirmed. Check ${signinEmail} for a code to sign in.`
+                                    : !isPatientExperience()
+                                    ? 'If you received a sign-in code, enter the newest one below. Codes expire after 15 minutes.'
+                                    : signupRequest
+                                    ? `Check ${signinEmail} for ${codeResent ? 'the latest code' : 'a code'} to continue. A code expires 15 minutes after it is sent.`
                                     : codeResent
                                     ? `If ${signinEmail} can sign in here, we sent a new code to it. Use the latest one.`
                                     : `If ${signinEmail} can sign in here, we sent a code to it. A code expires 15 minutes after it is sent.`}
                             </p>
                         )}
-                        {/* A refused staff address gets no mail, so the step names what to do; it must not say why. */}
                         {!error && !sendFailed && !addressConfirmed && !isPatientExperience() && (
                             <p className="login-code-sent">
-                                No code? Check the address and your spam folder, or ask your practice or contractor administrator to confirm your access.
+                                Check your email address and spam folder, or ask your practice administrator.
                             </p>
                         )}
                         {!error && <Spacer margin={spacerMargin} />}
@@ -841,6 +849,15 @@ const LoginPage = () => {
             sub={isPatientExperience() ? 'Patient portal' : undefined}
             maxWidth={authMode === 'patient-selection' ? '600px' : '450px'}
         >
+            {isPatientExperience() && authMode === 'signin' && (
+                <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-border pb-4">
+                    <span className="text-sm">New to this portal?</span>
+                    <button type="button" className="btn btn-blue-tonal" onClick={() => navigate('/signup')}>
+                        Create an account
+                    </button>
+                </div>
+            )}
+
             {/* Card 240 / finding B2 — the document order was H1 "Patient Portal" (the
                 WordPress page title)  H3 here  H2 in the theme footer, so our own heading
                 skipped a level and then the footer appeared to outrank it.
@@ -851,14 +868,8 @@ const LoginPage = () => {
                 {renderTitle()}
             </Heading>
 
-            {isPatientExperience() && authMode === 'signin' && (
-                <button
-                    type="button"
-                    className="btn btn-blue-ghost w-full justify-center mt-3"
-                    onClick={() => navigate('/signup')}
-                >
-                    Sign Up for free
-                </button>
+            {!isPatientExperience() && authMode !== 'patient-selection' && (
+                <p className="login-code-sent mt-3">{STAFF_INVITATION_HELP}</p>
             )}
 
             {/* CARD 288, CONDITION 3 — NEVER SILENT. Landing on a login screen with no
@@ -887,7 +898,7 @@ const LoginPage = () => {
             {handoffOnArrival.verified && verifiedEmailOnArrival && authMode === 'signin' && !error && (
                 <DismissibleAlert status="success">Your account is ready. Sign in to continue.</DismissibleAlert>
             )}
-            {handoffOnArrival.signupRequested && verifiedEmailOnArrival && authMode === 'signin' && !error && (
+            {signupRequest && verifiedEmailOnArrival && authMode === 'signin' && !error && (
                 <DismissibleAlert status="info">Your signup request was received. We’re requesting your sign-in code.</DismissibleAlert>
             )}
 

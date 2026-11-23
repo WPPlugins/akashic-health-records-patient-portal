@@ -7,8 +7,9 @@ import { FRONT_DESK_HOME, FRONT_DESK_APPOINTMENTS, type FrontDeskActionGrants } 
 import ReceptionistPatientSearchDialog from "../../pages/DashboardPage/ReceptionistHomePage/ReceptionistPatientSearchDialog.tsx";
 import ReceptionistRegisterPatientDialog from "../../pages/DashboardPage/ReceptionistHomePage/ReceptionistRegisterPatientDialog.tsx";
 import FrontDeskPatientQuickView from "../../pages/DashboardPage/ReceptionistHomePage/FrontDeskPatientQuickView.tsx";
+import type { RegistrationReceipt } from "../../services/registrationReceipt";
 
-type QuickView = { patientId: string; known?: Patient; fromSearch: boolean };
+type QuickView = { patientId: string; known?: Patient; registration?: RegistrationReceipt; fromSearch: boolean };
 
 // Search and Register open over the current page; Book opens on the overview, which owns the board, or over Appointments.
 // Each action shows only when the caller is granted it; Book opens over Appointments outside the front desk.
@@ -79,7 +80,7 @@ export const FrontDeskHeaderActions = ({ grants, frontDesk }: { grants: FrontDes
           title="Book"
         >
           <Plus aria-hidden="true" />
-          <span className="hidden lg:inline">Book</span>
+          <span>Book</span>
         </button>
       )}
 
@@ -96,7 +97,7 @@ export const FrontDeskHeaderActions = ({ grants, frontDesk }: { grants: FrontDes
           title="Register"
         >
           <UserPlus aria-hidden="true" />
-          <span className="hidden lg:inline">Register</span>
+          <span>Register</span>
         </button>
       )}
 
@@ -113,10 +114,10 @@ export const FrontDeskHeaderActions = ({ grants, frontDesk }: { grants: FrontDes
       <ReceptionistRegisterPatientDialog
         open={registerOpen}
         onOpenChange={setRegisterOpen}
-        onRegistered={(patient) => {
+        onRegistered={(patient, registration) => {
           setRegisterOpen(false);
           if (patient.id && registerOpenedOn.current === here.current) {
-            setQuickView({ patientId: patient.id, known: patient, fromSearch: false });
+            setQuickView({ patientId: patient.id, known: patient, registration, fromSearch: false });
           }
         }}
       />
@@ -126,6 +127,7 @@ export const FrontDeskHeaderActions = ({ grants, frontDesk }: { grants: FrontDes
           key={quickView.patientId}
           patientId={quickView.patientId}
           known={quickView.known}
+          registration={quickView.registration}
           onClose={() => setQuickView(undefined)}
           onBack={quickView.fromSearch
             ? () => {

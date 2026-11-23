@@ -1,3 +1,6 @@
+import { isBookingHoldId } from '../booking/bookingHold';
+import { RECORD_ADDED_FROM_IMPORT, RECORD_CONNECTION_SWITCHED_OFF, RECORDS_DOWNLOADED } from './describeChange';
+
 // / My History -- collapse raw audit rows into what a person actually wants to read.
 //
 // Individual reads are noise; accesses and changes are signal (Spencer, 2026-07-29). Reads by one actor
@@ -21,8 +24,11 @@ export interface MyHistoryEvent {
     organizationAssociation?: 'organization' | 'none' | 'unknown';
     organizationReference?: string;
     outcome: string | undefined;
+    bookedAppointment?: true;
     // S2: the label the SERVER chose for this event. Rendered verbatim, never rewritten here.
     entityName?: string | undefined;
+    /** This practice link has no separately confirmed profile edit. */
+    practiceLinkOnly?: boolean;
     // S2: which session a sign-in / sign-out belongs to, so the two ends pair into one row. Optional -
     // a row without it stays unpaired rather than being dropped.
     sessionId?: string | undefined;
@@ -128,11 +134,15 @@ const REMINDER_LABELS = new Set([
 const isReminder = (event: MyHistoryEvent): boolean =>
     event.action === 'E' && Boolean(event.entityName) && REMINDER_LABELS.has(event.entityName as string);
 
+const isImport = (event: MyHistoryEvent): boolean =>
+    event.entityName === RECORDS_DOWNLOADED || event.entityName === RECORD_ADDED_FROM_IMPORT
+    || event.entityName === RECORD_CONNECTION_SWITCHED_OFF;
+
 // A starting value, not a derived constant -- kept in one place so it can be tuned after real use.
-// A sign-in, visit or reminder row whose name the server wrote for people to read; any other entity
-// name is an audit label ("Encounter <id>") and is never shown.
+// A sign-in, visit, reminder or import row whose name the server wrote for people to read; any other
+// entity name is an audit label ("Encounter <id>") and is never shown.
 export const hasReadableEntityName = (event: MyHistoryEvent): boolean =>
-    isSession(event) || isVisit(event) || isConference(event) || isReminder(event);
+    isSession(event) || isVisit(event) || isConference(event) || isReminder(event) || isImport(event);
 
 export const ACCESS_SESSION_GAP_MS = 30 * 60 * 1000;
 
@@ -196,10 +206,14 @@ const millis = (iso: string | undefined): number => {
 };
 
 /** joinAttempts: show a refused video join as its own attempt row (My History); off, the collapse is unchanged. */
-export function collapseHistory(events: MyHistoryEvent[], options: { joinAttempts?: boolean } = {}): HistoryRow[] {
+export function collapseHistory(events: MyHistoryEvent[], options: { joinAttempts?: boolean; omitBookingHolds?: boolean } = {}): HistoryRow[] {
     const rows: HistoryRow[] = [];
 
     for (const event of events) {
+        // A held time is provisional. The saved appointment carries the patient's action.
+        if (options.omitBookingHolds && event.resourceType === 'Slot' && event.action === 'C'
+            && event.outcome === '0' && isBookingHoldId(event.resourceId)) continue;
+
         if (options.joinAttempts && isRefusedJoin(event)) {
             rows.push(rowOf(event, 'joinAttempt'));
             continue;

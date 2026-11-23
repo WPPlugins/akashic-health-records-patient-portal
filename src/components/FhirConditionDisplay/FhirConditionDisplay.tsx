@@ -1,6 +1,6 @@
 import React from 'react';
-import { Condition } from 'fhir/r4';
-import { FhirCodeableConceptDisplay } from '../../utils/fhirCodeableConcept';
+import type { CodeableConcept, Condition } from 'fhir/r4';
+import { FhirCodeableConceptDisplay, formatFhirCodeableConcept } from '../../utils/fhirCodeableConcept';
 import { FhirIdentifierDisplay } from '../../utils/fhirIdentifier';
 import { FhirReferenceDisplay } from '../../utils/fhirReference';
 import { FhirAnnotationDisplay } from '../../utils/fhirAnnotation';
@@ -9,7 +9,9 @@ import { FhirRangeDisplay } from '../../utils/fhirRange';
 import { formatDateTime } from '../../utils/dateUtils';
 import { FhirPeriodDisplay } from '../../utils/fhirPeriod';
 import { renderField } from '../../utils/renderField';
+import { ICD10_CM_SYSTEM } from '../../utils/visitBillingDiagnosis';
 import { conditionStatusText } from '../../utils/conditionStatus';
+import { conditionKindWords } from '../../utils/conditionKind';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Card, CardHeader, CardContent } from '../ui/card';
 import { FieldHistoryProvider, FieldHistoryScope } from '../FieldHistory/FieldHistoryProvider';
@@ -18,6 +20,34 @@ import { RecordEditedMarker } from '../FieldHistory/RecordEditedMarker';
 import type { ScopedSendRecovery } from '../../hooks/useScopedSendRecovery';
 import { CorrectionRequestButton, CorrectionRequestComposer, useCorrectionRequest, type SendCorrectionRequest } from '../CorrectionRequest/CorrectionRequest';
 import { FieldGroup, Section } from '../FieldHistory/FieldLayout';
+
+const CATEGORY_WORDS = new Map([
+    ['encounter-diagnosis', 'Visit diagnosis'],
+    ['problem-list-item', 'Problem list'],
+    ['health-concern', 'Health concern'],
+]);
+const detailCategoryWords = (code: string | undefined) => CATEGORY_WORDS.get(code ?? '');
+
+function categoryLabel(category: CodeableConcept): string {
+    const recorded = formatFhirCodeableConcept(category);
+    const standard = conditionKindWords({ category: [category] }, detailCategoryWords);
+    if (!standard || category.text?.trim()) return recorded;
+
+    const displayCode = recorded.toLowerCase().replace(/\s+/g, '-');
+    return !recorded || detailCategoryWords(displayCode) === standard ? standard : recorded;
+}
+
+// Use plain wording for known verification statuses and keep the recorded fallback.
+const VERIFICATION_WORDS = new Map([
+    ['confirmed', 'Confirmed'], ['provisional', 'Not yet confirmed'], ['unconfirmed', 'Not yet confirmed'],
+    ['differential', 'One of several possible diagnoses'], ['refuted', 'Ruled out'], ['entered-in-error', 'Entered by mistake'],
+]);
+const VER_STATUS_SYSTEM = 'http://terminology.hl7.org/CodeSystem/condition-ver-status';
+const verificationWords = (condition: Condition): string => {
+    const code = condition.verificationStatus?.coding?.find((c) => c.system === VER_STATUS_SYSTEM)?.code;
+    return VERIFICATION_WORDS.get(code ?? '') ?? conditionStatusText(condition.verificationStatus, 'verification');
+};
+import { SourcePractice } from '../ui/source-practice';
 
 interface FhirConditionDisplayProps {
     condition: Condition;
@@ -28,6 +58,8 @@ interface FhirConditionDisplayProps {
     onRequestCorrection?: SendCorrectionRequest;
     correctionError?: string;
     correctionRecovery?: ScopedSendRecovery;
+    /** The patient's own view: the record is theirs, so who it is about and the source system's ids are left out. */
+    forPatient?: boolean;
 }
 
 export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
@@ -38,6 +70,7 @@ export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
                                                                               onRequestCorrection,
                                                                               correctionError,
                                                                               correctionRecovery,
+                                                                              forPatient = false,
                                                                           }) => {
     const renderOnsetDetails = () => {
         if (condition.onsetDateTime) {
@@ -101,9 +134,9 @@ export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
                         </CardHeader>
                         <CardContent>
                             <FieldGroup>
-                                {renderField('Kind of staging', <FhirCodeableConceptDisplay code={stage.type} />)}
-                                {renderField('Simple summary', <FhirCodeableConceptDisplay code={stage.summary} />)}
-                                {renderField('Formal record of assessment', <FhirReferenceDisplay references={stage.assessment} />)}
+                                {renderField('Stage type', <FhirCodeableConceptDisplay code={stage.type} />)}
+                                {renderField('Stage', <FhirCodeableConceptDisplay code={stage.summary} />)}
+                                {renderField('Assessment', <FhirReferenceDisplay references={stage.assessment} />)}
                             </FieldGroup>
                         </CardContent>
                     </Card>
@@ -130,30 +163,14 @@ export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
                         </CardHeader>
                         <CardContent>
                             <FieldGroup>
-                                {renderField('Manifestation/symptom', <FhirCodeableConceptDisplay code={evidence.code} multiple={true} />)}
-                                {renderField('Supporting information', <FhirReferenceDisplay references={evidence.detail} />)}
+                                {renderField('Finding or symptom', <FhirCodeableConceptDisplay code={evidence.code} multiple={true} />)}
+                                {renderField('Related records', <FhirReferenceDisplay references={evidence.detail} />)}
                             </FieldGroup>
                         </CardContent>
                     </Card>
                 ))}
             </div>
         );
-    };
-
-    const getConditionProfile = () => {
-        if (condition.category && condition.category.length > 0) {
-            const category = condition.category[0];
-            if (category.coding && category.coding.length > 0) {
-                const code = category.coding[0].code;
-                if (code === 'encounter-diagnosis') {
-                    return 'Encounter Diagnosis';
-                }
-                if (code === 'problem-list-item' || code === 'health-concern') {
-                    return 'Problems and Health Concerns';
-                }
-            }
-        }
-        return '';
     };
 
     // `condition` is frequently a forced cast over a union of resource types (several callers keep
@@ -164,6 +181,13 @@ export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
     // return null;` that ran before WP's `<Modal>` was ever constructed).
     const correction = useCorrectionRequest(condition?.id);
     if (!isOpen) return null;
+    const kind = conditionKindWords(condition, detailCategoryWords);
+    const categories = condition.category?.map(categoryLabel).filter(Boolean).join(', ');
+    const onset = renderOnsetDetails();
+    const abatement = renderAbatementDetails();
+    const billingCodes = kind === 'Visit diagnosis' && !forPatient
+        ? condition.code?.coding?.filter(coding => coding.system === ICD10_CM_SYSTEM && coding.code) ?? []
+        : [];
 
     return (
         <Dialog
@@ -194,49 +218,62 @@ export const FhirConditionDisplay: React.FC<FhirConditionDisplayProps> = ({
                                     {condition?.code?.text || condition?.code?.coding?.[0]?.display || 'Condition'}
                                 </h4>
                                 <p className="text-sm text-muted-foreground">
-                                    {getConditionProfile() ? `${condition?.resourceType} - ${getConditionProfile()}` : condition?.resourceType}
+                                    {kind ? `${condition?.resourceType} - ${kind}` : condition?.resourceType}
                                 </p>
                             </CardHeader>
                         </Card>
 
                         <FieldGroup>
-                            {renderField('Identification of the condition, problem or diagnosis', <FhirCodeableConceptDisplay code={condition.code} />, 'code.coding[0].display')}
-                            {renderField('Category', <FhirCodeableConceptDisplay code={condition.category} multiple={true} />)}
-                            {renderField('Subjective severity of condition', <FhirCodeableConceptDisplay code={condition.severity} />, 'severity.coding[0].display')}
-                            {renderField('Clinical Status', <span>{conditionStatusText(condition.clinicalStatus, 'clinical')}</span>, 'clinicalStatus.coding[0].code')}
-                            {renderField('Verification Status', <span>{conditionStatusText(condition.verificationStatus, 'verification')}</span>, 'verificationStatus.coding[0].code')}
-                            {renderField('Anatomical location, if relevant', <FhirCodeableConceptDisplay code={condition.bodySite} multiple={true} />)}
-                            {renderField('Subject', <FhirReferenceDisplay references={condition.subject} />)}
-                            {renderField('Encounter created as part of', <FhirReferenceDisplay references={condition.encounter} />)}
-                            {renderField('Date record was first recorded', formatDateTime(condition.recordedDate), 'recordedDate')}
-                            {renderField('Identifiers', <FhirIdentifierDisplay identifier={condition.identifier} />)}
+                            {renderField('Condition', <FhirCodeableConceptDisplay code={condition.code} />, 'code.coding[0].display')}
+                            {billingCodes.length > 0 && renderField('ICD-10-CM billing diagnosis', (
+                                <span>{billingCodes.map(coding => [coding.code, coding.display].filter(Boolean).join(' — ')).join(', ')}</span>
+                            ))}
+                            {categories && renderField('Category', categories)}
+                            {condition.severity && renderField('Severity', <FhirCodeableConceptDisplay code={condition.severity} />, 'severity.coding[0].display')}
+                            {condition.clinicalStatus && renderField('Status', <span>{conditionStatusText(condition.clinicalStatus, 'clinical')}</span>, 'clinicalStatus.coding[0].code')}
+                            {condition.verificationStatus && renderField('Diagnosis status', <span>{verificationWords(condition)}</span>, 'verificationStatus.coding[0].code')}
+                            {!!condition.bodySite?.length && renderField('Body part', <FhirCodeableConceptDisplay code={condition.bodySite} multiple={true} />)}
+                            {!forPatient && renderField('Patient', <FhirReferenceDisplay references={condition.subject} />)}
+                            {(!forPatient || condition.encounter?.display?.trim()) && renderField('Visit', <FhirReferenceDisplay references={condition.encounter} />)}
+                            {condition.recordedDate && renderField('First recorded', formatDateTime(condition.recordedDate), 'recordedDate')}
+                            {forPatient
+                                ? renderField('Recorded at', <SourcePractice resource={condition} full />)
+                                : renderField('Identifiers', <FhirIdentifierDisplay identifier={condition.identifier} />)}
                         </FieldGroup>
 
-                        <Section title="When did the condition begin?">
+                        {onset !== '-' && (
+                            <Section title="When did the condition begin?">
+                                <FieldGroup>
+                                    {renderField('Started', onset)}
+                                </FieldGroup>
+                            </Section>
+                        )}
+
+                        {abatement !== '-' && (
+                            <Section title="When did the condition resolve?">
+                                <FieldGroup>
+                                    {renderField('Resolved or in remission', abatement)}
+                                </FieldGroup>
+                            </Section>
+                        )}
+
+                        {!!condition.stage?.length && (
+                            <Section title="Stages">
+                                {renderStages()}
+                            </Section>
+                        )}
+
+                        {!!condition.evidence?.length && (
+                            <Section title="Evidence">
+                                {renderEvidence()}
+                            </Section>
+                        )}
+
+                        {!!condition.note?.length && <Section title="Notes">
                             <FieldGroup>
-                                {renderField('Estimated or actual date, date-time, or age', renderOnsetDetails())}
+                                {renderField('Note', <FhirAnnotationDisplay annotation={condition.note} multiple={true} />)}
                             </FieldGroup>
-                        </Section>
-
-                        <Section title="When did the condition resolve?">
-                            <FieldGroup>
-                                {renderField('When in resolution/remission', renderAbatementDetails())}
-                            </FieldGroup>
-                        </Section>
-
-                        <Section title="Stages">
-                            {renderStages()}
-                        </Section>
-
-                        <Section title="Evidence">
-                            {renderEvidence()}
-                        </Section>
-
-                        <Section title="Notes">
-                            <FieldGroup>
-                                {renderField('Additional information about the Condition', <FhirAnnotationDisplay annotation={condition.note} multiple={true} />)}
-                            </FieldGroup>
-                        </Section>
+                        </Section>}
                     </FieldHistoryScope>
                 </FieldHistoryProvider>
             </DialogContent>

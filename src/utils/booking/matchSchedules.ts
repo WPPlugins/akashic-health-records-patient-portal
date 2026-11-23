@@ -18,6 +18,8 @@ export interface ScheduleAccessors {
   locationIds: (s: Schedule) => string[];
   practitionerId: (s: Schedule) => string | undefined;
   allowsNewPatientGeneralExam: (s: Schedule) => boolean;
+  /** Whether this block may take a video visit for the service: it names the virtual Location itself and its role allows the service by video. */
+  offersVideo?: (s: Schedule, serviceId?: string) => boolean;
 }
 
 export interface ExamGate {
@@ -104,14 +106,24 @@ export function evaluateScheduleMatch(
       // The wildcard is untouched for physical locations: breaking that would break ordinary in-person
       // booking for every practice that skipped location setup, which is exactly who the convention is
       // there for.
+      // Video asks the block itself: sites a block inherits from its role never make it video-capable.
       const matched = wantsVirtual
-        ? siteIds.includes(criteria.location)
+        ? (ctx.accessors.offersVideo?.(schedule, criteria.service) ?? siteIds.includes(criteria.location))
         : siteIds.length === 0 || siteIds.includes(criteria.location);
 
       if (!matched) {
         ok = false;
         blockers.push(missing);
       }
+    }
+  } else if (ctx.virtualLocationId !== undefined && ctx.accessors.offersVideo) {
+    // With no site chosen a block is still booked where it is: a block whose only place is video books a
+    // video visit, so it needs the same video check as choosing Video visit.
+    const siteIds = ctx.accessors.locationIds(schedule);
+    const videoOnly = siteIds.length > 0 && siteIds.every((id) => id === ctx.virtualLocationId);
+    if (videoOnly && !ctx.accessors.offersVideo(schedule, criteria.service)) {
+      ok = false;
+      blockers.push('NO_VIRTUAL_LOCATION_ON_BLOCK');
     }
   }
 

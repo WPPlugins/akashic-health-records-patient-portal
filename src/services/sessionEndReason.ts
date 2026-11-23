@@ -82,8 +82,53 @@ const SENTENCES: Record<SessionEndReason, string> = {
     'This browser would not keep your sign-in. Allow site storage for this page, reload, and sign in again.',
 };
 
+// This page's own reason, which wins over an older stored one. A browser that will not store it still shows it, and a
+// sign-out reload carries it in the address, which the next page takes back out.
+let pageReason: SessionEndReason | undefined;
+const REASON_PARAM = 'akashic_signed_out';
+
+/** The one decoder every reason passes through: only the map's own keys, never an inherited name or another type. */
+const knownReason = (value: unknown): SessionEndReason | undefined =>
+  typeof value === 'string' && Object.prototype.hasOwnProperty.call(SENTENCES, value) ? (value as SessionEndReason) : undefined;
+
+const storedReason = (): SessionEndReason | undefined => {
+  try {
+    return knownReason(sessionStorage.getItem(SESSION_END_REASON_KEY));
+  } catch {
+    return undefined;
+  }
+};
+
+(function takeCarriedReason() {
+  try {
+    const url = new URL(window.location.href);
+    const carried = url.searchParams.get(REASON_PARAM);
+    if (carried === null) return;
+    pageReason = knownReason(carried) ?? pageReason;
+    url.searchParams.delete(REASON_PARAM);
+    window.history.replaceState(window.history.state, '', url.href);
+  } catch {
+    // No address to read leaves the reason where storage has it.
+  }
+})();
+
+/** The sign-out reload address, carrying this page's reason when storage did not keep it. Same site only. */
+export function withUnsavedSessionEndReason(href: string): string {
+  if (!pageReason || storedReason() === pageReason) return href;
+  try {
+    const url = new URL(href, window.location.href);
+    if (url.origin !== window.location.origin) return href;
+    url.searchParams.set(REASON_PARAM, pageReason);
+    return url.href;
+  } catch {
+    return href;
+  }
+}
+
 /** Not a throw: a browser that refuses storage must still be able to sign somebody out. */
 export function recordSessionEnd(reason: SessionEndReason): void {
+  if (!knownReason(reason)) return;
+  pageReason = reason;
   try {
     sessionStorage.setItem(SESSION_END_REASON_KEY, reason);
   } catch {
@@ -105,12 +150,7 @@ export function recordSessionEnd(reason: SessionEndReason): void {
  * "has a HUMAN seen this?".
  */
 export function peekSessionEndReason(): SessionEndReason | undefined {
-  try {
-    const stored = sessionStorage.getItem(SESSION_END_REASON_KEY);
-    return stored && stored in SENTENCES ? (stored as SessionEndReason) : undefined;
-  } catch {
-    return undefined;
-  }
+  return pageReason ?? storedReason();
 }
 
 /**
@@ -121,6 +161,7 @@ export function peekSessionEndReason(): SessionEndReason | undefined {
  * worse message than none, because it is confidently wrong.
  */
 export function clearSessionEndReason(): void {
+  pageReason = undefined;
   try {
     sessionStorage.removeItem(SESSION_END_REASON_KEY);
   } catch {
@@ -189,5 +230,6 @@ export function takeSessionEndReason(): SessionEndReason | undefined {
  * for it would put words on screen that no code here chose.
  */
 export function sessionEndSentence(reason: SessionEndReason | undefined): string | undefined {
-  return reason ? SENTENCES[reason] : undefined;
+  const known = knownReason(reason);
+  return known ? SENTENCES[known] : undefined;
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import { UserRound } from "lucide-react";
 import { Input } from "../../components/ui/input";
 import {
@@ -10,9 +10,8 @@ import {
 } from "../../components/ui/select";
 import { Skeleton } from "../../components/ui/skeleton";
 import { Patient, Attachment } from "fhir/r4";
-import { toast } from "sonner";
 import { IValueSet, useValueSetServiceContext } from "../../services/ValueSetService";
-import { codedAnswerLabel } from "../../utils/codedAnswerLabel";
+import { codedAnswerLabel, maritalStatusWords } from "../../utils/codedAnswerLabel";
 import { usePatientServiceContext } from "../../services/PatientService";
 import { formatLongDate } from "../../utils/dateUtils";
 import { formatFhirHumanName } from "../../utils/fhirHumanName";
@@ -20,7 +19,7 @@ import { type EditableFieldOption } from "../FieldHistory/EditableField";
 import { ProfileField, ProfileInput, ProfileRow, ProfileRows } from "./ProfileFields";
 import { ProfileSection } from "./ProfileSection";
 import { ProfilePhotoControl } from "./ProfilePhotoControl";
-import { applyDemographics, listDisplays, readDemographics, type Demographics } from "./demographics";
+import { applyDemographics, inMaritalOrder, inSexOrder, listDisplays, readDemographics, type Demographics } from "./demographics";
 import { DemographicsEditor } from "./DemographicsEditor";
 import { DEMOGRAPHIC_EXTENSIONS } from "./demographics";
 import { enrolledLabel } from "../../utils/tribalAffiliation";
@@ -38,6 +37,7 @@ type PatientInfoProps = {
   submitting: boolean;
   /** Shows the section without its Edit control. */
   readOnly?: boolean;
+  isProxyView?: boolean;
   setSubmitting: (submitting: boolean) => void;
   photo: Attachment | undefined;
   setPhoto: (photo: Attachment | undefined) => void;
@@ -155,6 +155,14 @@ type YouDraft = NameDraft & {
   demographics: Demographics;
 };
 
+const choiceKey = (system: string | undefined, code: string) => `${system ?? ""}|${code}`;
+/** The saved marital answer as a picker value: its system and code, or a stand-in for words saved with no code. */
+const savedMaritalKey = (status: Patient["maritalStatus"]) => {
+  const coding = status?.coding?.[0];
+  if (coding?.code) return choiceKey(coding.system, coding.code);
+  return status?.text?.trim() ? "saved" : "";
+};
+
 /** The form, filled from a record. */
 const youDraftOf = (patient: Patient | undefined): YouDraft => {
   const primaryName = patient?.name?.[0];
@@ -166,12 +174,15 @@ const youDraftOf = (patient: Patient | undefined): YouDraft => {
     suffix: primaryName?.suffix?.[0] || "none",
     gender: patient?.gender ?? "",
     birthDate: patient?.birthDate ?? "",
-    maritalStatus: patient?.maritalStatus?.coding?.[0]?.code ?? "",
+    maritalStatus: savedMaritalKey(patient?.maritalStatus),
     // A recorded No (or Unknown) is an answer, not a Yes; only an absent answer reads as No.
     interpreter: interpreterNeededLabel(patient) === "Yes" ? "yes" : "no",
     demographics: readDemographics(patient),
   };
 };
+
+type Choices = { options: IValueSet[]; state: "loading" | "ready" | "failed" };
+const NO_CHOICES: Choices = { options: [], state: "loading" };
 
 const PatientInfo = ({
   data,
@@ -183,46 +194,58 @@ const PatientInfo = ({
   photo,
   setPhoto,
   readOnly = false,
+  isProxyView = false,
 }: PatientInfoProps) => {
+  const languagesLabel = isProxyView ? "Languages spoken" : "Languages you speak";
   const valueSetService = useValueSetServiceContext();
   const { extensionUrls } = usePatientServiceContext();
-  const [genderOptions, setGenderOptions] = useState<IValueSet[]>([]);
-  const [maritalStatusOptions, setMaritalStatusOptions] = useState<IValueSet[]>([]);
-  const valueSetsLoaded = useRef(false);
-
+  // Each picker's choices load on their own, so one failed read never empties or retries the other.
+  const [genderChoices, setGenderChoices] = useState<Choices>(NO_CHOICES);
+  const [maritalChoices, setMaritalChoices] = useState<Choices>(NO_CHOICES);
+  const loadChoices = async (url: string, setChoices: Dispatch<SetStateAction<Choices>>) => {
+    setChoices((now) => ({ ...now, state: "loading" }));
+    try {
+      setChoices({ options: await valueSetService.fetchChoiceList(url), state: "ready" });
+    } catch {
+      setChoices((now) => ({ ...now, state: "failed" }));
+    }
+  };
+  const loadGender = () => loadChoices(valueSetService.valueSetUrls.administrativeGender, setGenderChoices);
+  const loadMarital = () => loadChoices(valueSetService.valueSetUrls.maritalStatus, setMaritalChoices);
+  const choicesRequested = useRef(false);
   useEffect(() => {
-    if (valueSetsLoaded.current) return;
+    if (choicesRequested.current) return;
+    choicesRequested.current = true;
+    void loadGender();
+    void loadMarital();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const genderOptions = genderChoices.options;
+  const maritalStatusOptions = useMemo(() => inMaritalOrder(maritalChoices.options), [maritalChoices.options]);
 
-    const loadValueSets = async () => {
-      try {
-        const [genderValueSet, maritalStatusValueSet] = await Promise.all([
-          valueSetService.fetchValueSet(valueSetService.valueSetUrls.administrativeGender),
-          valueSetService.fetchValueSet(valueSetService.valueSetUrls.maritalStatus),
-        ]);
-        setGenderOptions(genderValueSet);
-        setMaritalStatusOptions(maritalStatusValueSet);
-        valueSetsLoaded.current = true;
-      } catch {
-        toast.error("Failed to load form options", { position: "top-right" });
-      }
-    };
-
-    loadValueSets();
-  }, [valueSetService]);
-
-  const genderSelectOptions: EditableFieldOption[] = genderOptions.map((option) => ({
+  const genderSelectOptions: EditableFieldOption[] = inSexOrder(genderOptions).map((option) => ({
     value: option.code,
     label: option.display,
   }));
-  // Labelled for reading; the code (and, on save, the value set's own display) is what is stored.
+  // Labelled for reading; the code (and, on save, the value set's own display) is what is stored. A choice is the
+  // saved answer only when its system matches too; an older coding saved with no system is taken as standard.
+  const savedMarital = data?.maritalStatus?.coding?.[0];
+  const savedMaritalValue = savedMaritalKey(data?.maritalStatus);
+  const isSavedMarital = (option: IValueSet) => !!savedMarital?.code && option.code === savedMarital.code
+    && (!savedMarital.system || option.system === savedMarital.system);
   const maritalSelectOptions: EditableFieldOption[] = maritalStatusOptions.map((option) => ({
-    value: option.code,
+    value: isSavedMarital(option) ? savedMaritalValue : choiceKey(option.system, option.code),
     label: codedAnswerLabel(option),
   }));
 
   const gender = data?.gender ?? "";
+  const genderLabel = genderSelectOptions.find((option) => option.value === gender)?.label
+    ?? (gender ? gender.charAt(0).toUpperCase() + gender.slice(1) : "");
   const birthDate = data?.birthDate ?? "";
-  const maritalStatus = data?.maritalStatus?.coding?.[0]?.code ?? "";
+  const maritalLabel = maritalStatusWords(
+    data?.maritalStatus,
+    maritalSelectOptions.find((option) => option.value === savedMaritalValue)?.label,
+  );
   // A recorded No (or Unknown) is an answer, not a Yes; only an absent answer reads as No.
   const interpreterAnswer = interpreterNeededLabel(data);
 
@@ -240,7 +263,7 @@ const PatientInfo = ({
 
   // One read of the latest record, every change in this section applied to it, one write: only while this section
   // is as it was when editing opened, and never over another change here. See useSectionEditor.
-  const { editing, draft, setDraft, saving, error, stale, reloading, open, cancel, save, reload } = useSectionEditor<YouDraft>({
+  const { editing, draft, setDraft, saving, saved: saveConfirmed, error, stale, reloading, open, cancel, save, reload } = useSectionEditor<YouDraft>({
     patient: data,
     pick: youOf,
     draftOf: youDraftOf,
@@ -271,10 +294,11 @@ const PatientInfo = ({
       if (you.gender !== was.gender) next.gender = (you.gender || undefined) as Patient["gender"];
       if (you.birthDate !== was.birthDate) next.birthDate = you.birthDate || undefined;
       if (you.maritalStatus !== was.maritalStatus) {
-        const marital = maritalStatusOptions.find((option) => option.code === you.maritalStatus);
-        next.maritalStatus = you.maritalStatus
-          ? { coding: [{ system: marital?.system, code: you.maritalStatus, display: marital?.display }], text: marital?.display }
-          : undefined;
+        const marital = maritalStatusOptions.find((_, index) => maritalSelectOptions[index].value === you.maritalStatus);
+        if (!you.maritalStatus) next.maritalStatus = undefined;
+        else if (marital) {
+          next.maritalStatus = { coding: [{ system: marital.system, code: marital.code, display: marital.display }], text: marital.display };
+        }
       }
       // Left as recorded unless changed here, so a saved No or Unknown is not dropped by another edit.
       if (you.interpreter !== opening.draft.interpreter) {
@@ -286,7 +310,7 @@ const PatientInfo = ({
     },
     updatePatient,
     onSeen,
-    failure: "Your details were not saved",
+    failure: isProxyView ? "Patient details were not saved" : "Your details were not saved",
   });
 
   const selectField = (
@@ -294,7 +318,14 @@ const PatientInfo = ({
     label: string,
     options: EditableFieldOption[],
     placeholder: string,
-  ) => (
+    choices?: { state: Choices["state"]; savedLabel: string; retry: () => void },
+  ) => {
+    const value = draft[id] as string;
+    // The saved answer stays shown even when the list did not load or does not name it.
+    const shown = choices && value && value === saved[id] && !options.some((option) => option.value === value)
+      ? [...options, { value, label: choices.savedLabel || value }]
+      : options;
+    return (
     <ProfileInput id={`you-${id}`} label={label}>
       <Select
         value={draft[id] as string}
@@ -305,13 +336,23 @@ const PatientInfo = ({
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
-          {options.map((option) => (
+          {shown.map((option) => (
             <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
           ))}
         </SelectContent>
       </Select>
+      {choices?.state === "failed" && (
+        <p role="alert" className="ak-field-error">
+          {`We could not load the ${label.toLowerCase()} choices. `}
+          <button type="button" className="btn btn-blue-ghost-sm" onClick={choices.retry}>Try again</button>
+        </p>
+      )}
+      {choices?.state === "loading" && !options.length && (
+        <p role="status" className="ak-field-help">Loading the choices…</p>
+      )}
     </ProfileInput>
-  );
+    );
+  };
 
   if (isLoading) {
     return (
@@ -323,12 +364,13 @@ const PatientInfo = ({
 
   return (
     <ProfileSection
-      title="You"
+      title={isProxyView ? "Patient details" : "You"}
       icon={<UserRound aria-hidden="true" />}
       patientId={data?.id}
       canEdit={!readOnly && !submitting}
       editing={editing}
       saving={saving}
+      saved={saveConfirmed}
       error={error}
       stale={stale}
       reloading={reloading}
@@ -352,22 +394,23 @@ const PatientInfo = ({
             <ProfileField label="Name" path={PROFILE_HISTORY.name} value={formatFhirHumanName(data?.name, { emptyText: "" })} />
           </div>
           <ProfileRow>
-            <ProfileField label="Date of birth" path="birthDate" value={formatLongDate(birthDate)} />
+            <ProfileField label="Date of birth" path="birthDate" value={formatLongDate(birthDate)} empty="Not given" />
             <ProfileField
               label="Sex"
               path="gender"
-              value={genderSelectOptions.find((option) => option.value === gender)?.label
-                ?? (gender ? gender.charAt(0).toUpperCase() + gender.slice(1) : "")}
+              value={genderLabel}
+              empty="Not given"
             />
           </ProfileRow>
           <ProfileRow>
             <ProfileField
               label="Marital status"
               path="maritalStatus.coding[0].display"
-              value={maritalSelectOptions.find((option) => option.value === maritalStatus)?.label ?? maritalStatus}
+              value={maritalLabel}
+              empty="Not given"
             />
             <ProfileField
-              label="Languages you speak"
+              label={languagesLabel}
               path={PROFILE_HISTORY.languages}
               value={listDisplays(saved.demographics.languages)}
               empty="Not given"
@@ -409,14 +452,24 @@ const PatientInfo = ({
               onChange={(event) => setDraft({ ...draft, birthDate: event.target.value })}
             />
           </ProfileInput>
-          {selectField("gender", "Sex", genderSelectOptions, "Select")}
-          {selectField("maritalStatus", "Marital status", maritalSelectOptions, "Select")}
-          <DemographicsEditor
-            value={draft.demographics}
-            onChange={(demographics) => setDraft({ ...draft, demographics })}
-            disabled={saving}
-            afterLanguages={selectField("interpreter", "Interpreter needed", INTERPRETER_OPTIONS, "Select")}
-          />
+          {selectField("gender", "Sex", genderSelectOptions, "Select",
+            { state: genderChoices.state, savedLabel: genderLabel, retry: () => void loadGender() })}
+          {selectField("maritalStatus", "Marital status", maritalSelectOptions, "Select",
+            { state: maritalChoices.state, savedLabel: maritalLabel, retry: () => void loadMarital() })}
+          {/* A practice without the patient's consent sees these answers but cannot change them; the server keeps them. */}
+          {isDemographicProjection(data) ? (
+            <p className="text-sm text-muted-foreground">
+              Only the patient, a caregiver with full access, or a practice they have given consent to can change languages, interpreter, race, ethnicity and tribe. Ask the patient to update them.
+            </p>
+          ) : (
+            <DemographicsEditor
+              languagesLabel={languagesLabel}
+              value={draft.demographics}
+              onChange={(demographics) => setDraft({ ...draft, demographics })}
+              disabled={saving}
+              afterLanguages={selectField("interpreter", "Interpreter needed", INTERPRETER_OPTIONS, "Select")}
+            />
+          )}
         </div>
       }
     />

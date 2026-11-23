@@ -1,4 +1,4 @@
-import type { RoomPublicationState, VideoContext } from './videoContract';
+import type { AvailableSession, RoomPublicationState, VideoContext } from './videoContract';
 
 export type CallPhase = 'idle' | 'creating' | 'joining' | 'active' | 'ending';
 
@@ -7,16 +7,7 @@ export type CallPhase = 'idle' | 'creating' | 'joining' | 'active' | 'ending';
  * Deliberately SEPARATE from `phase`: in a meeting model an available meeting is a standing fact
  * about the world, not a state of the user's own call. Modelling it as a phase is what produced the
  * old ring model's hijack problem - two meetings could contest one slot. Here they simply coexist. */
-export interface AvailableMeeting {
-    sessionId: string;
-    context: VideoContext;
-    initiator?: string;
-    createdAt?: string;
-    /** (R9) - true when this person has already been in this visit, so the offer reads "Rejoin"
- * rather than inviting them into something they were just in. Server-derived; see `videoContract.ts`
- * for why the client cannot work it out for itself. */
-    returning?: boolean;
-}
+export type AvailableMeeting = AvailableSession;
 
 export interface CallState {
     phase: CallPhase;
@@ -26,6 +17,7 @@ export interface CallState {
     initiator?: string;
     /** When the current meeting was created, so an older offer cannot surface over it. */
     createdAt?: string;
+    practiceName?: string;
     error?: string;
     /** Something true and NOT a failure that has to outlive the call - today only being removed from
  * one. Separate from `error` because that renders as an alert, and the person on the other end of
@@ -47,8 +39,8 @@ export interface Findability {
 
 export type CallEvent =
     | { type: 'START'; context: VideoContext }
-    | { type: 'CREATED'; sessionId: string; initiator?: string; createdAt?: string; room?: RoomPublicationState; findability?: Findability }
-    | { type: 'AVAILABLE'; sessionId: string; context: VideoContext; initiator?: string; returning?: boolean; createdAt?: string }
+    | { type: 'CREATED'; sessionId: string; initiator?: string; createdAt?: string; practiceName?: string; room?: RoomPublicationState; findability?: Findability }
+    | ({ type: 'AVAILABLE' } & AvailableSession)
     /** The offered-but-not-yet-joined meeting ended server-side before the user acted on it. Distinct
      *  from `ENDED`: it clears `available` and NEVER touches `phase` — symmetric with `AVAILABLE`
      *  itself never touching it. A no-op if `sessionId` isn't the one currently sitting in `available`
@@ -106,7 +98,7 @@ export function callReducer(state: CallState, event: CallEvent): CallState {
             // alone in a live meeting is a normal state; the UI reports it as "waiting for patient"
             // by observing zero remote tiles, which is also more honest than a dedicated phase.
             // The meeting's own time is the baseline an older offer is measured against.
-            return { ...state, phase: 'joining', sessionId: event.sessionId, initiator: event.initiator, createdAt: event.createdAt, room: event.room, findability: event.findability };
+            return { ...state, phase: 'joining', sessionId: event.sessionId, initiator: event.initiator, createdAt: event.createdAt, practiceName: event.practiceName, room: event.room, findability: event.findability };
 
         case 'AVAILABLE': {
             // One ordered selection for pushes and lookups alike, measured against the offer held and
@@ -131,6 +123,7 @@ export function callReducer(state: CallState, event: CallEvent): CallState {
                     initiator: event.initiator,
                     returning: event.returning,
                     createdAt: event.createdAt ?? sameOffer?.createdAt,
+                    practiceName: event.practiceName ?? sameOffer?.practiceName,
                 },
             };
         }
@@ -147,6 +140,7 @@ export function callReducer(state: CallState, event: CallEvent): CallState {
                 context: state.available.context,
                 initiator: state.available.initiator,
                 createdAt: state.available.createdAt,
+                practiceName: state.available.practiceName,
             };
 
         case 'REMOVED': {

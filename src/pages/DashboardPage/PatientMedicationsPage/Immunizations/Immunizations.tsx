@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Item, ItemGroup } from "../../../../components/ui/item-group";
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Icon } from "../../../../components/ui/icon";
 import { Flex, FlexItem, FlexBlock } from '../../../../components/ui/flex';
 import { Text } from '../../../../components/ui/text';
@@ -16,6 +16,7 @@ import { immunizationsNewestFirst } from '../../../../utils/immunizationOrder';
 import {
     useFhirImmunizationBroadcast,
     useFhirImmunizations,
+    useFhirImmunizationRecommendations,
     useFhirImmunizationTargetedBroadcast
 } from '../../../../hooks';
 import { useAuthServiceContext, useImmunizationServiceContext } from '../../../../services';
@@ -24,8 +25,24 @@ import { SourcePractice } from '../../../../components/ui/source-practice';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 import { recentVaccines } from '../../../../utils/recordHeadings';
 import { doseChecksFor } from '../../../../utils/vaccineDoseCheck';
+import { vaccinationsDue } from '../../../../utils/patientHealthSummary';
 import { useFhirImmunizationEvaluations } from '../../../../hooks/useFhirImmunizationEvaluations';
 import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
+
+const VaccinesDue = () => {
+    const { immunizationRecommendationsList, loading, error, freshness, incomplete } = useFhirImmunizationRecommendations();
+    const practiceView = useRecordPracticeView(immunizationRecommendationsList ?? [], recordPracticeId);
+    if (loading || error || freshness !== 'fresh' || incomplete) return null;
+
+    const due = vaccinationsDue(practiceView.shown);
+    return due ? (
+        <p className="mb-3">
+            <Link className="ak-link" to="../immunization-recommendations" relative="path">
+                See vaccine recommendations ({due})
+            </Link>
+        </p>
+    ) : null;
+};
 
 const Immunizations = () => {
     const navigate = useNavigate();
@@ -114,6 +131,8 @@ const Immunizations = () => {
             </Flex>
             <Spacer margin="8"/>
             </>)}
+
+            {viewerIsPatientSide && <VaccinesDue />}
 
             <ResourceListStatus
                 loading={loading}

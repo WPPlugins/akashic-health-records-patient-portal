@@ -16,6 +16,7 @@ import { Heading } from '../../../../components/ui/heading';
 import { Flex, FlexItem, FlexBlock } from '../../../../components/ui/flex';
 import { Spacer } from '../../../../components/ui/spacer';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
 import {
     ContactPoint,
     Organization,
@@ -44,10 +45,10 @@ import {
 } from '../../../../components';
 import { Controller, FormProvider, useFieldArray, useForm, useWatch } from 'react-hook-form';
 import QuestionnairePreview from './QuestionnairePreview/QuestionnairePreview.tsx';
-import { Tabs, TabsList, TabsTrigger } from '../../../../components/ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../../../components/ui/tabs';
 import FieldTypeAssist from '../../../../components/FieldTypeAssist/FieldTypeAssist';
 import BooleanInitialControl from './BooleanInitialControl';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, PlusCircle } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, MoreHorizontal, PlusCircle } from 'lucide-react';
 import UcumUnitSearch from '../../../../components/UcumUnitSearch/UcumUnitSearch.tsx';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Trash2 } from 'lucide-react';
@@ -67,6 +68,7 @@ import {
 import { Info } from 'lucide-react';
 import { buildPublicFormSnapshot } from '../../../../utils/publicFormSnapshot.ts';
 import { isPublicFormDraft } from '../../../../utils/publicFormKind.ts';
+import { isHiddenTextField, isUrlParameterName } from '../../../../utils/publicFormUrlField';
 import { publicFormAsksForEmail } from '../../../../utils/publicFormAsksForEmail';
 import { usePublicFormService } from '../../../../services/PublicFormService.tsx';
 import FieldWidthControl from './FieldWidthControl.tsx';
@@ -74,6 +76,13 @@ import { PublishedFormUpdateReview } from './PublishedFormUpdateReview.tsx';
 import { PublishHeaderAction, publishIsOffered } from './PublishHeaderAction';
 import AddFieldDialog from './AddFieldDialog.tsx';
 import MoveFieldDialog from './MoveFieldDialog.tsx';
+import FieldPalette from './FieldPalette';
+import { DropdownMenu, DropdownMenuItem } from '../../../../components/ui/dropdown-menu';
+import {
+    AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+    AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '../../../../components/ui/alert-dialog';
+import './FormEditor.css';
 import {
     ANSWER_TYPE_LABELS,
     CONDITION_OPERATOR_LABELS,
@@ -83,6 +92,7 @@ import {
     fieldTypeKeyOf,
     fieldTypePatch,
     listFields,
+    namedFieldType,
     withPlainLabels
 } from './builderFields.ts';
 import { moveItemInTree, moveWithinList } from '../../../../utils/questionnaireReorder';
@@ -170,15 +180,20 @@ const QuestionnaireEditor = () => {
     const isPublic = publicKind || !!publishedFormHandle || isPublicFormDraft(questionnaire) || (id === 'new' && createdAsPublicForm);
     const [previewOpen, setPreviewOpen] = useState(false);
     const [reviewingUpdate, setReviewingUpdate] = useState<PublicFormSnapshot | undefined>(undefined);
-    const [updateConfirmed, setUpdateConfirmed] = useState(false);
     const [liveSnapshot, setLiveSnapshot] = useState<PublicFormSnapshot | undefined>(undefined);
     const [selectedItem, setSelectedItem] = useState<ExtendedQuestionnaireItem | null>(null);
-    // A form that exists opens on its canvas, as the deck draws it; a new one starts where it is named.
     const [segment, setSegment] = useState<'details' | 'items'>(id && id !== 'new' ? 'items' : 'details');
+    // A save stopped for a missing status opens Form Settings; once it has rendered, the Status control takes focus.
+    const [focusStatus, setFocusStatus] = useState(false);
+    const [fieldTab, setFieldTab] = useState<'add' | 'settings'>('add');
+    const [paletteOpen, setPaletteOpen] = useState(false);
     const [assistFieldPath, setAssistFieldPath] = useState<string | null>(null);
     // Undefined group adds at the end of the form; a group adds at the end of that group.
-    const [addFieldTarget, setAddFieldTarget] = useState<{ group?: ExtendedQuestionnaireItem } | null>(null);
+    const [addFieldTarget, setAddFieldTarget] = useState<{
+        group?: ExtendedQuestionnaireItem; beforeLinkId?: string; initialType?: string;
+    } | null>(null);
     const [movingField, setMovingField] = useState(false);
+    const [deleteTarget, setDeleteTarget] = useState<ExtendedQuestionnaireItem | null>(null);
     // The design as last loaded or saved. Structural edits reset the form's own baseline, so isDirty
     // cannot say whether leaving would drop work; the FHIR shape of the values can.
     const savedDesign = useRef<string | null>(null);
@@ -224,9 +239,14 @@ const QuestionnaireEditor = () => {
     });
 
     const { control, handleSubmit, setValue, getValues, watch, reset } = methods;
+    useEffect(() => {
+        if (!focusStatus || segment !== 'details') return;
+        setFocusStatus(false);
+        methods.setFocus('status');
+    }, [focusStatus, segment, methods]);
     // A new form's baseline is its empty defaults; a loaded one replaces this when it arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    useEffect(() => { if (savedDesign.current === null) savedDesign.current = JSON.stringify(transformToFhirQuestionnaire(getValues())); }, []);
+    useEffect(() => { if (savedDesign.current === null) savedDesign.current = JSON.stringify(transformToFhirQuestionnaire(getValues(), true)); }, []);
     const previewMethods = useForm<Record<string, any>>({ defaultValues: {} });
 
     // react-hook-form only resolves watch() against a *literal* field path. Every questionnaire-item
@@ -328,7 +348,7 @@ const QuestionnaireEditor = () => {
                 const formData = transformFromFhirQuestionnaire(questionnaireState);
 
                 reset(formData);
-                savedDesign.current = JSON.stringify(transformToFhirQuestionnaire(formData));
+                savedDesign.current = JSON.stringify(transformToFhirQuestionnaire(formData, true));
                 setQuestionnaire(questionnaireState);
                 return;
             }
@@ -337,7 +357,7 @@ const QuestionnaireEditor = () => {
                 const formData = transformFromFhirQuestionnaire(templateState);
 
                 reset(formData);
-                savedDesign.current = JSON.stringify(transformToFhirQuestionnaire(formData));
+                savedDesign.current = JSON.stringify(transformToFhirQuestionnaire(formData, true));
                 setQuestionnaire(templateState);
                 return;
             }
@@ -364,7 +384,7 @@ const QuestionnaireEditor = () => {
                 if (!loadedQuestionnaire) throw new Error('No questionnaire to load');
                 const transformedQuestionnaire = transformFromFhirQuestionnaire(loadedQuestionnaire);
                 reset(transformedQuestionnaire);
-                savedDesign.current = JSON.stringify(transformToFhirQuestionnaire(transformedQuestionnaire));
+                savedDesign.current = JSON.stringify(transformToFhirQuestionnaire(transformedQuestionnaire, true));
                 setQuestionnaire(loadedQuestionnaire);
             } catch (error) {
                 console.error('Failed to load questionnaire:', error);
@@ -470,14 +490,31 @@ const QuestionnaireEditor = () => {
         } else if (errors.status) {
             setError('Choose a status before you save the form.');
             setSegment('details');
+            setFocusStatus(true);
         } else {
             setError('Every field needs its text. Fill in the empty ones first.');
         }
     };
 
+    const validUrlParameters = (fields: ExtendedQuestionnaireItem[] = []): boolean => {
+        if (!isPublic) return true;
+        const pending = [...fields];
+        while (pending.length) {
+            const field = pending.pop()!;
+            const parameter = field.urlParameter?.trim();
+            if (isHiddenTextField(field) && parameter && !isUrlParameterName(parameter)) {
+                setError('Check the URL parameter name in the hidden field settings.');
+                return false;
+            }
+            pending.push(...((field.item ?? []) as ExtendedQuestionnaireItem[]));
+        }
+        return true;
+    };
+
     const onSubmit = async (data: any, isTemplate: boolean = false, thenPublish = false) => {
         setSuccess(undefined);
         setError(undefined);
+        if (!validUrlParameters(data.item)) return;
 
         if (segment === 'items' && !data.title) {
             setError('Add a title before you save the form.');
@@ -488,6 +525,7 @@ const QuestionnaireEditor = () => {
         if (segment === 'items' && !data.status) {
             setError('Choose a status before you save the form.');
             setSegment('details');
+            setFocusStatus(true);
             return;
         }
 
@@ -499,7 +537,7 @@ const QuestionnaireEditor = () => {
         let sent: Questionnaire | undefined;
         try {
             let result: Questionnaire | undefined;
-            const transformedQuestionnaire: Questionnaire = transformToFhirQuestionnaire(data);
+            const transformedQuestionnaire: Questionnaire = transformToFhirQuestionnaire(data, !isTemplate && isPublic);
             sent = transformedQuestionnaire;
 
             if (isNew) {
@@ -574,15 +612,19 @@ const QuestionnaireEditor = () => {
         [publishedFormHandle, liveSnapshot, questionnaire],
     );
     const publishOffered = publishIsOffered(isPublic, Boolean(publishedFormHandle), hasUnpublishedChanges, Boolean(publishError));
+    const currentDesign = watch();
+    const hasUnsavedChanges = savedDesign.current !== null
+        && JSON.stringify(transformToFhirQuestionnaire(currentDesign, true)) !== savedDesign.current;
 
-    const buildDraftSnapshot = (): PublicFormSnapshot => {
+    const buildDraftSnapshot = (): PublicFormSnapshot | undefined => {
         // From the useWatch('item') value the editor renders, because whole-form getValues() can lag it.
         const formValues = getValues();
         const liveItems =
             items && items.length > 0
                 ? items
-                : ((formValues as { item?: unknown[] }).item ?? []);
-        return buildPublicFormSnapshot(transformToFhirQuestionnaire({ ...formValues, item: liveItems }));
+                : ((formValues as { item?: ExtendedQuestionnaireItem[] }).item ?? []);
+        if (!validUrlParameters(liveItems)) return undefined;
+        return buildPublicFormSnapshot(transformToFhirQuestionnaire({ ...formValues, item: liveItems }, isPublic));
     };
 
     // An update publishes exactly the snapshot that was reviewed.
@@ -592,17 +634,18 @@ const QuestionnaireEditor = () => {
     };
 
     const handlePublish = async (reviewed?: PublicFormSnapshot, saved?: Questionnaire) => {
+        if (!isPublic) return;
         const form = saved ?? questionnaire;
         if (!form?.id) {
             showPublishError('Save the form before publishing.');
             return;
         }
 
+        const snapshot = reviewed ?? buildDraftSnapshot();
+        if (!snapshot) return;
+        setError(undefined);
         setPublishing(true);
         showPublishError(undefined);
-        setUpdateConfirmed(false);
-
-        const snapshot = reviewed ?? buildDraftSnapshot();
         try {
             // NO CAPTCHA ARGUMENT - the server decides, and it decides "always". Spencer, 2026-08-20:
             // *"we should just force captcha in all public forms."* `utils/roomLocation`-style rules do
@@ -617,10 +660,8 @@ const QuestionnaireEditor = () => {
                 await savePublicForm(form.id, formHandle, mintSecret, '', form.title ?? '', {
                     getToken: getValidToken, organizationId: currentOrganization?.id,
                 });
-                if (reviewed) {
-                    setReviewingUpdate(undefined);
-                    setUpdateConfirmed(true);
-                }
+                if (reviewed) setReviewingUpdate(undefined);
+                toast.success(reviewed ? 'Published form updated.' : 'Form published.');
             } catch (recordError) {
                 console.error('Published, but WordPress did not record the form:', recordError);
                 showPublishError('The form is published, but WordPress could not record it, so its shortcode may not work yet. Publish again to record it.');
@@ -656,11 +697,12 @@ const QuestionnaireEditor = () => {
     };
 
     // Selecting from the canvas or Jump to field; on a phone this also opens the settings sheet.
-    const selectField = (linkId: string, reveal: boolean) => {
+    const selectField = (linkId: string, reveal: boolean, openSettings = true) => {
         const item = findItemByLinkId(getValues('item'), linkId) as ExtendedQuestionnaireItem | null;
 
         setSelectedItem(item);
-        setSettingsSheetOpen(Boolean(item));
+        setFieldTab('settings');
+        setSettingsSheetOpen(Boolean(item) && openSettings);
 
         if (item && reveal) {
             setTimeout(() => scrollToSelected(item), 0);
@@ -679,19 +721,19 @@ const QuestionnaireEditor = () => {
     };
 
     // Moves change sibling indexes, so they go through the same transform and reset cycle as dragging.
-    const moveSelectedWithinGroup = (delta: -1 | 1) => {
-        if (!selectedItem) return;
+    const moveSelectedWithinGroup = (delta: -1 | 1, item = selectedItem) => {
+        if (!item) return;
 
-        const listPath = selectedItem.parent ? `${selectedItem.parent.path}.item` : 'item';
+        const listPath = item.parent ? `${item.parent.path}.item` : 'item';
         const siblings = getValuesPath<ExtendedQuestionnaireItem[]>(listPath) ?? [];
-        const from = siblings.findIndex((sibling) => sibling.linkId === selectedItem.linkId);
+        const from = siblings.findIndex((sibling) => sibling.linkId === item.linkId);
         const to = from + delta;
 
         if (from === -1 || to < 0 || to >= siblings.length) return;
 
         setValue(listPath, moveWithinList(siblings, from, to));
-        reset(transformFromFhirQuestionnaire(transformToFhirQuestionnaire(getValues())));
-        reselect(selectedItem.linkId);
+        reset(transformFromFhirQuestionnaire(transformToFhirQuestionnaire(getValues(), isPublic)));
+        reselect(item.linkId);
     };
 
     const moveSelectedTo = (targetParentLinkId: string | null, targetIndex: number) => {
@@ -702,30 +744,43 @@ const QuestionnaireEditor = () => {
         if (!nextTree) return;
 
         setValue('item', nextTree);
-        reset(transformFromFhirQuestionnaire(transformToFhirQuestionnaire(getValues())));
+        reset(transformFromFhirQuestionnaire(transformToFhirQuestionnaire(getValues(), isPublic)));
         reselect(selectedItem.linkId);
     };
 
-    const addItem = (type: 'group' | 'display' | 'question', context?: ExtendedQuestionnaireItem, item?: ExtendedQuestionnaireItem) => {
-        let itemArray = getValuesPath<ExtendedQuestionnaireItem[]>(context ? `${context.path}.item` : 'item');
-
-        itemArray.push(item ?? {
+    const addItem = (type: 'group' | 'display' | 'question', context?: ExtendedQuestionnaireItem, item?: ExtendedQuestionnaireItem, beforeLinkId?: string) => {
+        const group = context ? findItemByLinkId(getValues('item'), context.linkId) as ExtendedQuestionnaireItem | undefined : undefined;
+        if (context && !group) {
+            setError('That group changed. Choose a place for this field again.');
+            return false;
+        }
+        const listPath = group ? `${group.path}.item` : 'item';
+        const itemArray = getValuesPath<ExtendedQuestionnaireItem[]>(listPath) ?? [];
+        const index = beforeLinkId ? itemArray.findIndex(field => field.linkId === beforeLinkId) : itemArray.length;
+        if (index < 0) {
+            setError('That field changed. Choose a place for this field again.');
+            return false;
+        }
+        const added = item ?? {
             linkId: uuidv4(),
             type: type === 'question' ? 'string' : type,
             text: 'New Item'
-        } as ExtendedQuestionnaireItem);
+        } as ExtendedQuestionnaireItem;
+        itemArray.splice(index, 0, added);
+        setValue(listPath, itemArray);
 
         const q = transformToFhirQuestionnaire(getValues());
         const transformedQ = transformFromFhirQuestionnaire(q);
 
         reset(transformedQ);
-        itemArray = getValuesPath<ExtendedQuestionnaireItem[]>(context ? `${context.path}.item` : 'item');
-
-        const selected = itemArray.at(-1);
+        const selected = findItemByLinkId(getValues('item'), added.linkId) as ExtendedQuestionnaireItem | null;
         setSelectedItem(selected ?? null);
+        setFieldTab('settings');
+        setSettingsSheetOpen(Boolean(selected));
         setTimeout(() => {
             if (selected) scrollToSelected(selected);
         }, 200);
+        return true;
     };
 
     const removeItem = (item: ExtendedQuestionnaireItem) => {
@@ -736,7 +791,7 @@ const QuestionnaireEditor = () => {
                 if (item.enableWhen && item.enableWhen.length > 0) {
                     for (const condition of item.enableWhen) {
                         // In form state the condition holds the referenced item itself, not its linkId.
-                        if ((condition.question as unknown as ExtendedQuestionnaireItem).linkId === linkIdToRemove) {
+                        if ((condition.question as unknown as ExtendedQuestionnaireItem | undefined)?.linkId === linkIdToRemove) {
                             return true;
                         }
                     }
@@ -1280,23 +1335,29 @@ const QuestionnaireEditor = () => {
 
     return (
         <FormProvider {...methods}>
-            <form style={{ height: '100%' }}>
+            <form className="ak-form-editor" style={{ height: '100%' }}>
 
                 <div className="mb-4 flex flex-col gap-2">
                     <button type="button"
                             className="back-link self-start"
                             onClick={() => {
-                                if (savedDesign.current !== null && JSON.stringify(transformToFhirQuestionnaire(getValues())) !== savedDesign.current) setConfirmingLeave(true);
+                                if (savedDesign.current !== null && JSON.stringify(transformToFhirQuestionnaire(getValues(), true)) !== savedDesign.current) setConfirmingLeave(true);
                                 else leaveEditor();
                             }}>
                         <ChevronLeft aria-hidden="true"/>
                         {isPublic ? 'Back to public forms' : 'Back to clinical questionnaires'}
                     </button>
                     <div className="flex flex-col items-start gap-3 sm:flex-row sm:justify-between">
-                        <div className="min-w-0">
-                            <h1 className="ak-page-title">{watch('title') || (isPublic ? 'Untitled form' : 'Untitled questionnaire')}</h1>
+                        <div className="min-w-0 flex-1">
+                            <h1 className="ak-page-title">{isPublic ? watch('title')?.trim() || 'Untitled form' : 'Questionnaire editor'}</h1>
+                            {!isPublic && (
+                                <InputControl aria-label="Questionnaire name" className="ak-editor-name" value={watch('title')}
+                                              onChange={value => setValue('title', value ?? '', { shouldDirty: true })}
+                                              disabled={submitting}/>
+                            )}
                             <p className="ak-page-title__sub">
                                 {isPublic ? `Public form · ${hasUnpublishedChanges ? 'Unpublished changes' : publishedFormHandle ? 'Published' : unpublishedFormHandle ? 'Unpublished' : 'Draft'}` : `Clinical questionnaire${CLINICAL_STATUS[watch('status')] ? ` · ${CLINICAL_STATUS[watch('status')]}` : ''}`}
+                                {' · '}<span role="status">{submitting ? 'Saving…' : hasUnsavedChanges ? 'Unsaved changes' : 'No unsaved changes'}</span>
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -1338,11 +1399,16 @@ const QuestionnaireEditor = () => {
                                                      ? handleSubmit((data: any) => onSubmit(data, false, true), onInvalid)()
                                                      : handlePublish())}
                                                  onReviewUpdate={() => {
-                                                     setUpdateConfirmed(false);
                                                      setReviewingUpdate(buildDraftSnapshot());
                                                  }}/>
                         </div>
                     </div>
+                    <Tabs value={segment} onValueChange={value => setSegment(value as 'details' | 'items')}>
+                        <TabsList variant="line">
+                            <TabsTrigger value="items">Form editor</TabsTrigger>
+                            <TabsTrigger value="details">Form options</TabsTrigger>
+                        </TabsList>
+                    </Tabs>
                     {isPublic && segment === 'items' && (
                         <DismissibleAlert status="warning">
                             Website visitors · submissions go to the front desk. {!publishedFormHandle
@@ -1370,6 +1436,28 @@ const QuestionnaireEditor = () => {
                     <DiscardChangesDialog description="Your changes to this form have not been saved."
                                           onKeepEditing={() => setConfirmingLeave(false)}
                                           onDiscard={leaveEditor}/>
+                )}
+
+                {deleteTarget && (
+                    <AlertDialog open onOpenChange={open => { if (!open) setDeleteTarget(null); }}>
+                        <AlertDialogContent>
+                            <AlertDialogHeader>
+                                <AlertDialogTitle>Delete field?</AlertDialogTitle>
+                                <AlertDialogDescription>
+                                    Remove “{fieldName(deleteTarget)}” from this draft?
+                                    {deleteTarget.type === 'group' && ' This also removes the fields in this group.'}
+                                    {' Save the form to keep the change.'}
+                                </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                                <AlertDialogCancel>Keep field</AlertDialogCancel>
+                                <AlertDialogAction variant="destructive" onClick={() => {
+                                    const field = findItemByLinkId(getValues('item'), deleteTarget.linkId);
+                                    if (field) removeItem(field as ExtendedQuestionnaireItem);
+                                }}>Delete field</AlertDialogAction>
+                            </AlertDialogFooter>
+                        </AlertDialogContent>
+                    </AlertDialog>
                 )}
 
                 <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
@@ -1472,15 +1560,6 @@ const QuestionnaireEditor = () => {
                     </>
                 )}
 
-                <Tabs value={segment} onValueChange={(value) => setSegment(value as 'details' | 'items')}>
-                    <TabsList variant="line">
-                        <TabsTrigger value="items">Form builder</TabsTrigger>
-                        <TabsTrigger value="details">Form Settings</TabsTrigger>
-                    </TabsList>
-                </Tabs>
-
-                <Spacer margin={spacerMargin}/>
-
                 {/* No fixed height: inside the page body's auto-height grid a percentage clipped the settings card. */}
                 <div>
                     {/* details segment */}
@@ -1525,12 +1604,6 @@ const QuestionnaireEditor = () => {
                                                     </DismissibleAlert>
                                                 )}
 
-                                                {updateConfirmed && (
-                                                    <DismissibleAlert status="success">
-                                                        Update confirmed. The draft and the published version match.
-                                                    </DismissibleAlert>
-                                                )}
-
                                                 {publishedFormHandle && (hasUnpublishedChanges || publishError) ? (
                                                     <div className="flex flex-col gap-3">
                                                         {hasUnpublishedChanges && <p className="ak-field-help">
@@ -1540,7 +1613,6 @@ const QuestionnaireEditor = () => {
                                                             <button type="button"
                                                                     className="btn btn-green"
                                                                     onClick={() => {
-                                                                        setUpdateConfirmed(false);
                                                                         setReviewingUpdate(buildDraftSnapshot());
                                                                     }}
                                                                     disabled={publishing}>
@@ -1858,13 +1930,22 @@ const QuestionnaireEditor = () => {
                                                          options={withPlainLabels(itemType.filter((t: IValueSet) => !['group', 'display', 'reference'].includes(t.code)), ANSWER_TYPE_LABELS)}/>
                                         {watchPath<string>(`${path}.text`)?.trim() && (
                                             <button type="button" className="btn btn-blue-ghost" onClick={() => setAssistFieldPath(path ?? null)}>
-                                                Get suggestions
+                                                Suggest a type and question
                                             </button>
                                         )}
 
                                         {assistFieldPath === path && (
                                             <FieldTypeAssist
                                                 fieldLabel={watchPath<string>(`${path}.text`) ?? ''}
+                                                typeChange={match => {
+                                                    const from = fieldTypeKeyOf(type, watchPath<string>(`${path}.regex`));
+                                                    const to = match.answerType;
+                                                    if (!to || to === from) return;
+                                                    return {
+                                                        from: namedFieldType(from)?.label ?? ANSWER_TYPE_LABELS[from] ?? 'current type',
+                                                        to: namedFieldType(to)?.label ?? ANSWER_TYPE_LABELS[to] ?? to,
+                                                    };
+                                                }}
                                                 onAccept={(match) => {
                                                     const fromKey = fieldTypeKeyOf(type, watchPath<string>(`${path}.regex`));
                                                     if (match.answerType && match.answerType !== fromKey) {
@@ -2577,6 +2658,30 @@ const QuestionnaireEditor = () => {
                                                                        label="Hidden field"
                                                                        disabled={submitting}/>
                                                     )}/>
+                                        {isPublic && isHiddenTextField({
+                                            type, repeats, answerOption: answerOptionArray, hidden: watchPath<boolean>(`${path}.hidden`),
+                                        }) && (
+                                            <Controller
+                                                key={`${path}.urlParameter`}
+                                                name={`${path}.urlParameter`}
+                                                defaultValue=""
+                                                control={control}
+                                                render={({ field }) => (
+                                                    <div className="mt-2">
+                                                        <InputControl
+                                                            {...field}
+                                                            value={field.value ?? ''}
+                                                            label="Fill from a URL parameter"
+                                                            disabled={submitting}
+                                                            help="Enter source to use a link like ?source=mail. If the value is missing, blank or too long, the form uses the Initial answer."
+                                                        />
+                                                        {field.value?.trim() && !isUrlParameterName(field.value.trim()) && (
+                                                            <p role="alert">Use up to 64 letters, numbers, dots, dashes or underscores.</p>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            />
+                                        )}
 
                                         <Spacer margin={spacerMargin}/>
                                         {/* prefix */}
@@ -2687,18 +2792,42 @@ const QuestionnaireEditor = () => {
                                 </details>
 
                                 <Spacer margin={spacerMargin}/>
-                                <button type="button" className="btn btn-red-ghost" onClick={() => removeItem(selectedItem)} disabled={submitting}>
+                                <button type="button" className="btn btn-red-ghost" onClick={() => setDeleteTarget(selectedItem)} disabled={submitting}>
                                     <Trash2 aria-hidden="true"/>
                                     Delete field
                                 </button>
                             </div>
                         ) : null;
 
+                        const palette = <FieldPalette disabled={submitting} draggable={!isPhone}
+                                                      destination={addTarget ? fieldName(addTarget) : undefined}
+                                                      onAdd={initialType => {
+                                                          setPaletteOpen(false);
+                                                          setAddFieldTarget({ group: addTarget, initialType });
+                                                      }}/>;
+                        const sidebar = (
+                            <aside className="ak-editor-sidebar" aria-label="Form fields">
+                                <Tabs value={fieldTab} onValueChange={value => setFieldTab(value as 'add' | 'settings')}>
+                                    <TabsList variant="line" aria-label="Field tools">
+                                        <TabsTrigger value="add">Add fields</TabsTrigger>
+                                        <TabsTrigger value="settings">Field settings</TabsTrigger>
+                                    </TabsList>
+                                    <TabsContent value="add" className="ak-editor-sidebar-body">{palette}</TabsContent>
+                                    <TabsContent value="settings" className="ak-editor-sidebar-body">
+                                        {inspector ?? <p className="ak-field-help">Select a field on the form to edit its settings.</p>}
+                                    </TabsContent>
+                                </Tabs>
+                            </aside>
+                        );
+
                         return (
                             <div className="flex flex-col gap-4">
                                 <div className="ak-toolbar">
-                                    <button type="button" className="btn btn-blue" onClick={() => setAddFieldTarget({ group: addTarget })} disabled={submitting}>
-                                        Add field
+                                    <button type="button" className="btn btn-blue-ghost" onClick={() => {
+                                        setFieldTab('add');
+                                        if (isPhone) setPaletteOpen(true);
+                                    }} disabled={submitting}>
+                                        <PlusCircle aria-hidden="true"/> Add fields
                                     </button>
                                     {fieldEntries.length > 0 && (
                                         <details>
@@ -2718,52 +2847,55 @@ const QuestionnaireEditor = () => {
                                         </details>
                                     )}
                                 </div>
-                                <p className="ak-field-help">Drag a field to move it. Drag its right edge to resize. Select it to edit.</p>
-
-                                <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-                                    <div className="min-w-0 flex-1">
-                                        {(items ?? []).length === 0 && (
-                                            <p className="ak-field-help mb-3">No fields yet. Add a field to start building this form.</p>
-                                        )}
-                                        <QuestionnairePreview selectedItem={selectedItem}
-                                                              ignoreValidation={true}
-                                                              layoutEditable
-                                                              onSelectItem={setSelectedItem}
-                                                              onFieldClick={(linkId) => selectField(linkId, false)}/>
-                                        <div className="mt-3 flex flex-wrap gap-2">
-                                            <button type="button" className="btn btn-blue-ghost" onClick={() => setAddFieldTarget({})} disabled={submitting}>
-                                                <PlusCircle aria-hidden="true"/>
-                                                Add field
-                                            </button>
-                                            {isPhone && selectedItem && (
-                                                <button type="button" className="btn btn-blue" onClick={() => setSettingsSheetOpen(true)}>
-                                                    Open selected field settings
-                                                </button>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {!isPhone && (
-                                        <aside className="ak-card ak-card--panel w-full shrink-0 sm:w-80 lg:sticky lg:top-4 lg:w-96" aria-label="Field settings">
-                                            <h2 className="ak-section-title">Field settings</h2>
-                                            <Spacer margin="12px"/>
-                                            {inspector ?? <p className="ak-field-help">Select a field to edit its settings.</p>}
-                                        </aside>
-                                    )}
-                                </div>
-
-                                {/* On a phone the settings open over the canvas rather than far below it. Closing keeps
-                                    every edit: they are already in the form, and only Save draft persists them. */}
-                                {isPhone && (
-                                    <Dialog open={Boolean(selectedItem) && settingsSheetOpen} onOpenChange={(open) => { if (!open) setSettingsSheetOpen(false); }}>
-                                        <DialogContent className="flex flex-col gap-0 p-0 w-full max-w-lg">
-                                            <DialogHeader className="ak-overlay__header border-b border-border">
-                                                <DialogTitle>Field settings</DialogTitle>
-                                            </DialogHeader>
-                                            <div className="ak-overlay__body">{inspector}</div>
-                                        </DialogContent>
-                                    </Dialog>
-                                )}
+                                <p className="ak-field-help">Use the grip to move a field. Drag its right edge to resize. Select it to edit.</p>
+                                <QuestionnairePreview selectedItem={selectedItem}
+                                                      ignoreValidation layoutEditable
+                                                      onSelectItem={setSelectedItem}
+                                                      onFieldClick={(linkId, moving) => selectField(linkId, false, !moving)}
+                                                      renderFieldActions={item => {
+                                                          const siblings = getValuesPath<ExtendedQuestionnaireItem[]>(item.parent ? `${item.parent.path}.item` : 'item') ?? [];
+                                                          return (
+                                                          <DropdownMenu label={`Field actions for ${fieldName(item)}`}
+                                                                        icon={<MoreHorizontal aria-hidden="true"/>}
+                                                                        className="ak-editor-field-menu" disabled={submitting}>
+                                                              <DropdownMenuItem onSelect={() => selectField(item.linkId, false)}>Field settings</DropdownMenuItem>
+                                                              <DropdownMenuItem disabled={siblings[0]?.linkId === item.linkId}
+                                                                                onSelect={() => moveSelectedWithinGroup(-1, item)}>Move up</DropdownMenuItem>
+                                                              <DropdownMenuItem disabled={siblings.at(-1)?.linkId === item.linkId}
+                                                                                onSelect={() => moveSelectedWithinGroup(1, item)}>Move down</DropdownMenuItem>
+                                                              <DropdownMenuItem onSelect={() => {
+                                                                  setSelectedItem(item);
+                                                                  setSettingsSheetOpen(false);
+                                                                  setMovingField(true);
+                                                              }}>Move to…</DropdownMenuItem>
+                                                              <DropdownMenuItem destructive onSelect={() => setDeleteTarget(item)}>Delete field</DropdownMenuItem>
+                                                          </DropdownMenu>
+                                                          );
+                                                      }}
+                                                      onInsertField={(initialType, parentLinkId, beforeLinkId) => {
+                                                          const group = parentLinkId
+                                                              ? findItemByLinkId(getValues('item'), parentLinkId) as ExtendedQuestionnaireItem | undefined
+                                                              : undefined;
+                                                          if (parentLinkId && !group) return;
+                                                          setAddFieldTarget({ initialType, group, beforeLinkId });
+                                                      }}
+                                                      renderEditorLayout={canvas => (
+                                                          <div className="ak-editor-layout">
+                                                              <div className="ak-editor-canvas">{canvas}</div>
+                                                              {!isPhone && sidebar}
+                                                              {isPhone && (
+                                                                  <Dialog open={paletteOpen || Boolean(selectedItem && settingsSheetOpen)}
+                                                                          onOpenChange={open => { if (!open) { setPaletteOpen(false); setSettingsSheetOpen(false); } }}>
+                                                                      <DialogContent className="ak-editor-sheet flex flex-col gap-0 p-0 w-full max-w-lg">
+                                                                          <DialogHeader className="ak-overlay__header border-b border-border">
+                                                                              <DialogTitle>{paletteOpen ? 'Add fields' : 'Field settings'}</DialogTitle>
+                                                                          </DialogHeader>
+                                                                          <div className="ak-overlay__body">{paletteOpen ? palette : inspector}</div>
+                                                                      </DialogContent>
+                                                                  </Dialog>
+                                                              )}
+                                                          </div>
+                                                      )}/>
 
                                 {movingField && selectedItem && (
                                     <MoveFieldDialog tree={items ?? []}
@@ -2779,15 +2911,17 @@ const QuestionnaireEditor = () => {
                                 {addFieldTarget && (
                                     <AddFieldDialog formTitle={watch('title') || (isPublic ? 'Untitled form' : 'Untitled questionnaire')}
                                                     clinical={!isPublic}
+                                                    initialType={addFieldTarget.initialType}
                                                     destination={addFieldTarget.group ? fieldName(addFieldTarget.group) : undefined}
                                                     itemControls={getItemControlCodings()}
                                                     onAdd={(field) => {
-                                                        addItem(field.type === 'group' || field.type === 'display' ? field.type : 'question', addFieldTarget.group, field);
+                                                        if (!addItem(field.type === 'group' || field.type === 'display' ? field.type : 'question', addFieldTarget.group, field, addFieldTarget.beforeLinkId)) return;
                                                         setAddFieldTarget(null);
                                                         setSuccess('Field added. Preview it, then save the form to keep it.');
                                                     }}
                                                     onImport={(selection, intoDestination) => {
-                                                        addItem(selection.type, intoDestination ? addFieldTarget.group : undefined, selection.item);
+                                                        if (!addItem(selection.type, intoDestination ? addFieldTarget.group : undefined, selection.item,
+                                                            intoDestination ? addFieldTarget.beforeLinkId : undefined)) return;
                                                         setAddFieldTarget(null);
                                                     }}
                                                     onClose={() => setAddFieldTarget(null)}/>

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import { RecordItemOverlay } from './RecordItemOverlay';
 import { RecordFieldRow } from './RecordFieldRow';
@@ -7,6 +7,7 @@ import { fieldsForKind } from '../../../utils/recordFieldCatalogue.generated';
 import { setPath, toFormValues } from '../../../utils/recordItemValues';
 import type { RecordProposal } from '../../../utils/recordProposals';
 import { noteDateValue, noteTimeValue, toLocalDateTimeInput } from '../../../utils/dateUtils';
+import { prescriptionRxCui } from '../../../components/PrescriptionAllergy/PrescriptionAllergyPanel';
 
 /**
  * One proposed item, opened to be confirmed and filed.
@@ -29,6 +30,7 @@ interface Props {
      * this kind's own `transformToFhirX` takes.
      */
     onSave: (values: Record<string, unknown>) => void;
+    onMedicineChange?: (rxcui: string | undefined) => void;
     saving?: boolean;
     /** Save is not offered (see RecordItemOverlay). */
     held?: boolean;
@@ -116,7 +118,7 @@ export const withObservationTime = (
     : seeded);
 
 export const AddProposedItem: React.FC<Props> = ({
-    proposal, open, onClose, onSave, saving, held, saveLabel, locked, error, notice, title, closeLabel, subtitle, footer,
+    proposal, open, onClose, onSave, onMedicineChange, saving, held, saveLabel, locked, error, notice, title, closeLabel, subtitle, footer,
 }) => {
     const fields = fieldsForKind(proposal.kind);
 
@@ -153,6 +155,8 @@ export const AddProposedItem: React.FC<Props> = ({
         computed once at open would leave Save disabled over a finished item.
     */
     const values = useWatch({ control: methods.control }) as Record<string, unknown>;
+    const rxcui = onMedicineChange ? prescriptionRxCui(values?.medicationCodeableConcept) : undefined;
+    useEffect(() => { onMedicineChange?.(rxcui); }, [rxcui, onMedicineChange]);
 
     // A date the note gave that cannot be filed is owed even on an arm the overlay would not otherwise demand: left
     // optional, the item would file without it and the note's date would be lost without a word.

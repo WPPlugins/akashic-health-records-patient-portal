@@ -18,6 +18,7 @@ import {
     useValueSetServiceContext
 } from '../../../../../services';
 import { getServicePriceCents, applyServicePrice } from '../../../../../config/servicePrice';
+import { applyServiceDefaultDuration, visitLengthMinutesOf, visitLengthValuesOf } from '../../../../../config/appointmentDuration';
 import {
     getServiceFutureAppointmentLimit,
     applyServiceFutureAppointmentLimit,
@@ -120,7 +121,8 @@ const EditHealthcareServicePage = ({
             telecom: [],
             endpoint: [],
             photo: null,
-            identifier: []
+            identifier: [],
+            ...visitLengthValuesOf(undefined),
         }
     });
 
@@ -129,7 +131,7 @@ const EditHealthcareServicePage = ({
     const init = useCallback((healthcareService: HealthcareService) => {
         const { photo: healthcareServicePhoto, formData } = transformFromFhirHealthcareService(healthcareService);
 
-        reset(formData);
+        reset({ ...formData, ...visitLengthValuesOf(healthcareService) });
         setHealthcareService(healthcareService);
         setPhoto(healthcareServicePhoto);
         const priceCents = getServicePriceCents(healthcareService);
@@ -179,7 +181,7 @@ const EditHealthcareServicePage = ({
                 init(fetchedService);
             } catch (err) {
                 console.error('Error loading healthcare service:', err);
-                setError('Could not load healthcare service. Try again.');
+                setError('We could not load this service. Try again.');
             } finally {
                 setLoading(false);
             }
@@ -248,9 +250,11 @@ const EditHealthcareServicePage = ({
                 futureLimit,
             );
 
+            const timedHealthcareService = applyServiceDefaultDuration(cappedHealthcareService, visitLengthMinutesOf(data));
+
             const savedHealthcareService = isNew
-                ? await createHealthcareService(cappedHealthcareService)
-                : await updateHealthcareService(cappedHealthcareService);
+                ? await createHealthcareService(timedHealthcareService)
+                : await updateHealthcareService(timedHealthcareService);
 
             setHealthcareService(savedHealthcareService);
             setHealthcareServicesList((currentServices) => {
@@ -261,7 +265,7 @@ const EditHealthcareServicePage = ({
                 return [...remainingServices, savedHealthcareService];
             });
 
-            const successMessage = `Healthcare service ${isNew ? 'created' : 'updated'} successfully.`;
+            const successMessage = isNew ? 'Service added.' : 'Service saved.';
 
             if (isModal) {
                 toast.success(successMessage, { position: 'top-right' });
@@ -278,7 +282,7 @@ const EditHealthcareServicePage = ({
             setTimeout(() => setSuccess(undefined), 3_000);
         } catch (err: any) {
             console.error(`Error ${isNew ? 'creating' : 'updating'} healthcare service:`, err);
-            setError(describeWriteFailure(err, `Failed to ${isNew ? 'create' : 'update'} healthcare service`));
+            setError(describeWriteFailure(err, `We could not ${isNew ? 'add' : 'save'} this service`));
         } finally {
             setSubmitting(false);
         }
@@ -336,7 +340,7 @@ const EditHealthcareServicePage = ({
         setPhoto(newPhoto);
     };
 
-    const modalTitle = isNew ? 'Add Healthcare Service' : 'Edit Healthcare Service';
+    const modalTitle = isNew ? 'Add a service' : 'Edit service';
 
     if (loading) {
         if (isModal) {
@@ -429,11 +433,11 @@ const EditHealthcareServicePage = ({
 
     const deleteConfirmation = showDeleteModal ? (
         <Modal
-            title="Delete Healthcare Service"
+            title="Delete service"
             onRequestClose={() => setShowDeleteModal(false)}
         >
             <Text>
-                Are you sure you want to delete the healthcare service "{healthcareService?.name}"?
+                Delete the service "{healthcareService?.name}"?
                 This action cannot be undone.
             </Text>
 

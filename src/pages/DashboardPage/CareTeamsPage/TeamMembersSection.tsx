@@ -37,6 +37,8 @@ interface TeamMembersSectionProps {
   footer?: ReactNode;
   /** The signed-in viewer's own references, so a removal they made reads "by you". */
   viewerRefs?: string[];
+  /** False when this viewer may only look: the list shows without Remove. */
+  manage?: boolean;
 }
 
 // Who removed a member, in the reader's terms; nothing when the server did not record it.
@@ -66,7 +68,7 @@ const removedBy = (removal: RemovedTeamMember, patientId: string, viewerRefs: st
 // Mirrors TeamLifecycleSection: the destructive action is a plain Button inside the dialog rather
 // than AlertDialogAction, so a failed removal does not slam the dialog shut on its way to the
 // error line.
-export const TeamMembersSection = ({ team, memberAction, onChanged, footer, viewerRefs = [] }: TeamMembersSectionProps) => {
+export const TeamMembersSection = ({ team, memberAction, onChanged, footer, viewerRefs = [], manage = true }: TeamMembersSectionProps) => {
   const members = team.members.filter((member) => member.state !== "pending-patient-approval");
   const removed = team.removedMembers ?? [];
   const [busy, setBusy] = useState<boolean>(false);
@@ -102,7 +104,8 @@ export const TeamMembersSection = ({ team, memberAction, onChanged, footer, view
       <p className="team-section-label ak-caption">Members</p>
       {error && <p className="text-sm text-destructive">{error}</p>}
       {members.length === 0 ? (
-        <p className="text-sm text-secondary">{removed.length > 0 ? "No current members." : "No members on this team yet."}</p>
+        // "Yet" would misdescribe a team everyone has left, and a member who left is not always recorded below.
+        <p className="text-sm text-secondary">No current members.</p>
       ) : (
         <div className="space-y-2">
           {members.map((member) => (
@@ -165,14 +168,16 @@ export const TeamMembersSection = ({ team, memberAction, onChanged, footer, view
                     confirm's destructive half - which is where the decision is actually taken, and
                     leaves the button standard exactly as it was: the colour is still the purpose,
                     applied where the purpose is exercised. */}
-                <Button
-                  className="team-member-remove btn btn-stripped text-xs"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => setPendingRemoval(member)}
-                >
-                  Remove
-                </Button>
+                {manage && (
+                  <Button
+                    className="team-member-remove btn btn-stripped text-xs"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setPendingRemoval(member)}
+                  >
+                    Remove
+                  </Button>
+                )}
               </div>
             </div>
           ))}
@@ -198,7 +203,7 @@ export const TeamMembersSection = ({ team, memberAction, onChanged, footer, view
       {footer && <div className="flex justify-end">{footer}</div>}
 
       <AlertDialog
-        open={pendingRemoval !== null}
+        open={manage && pendingRemoval !== null}
         onOpenChange={(open) => {
           if (!open && !busy) setPendingRemoval(null);
         }}

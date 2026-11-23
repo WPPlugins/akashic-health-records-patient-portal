@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
 import type { ClinicalTier } from '../../../utils/roleTier';
-import { statusToBucket, type BucketKey, type QueueItem } from './encounterLifecycle';
+import { encounterHasRoom, statusToBucket, type BucketKey, type QueueItem } from './encounterLifecycle';
 import { ModalityBadge } from './queueItemDisplay';
 // / auth-consent Slice A. Both imported from the RECEPTIONIST page on purpose: they are
 // already generic (a status in, a badge out) and a second copy of "is this patient authorized?" is
@@ -32,13 +32,18 @@ import {
  * Do NOT collapse these back to one string. Each answers the question its OWN heading asks.
  */
 export interface QueueBucket {
-  key: BucketKey;
+  key: BucketKey | 'past-start';
   title: string;
   dot: string;
   collapsedByDefault?: boolean;
   /** Shown in place of the list. Must answer THIS bucket's heading, never presence in general. */
   empty: string;
 }
+
+export const PAST_START_BUCKET: QueueBucket = {
+  key: 'past-start', title: 'Past start time', dot: 'bg-amber-500', collapsedByDefault: true,
+  empty: 'No appointments are past their start time.',
+};
 
 const PROVIDER_BUCKETS: QueueBucket[] = [
   { key: 'in-progress', title: 'In progress', dot: 'bg-amber-500', empty: 'No visit is open right now.' },
@@ -57,7 +62,7 @@ const SUPPORT_BUCKETS: QueueBucket[] = [
 // A practice that does not room patients sees the same columns without the word room (no deck frame).
 const SUPPORT_BUCKETS_WITHOUT_ROOMS: QueueBucket[] = SUPPORT_BUCKETS.map((b) =>
   b.key === 'to-room' ? { ...b, title: 'Waiting', empty: 'Nobody is waiting.' }
-    : b.key === 'roomed' ? { ...b, title: 'Ready', empty: 'Nobody is ready yet.' }
+    : b.key === 'roomed' ? { ...b, title: 'Prepared', empty: 'Nobody is prepared yet.' }
       : b);
 
 export const queueBucketsFor = (tier: ClinicalTier, rooming = true): QueueBucket[] =>
@@ -70,13 +75,20 @@ export const groupQueueByBucket = (
   items: QueueItem[],
   buckets: QueueBucket[],
   tier: ClinicalTier,
-): Record<BucketKey, QueueItem[]> => {
+  now = Date.now(),
+  rooming = true,
+): Record<QueueBucket['key'], QueueItem[]> => {
   const map = buckets.reduce((acc, b) => {
     acc[b.key] = [];
     return acc;
-  }, {} as Record<BucketKey, QueueItem[]>);
+  }, {} as Record<QueueBucket['key'], QueueItem[]>);
+  map['past-start'] = [];
   // Rooming staff have no Seen today: a provider's tally of finished work is not theirs (deck).
-  for (const item of items) map[statusToBucket(item.status, tier, Boolean(item.room))]?.push(item);
+  for (const item of items) {
+    const bucket = statusToBucket(item.status, tier, encounterHasRoom(item.encounter), rooming);
+    const pastStart = bucket === 'later' && Date.parse(item.atISO ?? '') <= now;
+    map[pastStart ? 'past-start' : bucket]?.push(item);
+  }
   return map;
 };
 
@@ -165,16 +177,18 @@ export const QueueBucketRows: React.FC<RowsProps> = ({
                   className={`ak-row w-full text-left${selected ? ' ak-card--on' : ''}`}
                 >
                   <span className="ak-row__time min-w-[100px] w-max shrink-0 whitespace-nowrap self-center">{fmtTime(item.atISO)}</span>
-                  <span className="min-w-0 flex-1">
+                  <span className="ak-clinday__row-patient min-w-0 flex-1">
                     <span className="ak-row__name flex items-center gap-1.5">
-                      <span className="min-w-0 truncate">
-                        {(item.appointment && patientNames
-                          ? resolveAppointmentPatientLabel(item.appointment, patientNames)
-                          : undefined)
-                          ?? item.patientName
-                          ?? 'Unknown patient'}
+                      <span className="ak-clinday__patient-identity flex min-w-0 items-center gap-1.5">
+                        <span className="min-w-0 truncate">
+                          {(item.appointment && patientNames
+                            ? resolveAppointmentPatientLabel(item.appointment, patientNames)
+                            : undefined)
+                            ?? item.patientName
+                            ?? 'Unknown patient'}
+                        </span>
+                        <PresenceDot reference={`Patient/${item.patientId}`} />
                       </span>
-                      <PresenceDot reference={`Patient/${item.patientId}`} />
                       <NotAuthorizedBadge status={item.patientId ? authorizationByPatientId[item.patientId] : undefined} />
                     </span>
                     <span className="ak-row__detail block">{item.reason ?? 'No reason given'}</span>
@@ -240,9 +254,10 @@ interface Props {
  */
   patientNames?: PatientNameResolution;
   virtualLocationId?: string;
+  now?: number;
 }
 
-export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, collapsed, onExpand, onCollapse, tier = 'provider', taskCountByRowKey = {}, patientNames, rooming: roomsInUse = true, virtualLocationId }) => {
+export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, collapsed, onExpand, onCollapse, tier = 'provider', taskCountByRowKey = {}, patientNames, rooming: roomsInUse = true, virtualLocationId, now }) => {
   const buckets = queueBucketsFor(tier, roomsInUse);
 
   // / Slice A - the clinician's queue had NO authorization awareness at all, so a patient who
@@ -253,7 +268,8 @@ export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, 
     useMemo(() => items.map((queueItem) => queueItem.patientId), [items]),
   );
 
-  const byBucket = useMemo(() => groupQueueByBucket(items, buckets, tier), [items, buckets, tier]);
+  const byBucket = useMemo(() => groupQueueByBucket(items, buckets, tier, now, roomsInUse), [items, buckets, tier, now, roomsInUse]);
+  const visibleBuckets = byBucket['past-start'].length ? [...buckets, PAST_START_BUCKET] : buckets;
 
   if (collapsed) {
     return (
@@ -266,10 +282,10 @@ export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, 
  the counts win and a screen reader reads out four numbers with no verb. The title stays for the
  hover tooltip; the label is what makes the control reachable. */
         aria-label="Expand queue"
-        className="ak-card ak-card--panel w-full flex flex-col gap-3 items-center py-3"
+        className="ak-clinday__rail ak-card ak-card--panel w-full flex flex-col gap-3 items-center py-3"
       >
-        <ChevronRight aria-hidden="true" className="w-4 h-4 text-ink-muted" />
-        {buckets.map((bucket) => {
+        <ChevronRight aria-hidden="true" className="ak-clinday__rail-chevron w-4 h-4 text-ink-muted" />
+        {visibleBuckets.map((bucket) => {
           const count = byBucket[bucket.key].length;
           return (
             <span key={bucket.key} className="flex flex-col items-center gap-1" title={`${bucket.title}: ${count}`}>
@@ -297,7 +313,7 @@ export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, 
           Hide queue
         </button>
       )}
-      {buckets.map((bucket) => {
+      {visibleBuckets.map((bucket) => {
         const list = byBucket[bucket.key];
         return (
           <details key={bucket.key} open={!bucket.collapsedByDefault} className="ahr-queue-bucket rounded-xl border border-line bg-surface overflow-hidden">

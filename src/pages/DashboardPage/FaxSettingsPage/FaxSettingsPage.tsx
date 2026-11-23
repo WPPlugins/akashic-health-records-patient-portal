@@ -33,13 +33,16 @@ const VENDORS = [
     name: "Phaxio",
     // Named because it decides the whole testing story: without a test mode, every trial send costs a
     // real transmission to a real number and needs a receiving line to observe.
-    note: "Self-serve signup, and it has a test mode so you can try this without sending a real fax.",
+    note: "In your Phaxio account, open API Settings. Copy your API key and API secret; test keys send no real faxes.",
+    keyLabel: "API key",
+    secretLabel: "API secret",
     needsSecret: true,
   },
   {
     id: "documo",
     name: "Documo (mFax)",
-    note: "Self-serve signup. Uses a single API token.",
+    note: "In your Documo account, open Toolbox > API Keys. Create an API key and paste it below.",
+    keyLabel: "API key",
     needsSecret: false,
   },
   {
@@ -48,7 +51,9 @@ const VENDORS = [
     // NAMED SECOND-TO-PHAXIO ON PURPOSE: Phaxio's signup IS Sinch now, so a practice sent to Phaxio
     // today lands here and gets credentials the Phaxio option cannot use. Both are listed because a
     // practice with a genuine legacy Phaxio account still has one that works.
-    note: "Where Phaxio signups now go. Uses a key ID, a key secret and the project ID from your Sinch dashboard.",
+    note: "New Phaxio accounts use Sinch. In the Sinch Build Dashboard, get your project ID, key ID and key secret.",
+    keyLabel: "Key ID",
+    secretLabel: "Key secret",
     needsSecret: true,
     needsProjectId: true,
   },
@@ -275,7 +280,7 @@ const FaxSettingsPage = () => {
             </div>
             <div className="space-y-1.5">
               <label className="ak-label block" htmlFor="fax-api-key">
-                {chosen.needsSecret ? "API key" : "API token"}
+                {chosen.keyLabel}
               </label>
               <Input
                 id="fax-api-key"
@@ -290,7 +295,7 @@ const FaxSettingsPage = () => {
             {chosen.needsSecret && (
               <div className="space-y-1.5">
                 <label className="ak-label block" htmlFor="fax-api-secret">
-                  API secret
+                  {chosen.secretLabel}
                 </label>
                 <Input
                   id="fax-api-secret"

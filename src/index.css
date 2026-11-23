@@ -1941,6 +1941,13 @@
   font-size: 0.75rem;
 }
 
+/* The insurance funding notice band: the amber tint, edge and ink the palette already names. */
+#akashic-health-records-patient-portal-root .ahr-funding-notice {
+  background-color: var(--amber-soft);
+  border-color: var(--amber-line);
+  color: var(--amber-ink);
+}
+
 #akashic-health-records-patient-portal-root button.ahr-inline-word-control.ahr-banner-dismiss:hover:not(:disabled) {
   /* The soft plate, not --amber-fill: a hover on a word should darken the ground under it,
      not fill it the way a pressed amber button does. */
@@ -1967,6 +1974,37 @@
    toast ground ever changes - and so there is no hex literal here for the colour ratchet to find. */
 #akashic-health-records-patient-portal-root [data-sonner-toast] [data-button] {
   color: var(--normal-bg);
+}
+
+/* On a phone a bottom toast spans the screen's bottom edge, which is where the next action usually is
+   (Start encounter after a finished visit). At Sonner's own phone width that lane shows at the top and
+   stacks the way Sonner's top toasts do. It stays at the bottom while a top toast is showing, so the two
+   lanes never cover each other, and while it holds the unfinished-note reminder, which pages make room for. */
+@media (max-width: 600px) {
+  #akashic-health-records-patient-portal-root section:not(:has(> [data-sonner-toaster][data-y-position='top'])) > [data-sonner-toaster][data-y-position='bottom']:not(:has(.ahr-unfinished-note-toast)) {
+    top: var(--mobile-offset-top);
+    bottom: auto;
+  }
+
+  #akashic-health-records-patient-portal-root section:not(:has(> [data-sonner-toaster][data-y-position='top'])) > [data-sonner-toaster][data-y-position='bottom']:not(:has(.ahr-unfinished-note-toast)) [data-sonner-toast][data-y-position='bottom'] {
+    top: 0;
+    bottom: auto;
+    --lift: 1;
+    --lift-amount: calc(1 * var(--gap));
+  }
+
+  /* Keep access notices below the menu, with the rest of their toast lane. */
+  #akashic-health-records-patient-portal-root section:not(:has(> [data-sonner-toaster][data-y-position='top'])) > [data-sonner-toaster][data-y-position='bottom']:has(> [data-sonner-toast].ahr-caregiver-access-toast) {
+    top: auto;
+    bottom: var(--mobile-offset-bottom);
+  }
+
+  #akashic-health-records-patient-portal-root section:not(:has(> [data-sonner-toaster][data-y-position='top'])) > [data-sonner-toaster][data-y-position='bottom']:has(> [data-sonner-toast].ahr-caregiver-access-toast) [data-sonner-toast][data-y-position='bottom'] {
+    top: auto;
+    bottom: 0;
+    --lift: -1;
+    --lift-amount: calc(var(--lift) * var(--gap));
+  }
 }
 
 /* THE EMOJI PANEL. Anchored above the composer rather than below it, because below is off the bottom
@@ -7660,6 +7698,10 @@ html:has(#akashic-health-records-patient-portal-root)::-webkit-scrollbar-thumb {
   #akashic-health-records-patient-portal-root .ak-frame-desk-actions {
     flex: none;
   }
+  #akashic-health-records-patient-portal-root .ak-frame-desk-actions .ak-frame-desk-action {
+    gap: 4px;
+    padding-inline: 7px;
+  }
 }
 
 /* =========================================================
@@ -7847,6 +7889,21 @@ html:has(#akashic-health-records-patient-portal-root)::-webkit-scrollbar-thumb {
   list-style: none;
 }
 
+/* When the day sits above the patient list rather than beside it, four full-width cards push the list
+   off a phone's first screen. They share rows instead: two across on a phone, four on a tablet. */
+@container akclinday (max-width: 768px) {
+  #akashic-health-records-patient-portal-root .ak-clinday__counts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container akclinday (max-width: 560px) {
+  #akashic-health-records-patient-portal-root .ak-clinday__counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 #akashic-health-records-patient-portal-root .ak-clinday__count {
   display: flex;
   align-items: center;
@@ -7934,6 +7991,15 @@ html:has(#akashic-health-records-patient-portal-root)::-webkit-scrollbar-thumb {
   text-align: center;
 }
 
+#akashic-health-records-patient-portal-root .ak-clinday__columns .ak-clinday__emptypanel {
+  container-name: akclinday-empty;
+}
+
+#akashic-health-records-patient-portal-root .ak-clinday__emptypanel > .ak-clinday__emptystate {
+  min-width: 0;
+  max-width: min(100%, 520px);
+}
+
 #akashic-health-records-patient-portal-root .ak-clinday__emptymsg {
   margin: 0;
   font-size: var(--ak-font-18);
@@ -7956,6 +8022,64 @@ html:has(#akashic-health-records-patient-portal-root)::-webkit-scrollbar-thumb {
   cursor: pointer;
 }
 
+/* The patients to start with, listed under the start message as the count cards' sheet lists them. */
+#akashic-health-records-patient-portal-root .ak-clinday__emptylist {
+  width: 100%;
+  max-width: 420px;
+  max-height: 360px;
+  overflow-y: auto;
+  text-align: left;
+}
+
+/* Keep the patient name readable when the room and status no longer fit beside it. */
+@container akclinday-empty (max-width: 440px) {
+  #akashic-health-records-patient-portal-root .ak-clinday__emptylist .ak-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  #akashic-health-records-patient-portal-root .ak-clinday__emptylist .ak-row__time {
+    min-width: 0;
+  }
+
+  #akashic-health-records-patient-portal-root .ak-clinday__emptylist .ak-clinday__row-patient {
+    flex-basis: 50%;
+  }
+
+  #akashic-health-records-patient-portal-root .ak-clinday__emptylist .ak-pill {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  #akashic-health-records-patient-portal-root .ak-clinday__emptylink {
+    white-space: normal;
+  }
+}
+
+@container akclinday-empty (max-width: 520px) {
+  #akashic-health-records-patient-portal-root .ak-clinday__emptylist .ak-row__name:has(> .ak-pill) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  #akashic-health-records-patient-portal-root .ak-clinday__emptylist .ak-row__name:has(> .ak-pill) .ak-clinday__patient-identity {
+    flex-basis: 100%;
+  }
+
+  #akashic-health-records-patient-portal-root .ak-clinday__emptylist .ak-row__name:has(> .ak-pill) .ak-clinday__patient-identity .truncate {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  #akashic-health-records-patient-portal-root .ak-clinday__emptylist .ak-row__name > .ak-pill {
+    margin-inline-start: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 #akashic-health-records-patient-portal-root .ak-clinday__emptyicon {
   display: flex;
   align-items: center;
@@ -7964,10 +8088,49 @@ html:has(#akashic-health-records-patient-portal-root)::-webkit-scrollbar-thumb {
   color: var(--faint);
 }
 
+@container akclinday (max-width: 480px) {
+  #akashic-health-records-patient-portal-root .ahr-queue-bucket .ak-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-queue-bucket .ak-clinday__row-patient {
+    order: -1;
+    flex: 1 1 100%;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-queue-bucket .ak-row__time {
+    min-width: 0;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-queue-bucket .ak-row__name {
+    flex-wrap: wrap;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-queue-bucket .ak-clinday__patient-identity .truncate,
+  #akashic-health-records-patient-portal-root .ahr-queue-bucket .ak-row__detail,
+  #akashic-health-records-patient-portal-root .ahr-queue-bucket .ak-pill {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 #akashic-health-records-patient-portal-root .ak-clinday__emptyicon svg {
   display: block;
   width: min(62cqw, 62cqh);
   height: auto;
+}
+
+@container akclinday (max-width: 480px) {
+  #akashic-health-records-patient-portal-root .ak-clinday__prep-history [data-snapshot-row] {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  #akashic-health-records-patient-portal-root .ak-clinday__prep-history [data-snapshot-label] {
+    overflow-wrap: anywhere;
+  }
 }
 
 #akashic-health-records-patient-portal-root .ak-clinday__emptyicon--duo svg {
@@ -8233,4 +8396,20 @@ body.admin-bar:not(.wp-admin) [data-akashic-portal-frame] {
 #akashic-health-records-patient-portal-root [data-sonner-toast].ahr-unfinished-note-toast [data-close-button]:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: -4px;
+}
+
+@media (max-width: 639px) {
+  #akashic-health-records-patient-portal-root header[data-akashic-frame] > .ak-frame-row:has(.ak-frame-desk-actions) {
+    flex-wrap: wrap;
+  }
+
+  #akashic-health-records-patient-portal-root header[data-akashic-frame] > .ak-frame-row:has(.ak-frame-desk-actions) > :first-child {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+
+  #akashic-health-records-patient-portal-root header[data-akashic-frame] > .ak-frame-row:has(.ak-frame-desk-actions) .ak-frame-practice-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }

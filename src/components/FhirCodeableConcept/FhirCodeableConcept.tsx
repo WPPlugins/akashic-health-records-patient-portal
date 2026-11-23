@@ -58,6 +58,7 @@ interface FhirCodeableConceptProps {
   // Keep words typed into a multiple field when the field loses focus, so Save does not drop them
   // for want of Enter. Only the multiple token field reads it; absent => unchanged behaviour.
   keepTypedText?: boolean;
+  allowCustomTokens?: boolean;
 }
 
 const FhirCodeableConcept = ({
@@ -79,6 +80,7 @@ const FhirCodeableConcept = ({
   onBeforeRemove,
   getSecondaryText,
   keepTypedText = false,
+  allowCustomTokens = true,
 }: FhirCodeableConceptProps) => {
   const {
     control,
@@ -147,6 +149,11 @@ const FhirCodeableConcept = ({
             comboBoxValue = selectedOption ? selectedOption.code : undefined;
           }
 
+          // A chosen item keeps its own system and code; only its shown name comes from the matching option.
+          const sameConcept = (option: IValueSet, item: any) => option.code === item?.code && (option.system ?? "") === (item?.system ?? "");
+          const shownLabel = (item: any): string => options.find((o) => sameConcept(o, item))?.display || item?.display || "";
+          const selectionsByToken = new Map<TokenItem, IValueSet>();
+
           const tokenValues: (string | TokenItem)[] =
             multiple && !combobox && Array.isArray(field.value)
               ? field.value.map((item: any) => {
@@ -154,7 +161,9 @@ const FhirCodeableConcept = ({
                     const option = options.find((o) => o.code === item);
                     return option ? option.display : item;
                   }
-                  return item.display || "";
+                  const token = { value: shownLabel(item) };
+                  selectionsByToken.set(token, item);
+                  return token;
                 })
               : [];
 
@@ -329,7 +338,7 @@ const FhirCodeableConcept = ({
                             key={item.code || index}
                             className="flex items-center gap-1 bg-gray-100 rounded-full px-3 py-1 text-sm"
                           >
-                            <span>{item.display}</span>
+                            <span>{shownLabel(item)}</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -403,16 +412,19 @@ const FhirCodeableConcept = ({
                   __experimentalExpandOnFocus
                   __experimentalShowHowTo={false}
                   tokenizeOnBlur={keepTypedText}
+                  __experimentalValidateInput={allowCustomTokens ? undefined : label => options.some(option => option.display === label)}
+                  messages={allowCustomTokens ? undefined : { __experimentalInvalid: "Choose a kind from the list." }}
                   maxSuggestions={maxSuggestions}
                   value={tokenValues}
                   disabled={disabled}
                   onChange={(tokens: (string | TokenItem)[]) => {
                     const valueSetObjects = tokens.map((token) => {
-                      const tokenStr =
-                        typeof token === "string" ? token : token.value;
-                      const valueSet = options.find(
-                        (option) => option.display === tokenStr,
-                      );
+                      if (typeof token !== "string") {
+                        const selection = selectionsByToken.get(token);
+                        if (selection) return selection;
+                      }
+                      const tokenStr = typeof token === "string" ? token : token.value;
+                      const valueSet = options.find((option) => option.display === tokenStr);
                       return valueSet || { code: tokenStr, display: tokenStr };
                     });
                     field.onChange(valueSetObjects);

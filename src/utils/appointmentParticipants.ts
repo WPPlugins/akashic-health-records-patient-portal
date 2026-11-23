@@ -1,6 +1,8 @@
-import type { Appointment, Attachment } from "fhir/r4";
+import type { Appointment, Attachment, CodeableConcept, PractitionerRole, Reference } from "fhir/r4";
 import type { PractitionerWithRoles } from "../services/PractitionerService.tsx";
-import { formatFhirHumanName } from "./fhirHumanName.tsx";
+import { getDisplayName } from "./fhirHumanName.tsx";
+import { ORGANIZATION_ROLE_GROUPS } from "./staffRoleCatalog";
+import { heldPractitionerRoles } from "./heldPractitionerRoles";
 
 /**
  * Who an appointment is FOR and WITH - resolved from the reference, on every surface.
@@ -89,10 +91,39 @@ export const resolveAppointmentPatientLabel = (
 };
 
 const PRACTITIONER_TYPES = ["Practitioner", "PractitionerRole"] as const;
+// Words that say someone works here without saying what they do; never shown as a title.
+const GENERIC_ROLE_WORDS = new Set(["practitioner", "clinician", "provider", "doctor", "physician", "staff"]);
+const ROLE_DISPLAYS = new Set([
+  ...GENERIC_ROLE_WORDS,
+  ...ORGANIZATION_ROLE_GROUPS.flatMap((group) => group.items.map((item) => item.display.toLowerCase())),
+]);
 
 const referenceIdOf = (reference?: string): string | undefined => {
   const id = reference?.split("/")[1]?.trim();
   return id || undefined;
+};
+
+export const resolvePractitionerLabel = (
+  actor: Reference | undefined,
+  practitioners: readonly PractitionerWithRoles[],
+  fallback: string,
+): string => {
+  const reference = actor?.reference;
+  const isPractitioner = reference?.startsWith("Practitioner/");
+  const id = referenceIdOf(reference);
+  if (!id || (!isPractitioner && !reference?.startsWith("PractitionerRole/"))) return fallback;
+
+  const record = isPractitioner
+    ? practitioners.find((item) => item.practitioner.id === id)
+    : practitioners.find((item) => item.roles.some((role) => role.id === id));
+
+  const names = record?.practitioner.name;
+  const name = getDisplayName(names).trim() || names?.map((item) => getDisplayName(item).trim()).find(Boolean);
+  if (name) return name;
+
+  // Booking stores the job title on the PractitionerRole reference and the person's name on Practitioner.
+  const display = isPractitioner ? actor?.display?.trim() : undefined;
+  return display && !ROLE_DISPLAYS.has(display.replace(/\s+/g, " ").toLowerCase()) ? display : fallback;
 };
 
 /**
@@ -117,22 +148,42 @@ export const resolveAppointmentPractitionerLabel = (
   const participant = appointment.participant?.find((item) =>
     PRACTITIONER_TYPES.some((type) => item.actor?.reference?.startsWith(`${type}/`)),
   );
+  return resolvePractitionerLabel(participant?.actor, practitioners, fallback);
+};
 
-  const reference = participant?.actor?.reference;
-  const display = participant?.actor?.display?.trim();
-  const id = referenceIdOf(reference);
+const conceptText = (concept: CodeableConcept | undefined): string =>
+  (concept?.text || concept?.coding?.find((coding) => coding.display)?.display || "").trim();
 
-  const record = !id
-    ? undefined
-    : reference?.startsWith("Practitioner/")
-      ? practitioners.find((item) => item.practitioner.id === id)
-      : practitioners.find((item) => item.roles.some((role) => role.id === id));
+const meaningfulTitle = (title: string | undefined): string => {
+  const trimmed = title?.trim() ?? "";
+  return GENERIC_ROLE_WORDS.has(trimmed.replace(/\s+/g, " ").toLowerCase()) ? "" : trimmed;
+};
 
-  if (record) {
-    // `emptyText` rather than a bare `||`: a record that resolved but carries no usable name is a
-    // different fact from one we could not find, and the display is still the better thing to show.
-    return formatFhirHumanName(record.practitioner.name, { emptyText: display || fallback });
-  }
-
-  return display || fallback;
+/**
+ * The clinician's title for an appointment. The role the visit was booked under wins, read live, when it is held
+ * now (active, within its dates) and at this practice; a booking that names only the person uses a role they hold here now. Otherwise the title the
+ * booking saved. Empty when nothing meaningful is known, so no screen stands a generic word in for it.
+ */
+export const appointmentPractitionerTitle = (
+  appointment: Appointment,
+  practitioners: readonly PractitionerWithRoles[],
+  organizationId: string | undefined,
+): string => {
+  const actorOf = (type: "Practitioner" | "PractitionerRole") =>
+    appointment.participant?.find((item) => item.actor?.reference?.startsWith(`${type}/`))?.actor;
+  const bookedRole = actorOf("PractitionerRole");
+  const person = actorOf("Practitioner");
+  const usable = (role: PractitionerRole | undefined) =>
+    role && heldPractitionerRoles([role]).length > 0
+      && (!organizationId || referenceIdOf(role.organization?.reference) === organizationId)
+      ? meaningfulTitle(conceptText(role.specialty?.[0]))
+      : "";
+  const roleId = referenceIdOf(bookedRole?.reference);
+  const personId = referenceIdOf(person?.reference);
+  const live = roleId
+    ? usable(practitioners.flatMap((item) => item.roles).find((candidate) => candidate.id === roleId))
+    : personId
+      ? practitioners.find((item) => item.practitioner.id === personId)?.roles.map(usable).find(Boolean) ?? ""
+      : "";
+  return live || meaningfulTitle(conceptText(appointment.specialty?.[0])) || meaningfulTitle(bookedRole?.display);
 };

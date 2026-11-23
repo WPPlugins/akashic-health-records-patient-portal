@@ -16,7 +16,7 @@ import { Label } from "../../../../components/ui/label.tsx";
 import LabTestPicker, { type LabTestChoice } from "../../../../components/LabTestPicker/LabTestPicker";
 import DiagnosisPicker from "../../../../components/DiagnosisPicker/DiagnosisPicker";
 import type { IValueSet } from "../../../../services";
-import { usePatientServiceContext } from "../../../../services";
+import { ORDER_VISIT_UNAVAILABLE, useOrderEncounter } from "../../../../hooks/useOrderEncounterId";
 import { usePlaceDiagnosticOrder, type DiagnosticOrderPriority } from "../../../../hooks/usePlaceDiagnosticOrder.ts";
 import { usePlaceDiagnosticPanel, UnconfirmedDiagnosticPanelError, type PlacedDiagnosticPanel } from "../../../../hooks/usePlaceDiagnosticPanel.ts";
 import type { DiagnosticOrderKind } from "../../../../utils/diagnosticOrderQueue.ts";
@@ -55,7 +55,7 @@ const KINDS: { value: DiagnosticOrderKind; label: string }[] = [
 const PRIORITIES: { value: DiagnosticOrderPriority; label: string }[] = [
   { value: "routine", label: "Routine" },
   { value: "urgent", label: "Urgent" },
-  { value: "stat", label: "STAT" },
+  { value: "stat", label: "Immediately (STAT)" },
 ];
 
 /**
@@ -76,10 +76,13 @@ export type PlaceDiagnosticOrderDialogProps = {
   onOpenChange: (open: boolean) => void;
   patientId: string;
   patientName?: string;
+  encounterId?: string;
+  initialTest?: LabTestChoice & { kind: DiagnosticOrderKind };
+  initialTestSearch?: string;
   /** Every order the act placed - one for a single test, several for a panel. */
   onPlaced: (created: ServiceRequest[]) => void;
   /** Placing failed without an answer from the server, so the order may exist after all. */
-  onUnconfirmed: () => void;
+  onUnconfirmed?: () => void;
   /** Whether this opening is still the one on screen: same viewer, practice and patient, not since reopened. */
   owns?: () => boolean;
 };
@@ -89,30 +92,26 @@ export const PlaceDiagnosticOrderDialog = ({
   onOpenChange,
   patientId,
   patientName,
+  encounterId: visitId,
+  initialTest,
+  initialTestSearch,
   onPlaced,
   onUnconfirmed,
   owns = () => true,
 }: PlaceDiagnosticOrderDialogProps) => {
   const placeDiagnosticOrder = usePlaceDiagnosticOrder();
   const placeDiagnosticPanel = usePlaceDiagnosticPanel();
-  /**
-   * The visit this order came out of. `encounterState` is set in exactly two places: entering a
-   * visit from the clinician queue, and the chart mounted inside an encounter route.
-   *
-   * Undefined is ordinary and correct -- an order placed from a chart opened directly did not come
-   * out of a visit, and stamping one would be a lie the visit container would then repeat.
-   */
-  const { encounterState } = usePatientServiceContext();
-  const placement = useOrderPlacement('diagnostic', patientId, encounterState?.id, open, owns);
+  const { encounterId, visitUnavailable } = useOrderEncounter(patientId, visitId);
+  const placement = useOrderPlacement('diagnostic', patientId, encounterId, open && !visitUnavailable, owns);
 
   /**
    * WHICH KIND, ASKED FIRST, because it changes everything after it: the category the server
    * discriminates on, the state machine the order runs on, and the steps staff are later offered.
    * Defaulting silently would be how a chest X-ray ends up asking somebody to collect a specimen.
    */
-  const [kind, setKind] = useState<DiagnosticOrderKind | null>(null);
+  const [kind, setKind] = useState<DiagnosticOrderKind | null>(initialTest?.kind ?? null);
   /** In the order they were chosen, which is the order the panel lists them in. */
-  const [chosen, setChosen] = useState<LabTestChoice[]>([]);
+  const [chosen, setChosen] = useState<LabTestChoice[]>(initialTest ? [initialTest] : []);
   /** The picker is up: either nothing is chosen yet, or somebody asked to add another. */
   const [adding, setAdding] = useState(false);
   const [panelName, setPanelName] = useState("");
@@ -126,8 +125,8 @@ export const PlaceDiagnosticOrderDialog = ({
   const reset = () => {
     placement.ownEntry.clear();
     setBusy(false);
-    setKind(null);
-    setChosen([]);
+    setKind(initialTest?.kind ?? null);
+    setChosen(initialTest ? [initialTest] : []);
     setAdding(false);
     setPanelName("");
     setPriority("routine");
@@ -138,7 +137,7 @@ export const PlaceDiagnosticOrderDialog = ({
   };
   const resetDraft = useRef(reset);
   resetDraft.current = reset;
-  useEffect(() => { resetDraft.current(); }, [placement.owner, open]);
+  useEffect(() => { resetDraft.current(); }, [placement.owner, open, visitUnavailable]);
 
 
   // Chosen twice is chosen once. The picker can return the same test from a second search, and two
@@ -153,12 +152,12 @@ export const PlaceDiagnosticOrderDialog = ({
     if (orders.length) onPlaced(orders);
     setPanelOutcome(panel);
     setError(null);
-    if (panel.unconfirmed?.length) onUnconfirmed();
+    if (panel.unconfirmed?.length) onUnconfirmed?.();
     else { setChosen([]); setAdding(false); }
   };
 
   const place = async () => {
-    if (!chosen.length || !kind || busy || placement.held) return;
+    if (!chosen.length || !kind || busy || placement.held || placement.paused || visitUnavailable) return;
 
     setBusy(true);
     setError(null);
@@ -173,7 +172,7 @@ export const PlaceDiagnosticOrderDialog = ({
             kind,
             name: panelName,
             tests: chosen.map((test) => ({ text: test.text, coding: test.coding })),
-            encounterId: encounterState?.id,
+            encounterId,
             priority,
             reason: reason.trim() || undefined,
             diagnosis: diagnosis ?? undefined,
@@ -186,7 +185,7 @@ export const PlaceDiagnosticOrderDialog = ({
           kind,
           testText: chosen[0].text,
           coding: chosen[0].coding,
-          encounterId: encounterState?.id,
+          encounterId,
           priority,
           reason: reason.trim() || undefined,
           diagnosis: diagnosis ?? undefined,
@@ -206,7 +205,7 @@ export const PlaceDiagnosticOrderDialog = ({
         // Nothing answered, so the order may exist. Saying otherwise invites the second press
         // that makes a duplicate.
         setError(UNCONFIRMED_ORDER_MESSAGE);
-        onUnconfirmed();
+        onUnconfirmed?.();
       } else {
         setError(isSaveTimedOut(failure) ? failure.message : relayServerFailure(failure, "That order could not be placed. Nothing was ordered."));
       }
@@ -223,12 +222,13 @@ export const PlaceDiagnosticOrderDialog = ({
           <DialogTitle>Order a test or study</DialogTitle>
           <DialogDescription>
             {patientName ? `For ${patientName}.` : "For this patient."}{" "}
-            {encounterState?.id
+            {visitUnavailable ? "" : encounterId
               ? "This order will be recorded against the current visit."
               : "This order is not attached to a visit."}
           </DialogDescription>
         </DialogHeader>
 
+        {visitUnavailable && <Alert variant="destructive"><AlertDescription>{ORDER_VISIT_UNAVAILABLE}</AlertDescription></Alert>}
         {placement.held && !busy && !error && !panelOutcome && <Alert variant="destructive"><AlertDescription>{ORDER_NOT_CONFIRMED}</AlertDescription></Alert>}
         {panelOutcome && <Alert variant="destructive"><AlertDescription className="space-y-2">
           {!!panelOutcome.orders?.length && <div><p>Ordered</p><ul className="list-disc pl-5">
@@ -276,7 +276,10 @@ export const PlaceDiagnosticOrderDialog = ({
                 ))}
               </div>
             </div>
-            <LabTestPicker onChoose={add} disabled={busy || !kind} kind={kind ?? undefined} />
+            {/* The search stays off until a kind is chosen, so say why. */}
+            {!kind && <p className="text-xs text-ink-muted">Choose Lab test or Imaging to start searching.</p>}
+            <LabTestPicker onChoose={add} disabled={busy || !kind} kind={kind ?? undefined}
+              initialQuery={chosen.length === 0 ? initialTestSearch : undefined} />
             {/* Only while adding to something already chosen. There is nothing to go back to before
                 the first test, and a Cancel that looks like a Back is its own confusion. */}
             {chosen.length > 0 && (
@@ -304,7 +307,7 @@ export const PlaceDiagnosticOrderDialog = ({
                         lookup may be down -- but whoever reads it later should know a result cannot
                         be matched back to it automatically. */}
                     <p className="text-sm text-muted-foreground">
-                      {test.coding ? test.coding.code : "No code — matched by name only"}
+                      {test.coding ? test.coding.code : "Added by name. You may need to link results to this order."}
                     </p>
                   </div>
                   <Button
@@ -379,7 +382,7 @@ export const PlaceDiagnosticOrderDialog = ({
           <Button className="btn btn-red-ghost" disabled={busy} onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button className="btn btn-blue" disabled={!chosen.length || !kind || adding || busy || placement.held} onClick={place}>
+          <Button className="btn btn-blue" disabled={!chosen.length || !kind || adding || busy || placement.held || placement.paused || visitUnavailable} onClick={place}>
             {busy
               ? "Ordering…"
               : chosen.length > 1

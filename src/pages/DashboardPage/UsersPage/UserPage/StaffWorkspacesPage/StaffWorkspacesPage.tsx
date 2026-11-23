@@ -6,7 +6,7 @@ import { Spacer } from '../../../../../components/ui/spacer';
 import { formatFhirHumanName } from '../../../../../utils/fhirHumanName.tsx';
 import { notifyPractitionerRolesChanged } from '../../../../../utils/practitionerRolesChanged';
 // Radix primitives - no new WordPress (see the standing WP->Radix rule).
-import { describeWorkspaceSaveOutcome } from '../../../../../utils/staff/workspaceSaveOutcome';
+import { describeWorkspaceSaveOutcome, saveWorkspaceRoles } from '../../../../../utils/staff/workspaceSaveOutcome';
 import { NO_OPEN_WORKSPACE_REASON, newlyOpensNothing, workspaceStandingOf } from '../../../../../utils/staff/practitionerInvitationAccess';
 import { hasRecordsInvitationAccess } from '../../../../../utils/staff/recordsInvitationAccess';
 import { isClinicianEnabled, setClinicianEnabled } from '../../../../../utils/clinicianEnabled';
@@ -397,69 +397,20 @@ const StaffWorkspacesPage = () => {
         setError(undefined);
 
         try {
-            // allSettled, NOT all - AND THE DIFFERENCE IS A BILLING FACT.
-            //
-            // `Promise.all` rejects on the FIRST failure while every other write is already in flight, so
-            // a person holding several roles here could end up with the seat flag changed on some and not
-            // others. The screen then said "Failed ... Please try again" and nothing else, and the read
-            // beside it (`roles.some(isClinicianEnabled)`) shows the person as SEATED if any one role kept
-            // the flag. Half-seated, billed, and invisible on the screen that caused it.
-            //
-            // The comment on the seat write below already recognised this hazard - "every role this person
-            // holds here is set together - clearing one while another still carries the flag would report
-            // success on screen and leave them seated, billed and bookable" - and closed it by setting
-            // them together. Setting them together is not the same as them all landing.
-            //
-            // So the failures are collected rather than raced: whatever DID land is kept, and the message
-            // says which roles are wrong instead of inviting a blind retry.
-            const settled = await Promise.allSettled(
-                roles.map((role) => {
-                    // Workspaces are hats, never access: this writes workspaces and leaves the role's
-                    // codings exactly as stored, for every role. Org roles change on the Roles tab.
-                    // The owner's Admin role cannot carry Practitioner once their clinician role does; writing it there is refused.
-                    const roleWorkspaces = workspacesForRole(role, roles, workspaces);
-                    let updatedRole = setPractitionerRoleWorkspaceAssignments(
-                        role,
-                        roleWorkspaces,
-                        roleWorkspaces.includes(defaultWorkspace) ? defaultWorkspace : roleWorkspaces[0],
-                    );
-
-                    // - only send the flag when this actor may change it. An actor without the
-                    // permission must leave it exactly as stored: the server would refuse the change
-                    // anyway (applyClinicianFlagWriteGuard restores the stored value), but sending a
-                    // value we know will be discarded makes the UI claim something it did not do.
-                    // A SEAT ONLY EVER GOES ON A PRACTITIONER, and this is the gate rather than the
-                    // checkbox below - a disabled control is a hint, not a rule.
-                    //
-                    // Spencer, 2026-08-27: "receptionist would never have a clinician seat. We should
-                    // make it so they have to add a practitioner role before they can add a clinician
-                    // seat to it." Found because a Receptionist role at Great River DID hold one, which
-                    // is what made a receptionist bookable for a Consultation - the product was
-                    // honouring a grant somebody made from this screen.
-                    //
-                    // Read off the submitted workspaces, so ticking the seat and then unticking
-                    // Practitioner in the same save cannot slip through.
-                    //
-                    // IT NOW GOES BOTH WAYS. This used to pin an existing seat to its stored value and
-                    // never revoke, because taking one away has to deal with that clinician's booked
-                    // patients first and no flow did. That flow exists now, and it runs BEFORE this: by
-                    // the time a removal reaches here the appointments have been cancelled or moved.
-                    // The write is per ROLE and the seat is per PERSON, so every role this person holds
-                    // here is set together - clearing one while another still carries the flag would
-                    // report success on screen and leave them seated, billed and bookable.
-                    if (canManageClinicianSeats) {
-                        const isPractitioner = roleWorkspaces.includes(STAFF_WORKSPACES.PRACTITIONER);
-                        updatedRole = setClinicianEnabled(updatedRole, clinicianSeatOn && isPractitioner);
-                    }
-
-                    // A seat the confirmation showed as the included, free one is sent as such, so the
-                    // server stops rather than billing it if another seat took the included one meanwhile.
-                    return updatePractitionerRole(updatedRole, {
-                        expectIncludedSeat: isClinicianEnabled(updatedRole) && !savedClinicianEnabled
-                            && seatCharge.chargeCents === 0,
-                    });
-                }),
-            );
+            const changes = roles.map((role) => {
+                const roleWorkspaces = workspacesForRole(role, roles, workspaces);
+                const updated = setPractitionerRoleWorkspaceAssignments(
+                    role,
+                    roleWorkspaces,
+                    roleWorkspaces.includes(defaultWorkspace) ? defaultWorkspace : roleWorkspaces[0],
+                );
+                const eligible = roleWorkspaces.includes(STAFF_WORKSPACES.PRACTITIONER);
+                const next = canManageClinicianSeats ? setClinicianEnabled(updated, clinicianSeatOn && eligible) : updated;
+                return { role: next, addsSeat: !isClinicianEnabled(role) && isClinicianEnabled(next) };
+            });
+            const settled = await saveWorkspaceRoles(changes, (role) => updatePractitionerRole(role, {
+                expectIncludedSeat: isClinicianEnabled(role) && !savedClinicianEnabled && seatCharge.chargeCents === 0,
+            }));
 
             const updatedRoles = settled
                 .filter((outcome): outcome is PromiseFulfilledResult<PractitionerRole> => outcome.status === 'fulfilled')
@@ -495,8 +446,9 @@ const StaffWorkspacesPage = () => {
             // removal dialog may close. A save where every write was refused therefore closed the dialog
             // reporting success, having already cancelled that clinician's appointments - the patients
             // moved and the seat still billing.
-            const seatWasChanging = canManageClinicianSeats
-                && clinicianSeatOn !== roles.some((role) => isClinicianEnabled(role));
+            const hadSeat = roles.some(isClinicianEnabled);
+            const hasSeat = roles.some(role => isClinicianEnabled(updatedRoleById.get(role.id) ?? role));
+            const seatWasChanging = canManageClinicianSeats && clinicianSeatOn !== hadSeat;
             const outcome = describeWorkspaceSaveOutcome({
                 totalRoles: roles.length,
                 failedRoles: failedRoleIds.length,
@@ -508,34 +460,14 @@ const StaffWorkspacesPage = () => {
 
             lastSaveSucceeded.current = outcome.saved;
 
-            // THE SEAT IS A BILLING FACT, so tell the billing read it has moved.
-            //
-            // A websocket handler now listens for practitionerrole writes and refreshes for anybody with
-            // the app open, which is what covers a SECOND administrator watching this practice. This call
-            // covers the person who made the change, deterministically, without depending on a socket
-            // being connected or on the server echoing an event back to its own originator - and that
-            // person is the one who walks straight to Subscription to check the charge stopped.
-            //
-            // Deliberately not awaited, and deliberately unconditional. On a refusal it is doing more
-            // than a courtesy: the seat did NOT move, and this is what makes the count on screen agree
-            // with what the server will say next time anybody asks. Failing it must never turn a
-            // completed save into an error, nor a refusal into a second one.
-            void refreshBilling({ seatChanged: true });
-
-            // A PARTIAL SAVE IS NOT A SUCCESS AND IT IS NOT A PLAIN FAILURE EITHER, so it says which.
-            //
-            // Some roles were written and some were not. The dangerous half is the seat: if it was being
-            // changed, this person may now be enabled on one role and not another, which bills and reads
-            // as seated while being partly untrue. "Please try again" would hide exactly that, and a retry
-            // re-sends the roles that already landed.
-            // The included seat went to somebody else between the confirmation and the save. Nothing
-            // was billed: read the price again and ask again.
-            if (settled.some((result) => result.status === 'rejected' && isSeatPriceChanged(result.reason))) {
-                await Promise.resolve(refreshBilling({ seatChanged: true })).catch(() => undefined);
+            const priceChanged = settled.some(result => result.status === 'rejected' && isSeatPriceChanged(result.reason));
+            if (priceChanged) {
+                await Promise.resolve(refreshBilling()).catch(() => undefined);
                 setError('Your included clinician seat is already in use, so this seat is paid. Review the price and confirm again.');
                 setPendingSeatConfirm(() => () => { void performSave(); });
                 return;
             }
+            void refreshBilling(hadSeat !== hasSeat ? { seatChanged: true } : undefined);
 
             seatAwaitingPayment.current = seatWasChanging && clinicianSeatOn && settled.some(
                 (result) => result.status === 'rejected' && (result.reason as { status?: number } | null)?.status === 402,
@@ -842,7 +774,7 @@ const StaffWorkspacesPage = () => {
                             <ClinicianSeatIncludes seated={savedClinicianEnabled} entitlements={entitlements} />
 
                             <p className="ak-status-line">
-                                Access comes from roles. To change access, or to offer another workspace, use the Roles &amp; Specialties tab.
+                                Use the checkboxes below to choose which workspaces this staff member can open. Their roles determine what they can do in each workspace. To give them the HR workspace, add the Human Resources role on the Roles &amp; Specialties tab.
                             </p>
                             <StaffWorkspaceAssignment
                                 headingLevel={3}

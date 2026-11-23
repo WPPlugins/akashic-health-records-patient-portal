@@ -2,7 +2,7 @@ import React, { useCallback } from 'react';
 import { usePatientServiceContext, useAuthServiceContext } from '../../../../../services';
 import PatientProfileCard from '../../../../../components/PatientProfileCard/PatientProfileCard';
 import RecordAuthorizationDialog from '../../../../../components/RecordAuthorizationDialog/RecordAuthorizationDialog';
-import { ORG_AGREEMENT_ORDER } from '../../../../../components/OrgAgreements/orgAgreements';
+import { ORG_AGREEMENT_ORDER, PRACTICE_AGREEMENTS_LABEL } from '../../../../../components/OrgAgreements/orgAgreements';
 import { useAgreementReread } from '../../../../../hooks/useAgreementReread';
 import { formatFhirHumanName } from '../../../../../utils/fhirHumanName.tsx';
 import { Patient } from 'fhir/r4';
@@ -74,9 +74,7 @@ const PractitionerEditProfilePage: React.FC = () => {
         <>
             {!viewerIsPatient && patient.id && (
                 <div className="mb-4">
-                    {/* Named exactly as the appointments section names it. Two chart surfaces calling one
-                        control two things is how staff conclude they are two different obligations. */}
-                    <h3 className="text-base font-semibold mb-2">Authorization to Treat</h3>
+                    <h3 className="text-base font-semibold mb-2">{PRACTICE_AGREEMENTS_LABEL}</h3>
                     {/* NAMED, and it was not on the first pass. Without patientName the dialog reads
                         "Record authorization for the patient" - measured in a browser 2026-08-30. This is
                         an attestation recorded against a person, on a screen a clinician reaches from a

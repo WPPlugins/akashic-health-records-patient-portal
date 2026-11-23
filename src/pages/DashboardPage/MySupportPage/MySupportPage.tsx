@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../patientPageLabels";
 import { AlertCircle, LifeBuoy, Loader2 } from "lucide-react";
 import { Card, CardContent } from "../../../components/ui/card.tsx";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
@@ -36,7 +37,7 @@ export const MySupportPage = () => {
     if (viewer && reportFor === viewer) return <PatientSupportTicketForm
         key={viewer}
         workspace="Patient portal"
-        route="/dashboard/my-support"
+        pageName={PATIENT_PAGE_LABELS["my-support"]}
         backLabel="Back to your reports"
         onBack={() => setReportFor(undefined)}
     />;
@@ -46,7 +47,7 @@ export const MySupportPage = () => {
             <div>
                 <h1 className="ak-page-title flex items-center gap-2">
                     <LifeBuoy className="h-5 w-5" aria-hidden="true" />
-                    Support
+                    {PATIENT_PAGE_LABELS["my-support"]}
                 </h1>
                 <p className="text-sm text-secondary">
                     Problems you have reported about this portal, and what we said back.

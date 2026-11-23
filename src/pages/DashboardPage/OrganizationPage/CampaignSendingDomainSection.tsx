@@ -46,10 +46,7 @@ const StatusLine = ({
             <Alert>
                 <CheckCircle2 />
                 <AlertDescription>
-                    {/* Says the CONSEQUENCE, not just the state. "Verified" alone leaves a practice
-                        wondering whether anything else is needed before they can run a campaign. */}
-                    Verified — your campaigns can send, and patients will see your practice as the
-                    sender.
+                    Your practice’s email domain is verified and available for Campaigns.
                 </AlertDescription>
             </Alert>
         );
@@ -198,8 +195,8 @@ const CampaignSendingDomainSection = () => {
             } else {
                 // Surfaced verbatim: the server's 400 explains what to type ("not a full web address").
                 setError(isSaveTimedOut(err) ? ownFailureSentence(err) : relayServerFailure(err, kind === 'read'
-                    ? 'Could not read the sending domain. Try again.'
-                    : 'Could not save the sending domain. Try again.'));
+                    ? 'Could not read the email domain. Try again.'
+                    : 'Could not save the email domain. Try again.'));
                 if (kind === 'read') setUnconfirmed(true);
             }
         } finally {
@@ -243,10 +240,9 @@ const CampaignSendingDomainSection = () => {
         <SandboxDisabled>
         <div className="ahr-campaign-sending-domain space-y-4">
             <div>
-                <h2 className="ak-section-title">Marketing Email Sending Domain</h2>
+                <h2 className="ak-section-title">Email domain</h2>
                 <p className="ak-card__description">
-                    Marketing emails are sent from your practice&apos;s own domain, so patients see
-                    you as the sender. <strong>Campaigns cannot send until this is verified.</strong>
+                    Campaigns use your practice’s verified email domain.
                 </p>
             </div>
 
@@ -277,7 +273,7 @@ const CampaignSendingDomainSection = () => {
                     <Alert>
                         <AlertCircle />
                         <AlertDescription>
-                            No sending domain yet, so campaigns cannot send. Enter the domain your
+                            No email domain yet, so campaigns cannot send. Enter the domain your
                             practice sends email from below and we will give you the records to add
                             at your domain provider.
                         </AlertDescription>

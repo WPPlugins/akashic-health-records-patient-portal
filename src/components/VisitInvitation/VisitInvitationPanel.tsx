@@ -192,7 +192,7 @@ const OrdinaryVisitInvitationPanel = ({
             // Stated rather than swallowed: a panel that silently renders nothing is indistinguishable
             // from "this appointment has no invitations", which is a different and misleading fact.
             if (scope.current === mine && read === reads.current) {
-                setError(relayServerFailure(loadError, 'Could not load visit invitations.'));
+                setError(invitationReadRefusal(loadError) ?? relayServerFailure(loadError, 'We could not load visit invitations.'));
                 setShownFor(openingRef.current);
             }
         } finally {
@@ -904,6 +904,17 @@ const OrdinaryVisitInvitationPanel = ({
 
 /** The content-free notice the server sends after an invitee's answer is saved (respond.ts, announceAnswer). */
 export const VISIT_INVITATION_ANSWERED = 'com.akashichealthrecords.fhir.visitinvitation.answered';
+
+// The server words its refusals for developers. The schedule rule is the one a desk user meets, so it is
+// explained; any other refusal says plainly that this visit's invitations are not theirs to see.
+const SCHEDULE_ONLY_REFUSAL = 'Only the host practitioner or staff who manage schedules may act on this invitation.';
+const invitationReadRefusal = (error: unknown): string | undefined => {
+    const failure = error as { status?: unknown; body?: { message?: unknown } } | null;
+    if (failure?.status !== 403) return undefined;
+    return failure.body?.message === SCHEDULE_ONLY_REFUSAL
+        ? 'Inviting others to this visit is for the clinician seeing the patient, or staff who manage schedules.'
+        : 'You cannot see the invitations for this visit.';
+};
 
 export const VisitInvitationPanel = (props: VisitInvitationPanelProps) => {
     const inDemoVisit = useContext(DemoVisitRoleContext) !== undefined;

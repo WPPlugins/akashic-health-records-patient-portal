@@ -150,6 +150,7 @@ export const buildPlanCards = (
   plans: readonly CarePlan[] | undefined,
   goals: readonly Goal[] | undefined,
   observations?: readonly Observation[],
+  subject?: string,
 ): { active: PlanCard[]; finished: PlanCard[] } => {
   const cards = (plans ?? [])
     .filter((plan) => plan.status !== "draft")
@@ -160,7 +161,7 @@ export const buildPlanCards = (
       return {
         id: plan.id ?? plan.title ?? "plan",
         // The patient's words for a plan with no name, the same ones a task that came from it uses.
-        title: carePlanName(plan, "A plan from your care team"),
+        title: carePlanName(plan, subject ? `A care plan for ${subject}` : "A plan from your care team"),
         by: plan.author?.display?.trim(),
         organization: createdAtOrganization(plan).name,
         organizationId: createdAtOrganization(plan).id,

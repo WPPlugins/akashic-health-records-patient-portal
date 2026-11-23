@@ -14,15 +14,18 @@ export const useAppointmentPractices = (
   appointments: readonly Appointment[],
   practitioners: readonly PractitionerWithRoles[],
   locations: readonly Location[],
-  { readPatientPractices = true }: { readPatientPractices?: boolean } = {},
+  { readPatientPractices = true, legacyClinicians }: {
+    readPatientPractices?: boolean;
+    legacyClinicians?: readonly PractitionerWithRoles[];
+  } = {},
 ): ((appointment: Appointment) => AppointmentPractice) => {
   const { wpOrganization } = useAuthServiceContext();
   const { organizations } = useMyOrganizations({ enabled: readPatientPractices });
   const ids = useMemo(
     () => appointments
-      .map((appointment) => appointmentPracticeId(appointment, practitioners, locations))
+      .map((appointment) => appointmentPracticeId(appointment, practitioners, locations, legacyClinicians))
       .filter((id): id is string => Boolean(id)),
-    [appointments, practitioners, locations],
+    [appointments, practitioners, locations, legacyClinicians],
   );
   const zones = usePracticeZones(ids);
   const active = wpOrganization?.current;
@@ -31,10 +34,11 @@ export const useAppointmentPractices = (
     (appointment: Appointment) => appointmentPractice(appointment, {
       practitioners,
       locations,
+      legacyClinicians,
       organizations: [...(active ? [active as Organization] : []), ...organizations],
       zoneOf: (id) => zones.get(id) ?? null,
     }),
-    [practitioners, locations, organizations, active, zones],
+    [practitioners, locations, legacyClinicians, organizations, active, zones],
   );
 };
 

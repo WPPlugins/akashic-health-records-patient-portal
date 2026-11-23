@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { hoursHistoryNote } from '../../../../../utils/hoursHistoryNote';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
 import { Spacer } from '../../../../../components/ui/spacer';
 import { useForm, FormProvider } from 'react-hook-form';
@@ -52,7 +53,7 @@ interface EditPractitionerProfileProps {
 
 const EditPractitionerProfile: React.FC<EditPractitionerProfileProps> = ({ practitioner, roles, showBackButton = true, allowDeactivation = false, title, fill = false }) => {
     const { currentUser, setCurrentUser, currentOrganization } = useAuthServiceContext();
-    const { canManage } = useStaffPermissionServiceContext();
+    const { canManage, schedulesScope } = useStaffPermissionServiceContext();
     const { setPractitionerState, setPractitionersList } = usePractitionerServiceContext();
     const { transformFromFhirPractitioner, transformToFhirPractitioner, updatePractitioner, updateOwnPersonalProfile } = usePractitionerServiceContext();
     const { updatePractitionerRole } = usePractitionerRoleServiceContext();
@@ -110,6 +111,7 @@ const EditPractitionerProfile: React.FC<EditPractitionerProfileProps> = ({ pract
     // change the Cognito login, so an editable field would be a lie about how to sign in.
     const isSelf = currentUser?.fhir?.id === practitioner.id;
     const canSeeLoginEmail = isSelf || canManage('staff');
+    const hoursNote = hoursHistoryNote(canManage('schedules'), schedulesScope === 'own', isSelf);
     // The username tag can be the account UUID; the staff member's own claim is their address.
     const loginEmail = (isSelf ? currentUser?.cognito?.email : undefined) || getLoginEmail(practitioner);
 
@@ -362,7 +364,7 @@ const EditPractitionerProfile: React.FC<EditPractitionerProfileProps> = ({ pract
         <HistoryNavigator<Practitioner>
             resourceType="Practitioner"
             resourceId={practitioner.id || ''}
-            note="Changes to working hours are not listed here. To see them, go to Services Offered and choose Set up bookable schedule (or go to Schedules and choose Manage Schedule). Then choose Show changes on a period."
+            note={hoursNote}
         >
             {(showHistory) => (
                 <FormProvider {...methods}>

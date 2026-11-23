@@ -41,6 +41,7 @@ import {
 import { Encounter, FhirResource } from 'fhir/r4';
 import { ExternalLink, PlusCircle, Trash2 } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
+import type { CoordinateDiagnosisLink, VisitDiagnosisCreation } from '../../utils/encounterDiagnosisLink';
 
 interface FhirEncounterProps {
     encounter?: Encounter | undefined;
@@ -48,9 +49,12 @@ interface FhirEncounterProps {
     elevated?: boolean;
     disabled?: boolean;
     enableInlineActions?: boolean;
+    coordinateDiagnosisLink?: (row: number, ...args: Parameters<CoordinateDiagnosisLink>) => Promise<void>;
 }
 
-const DiagnosisCondition: React.FC<{ index: number; disabled: boolean; readonly: boolean; enableInlineActions: boolean; }> = ({ index, disabled, readonly = false, enableInlineActions = true }) => {
+const DiagnosisCondition: React.FC<{
+    index: number; disabled: boolean; readonly: boolean; enableInlineActions: boolean; visitDiagnosis?: VisitDiagnosisCreation;
+}> = ({ index, disabled, readonly = false, enableInlineActions = true, visitDiagnosis }) => {
     const { control } = useFormContext();
     const itemReferenceFieldArray = useFieldArray({ control, name: `diagnosis.${index}.condition` });
 
@@ -75,14 +79,12 @@ const DiagnosisCondition: React.FC<{ index: number; disabled: boolean; readonly:
                                              return [];
                                      }
                                  }}
+                                 visitDiagnosis={visitDiagnosis}
                                  required={true}
                                  disabled={disabled}
                                  readonly={readonly}
-                                 enableInlineCreation={false}
-                                 multiple={false}
-                                 onInlineCreate={(referenceType) => {
-                                     console.log(`Create new ${referenceType}`);
-                                 }}/>
+                                 enableInlineActions={enableInlineActions}
+                                 multiple={false}/>
     );
 };
 
@@ -122,7 +124,7 @@ const ParticipantIndividual: React.FC<{ index: number; disabled: boolean; readon
     );
 };
 
-export const FhirEncounter: React.FC<FhirEncounterProps> = ({ encounter, isNew, elevated = true, disabled = false, enableInlineActions = true }) => {
+export const FhirEncounter: React.FC<FhirEncounterProps> = ({ encounter, isNew, elevated = true, disabled = false, enableInlineActions = true, coordinateDiagnosisLink }) => {
     const { id } = useParams<{ id: string; encounterId: string; appointmentId: string; }>();
     const navigate = useNavigate();
     const { control } = useFormContext();
@@ -687,6 +689,12 @@ export const FhirEncounter: React.FC<FhirEncounterProps> = ({ encounter, isNew, 
                                                     <CardBody>
                                                         {/* diagnosis.condition */}
                                                         <DiagnosisCondition index={index}
+                                                                            visitDiagnosis={encounter?.id ? {
+                                                                                encounter,
+                                                                                coordinateLink: coordinateDiagnosisLink
+                                                                                    ? (...args) => coordinateDiagnosisLink(index, ...args)
+                                                                                    : undefined,
+                                                                            } : undefined}
                                                                             disabled={disabled}
                                                                             readonly={isPatient}
                                                                             enableInlineActions={enableInlineActions}/>

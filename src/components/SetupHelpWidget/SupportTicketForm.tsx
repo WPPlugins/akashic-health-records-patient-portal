@@ -1,9 +1,9 @@
-import { useState } from "react";
 import { ArrowLeft, LifeBuoy } from "lucide-react";
 
-import { useSupportTicketService } from "../../services/SupportTicketService.tsx";
+import { useSupportTicketService, type SupportTicketRecipient } from "../../services/SupportTicketService.tsx";
 import { relayServerFailure } from "../../utils/fetchFailureMessage";
 import { Input } from "../ui/input.tsx";
+import { SupportRecipientLine, supportRecipientName } from "./SupportRecipientLine";
 
 /**
  * THE SUPPORT TICKET FORM - the assistant's escalation, in the assistant's own panel.
@@ -24,6 +24,15 @@ import { Input } from "../ui/input.tsx";
  * time staff raised one.
  */
 
+export type SupportTicketState = {
+    subject: string;
+    body: string;
+    sending?: boolean;
+    error?: string;
+    reference?: string;
+    recipient?: SupportTicketRecipient;
+};
+
 export type SupportTicketFormProps = {
     /** Back to the conversation. The panel stays open either way. */
     onBack: () => void;
@@ -33,11 +42,8 @@ export type SupportTicketFormProps = {
     route: string;
     /** The last thing asked of the assistant, when there was one. */
     lastQuestion?: string;
-    /**
-     * Prefills only the first draft with a page-supplied recovery reference.
-     * The reader sends the request; this is not its resulting support reference.
-     */
-    recoveryReference?: string;
+    state: SupportTicketState;
+    updateTicket: (change: Partial<SupportTicketState>) => void;
 };
 
 export const SupportTicketForm = ({
@@ -45,24 +51,18 @@ export const SupportTicketForm = ({
     workspace,
     route,
     lastQuestion,
-    recoveryReference,
+    state: { subject, body, sending, error, reference, recipient },
+    updateTicket,
 }: SupportTicketFormProps) => {
     /* The hook, not the context: this service is a thin wrapper over the HTTP client with no
        shared state, so requiring a provider high in the tree would be ceremony that can only fail. */
     const { submitSupportTicket } = useSupportTicketService();
 
-    const [subject, setSubject] = useState(recoveryReference ? "Help with an invitation that is on hold" : "");
-    const [body, setBody] = useState(recoveryReference ? `Reference: ${recoveryReference}\n\n` : "");
-    const [sending, setSending] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const [reference, setReference] = useState<string | null>(null);
-
     const submit = async (event: React.FormEvent) => {
         event.preventDefault();
         if (sending || !subject.trim() || !body.trim()) return;
 
-        setSending(true);
-        setError(null);
+        updateTicket({ sending: true, error: undefined });
         try {
             const receipt = await submitSupportTicket({
                 subject: subject.trim(),
@@ -71,7 +71,7 @@ export const SupportTicketForm = ({
                 route,
                 lastQuestion,
             });
-            setReference(receipt.reference);
+            updateTicket({ sending: false, subject: "", body: "", reference: receipt.reference, recipient: receipt.recipient });
         } catch (failure) {
             /*
              * THE TEXT IS NOT CLEARED ON A FAILURE, and that is the whole of the error handling
@@ -79,11 +79,10 @@ export const SupportTicketForm = ({
              * to a failed request is a worse experience than the one that brought them here. The
              * fields keep what they hold, and the button says try again.
              */
-            setError(
-                relayServerFailure(failure, "That could not be sent just now. Your message is still here — try again."),
-            );
-        } finally {
-            setSending(false);
+            updateTicket({
+                sending: false,
+                error: relayServerFailure(failure, "That could not be sent just now. Your message is still here — try again."),
+            });
         }
     };
 
@@ -91,6 +90,7 @@ export const SupportTicketForm = ({
         return (
             <div className="flex min-h-0 flex-1 flex-col p-3">
                 <p className="text-sm font-medium text-ink-strong">Your ticket is in.</p>
+                {recipient && <p className="mt-1 text-sm text-ink-muted">Sent to {supportRecipientName(recipient)}.</p>}
                 <p className="mt-1 text-sm text-ink-muted">
                     Quote <span className="font-medium text-ink-strong">{reference}</span> if you get
                     in touch about it. We will reply by email.
@@ -133,8 +133,9 @@ export const SupportTicketForm = ({
                     <LifeBuoy className="size-4 text-warning" aria-hidden="true" />
                     Submit a support ticket
                 </p>
+                <SupportRecipientLine className="mt-1 text-sm text-ink-muted" />
                 <p className="mt-1 text-sm text-ink-muted">
-                    This goes to Akashic support. Ask your practice administrator about patients or practice procedures.
+                    Ask your practice administrator about patients or practice procedures.
                 </p>
 
                 <form
@@ -160,7 +161,7 @@ export const SupportTicketForm = ({
                     <Input
                         id="ahr-support-ticket-subject"
                         value={subject}
-                        onChange={(event) => setSubject(event.target.value)}
+                        onChange={(event) => updateTicket({ subject: event.target.value })}
                         placeholder="One line"
                         className="mt-1"
                         required
@@ -175,7 +176,7 @@ export const SupportTicketForm = ({
                             field tells them not to. */}
                         <textarea
                             value={body}
-                            onChange={(event) => setBody(event.target.value)}
+                            onChange={(event) => updateTicket({ body: event.target.value })}
                             rows={6}
                             placeholder="What you were doing, and what happened instead."
                             className="mt-1 w-full rounded-[2px] border border-border bg-surface p-2 text-sm text-ink"

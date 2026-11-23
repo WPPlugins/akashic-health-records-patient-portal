@@ -6,6 +6,7 @@ import PresenceDot from '../../../components/PresenceDot/PresenceDot';
 import { Card } from '../../../components/ui/card';
 import { usePatientSnapshot } from '../../../hooks/usePatientSnapshot';
 import { EncounterChartPanel } from './EncounterChartPanel';
+import { PrescriptionAllergySummary } from '../../../components/PrescriptionAllergy/PrescriptionAllergyPanel';
 import { deriveSinceLastVisit } from './sinceLastVisit';
 import { SinceLastVisit } from './SinceLastVisitCard';
 import { EncounterDocumentation } from './EncounterDocumentation';
@@ -25,9 +26,12 @@ import {
 } from '../../../services/scribe/recordingDisposition';
 import { encounterIsVirtual } from '../../../utils/encounterClass';
 import { isVideoPrevisit } from '../../../utils/videoPrevisit';
+import { usePrevisitAppointment } from './usePrevisitAppointment';
 import { useWebSocketServiceContext } from '../../../services/WebSocketService';
 import { useActiveEncounterContext } from './ActiveEncounterContext';
-import type { QueueItem } from './encounterLifecycle';
+import { deriveStatus, type QueueItem } from './encounterLifecycle';
+import { VisitStatus } from './queueItemDisplay';
+import { endedBookingWords, visitState } from '../../../utils/visitState';
 import { useReopenReason } from './askReopenReason';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 
@@ -41,10 +45,14 @@ const ageSex = (patient?: Patient): string => {
 interface Props {
   item: QueueItem;
   patient?: Patient;
+  patientRead?: 'loading' | 'failed';
+  onRetryPatient?: () => void;
   encounter: Encounter;
   /** Awaited: the visit stays held for this Finish until it resolves. */
   onFinish: (admission?: FinishAdmission) => void | Promise<void>;
+  finishNoteNotice?: string;
   onSetOnLeave: () => void;
+  onBringBackIn: () => void;
   /** - the reason is optional to the CALLER; the prompt below is what collects it. */
   onReopen: (reopenReason?: string) => void;
   busy?: boolean;
@@ -139,9 +147,12 @@ const PrevisitStartWatch: React.FC<{ item: QueueItem; encounterId: string; pract
   );
 };
 
-export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, onFinish, onSetOnLeave, onReopen, busy }) => {
+export const EncounterWorkspace: React.FC<Props> = ({ item, patient, patientRead, onRetryPatient, encounter, onFinish, finishNoteNotice, onSetOnLeave, onBringBackIn, onReopen, busy }) => {
   const { notesLocation, setNotesLocation } = useActiveEncounterContext();
   const previsit = isVideoPrevisit(encounter);
+  // The booking as it stands now, so a cancel at the desk while the visit is open shows here.
+  const booking = usePrevisitAppointment(encounter, item.patientId, item.appointment);
+  const scheduled = previsit ? booking : item.appointment;
   // Read the record again whenever the visit itself changes (finish, reopen, on-leave), or the snapshot
   // goes on showing the visit as it stood when the panel opened.
   const asOf = useMemo(() => new Date().toISOString(), [item.patientId, item.status, item.encounter?.meta?.versionId]);
@@ -232,6 +243,9 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
   const onLeave = encounter.status === 'onleave';
   const finished = encounter.status === 'finished';
   const stopped = encounter.status === 'cancelled' || encounter.status === 'entered-in-error';
+  const started = encounter.status === 'in-progress';
+  // Care already recorded outranks a later cancel or no-show: nothing ends here, staff check it.
+  const needsChecking = visitState(booking?.status, encounter.status) === 'needs-checking';
   useLayoutEffect(() => {
     if (finished || stopped) setConfirmFinishKey(undefined);
   }, [finished, stopped]);
@@ -262,9 +276,13 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
               ? <span className="ak-pill gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" />Finished</span>
               : stopped
               ? <span className="ak-pill gap-1.5">{encounter.status === 'cancelled' ? 'Visit cancelled' : 'Visit recorded in error'}</span>
-              : <span className={`ak-pill gap-1.5 ${onLeave ? 'ak-pill--info' : 'ak-pill--warn'}`}>
-                  {onLeave ? <><Pause className="w-3.5 h-3.5" />On leave</> : <><Activity className="w-3.5 h-3.5" />In progress</>}
-                </span>}
+              : onLeave || started
+              ? <span className={`ak-pill gap-1.5 ${onLeave ? 'ak-pill--info' : 'ak-pill--warn'}`}>
+                  {onLeave ? <><Pause className="w-3.5 h-3.5" />On hold</> : <><Activity className="w-3.5 h-3.5" />In progress</>}
+                </span>
+              // Opened before it was started: the words the queue and the focus panel use for it.
+              : <VisitStatus item={{ ...item, status: deriveStatus(undefined, encounter) }} />}
+            {needsChecking && <span className="ak-pill ak-pill--warn">Needs checking</span>}
             {/* A video visit says so before the call, as the deck's "Before the call" draws it. */}
             {encounterIsVirtual(encounter) && (
               <span className="enc-video-chip"><Video className="w-3.5 h-3.5" />Video visit</span>
@@ -280,22 +298,32 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
         <div className="flex w-full flex-wrap gap-2 sm:ml-auto sm:w-auto sm:gap-2.5">
           {previsit || stopped ? null : finished
             ? <button type="button" className="btn btn-green flex-1 sm:flex-none" disabled={busy} onClick={promptThenReopen}>
-                <Activity className="w-4 h-4" />Reopen encounter
+                <Activity className="w-4 h-4" />Reopen visit
               </button>
             : <>
-                <button type="button" className="btn bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-200 flex-1 sm:flex-none" disabled={busy || finishing} onClick={onSetOnLeave}>
-                  <Pause className="w-4 h-4" />Set on-leave
+                <button type="button"
+                  className={onLeave ? 'btn btn-green flex-1 sm:flex-none' : 'btn bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-200 flex-1 sm:flex-none'}
+                  disabled={busy || finishing} onClick={onLeave ? onBringBackIn : onSetOnLeave}>
+                  {onLeave
+                    ? <><Activity className="w-4 h-4" aria-hidden="true" />Bring back in</>
+                    : <><Pause className="w-4 h-4" aria-hidden="true" />Put on hold</>}
                 </button>
                 {/* Awaiting the teardown opens a window the old synchronous handler did not have —
                     a second click would fire a second `/end` at the same meeting and finish twice. */}
                 <button type="button" className="btn btn-blue flex-1 sm:flex-none" disabled={busy || finishing} onClick={requestFinish}>
-                  {finishing ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="w-4 h-4" aria-hidden="true" />}{finishing ? 'Finishing…' : 'Finish encounter'}
+                  {finishing ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="w-4 h-4" aria-hidden="true" />}{finishing ? 'Finishing…' : 'Finish visit'}
                 </button>
               </>}
         </div>
       </div>
 
+      {needsChecking && (
+        <p role="status" className="ak-notice mx-4 mt-3">
+          This visit&apos;s booking is {endedBookingWords(booking?.status)}, but care is recorded here. Check with the front desk. The visit stays as it is.
+        </p>
+      )}
       {finishing && <p role="status" className="ak-notice mx-4 mt-3">Finishing the visit…</p>}
+      {finishNoteNotice && <p role="alert" className="ak-notice ak-notice--error mx-4 mt-3">{finishNoteNotice}</p>}
       {finishRefused && (
         <div role="alert" className="ak-notice ak-notice--error mx-4 mt-3">
           {finishRefused}
@@ -336,7 +364,14 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
               icon in that card's own header, where what it acts on is unambiguous.
               ⭐ That also deletes one of B63's seven identical blues for free. */}
           {!previsit && notesLocation === 'docked' && (
-            <EncounterDocumentation
+              patientRead === 'loading' ? (
+              <p role="status" className="p-3 text-sm text-ink-muted">Loading patient and visit note…</p>
+            ) : patientRead === 'failed' ? (
+              <p role="status" className="p-3 text-sm text-ink-muted">
+                We could not load the patient’s record.{' '}
+                <button type="button" className="btn btn-blue-ghost-sm" onClick={onRetryPatient}>Try again</button>
+              </p>
+            ) : <EncounterDocumentation
               patient={patient}
               encounter={encounter}
               onPopOut={() => setNotesLocation('floating')}
@@ -382,11 +417,12 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
               encounterStatus={encounter.status}
               patientId={item.patientId}
               previsit={previsit}
-              previsitSlot={item.appointment ? { start: item.appointment.start, end: item.appointment.end } : undefined}
+              previsitSlot={scheduled}
             />
           )}
           {/* The deck's patient reference: one heading over what changed and the patient's problems. */}
           <h2 className="ak-section-title enc-ref-heading">Patient reference</h2>
+          <PrescriptionAllergySummary patientId={item.patientId} />
           <SinceLastVisit result={since} running={running} />
           {/* 📐 CARD 772 — what replaced `Chart snapshot`, and why the heading changed with it.
               📏 Measured on a real visit: the six FHIR groups rendered as one line — "Nothing recorded
@@ -404,6 +440,7 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, encounter, 
       {diagnosisOpen && (
         <ConditionModal
           isOpen={diagnosisOpen}
+          visitDiagnosis={{ encounter }}
           onClose={() => setDiagnosisOpen(false)}
           title="Add diagnosis"
           onSuccess={() => setDiagnosisOpen(false)}

@@ -51,6 +51,8 @@ class AKASHERE_Assets {
                 'pluginUrl' => AKASHERE_PLUGIN_URL,
                 'wpAjaxUrl' => admin_url('admin-ajax.php'),
                 'wpNonce' => wp_create_nonce('akashere_portal_pages'),
+                // Use the website's clock so a local publish during the registry read stays visible.
+                'formPickerReadFloor' => (int) floor(microtime(true) * 1000),
                 // Card 348 — the onboarding step. Localized rather than fetched: this mount has a nonce
                 // but the staff-portal one does not, and a checklist item that only works in wp-admin
                 // would be missing exactly where onboarding is usually done.

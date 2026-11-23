@@ -95,17 +95,23 @@ const OrganizationPage = () => {
  * `=== true` deliberately: `undefined` is "the owner read has not answered", including when it
  * FAILED, and a failed read must not be read as "you are the owner".
  */
-  const [viewerIsOwner, setViewerIsOwner] = useState<boolean | undefined>(
-    undefined,
-  );
+  const practitionerId = currentUser?.fhir?.resourceType === "Practitioner"
+    ? currentUser.fhir.id
+    : undefined;
+  const practiceId = wpOrganization.current?.id;
+  const [ownerRead, setOwnerRead] = useState<{
+    practiceId: string;
+    practitionerId: string | undefined;
+    isOwner: boolean;
+  }>();
+  const viewerIsOwner = ownerRead && ownerRead.practiceId === practiceId && ownerRead.practitionerId === practitionerId
+    ? ownerRead.isOwner
+    : undefined;
   const canManageBaa =
     isStaffContext &&
     (activeWorkspace === USER_ROLES.ADMIN || viewerIsOwner === true);
   const { getBaa } = useBAAService();
   const { fetchOwner } = useOrganizationOwnerService();
-  const practitionerId = currentUser?.fhir?.resourceType === "Practitioner"
-    ? currentUser.fhir.id
-    : undefined;
   const [baaRecord, setBaaRecord] = useState<BaaRecord | undefined>(undefined);
   const [baaChecked, setBaaChecked] = useState(false);
   // "checking" until the read answers; undefined when it failed.
@@ -114,25 +120,25 @@ const OrganizationPage = () => {
   // Bumped after the owner accepts the MSA, so the agreement status and the setup steps read it again.
   const [agreementReads, setAgreementReads] = useState(0);
   useEffect(() => {
-    if (!isOverviewRoute || !wpOrganization.current?.id) return;
+    if (!isOverviewRoute || !practiceId) return;
     let active = true;
-    setViewerIsOwner(undefined);
+    setOwnerRead(undefined);
     setOwner("checking");
-    fetchOwner(wpOrganization.current.id)
+    fetchOwner(practiceId)
       .then((state) => {
         if (active) {
           setOwner(state);
-          setViewerIsOwner(referencesPractitioner(state.ownerPractitionerId, practitionerId));
+          setOwnerRead({ practiceId, practitionerId, isOwner: referencesPractitioner(state.ownerPractitionerId, practitionerId) });
         }
       })
       .catch(() => {
         if (active) {
           setOwner(undefined);
-          setViewerIsOwner(undefined);
+          setOwnerRead(undefined);
         }
       });
     return () => { active = false; };
-  }, [fetchOwner, isOverviewRoute, practitionerId, wpOrganization.current?.id, ownerReads]);
+  }, [fetchOwner, isOverviewRoute, practitionerId, practiceId, ownerReads]);
   const {
     fetchMyPracticeHostname,
   } = useOrganizationServiceContext();
@@ -340,6 +346,7 @@ const OrganizationPage = () => {
         primaryLocation={primaryLocation}
         onLocationSaved={clearLocationsError}
         canManageOrganization={canManageOrganization}
+        canOpenPaymentsSetup={isStaffContext && Boolean(activeWorkspace) && viewerIsOwner === true && canManage("billing")}
         canViewStaff={!isStaffContext || canView("staff")}
         canManageStaff={isStaffContext && canManage("staff")}
         viewerIsOwner={viewerIsOwner}

@@ -4,6 +4,7 @@ import {
   resolveScope,
   type BookabilityScope,
   type ScopeInput,
+  type ScopeResult,
 } from '../../utils/booking/bookabilityScopes';
 import { blockerCopy, byDesignCopy, widenerCopy } from '../../utils/booking/bookabilityCopy';
 import { bucketCombinations } from '../../utils/booking/bookabilityBuckets';
@@ -26,27 +27,23 @@ const STAFF_BOOKED: ReadonlySet<BookabilityBlocker | undefined> = new Set([
 // org-level causes it cannot itself fix. `canManageSection` is passed in only to decide the WORDING of the
 // fix guidance, never whether the panel renders.
 
-export interface BookabilityPanelProps {
+export type BookabilityPanelProps = (
+  | { input: ScopeInput; report?: never }
+  | { input?: never; report: ScopeResult }
+) & {
   scope: BookabilityScope;
-  input: ScopeInput;
   /** Whether the viewer can EDIT a given section - used only to word the guidance, never to hide anything. */
   canManageSection: (section: 'organization' | 'staff' | 'schedules') => boolean;
   /** Org scope is long, so it starts collapsed; a single block is short and starts open. */
   defaultOpen?: boolean;
   className?: string;
-}
+};
 
-const BookabilityPanel = ({
-  scope,
-  input,
-  canManageSection,
-  defaultOpen,
-  className,
-}: BookabilityPanelProps) => {
-  const result = useMemo(() => resolveScope(scope, input), [scope, input]);
+const BookabilityPanel = ({ scope, input, report, canManageSection, defaultOpen, className }: BookabilityPanelProps) => {
+  const result = useMemo(() => input ? resolveScope(scope, input) : report, [scope, input, report]);
   const [open, setOpen] = useState(defaultOpen ?? scope.kind === 'schedule');
 
-  const { combinations, totalCount } = result;
+  const { combinations, totalCount, orgCatalogSize, orgLocationCount } = result;
 
   // Only GAPS count as problems. A combination the practice deliberately configured is working as
   // configured, and counting it here would flag a correct decision as a fault.
@@ -199,10 +196,7 @@ const BookabilityPanel = ({
               <ul className="mt-1 flex list-disc flex-col gap-1 pl-5 text-xs text-muted-foreground">
                 {wideners.map((w) => (
                   <li key={w}>
-                    {widenerCopy(w, {
-                      orgCatalogSize: input.orgCatalogSize ?? 0,
-                      orgLocationCount: input.locationNameById.size,
-                    })}
+                    {widenerCopy(w, { orgCatalogSize, orgLocationCount })}
                   </li>
                 ))}
               </ul>

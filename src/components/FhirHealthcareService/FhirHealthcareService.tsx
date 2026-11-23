@@ -32,6 +32,8 @@ import { onlySites } from '../../utils/roomLocation';
 // only `__nextHasNoMarginBottom` is dropped, which means nothing outside WordPress.
 import { ToggleControl } from '../ui/toggle-control';
 import { ServiceTypeField } from '../ServiceTypeSearch/ServiceTypeField';
+import { VisitLengthField } from '../VisitLengthField/VisitLengthField';
+import { isVisitLengthMinutes, VISIT_LENGTH_MINUTES_REQUIRED } from '../../config/appointmentDuration';
 
 interface FhirHealthcareServiceProps {
     elevated?: boolean;
@@ -42,7 +44,8 @@ interface FhirHealthcareServiceProps {
 }
 
 export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ photo, onPhotoChange, elevated = true, disabled = false, enableInlineActions = true }) => {
-    const { control } = useFormContext();
+    const { control, watch } = useFormContext();
+    const visitLength = watch('visitLength');
     const { fetchValueSet, valueSetUrls } = useValueSetServiceContext();
 
     const [loading, setLoading] = useState(false);
@@ -119,7 +122,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
         <Card style={elevated ? { boxShadow: 'none' } : {}}>
             {elevated && <Elevation value={5}/>}
             <CardHeader>
-                <Heading level={4}>Healthcare Service Information</Heading>
+                <Heading level={4}>Service details</Heading>
             </CardHeader>
             <CardBody>
                 {/* Photo */}
@@ -127,7 +130,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                  onPhotoChange={onPhotoChange}
                                  disabled={disabled}
                                  cover={true}
-                                 description="Photo identification of the service"/>
+                                 description="A photo for this service"/>
             </CardBody>
             <CardDivider/>
             <CardBody>
@@ -142,11 +145,11 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     <InputControl
                                                   {...field}
                                                   label="Name *"
-                                                  placeholder="Healthcare service name"/>
+                                                  placeholder="For example, New patient visit"/>
 
                                     {fieldState.error && (
                                         <DismissibleAlert status="error">
-                                            Healthcare Service name is required
+                                            Enter a name for this service.
                                         </DismissibleAlert>
                                     )}
                                 </>
@@ -175,9 +178,9 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                             disabled={disabled}
                             render={({ field }) => (
                                 <TextareaControl
-                                                 label="Comment"
+                                                 label="Description"
                                                  {...field}
-                                                 help="Additional description and/or any specific issues not covered elsewhere"
+                                                 help="A short description of this service."
                                                  rows={3}/>
                             )}/>
 
@@ -191,8 +194,8 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                             render={({ field }) => (
                                 <TextareaControl
                                                  {...field}
-                                                 label="Extra Details"
-                                                 help="Extra details about the service that can't be placed in the other fields"
+                                                 label="More details"
+                                                 help="Anything else people should know about this service."
                                                  rows={5}/>
                             )}/>
 
@@ -205,22 +208,47 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                             disabled={disabled}
                             render={({ field }) => (
                                 <ToggleControl
-                                               label="Appointment Required"
+                                               label="Needs an appointment"
                                                checked={field.value}
                                                onChange={field.onChange}/>
+                            )}/>
+
+                <Spacer margin={spacerMargin}/>
+
+                <Controller key="visitLengthMinutes"
+                            name="visitLengthMinutes"
+                            control={control}
+                            disabled={disabled}
+                            rules={{
+                                validate: (minutes: string) => visitLength !== 'custom' || isVisitLengthMinutes(minutes ?? '')
+                                    || VISIT_LENGTH_MINUTES_REQUIRED,
+                            }}
+                            render={({ field: minutesField, fieldState }) => (
+                                <Controller key="visitLength"
+                                            name="visitLength"
+                                            control={control}
+                                            disabled={disabled}
+                                            render={({ field: lengthField }) => (
+                                                <VisitLengthField value={lengthField.value ?? ''}
+                                                                  customMinutes={minutesField.value ?? ''}
+                                                                  onChange={lengthField.onChange}
+                                                                  onCustomMinutesChange={minutesField.onChange}
+                                                                  disabled={disabled}
+                                                                  customError={fieldState.error?.message}/>
+                                            )}/>
                             )}/>
             </CardBody>
             <CardDivider/>
             <CardBody>
                 <TabPanel initialTabName="categories"
                           tabs={[
-                              { name: 'categories', title: 'Categories & Types' },
+                              { name: 'categories', title: 'Type of service' },
                               { name: 'locations', title: 'Locations' },
                               // { name: 'eligibility', title: 'Eligibility' },
-                              { name: 'characteristics', title: 'Characteristics' },
-                              { name: 'availability', title: 'Availability' },
+                              { name: 'characteristics', title: 'Languages and referrals' },
+                              { name: 'availability', title: 'Hours' },
                               { name: 'contact', title: 'Contact' },
-                              { name: 'identifiers', title: 'Identifiers' }
+                              { name: 'identifiers', title: 'Reference numbers' }
                           ]}>
                     {(tab) => {
                         // categories
@@ -230,7 +258,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* category */}
-                                    <FhirCodeableConcept label="Broad category of service being performed or delivered"
+                                    <FhirCodeableConcept label="Kind of service"
                                                          context="category"
                                                          options={serviceCategory}
                                                          multiple={true}
@@ -246,7 +274,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* specialty */}
-                                    <FhirCodeableConcept label="Specialties handled by the HealthcareService"
+                                    <FhirCodeableConcept label="Specialties"
                                                          context="specialty"
                                                          options={practiceCodes}
                                                          multiple={true}
@@ -256,7 +284,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* serviceProvisionCode */}
-                                    <FhirCodeableConcept label="Conditions under which service is available/offered"
+                                    <FhirCodeableConcept label="Cost"
                                                          context="serviceProvisionCode"
                                                          options={serviceProvisionConditions}
                                                          multiple={true}
@@ -266,7 +294,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     <Spacer margin={spacerMargin} />
 
                                     {/* program */}
-                                    <FhirCodeableConcept label="Programs that this service is applicable to"
+                                    <FhirCodeableConcept label="Programs this service is part of"
                                                          context="program"
                                                          options={program}
                                                          multiple={true}
@@ -285,7 +313,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* location */}
-                                    <FhirReference label="Location(s) where service may be provided"
+                                    <FhirReference label="Where this service is offered"
                                                    context="location"
                                                    placeholder="Select location"
                                                    referenceType="Location"
@@ -297,7 +325,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* coverageArea */}
-                                    <FhirReference label="Location(s) service is intended for/available to"
+                                    <FhirReference label="Areas this service covers"
                                                    context="coverageArea"
                                                    placeholder="Select location"
                                                    referenceType="Location"
@@ -394,7 +422,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                         if (tab.name === 'characteristics') {
                             return (
                                 <div style={{ paddingTop: '16px' }}>
-                                    <Heading level={4}>Characteristics</Heading>
+                                    <Heading level={4}>Languages and referrals</Heading>
                                     <Divider margin="2"/>
                                     <Spacer margin={spacerMargin}/>
 
@@ -408,7 +436,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     {/*<Spacer margin={spacerMargin}/>*/}
 
                                     {/* communication */}
-                                    <FhirCodeableConcept label="The language that this service is offered in"
+                                    <FhirCodeableConcept label="Languages offered"
                                                          context="communication"
                                                          options={languages}
                                                          multiple={true}
@@ -418,7 +446,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* referralMethod */}
-                                    <FhirCodeableConcept label="Ways that the service accepts referrals"
+                                    <FhirCodeableConcept label="How referrals can be sent"
                                                          context="referralMethod"
                                                          options={serviceReferralMethod}
                                                          multiple={true}
@@ -435,7 +463,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                             return (
                                 <div style={{ paddingTop: '16px' }}>
                                     {/* availableTime */}
-                                    <FhirOperationalHours label="Times the Service Site is available"
+                                    <FhirOperationalHours label="Hours this service is offered"
                                                           context={`availableTime`}
                                                           hours={hoursOfOperationFieldArray}
                                                           showAvailabilityExceptions={true}
@@ -444,7 +472,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
                                     <Spacer margin={spacerMargin}/>
 
                                     {/* notAvailable */}
-                                    <FhirOperationalHoursNotAvailable label="Not available during this time due to provided reason"
+                                    <FhirOperationalHoursNotAvailable label="Times this service is closed"
                                                                       context={`notAvailable`}
                                                                       notAvailable={notAvailableFieldArray}
                                                                       submitting={disabled}/>
@@ -462,7 +490,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
 
                                     {/* telecom */}
                                     <FhirContactPoint telecoms={telecomFieldArray}
-                                                      label="Contacts related to the healthcare service"
+                                                      label="Phone numbers and email for this service"
                                                       disabled={disabled}/>
 
                                     <Spacer margin={spacerMargin}/>
@@ -520,7 +548,7 @@ export const FhirHealthcareService: React.FC<FhirHealthcareServiceProps> = ({ ph
 
                                     {/* identifier */}
                                     <FhirIdentifier identifiers={identifierFieldArray}
-                                                    label="External identifiers for this service"
+                                                    label="Reference numbers from other systems"
                                                     disabled={disabled}/>
 
                                     <Spacer margin={spacerMargin}/>

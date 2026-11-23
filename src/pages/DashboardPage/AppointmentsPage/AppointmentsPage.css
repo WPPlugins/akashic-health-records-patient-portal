@@ -910,6 +910,12 @@
     color: var(--ink-muted);
 }
 
+#akashic-health-records-patient-portal-root .ahr-appointments-page--desk .ahr-appointments-where {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+}
+
 #akashic-health-records-patient-portal-root .ahr-appointments-page--desk .ahr-appointments-event--list .ahr-appointments-status {
     grid-column: 2;
     grid-row: 1;
@@ -984,6 +990,12 @@
         grid-row: 3;
         justify-self: start;
         margin-top: 2px;
+    }
+
+    #akashic-health-records-patient-portal-root .ahr-appointments-page--desk .ahr-appointments-where {
+        grid-column: 1;
+        grid-row: 4;
+        justify-self: start;
     }
 }
 
@@ -1300,9 +1312,7 @@
     font-size: 12px;
 }
 
-#akashic-health-records-patient-portal-root .ahr-appointments-page--clinic .ahr-appointments-where {
-    grid-column: 2;
-    grid-row: 1 / span 2;
+#akashic-health-records-patient-portal-root .ahr-appointments-where {
     padding: 3px 9px;
     border: 1px solid var(--line);
     border-radius: 6px;
@@ -1313,10 +1323,15 @@
     white-space: nowrap;
 }
 
-#akashic-health-records-patient-portal-root .ahr-appointments-page--clinic .ahr-appointments-where--virtual {
+#akashic-health-records-patient-portal-root .ahr-appointments-where--virtual {
     border-color: var(--blue-line);
     background: var(--blue-soft);
     color: var(--ink-strong);
+}
+
+#akashic-health-records-patient-portal-root .ahr-appointments-page--clinic .ahr-appointments-where {
+    grid-column: 2;
+    grid-row: 1 / span 2;
 }
 
 #akashic-health-records-patient-portal-root .ahr-appointments-page--clinic .ahr-appointments-event--list .ahr-appointments-status {

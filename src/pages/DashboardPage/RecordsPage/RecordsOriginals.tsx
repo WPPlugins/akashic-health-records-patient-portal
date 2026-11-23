@@ -49,7 +49,7 @@ const RecordsOriginals = (props: Props) =>
 
 const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Props) => {
   const organizationId = request.organizationId;
-  const { listIntakes, originalLink, lookUpPatients } = useRecordsService();
+  const { listIntakes, originalLink, lookUpPatients, writeRequest } = useRecordsService();
   const { uploadOriginal, receiveOriginal, takeFax, matchPatient, fileOriginal, listFaxItems } = useRecordsIntakeService();
   const { startRetrieval } = useRecordsConnectionsService();
   const [retrievingOpen, setRetrievingOpen] = useState(false);
@@ -232,6 +232,8 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
   // generation. Anything newer retires it, and nothing new is offered until the list is read whole again.
   const certifiedAt = listing?.complete && listing.requestVersion === request.version && listing.epoch === epoch && listing.authority === authority
     ? listing.requestVersion : undefined;
+  const mayFinishReview = request.state === "records-received" && certifiedAt !== undefined
+    && intakes?.some((intake) => intake.channel === "connection") && intakes.every((intake) => intake.state === "filed");
   // A retrieval promised and not yet received may still be kept; a further one is only ever a separate retrieval.
   const unresolved = (intakes ?? []).filter((intake) => intake.channel === "connection" && intake.state === "awaiting-upload" && intake.original !== "observed");
 
@@ -466,6 +468,12 @@ const OriginalsOf = ({ request, canStep, mayAct = canStep, me, onRequest }: Prop
 
       {canStep && accepting && (
         <div className="records-actions">
+          {mayFinishReview && (
+            <Button className="btn btn-blue" disabled={!!busy}
+              onClick={() => void step("finish-review", (write, scope) => writeRequest(request.requestId, { ...write, action: "finish-review" }, scope))}>
+              {busy === "finish-review" ? "Checking review…" : "Finish review"}
+            </Button>
+          )}
           <input ref={fileInput} type="file" accept="application/pdf" className="sr-only" aria-label="Choose an original to upload"
             onChange={(event) => void upload(event.target.files?.[0])} />
           <Button className="btn btn-blue-ghost" disabled={!!busy} onClick={() => void showFaxes()}>Take a received fax</Button>

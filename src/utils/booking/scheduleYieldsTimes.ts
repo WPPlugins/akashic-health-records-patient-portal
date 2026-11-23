@@ -13,6 +13,8 @@ import { calendarDateInZone, viewerTimeZone } from '../practiceTimezone';
 
 /** The minimum shape getScheduleAvailabilityEvents returns; kept structural so this imports no services. */
 export interface AvailabilityEventLike {
+  start?: Date | string;
+  end?: Date | string;
   extendedProps?: { type?: string };
 }
 

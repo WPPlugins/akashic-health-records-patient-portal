@@ -21,11 +21,25 @@
     color: var(--amber-ink);
 }
 
-/* At phone width the deck gives the visit a 44px queue rail and an 8px gap. */
+/* At phone width a side rail left the note about 250px, so the queue becomes a strip above the visit,
+   which takes the full width. The strip is the same button and still opens the day. */
 @container akclinday (max-width: 480px) {
     #akashic-health-records-patient-portal-root .ak-clinday__columns.ak-clinday__columns--railed {
-        grid-template-columns: 44px minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr);
         gap: 8px;
+    }
+
+    #akashic-health-records-patient-portal-root .ak-clinday__rail {
+        flex-direction: row;
+        align-items: flex-start;
+        justify-content: space-around;
+        padding: 10px 12px;
+    }
+
+    #akashic-health-records-patient-portal-root .ak-clinday__rail-chevron {
+        order: 1;
+        align-self: center;
+        transform: rotate(90deg);
     }
 }
 

@@ -1,4 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { useAuthServiceContext } from '../../services/AuthService';
+import { isSaveRetired, outcomeUnknown, useSaveScope } from '../../utils/saveOperation';
 import { SelectControl } from "../ui/select-control";
 import { Spinner } from "../ui/spinner";
 import { DismissibleAlert } from '../ui/dismissible-alert';
@@ -7,7 +9,8 @@ import { Modal } from '../ui/wp-modal-shim';
 import { Patient, Questionnaire, Task } from 'fhir/r4';
 import { useFhirQuestionnaires } from '../../hooks';
 import { usePublicQuestionnaireIds } from '../../hooks/usePublicQuestionnaireIds';
-import { useTaskServiceContext } from '../../services/TaskService.tsx';
+import { isPublicFormDraft } from '../../utils/publicFormKind';
+import { TaskWithheld, useTaskServiceContext } from '../../services/TaskService.tsx';
 import { operationStatusToast } from '../OperationStatusToast/OperationStatusToast.tsx';
 import { relayServerFailure } from '../../utils/fetchFailureMessage';
 import { TaskPrioritySelect, type TaskPriority } from '../TaskPrioritySelect/TaskPrioritySelect';
@@ -46,6 +49,16 @@ const getQuestionnaireLabel = (questionnaire: Questionnaire): string =>
  */
 const ASSIGNABLE_STATUS = 'active';
 
+const ASSIGNMENT_UNCONFIRMED = 'We are not sure this questionnaire was assigned. Try again. It will not be added twice.';
+const ASSIGNMENT_WITHHELD = "This questionnaire was assigned, but it cannot be shown here. Close this and check the patient's tasks before assigning it again.";
+// Assignments sent without a Task in reply, by viewer, practice, patient and form, with exactly what was sent. Held from
+// the moment a send is handed off, so leaving before the answer frees nothing. Until that same send is answered with a
+// Task it is the only one this form can send for this patient, so the server matches it to the first instead of adding
+// another: a renamed form or patient, or a changed priority, would ask for a new one. Kept across openings; a reload
+// starts afresh. `saved` marks a send the server confirmed but withheld.
+type HeldAssignment = { priority: TaskPriority; questionnaire: Questionnaire; patient: Patient; saved?: boolean };
+const unconfirmedAssignments = new Map<string, HeldAssignment>();
+
 export const QuestionnaireTaskAssignmentModal = ({
     isOpen,
     patient,
@@ -61,6 +74,15 @@ export const QuestionnaireTaskAssignmentModal = ({
     formDescription
 }: QuestionnaireTaskAssignmentModalProps) => {
     const { createQuestionnaireTask } = useTaskServiceContext();
+    const { currentUser, wpOrganization, USER_ROLES, availableWorkspaces } = useAuthServiceContext();
+    const viewerKey = `${currentUser?.fhir?.resourceType ?? ''}/${currentUser?.fhir?.id ?? ''}|${wpOrganization?.current?.id ?? ''}|${patient.id ?? ''}`;
+    const scope = useSaveScope(viewerKey, () => setSubmitting(false));
+    // Forms is open to Administrators and Platform Managers; anyone else is told who to ask.
+    const formsHelp = (step: string) => availableWorkspaces?.some((workspace) => workspace === USER_ROLES.ADMIN)
+        ? `To ${step}, go to Practice > Forms in the Administrator workspace.`
+        : availableWorkspaces?.some((workspace) => workspace === USER_ROLES.PLATFORM_MANAGER)
+            ? `To ${step}, go to Forms in the Platform Manager workspace menu.`
+            : `An Administrator or a Platform Manager at your practice can ${step}. Ask one of them.`;
     const {
         loading,
         error: loadError,
@@ -81,6 +103,10 @@ export const QuestionnaireTaskAssignmentModal = ({
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | undefined>();
 
+    // The Forms library's rule: a website form is one already registered for the website, or saved as one.
+    const isWebsiteForm = (questionnaire: Questionnaire) =>
+        Boolean(questionnaire.id && publicIds.has(questionnaire.id)) || isPublicFormDraft(questionnaire);
+
     const availableQuestionnaires = useMemo(
         () =>
             questionnaireList
@@ -88,7 +114,7 @@ export const QuestionnaireTaskAssignmentModal = ({
                     Boolean(
                         questionnaire.id &&
                         questionnaire.status === ASSIGNABLE_STATUS &&
-                        !publicIds.has(questionnaire.id) &&
+                        !isWebsiteForm(questionnaire) &&
                         !excludedQuestionnaireIds.includes(questionnaire.id)
                     )
                 )
@@ -109,10 +135,14 @@ export const QuestionnaireTaskAssignmentModal = ({
      * Nothing was added; the forms are not finished.
      */
     const assignableExist = questionnaireList.some(
-        (questionnaire) => questionnaire.id && questionnaire.status === ASSIGNABLE_STATUS && !publicIds.has(questionnaire.id),
+        (questionnaire) => questionnaire.id && questionnaire.status === ASSIGNABLE_STATUS && !isWebsiteForm(questionnaire),
     );
 
     // A preselected form is not sendable until the public-forms read says it is not website content.
+    // Website forms are never sent to a patient, so only questionnaires decide which empty state applies.
+    const hasClinicalQuestionnaire = questionnaireList.some((questionnaire) => questionnaire.id && !isWebsiteForm(questionnaire));
+    const hasWebsiteForm = questionnaireList.some((questionnaire) => questionnaire.id && isWebsiteForm(questionnaire));
+
     const selectedQuestionnaire = publicRead === 'ready'
         ? availableQuestionnaires.find(questionnaire => questionnaire.id === selectedQuestionnaireId)
         : undefined;
@@ -174,23 +204,44 @@ export const QuestionnaireTaskAssignmentModal = ({
         setSubmitting(true);
         setError(undefined);
         const operationToastId = operationStatusToast.saving();
+        const key = `${viewerKey}|${selectedQuestionnaire.id}`;
+        const prior = unconfirmedAssignments.get(key);
+        const sent: HeldAssignment = prior ?? { priority, questionnaire: selectedQuestionnaire, patient };
+        unconfirmedAssignments.set(key, sent);
+        const operation = scope.start();
 
         let createdTask: Task | undefined;
 
         try {
-            createdTask = await createQuestionnaireTask({
-                patient,
-                questionnaire: selectedQuestionnaire,
-                priority
-            });
+            createdTask = await operation.step(() => createQuestionnaireTask({
+                patient: sent.patient,
+                questionnaire: sent.questionnaire,
+                priority: sent.priority,
+                transport: operation.transport,
+            }), true);
+            // Only a Task confirms the assignment; a saved-but-withheld receipt is not one.
+            if ((createdTask as Task | undefined)?.resourceType !== 'Task') {
+                createdTask = undefined;
+                throw new TaskWithheld();
+            }
+            unconfirmedAssignments.delete(key);
         } catch (err) {
+            if (isSaveRetired(err)) return;
             console.error('Failed to assign Questionnaire:', err);
-            setError(
-                relayServerFailure(err, 'We could not assign this questionnaire.')
-            );
+            if (err instanceof TaskWithheld) {
+                unconfirmedAssignments.set(key, { ...sent, saved: true });
+                setError(ASSIGNMENT_WITHHELD);
+                return;
+            }
+            // A refused first send was never saved; a refused retry says nothing about the first, so its hold stays.
+            if (!outcomeUnknown(err) && !prior) unconfirmedAssignments.delete(key);
+            setError(outcomeUnknown(err)
+                ? ASSIGNMENT_UNCONFIRMED
+                : relayServerFailure(err, 'We could not assign this questionnaire.'));
         } finally {
             operationStatusToast.dismiss(operationToastId);
-            setSubmitting(false);
+            if (operation.belongs()) setSubmitting(false);
+            operation.retire();
         }
 
         if (createdTask) {
@@ -199,6 +250,13 @@ export const QuestionnaireTaskAssignmentModal = ({
             onClose();
         }
     };
+
+    // A held assignment keeps the priority it was sent with, and says why, every time its form is chosen. Only a new
+    // assignment is held: editing a task already set up for a visit goes through onPrepared and keeps its own priority.
+    const held = !onPrepared && selectedQuestionnaireId ? unconfirmedAssignments.get(`${viewerKey}|${selectedQuestionnaireId}`) : undefined;
+    const heldPriority = held?.priority;
+    const heldWords = held?.saved ? ASSIGNMENT_WITHHELD : ASSIGNMENT_UNCONFIRMED;
+    const holdNotice = held && !submitting && error !== heldWords ? heldWords : undefined;
 
     const resolvedSubmitLabel = submitLabel || (onPrepared ? 'Add questionnaire' : 'Assign questionnaire');
     const resolvedFormTitle = formTitle || (presentation === 'modal' ? 'Assign questionnaire' : 'Questionnaire');
@@ -213,6 +271,7 @@ export const QuestionnaireTaskAssignmentModal = ({
                         {error || loadError}
                     </DismissibleAlert>
                 )}
+                {holdNotice && <DismissibleAlert status="warning">{holdNotice}</DismissibleAlert>}
 
                 {loading || publicRead === 'loading' ? (
                     <div className="flex items-center gap-3 py-6">
@@ -231,13 +290,22 @@ export const QuestionnaireTaskAssignmentModal = ({
                         {/* Three states, three sentences. Each names what is true and what to do about
                             it, because "nothing to choose" has three different causes here and only one
                             of them is the reader's to fix. */}
-                        {!questionnaireList.some(questionnaire => Boolean(questionnaire.id))
-                            ? 'No questionnaires are available to assign. A Platform Manager must create one first.'
-                            : !assignableExist
-                                ? 'No questionnaire in this practice\u2019s library is Active yet. Drafts and retired '
-                                  + 'questionnaires cannot be sent. A Platform Manager sets a questionnaire to Active '
-                                  + 'when it is ready.'
-                                : 'All available questionnaires have already been added.'}
+                        {!hasClinicalQuestionnaire && hasWebsiteForm ? (
+                            <>
+                                <p>This practice’s only forms are website forms. People fill those in on your website, so they cannot be assigned to a patient.</p>
+                                <p>{formsHelp('create a questionnaire')}</p>
+                            </>
+                        ) : !hasClinicalQuestionnaire ? (
+                            <>
+                                <p>This practice has no questionnaires yet, so there is nothing to send.</p>
+                                <p>{formsHelp('create one')}</p>
+                            </>
+                        ) : !assignableExist ? (
+                            <>
+                                <p>This practice has no Active questionnaire to send yet. Drafts and retired ones cannot be sent.</p>
+                                <p>{formsHelp('open one and set its Status to Active')}</p>
+                            </>
+                        ) : 'All available questionnaires have already been added.'}
                     </DismissibleAlert>
                 ) : (
                     <SelectControl
@@ -262,7 +330,7 @@ export const QuestionnaireTaskAssignmentModal = ({
                 )}
 
                 {availableQuestionnaires.length > 0 && (
-                    <TaskPrioritySelect value={priority} onChange={setPriority} disabled={submitting} />
+                    <TaskPrioritySelect value={heldPriority ?? priority} onChange={setPriority} disabled={submitting || Boolean(heldPriority)} />
                 )}
 
                 {loadError && (

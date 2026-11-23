@@ -3,7 +3,7 @@ Contributors: codemonkeys
 Tags: patient portal, appointment booking, ehr, telehealth, hipaa
 Requires at least: 6.6
 Tested up to: 7.1.4
-Stable tag: 1.1.6
+Stable tag: 1.1.7
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -140,6 +140,11 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 
 == Changelog ==
 
+= 1.1.7 =
+* The front desk schedule loads faster.
+* Medicine, allergy, condition, and reading labels are easier to understand.
+* Patients can retry a record import after correcting their date of birth.
+
 = 1.1.6 =
 * Records sent to another provider now include the practice's own orders, care plans and visit vitals, and staff see in plain words what was held back and why.
 * Lab results show under Test results, and vitals under Vitals.
@@ -198,6 +203,9 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 * Family and caregiver access with sharing permissions.
 
 == Upgrade Notice ==
+
+= 1.1.7 =
+Back up your website, then update to 1.1.7 for a faster front desk schedule and clearer record labels.
 
 = 1.1.6 =
 Back up your website, then update to 1.1.6. Records sent to other providers are more complete, and public form setup is clearer.

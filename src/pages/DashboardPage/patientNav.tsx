@@ -28,6 +28,7 @@ import React, { createContext, useContext } from "react";
  * titled as the record, and nothing should link to it.
  */
 export const MY_PROFILE_PATH = "/dashboard/profile";
+export const PATIENT_PROFILE_GROUP_LABEL = "Profile & settings";
 
 export type SidebarMenuItem = {
   id: string;
@@ -41,8 +42,8 @@ export type SidebarMenuItem = {
   exceptPaths?: string[];
   unreadCount?: number;
   showUnread?: boolean;
-  /** Some reads behind the count failed: it is a floor, not an exact number. */
-  unreadIncomplete?: boolean;
+  /** Some reads behind the count failed or were refused: it is a floor, not an exact number. */
+  unreadIncomplete?: boolean | 'refused';
   isLogout?: boolean;
   children?: SidebarMenuItem[];
 };

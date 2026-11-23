@@ -26,6 +26,7 @@ import { DORMANT_AFTER_DAYS, teamQuietReason, teamDisplayStatus, teamStatusLabel
 import { describeRoster } from "../../../utils/collaborationTeamRoster";
 import { splitTeamsByOwner, type TeamWithMembers } from "../../../utils/collaborationTeamSides";
 import { useCollabTeamSummaries } from "../../../hooks/useCollabTeamSummaries";
+import { shownTeamMessage, teamMessageAccess } from "../../../utils/collabTeamSummaries";
 import { formatRelativeTime } from "../../../utils/formatRelativeTime";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName.tsx";
 import { CareTeamDetail } from "./CareTeamDetailPage";
@@ -38,10 +39,12 @@ import { ROSTER_REREADS, ROSTER_REREAD_MS, TEAM_MEMBERSHIP_UPDATED } from "../..
 import { useOptionalWebSocketServiceContext } from "../../../services/WebSocketService";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { SANDBOX_TEAMS_UNAVAILABLE, useCollaborationAvailability } from "../../../utils/collaborationAvailability";
+import { withinDeadline } from "../../../utils/withinDeadline";
 import "./CareTeamsPage.css";
 
 type Side = "mine" | "others";
 const LIST_PATH = "/dashboard/collaboration-teams";
+const SHARE_TEAM_READ_TIMEOUT_MS = 5_000;
 
 // Collaboration teams: My teams and Other teams, each grouped Active / Dormant / Closed.
 // A team opens as an overlay over the list at every width; its URL is the list's plus the team id.
@@ -65,6 +68,8 @@ export const CareTeamsPage = () => {
   const availability = useCollaborationAvailability();
   const unavailable = availability === "unavailable";
   const [showShare, setShowShare] = useState<boolean>(false);
+  const [approvedShare, setApprovedShare] = useState<{ patientId: string; teamId?: string }>();
+  const shareToOpen = useRef<{ patientId: string; teamId: string }>();
 
   const [teams, setTeams] = useState<TeamWithMembers[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -110,23 +115,67 @@ export const CareTeamsPage = () => {
 
   // After a change inside the overlay: re-read without replacing the page with a spinner. Answers with what it
   // listed, or nothing when a newer read replaced it or it failed.
-  const readAgain = useCallback(async (): Promise<TeamWithMembers[] | undefined> => {
+  const readAgain = useCallback(async (attempt?: { signal: AbortSignal; deadlineMs: number }): Promise<TeamWithMembers[] | undefined> => {
     const mine = ++readSeq.current;
     setRosterCurrent(false);
     try {
-      const listed = await listTeams();
-      if (mine !== readSeq.current) return undefined;
+      const listed = await withinDeadline(
+        attempt ? listTeams({ signal: attempt.signal }) : listTeams(), attempt?.deadlineMs, "team list read",
+      );
+      if (mine !== readSeq.current || attempt?.signal.aborted) return undefined;
       setTeams(listed);
       setError(null);
       setRosterCurrent(true);
       return listed;
     } catch {
-      if (mine !== readSeq.current) return undefined;
+      if (mine !== readSeq.current || attempt?.signal.aborted) return undefined;
       setError("We could not load your collaboration teams.");
       return undefined;
     }
   }, [listTeams]);
   const refresh = useCallback(async () => { await readAgain(); }, [readAgain]);
+
+  const patientId = patientState?.id;
+  const onShareApproved = useCallback((sharedTeamId?: string) => {
+    if (patientId) setApprovedShare({ patientId, teamId: sharedTeamId });
+  }, [patientId]);
+  const openSharedTeam = useCallback((sharedTeamId: string) => {
+    setShowShare(false);
+    navigate(`${LIST_PATH}/${sharedTeamId}`);
+  }, [navigate]);
+
+  // The patient team list can trail a confirmed approval while the new team reaches the index.
+  useEffect(() => {
+    if (!approvedShare || approvedShare.patientId !== patientId || !mayShare || unavailable) return;
+    let stopped = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let running: AbortController | undefined;
+    const read = async (left: number) => {
+      const controller = new AbortController();
+      running = controller;
+      const listed = await readAgain({ signal: controller.signal, deadlineMs: SHARE_TEAM_READ_TIMEOUT_MS });
+      controller.abort();
+      running = undefined;
+      if (stopped) return;
+      const found = listed?.some((team) => team.teamId === approvedShare.teamId);
+      if (left > 0 && (!listed || (approvedShare.teamId && !found))) {
+        retry = setTimeout(() => void read(left - 1), ROSTER_REREAD_MS);
+        return;
+      }
+      const pending = shareToOpen.current;
+      if (pending && pending.patientId === approvedShare.patientId && pending.teamId === approvedShare.teamId) {
+        shareToOpen.current = undefined;
+        if (found) openSharedTeam(pending.teamId);
+      }
+      setApprovedShare((current) => current === approvedShare ? undefined : current);
+    };
+    void read(ROSTER_REREADS);
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+      running?.abort();
+    };
+  }, [approvedShare, patientId, mayShare, unavailable, readAgain, openSharedTeam]);
 
   // A roster changed elsewhere (another tab, another member): the server's notice names only the team, so the list is
   // read again and an open team shows what it now holds. A list that trails the notice is read a couple more times.
@@ -233,19 +282,41 @@ export const CareTeamsPage = () => {
     [sides],
   );
   // Public thread only; the practitioners' aside is never fetched for a patient.
-  const summaries = useCollabTeamSummaries(openTeams, { includeAside: false });
+  const summaries = useCollabTeamSummaries(openTeams, {
+    includeAside: false, actingAsRelatedPersonId: actingAs?.relatedPersonId,
+  });
 
   const ownerOf = (team: TeamWithMembers) =>
     sides.others.find((other) => other.team.teamId === team.teamId)?.ownerName;
 
+  // When a team was made tells two of the same name apart. The year shows when it is not this one; the time
+  // only when a same-name team was made the same day, with seconds when they share the minute.
+  const createdWords = (team: TeamWithMembers): string => {
+    const at = new Date(team.createdAt);
+    if (Number.isNaN(at.getTime())) return "";
+    const dayOf = (when: Date) => when.toDateString();
+    const thisYear = at.getFullYear() === new Date().getFullYear();
+    const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", ...(thisYear ? {} : { year: "numeric" }) }).format(at);
+    const twins = teams.filter((other) => other.teamId !== team.teamId && other.name === team.name
+      && dayOf(new Date(other.createdAt)) === dayOf(at));
+    if (twins.length === 0) return `Created ${day}`;
+    const minute = (when: number) => Math.floor(when / 60_000);
+    const sameMinute = twins.some((other) => minute(Date.parse(other.createdAt)) === minute(at.getTime()));
+    const time = new Intl.DateTimeFormat("en-US", {
+      hour: "numeric", minute: "2-digit", ...(sameMinute ? { second: "2-digit" } : {}), timeZoneName: "short",
+    }).format(at);
+    return `Created ${day} at ${time}`;
+  };
+
   // A heading says what the group means; a row says why that team is in it.
-  const renderTeamRow = (team: TeamWithMembers, { reason }: { reason?: string } = {}) => {
+  const renderTeamRow = (team: TeamWithMembers, whose: Side, reason?: string) => {
     const pendingCount = team.members.filter((member) => member.state === "pending-patient-approval").length;
     const owner = ownerOf(team);
     // A quiet team keeps its card, sunken: it still opens, and dormancy restricts nothing.
     const quiet = teamDisplayStatus(team, now) !== "active";
     const summary = summaries.get(team.teamId);
-    const hasMessage = !!summary && summary.timestamp > 0;
+    const shown = shownTeamMessage(summary);
+    const hasMessage = !!shown && shown.timestamp > 0;
 
     return (
       <Link
@@ -259,24 +330,29 @@ export const CareTeamsPage = () => {
           <span className="collab-team-head">
             <span className="collab-team-name">{team.name}</span>
             <span className="collab-team-count">
-              · {team.members.length} member{team.members.length === 1 ? "" : "s"}
+              · {team.members.length} {whose === "mine" ? "other " : ""}member{team.members.length === 1 ? "" : "s"}
             </span>
-            {!!summary?.unread && <span className="ahr-count-badge">{summary.unread}</span>}
+            {!!shown?.unread && <span className="ahr-count-badge">{shown.unread}</span>}
             {pendingCount > 0 && (
               <span className="collab-team-pending" title={STATE_LABELS["pending-patient-approval"]}>
                 {pendingCount} pending
               </span>
             )}
           </span>
+          {/* Its own line, so it never crowds the name and badges off a narrow card. */}
+          {createdWords(team) && <span className="collab-team-line collab-team-created">{createdWords(team)}</span>}
           {/* A thread that could not be read is not a team where nobody wrote. */}
           {summary?.unreadable && (
             <span className="collab-team-line text-destructive">Messages could not be loaded</span>
+          )}
+          {summary?.refused && (
+            <span className="collab-team-line text-muted-foreground">You don&rsquo;t have access to this team&rsquo;s messages</span>
           )}
           {reason ? (
             <span className="collab-team-line">{reason}</span>
           ) : hasMessage ? (
             <span className="collab-team-line">
-              {summary.preview} — {formatRelativeTime(summary.timestamp, now)}
+              {shown.preview} — {formatRelativeTime(shown.timestamp, now)}
             </span>
           ) : null}
         </span>
@@ -303,7 +379,7 @@ export const CareTeamsPage = () => {
         {active.length > 0 && (
           <section className="collab-group" aria-label="Active">
             <h3 className="collab-group-label ak-caption">Active</h3>
-            {active.map((team) => renderTeamRow(team))}
+            {active.map((team) => renderTeamRow(team, whose))}
           </section>
         )}
         {dormant.length > 0 && (
@@ -311,13 +387,13 @@ export const CareTeamsPage = () => {
             <h3 className="collab-group-label ak-caption">
               Dormant<span className="collab-group-note">rejoinable</span>
             </h3>
-            {dormant.map((team) => renderTeamRow(team, { reason: dormantReason(team) }))}
+            {dormant.map((team) => renderTeamRow(team, whose, dormantReason(team)))}
           </section>
         )}
         {closed.length > 0 && (
           <section className="collab-group" aria-label="Closed">
             <h3 className="collab-group-label ak-caption">Closed</h3>
-            {closed.map((team) => renderTeamRow(team))}
+            {closed.map((team) => renderTeamRow(team, whose))}
           </section>
         )}
       </div>
@@ -397,12 +473,20 @@ export const CareTeamsPage = () => {
     : ["Yours", teamDisplayStatus(shown, now) === "active" ? "" : teamStatusLabel(shown, now), describeRoster(shown.members)].filter(Boolean).join(" · ");
 
   const teamDetail = openOwn ? (
-    <CareTeamDetail key={openOwn.teamId} team={openOwn} unread={summaries.get(openOwn.teamId)?.unread} onChanged={refresh} decisionsOpen={rosterCurrent && !loading} />
+    <CareTeamDetail
+      key={openOwn.teamId}
+      team={openOwn}
+      unread={summaries.get(openOwn.teamId)?.unread}
+      onChanged={refresh}
+      decisionsOpen={rosterCurrent && !loading}
+      messageAccess={teamMessageAccess(summaries.get(openOwn.teamId))}
+    />
   ) : openOther ? (
     <MemberTeamDetail
       key={openOther.team.teamId}
       other={openOther}
       unread={summaries.get(openOther.team.teamId)?.unread}
+      messageAccess={teamMessageAccess(summaries.get(openOther.team.teamId))}
       memberAction={memberAction}
       myName={formatFhirHumanName(patientState?.name, { emptyText: "" }) || "You"}
       onLeft={async () => {
@@ -498,11 +582,22 @@ export const CareTeamsPage = () => {
 
       {showShare && <ConnectedShareAccessDialog
         open
-        onOpenChange={setShowShare}
-        onOpenTeam={async (sharedTeamId) => {
-          setShowShare(false);
-          await refresh();
-          navigate(`${LIST_PATH}/${sharedTeamId}`);
+        onOpenChange={(open) => {
+          if (!open) shareToOpen.current = undefined;
+          setShowShare(open);
+        }}
+        onApproved={onShareApproved}
+        onOpenTeam={(sharedTeamId) => {
+          if (!patientId || !mayShare || unavailable) return;
+          if (sides.mine.some((team) => team.teamId === sharedTeamId)) {
+            openSharedTeam(sharedTeamId);
+            return;
+          }
+          const pending = { patientId, teamId: sharedTeamId };
+          shareToOpen.current = pending;
+          setApprovedShare((current) =>
+            current?.patientId === patientId && current.teamId === sharedTeamId ? current : pending,
+          );
         }}
       />}
 

@@ -1,5 +1,5 @@
 import React from "react";
-import { Dosage, MedicationStatement } from "fhir/r4";
+import { CodeableConcept, Dosage, MedicationStatement } from "fhir/r4";
 import { SheetBody, SheetHeader } from "../ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { Card, CardContent, CardHeader } from "../ui/card";
@@ -21,6 +21,7 @@ import { Field } from "../FieldHistory/Field";
 import { FieldGroup } from "../FieldHistory/FieldLayout";
 import { StatusBadge } from "../ui/status";
 import { medicationNameOf } from "../../utils/medicationName";
+import { statementSource } from "../../utils/medicationMeaning";
 
 interface FhirMedicationStatementDisplayProps {
   medicationStatement: MedicationStatement;
@@ -28,11 +29,13 @@ interface FhirMedicationStatementDisplayProps {
   onClose: () => void;
   title?: string;
   details?: React.ReactNode;
+  /** The reader is the patient this record is about, so their own report reads "You". */
+  viewerIsPatient?: boolean;
 }
 
 export const FhirMedicationStatementDisplay: React.FC<
   FhirMedicationStatementDisplayProps
-> = ({ medicationStatement, isOpen, title, details }) => {
+> = ({ medicationStatement, isOpen, title, details, viewerIsPatient = false }) => {
   if (!isOpen) return null;
 
   // / D5 - was a hand-rolled pill: a local STATUS_STYLES record of hardcoded hex pairs
@@ -70,6 +73,17 @@ export const FhirMedicationStatementDisplay: React.FC<
     }
     return undefined;
   };
+
+  const hasConcept = (concept: CodeableConcept | undefined): boolean =>
+    Boolean(concept?.text || concept?.coding?.some((coding) => coding.display || coding.code));
+
+  // A source we can read is said in words; any other keeps the linked name.
+  const source = statementSource(medicationStatement);
+  const reportedBy =
+    source.who === "patient" ? (viewerIsPatient ? "You" : "The patient")
+    : source.who === "helper" ? source.name || "A family member or caregiver"
+    : source.who === "clinician" ? source.name || "A clinician"
+    : <FhirReferenceDisplay references={medicationStatement.informationSource} />;
 
   return (
     <FieldHistoryProvider>
@@ -155,11 +169,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                   />
                   <Field
                     label="Who told us"
-                    value={
-                      <FhirReferenceDisplay
-                        references={medicationStatement.informationSource}
-                      />
-                    }
+                    value={reportedBy}
                   />
                   <Field
                     label="Based on records"
@@ -190,122 +200,67 @@ export const FhirMedicationStatementDisplay: React.FC<
               </TabsContent>
               <TabsContent value="dosageDetails" className="space-y-4">
                 <div className="space-y-3">
-                  <span className="text-secondary text-xs">Dosages</span>
                   {medicationStatement.dosage &&
                   medicationStatement.dosage.length > 0 ? (
-                    medicationStatement.dosage.map((dos, index) => (
-                      <Card key={index}>
-                        <CardHeader>
-                          <h5 className="text-sm font-semibold">
-                            Dosage {index + 1}
-                          </h5>
-                        </CardHeader>
-                        <CardContent className="space-y-4">
-                          <div className="flex gap-2 w-full items-center">
-                            <div className="space-y-2 bg-[var(--sunken)] p-2 rounded border border-[var(--line)] w-full text-center items-center justify-center">
-                              <span>
-                                <Clock
-                                  size={16}
-                                  className="text-ink-muted mx-auto"
-                                />
-                              </span>
-                              <p className="text-xs text-ink-muted">Timing</p>
-                              <p className="text-ink-strong">
-                                <FhirCodeableConceptDisplay
-                                  code={dos?.timing?.code}
-                                />
-                              </p>
-                            </div>
-                            <div className="space-y-2 bg-[var(--sunken)] p-2 rounded border border-[var(--line)] w-full text-center items-center justify-center">
-                              <span>
-                                <Syringe
-                                  size={16}
-                                  className="text-ink-muted mx-auto"
-                                />
-                              </span>
-                              <p className="text-xs text-ink-muted">Route</p>
-                              <p className="text-ink-strong">
-                                <FhirCodeableConceptDisplay code={dos?.route} />
-                              </p>
-                            </div>
-                            <div className="space-y-2 bg-[var(--sunken)] p-2 rounded border border-[var(--line)] w-full text-center items-center justify-center">
-                              <span>
-                                <Zap
-                                  size={16}
-                                  className="text-ink-muted mx-auto"
-                                />
-                              </span>
-                              <p className="text-xs text-ink-muted">As Needed</p>
-                              <p className="text-ink-strong font-bold">
-                                {renderAsNeeded(dos)}
-                              </p>
-                            </div>
-                          </div>
-                          <FieldGroup>
-                            <Field label="Instructions" value={dos.text} />
-                            <Field
-                              label="Additional Instructions"
-                              value={
-                                <FhirCodeableConceptDisplay
-                                  code={dos.additionalInstruction}
-                                  multiple={true}
-                                />
-                              }
-                            />
-                            <Field
-                              label="Patient Instructions"
-                              value={dos.patientInstruction}
-                            />
-                            <Field
-                              label="Method"
-                              value={
-                                <FhirCodeableConceptDisplay code={dos.method} />
-                              }
-                            />
-                            <Field
-                              label="Body Site"
-                              value={
-                                <FhirCodeableConceptDisplay code={dos.site} />
-                              }
-                            />
-                          </FieldGroup>
-                          <div className="space-y-2">
-                            <p className="text-destructive flex gap-2 text-lg items-center">
-                              <TriangleAlert size={18} /> Maximum Dose Limits
-                            </p>
-                            <FieldGroup>
-                              <Field
-                                label="Per period"
-                                value={
-                                  <FhirRatioDisplay
-                                    ratio={dos.maxDosePerPeriod}
-                                  />
-                                }
-                              />
-                              <Field
-                                label="Per Administration"
-                                value={
-                                  <FhirQuantityDisplay
-                                    quantity={dos.maxDosePerAdministration}
-                                  />
-                                }
-                              />
-                              <Field
-                                label="Lifetime"
-                                value={
-                                  <FhirQuantityDisplay
-                                    quantity={dos.maxDosePerLifetime}
-                                  />
-                                }
-                              />
-                            </FieldGroup>
-                          </div>
-                        </CardContent>
-                      </Card>
-                    ))
+                    medicationStatement.dosage.map((dos, index, all) => {
+                      const tiles = [
+                        { Icon: Clock, label: "How often", value: hasConcept(dos.timing?.code) ? <FhirCodeableConceptDisplay code={dos.timing?.code} /> : undefined },
+                        { Icon: Syringe, label: "How it is taken", value: hasConcept(dos.route) ? <FhirCodeableConceptDisplay code={dos.route} /> : undefined },
+                        { Icon: Zap, label: "Only when needed", value: renderAsNeeded(dos) },
+                      ].filter((tile) => tile.value !== undefined);
+                      const rows = [
+                        dos.text && <Field key="text" label="Directions" value={dos.text} />,
+                        dos.additionalInstruction?.length && (
+                          <Field key="extra" label="Extra directions" value={<FhirCodeableConceptDisplay code={dos.additionalInstruction} multiple={true} />} />
+                        ),
+                        dos.patientInstruction && <Field key="patient" label="Directions for the patient" value={dos.patientInstruction} />,
+                        hasConcept(dos.method) && <Field key="method" label="How to give it" value={<FhirCodeableConceptDisplay code={dos.method} />} />,
+                        hasConcept(dos.site) && <Field key="site" label="Body part" value={<FhirCodeableConceptDisplay code={dos.site} />} />,
+                      ].filter(Boolean);
+                      const limits = [
+                        dos.maxDosePerPeriod && <Field key="period" label="In a set time" value={<FhirRatioDisplay ratio={dos.maxDosePerPeriod} />} />,
+                        dos.maxDosePerAdministration && <Field key="once" label="At one time" value={<FhirQuantityDisplay quantity={dos.maxDosePerAdministration} />} />,
+                        dos.maxDosePerLifetime && <Field key="lifetime" label="In a lifetime" value={<FhirQuantityDisplay quantity={dos.maxDosePerLifetime} />} />,
+                      ].filter(Boolean);
+                      return (
+                        <Card key={index}>
+                          {all.length > 1 && (
+                            <CardHeader>
+                              <h5 className="text-sm font-semibold">
+                                Directions {index + 1}
+                              </h5>
+                            </CardHeader>
+                          )}
+                          <CardContent className="space-y-4">
+                            {tiles.length > 0 && (
+                              <div className="flex gap-2 w-full items-center">
+                                {tiles.map(({ Icon, label, value }) => (
+                                  <div key={label} className="space-y-2 bg-[var(--sunken)] p-2 rounded border border-[var(--line)] w-full text-center items-center justify-center">
+                                    <span>
+                                      <Icon size={16} className="text-ink-muted mx-auto" />
+                                    </span>
+                                    <p className="text-xs text-ink-muted">{label}</p>
+                                    <p className="text-ink-strong">{value}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {rows.length > 0 && <FieldGroup>{rows}</FieldGroup>}
+                            {limits.length > 0 && (
+                              <div className="space-y-2">
+                                <p className="text-destructive flex gap-2 text-lg items-center">
+                                  <TriangleAlert size={18} /> Do not take more than
+                                </p>
+                                <FieldGroup>{limits}</FieldGroup>
+                              </div>
+                            )}
+                          </CardContent>
+                        </Card>
+                      );
+                    })
                   ) : (
                     <p className="text-sm text-secondary italic">
-                      No dosage instructions recorded
+                      No directions recorded
                     </p>
                   )}
                 </div>
@@ -317,7 +272,7 @@ export const FhirMedicationStatementDisplay: React.FC<
                     }
                   />
                   <Field
-                    label="Based On"
+                    label="Based on"
                     value={
                       <FhirReferenceDisplay
                         references={medicationStatement.basedOn}

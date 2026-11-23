@@ -2,13 +2,12 @@ import { QueueKindChip } from "./QueueKindChip.tsx";
 import "./PatientQueue.css";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CheckCircle2, ChevronRight } from "lucide-react";
+import { ChevronRight, ListTodo } from "lucide-react";
 import { usePatientQueue, usePatientQueueStatus, queueTotal } from "./usePatientQueue.ts";
 import { LIST_ROUTE_FOR_KIND, type QueueTierView, type RankedItem } from "./patientQueue.ts";
 import { EmptyState } from "../../../components/ui/empty-state.tsx";
 import { OrgBadge } from "../../../components/ui/org-badge.tsx";
 import { DueLine } from "../../../components/ui/row-meta.tsx";
-import PatientAppointmentDialog from "../../../components/appointments/PatientAppointmentDialog.tsx";
 import PatientMessageDialog from "../../../components/messages/PatientMessageDialog.tsx";
 import PatientTaskDialog from "../../../components/tasks/PatientTaskDialog.tsx";
 import PatientReferralDialog from "../../../components/tasks/PatientReferralDialog.tsx";
@@ -48,7 +47,6 @@ const ACTION_LABEL: Record<RankedItem["kind"], string> = {
   form: "Start form",
   message: "Read message",
   payment: "Pay now",
-  appointment: "View appointment",
 };
 
 /*
@@ -79,9 +77,6 @@ const Card = ({
   onOpen,
 }: {
   item: RankedItem;
-  // The WHOLE item, not just what it opens. The row already renders the practice and the practitioner,
-  // and the dialog it opens has fields for both - passing only `opens` was how the detail ended up
-  // saying less than the row that opened it.
   onOpen: (item: RankedItem) => void;
 }) => {
   const navigate = useNavigate();
@@ -124,28 +119,7 @@ const Card = ({
       <div className="pointer-events-none relative z-10 flex items-start gap-2">
         <div className="ahr-queue-item-body min-w-0 flex-1">
           <div className="flex items-start gap-[7px]">
-            {/* 🚨 `aria-label` IS THE HEADING'S NAME, AND WITHOUT IT THE MARK BECOMES PART OF IT.
-                The `promoted` span below sits INSIDE this h4, so the heading's computed accessible
-                name was "<title> promoted" - a heading named a thing that does not exist, which is
-                Spencer's own "name the thing" rule broken by a decoration. Caught by the Captain
-                2026-09-09 against `patientQueue.render`, and the TEST was right.
-                ⚖️ WHY THE LABEL RATHER THAN MOVING THE SPAN OUT: this h4 is `flex-1` inside the row,
-                which is what makes a long title truncate instead of shoving the chevron off the end.
-                Lifting the mark to a sibling makes it a flex item and parks it against the right
-                edge, away from the words it qualifies - a different design from the one that was
-                approved. The label fixes the name and leaves the layout alone.
-                📌 The mark is NOT `aria-hidden`: it stays in the row's content, so a reader moving
-                through the row still meets the word. It is only excluded from the HEADING's name. */}
-            <h4 className="ak-card__title min-w-0 flex-1" aria-label={item.title}>
-              {item.title}
-              {item.promoted && (
-                // A MARK, not a count: counting a neglected item is not surfacing it. This says the
-                // queue raised it, which is a different fact from its own deadline arriving.
-                <span className="ak-card__status ahr-row-status--attention ml-2">
-                  promoted
-                </span>
-              )}
-            </h4>
+            <h4 className="ak-card__title min-w-0 flex-1">{item.title}</h4>
           </div>
 
           {/* Always shown, never inferred. A patient at three practices gets messages, bills and
@@ -173,8 +147,7 @@ const Card = ({
               above the title it competes with the title for the first thing read, and the title is what
               tells the patient which item this is.
                It also carries urgency now that the Now / Before end of day / This week bands are gone —
-              this is the only thing on the row that says when, so a row without one says nothing at all.
-              Amber, per the drawing: the same tone `promoted` uses, because both mean "look at this one". */}
+              this is the only thing on the row that says when, so a row without one says nothing at all. */}
           {item.dueLine && (
             <p className="ahr-queue-item-due"><DueLine text={item.dueLine} /></p>
           )}
@@ -203,13 +176,6 @@ const Card = ({
     </div>
   );
 };
-
-/** A queue read failed. Said beside what did load, too, so a partial list never passes for a whole one. */
-const CouldNotCheck = ({ className = "" }: { className?: string }) => (
-  <p className={`${className} ak-status-line ak-status-line--error`} role="alert">
-    We couldn&rsquo;t check what needs you just now. Please reload to try again.
-  </p>
-);
 
 /**
  * `setupBannerOffersItems` - THE BANNER ABOVE IS ALREADY ASKING THE PATIENT FOR SOMETHING.
@@ -253,6 +219,13 @@ export const PatientQueueView = ({
     </p>
   ) : null;
   const queueStatus = usePatientQueueStatus();
+  const readNote = queueStatus.loading ? (
+    <p className="ak-status-line" role="status">Checking what needs you…</p>
+  ) : queueStatus.failed ? (
+    <p className="ak-status-line ak-status-line--error" role="alert">
+      We couldn&rsquo;t check what needs you just now. Please reload to try again.
+    </p>
+  ) : null;
   const tasksNote = queueStatus.incomplete && !queueStatus.failed ? (
     <div role="status" className="ak-status-line flex flex-wrap items-center gap-2" data-testid="queue-tasks-may-be-incomplete">
       <span>Some recent changes may not show yet.</span>
@@ -330,14 +303,6 @@ export const PatientQueueView = ({
   // close the open task and the "saved" message it is showing.
   const dialogs = (
     <>
-        <PatientAppointmentDialog
-          open={opened?.opens?.kind === "appointment"}
-          onOpenChange={(next) => !next && setOpened(undefined)}
-          appointment={opened?.opens?.kind === "appointment" ? opened.opens.appointment : undefined}
-          practitionerName={opened?.practitionerName}
-          organizationName={opened?.organizationName}
-        />
-
         <PatientMessageDialog
           open={opened?.opens?.kind === "message"}
           onOpenChange={(next) => !next && setOpened(undefined)}
@@ -382,20 +347,18 @@ export const PatientQueueView = ({
               the banner says something does."*
               ⇒ It still says what IS true of this queue - nothing from the care team is waiting - and
               stops claiming the patient has nothing to do, which is the banner's answer to give. */}
-          {queueStatus.loading ? (
-            <p className="ak-status-line py-6">Checking what needs you…</p>
-          ) : queueStatus.failed ? (
-            <CouldNotCheck className="py-6" />
+          {readNote ? (
+            <div className="py-6">{readNote}</div>
           ) : tasksNote ? (
             <div className="py-6">{tasksNote}</div>
           ) : (
           <EmptyState
-            icon={CheckCircle2}
-            title={setupBannerOffersItems ? "Your setup steps are above" : "Nothing needs you yet"}
+            icon={ListTodo}
+            title={setupBannerOffersItems ? "Your setup steps are above" : "No items in this list yet"}
             description={
               setupBannerOffersItems
-                ? "Nothing from your care team is waiting. Finish the setup steps above."
-                : "When your care team needs something — a form to fill in, a message to answer, a bill to pay — it will show up here."
+                ? "Finish the setup steps above."
+                : "Forms to fill in, messages to answer and bills to pay appear here."
             }
             action={
               // A signed-in 12-17 patient has no messaging (18+), so the empty state offers nothing.
@@ -457,7 +420,7 @@ export const PatientQueueView = ({
           heading, and a heading can be scrolled past. */}
       {/* `ahr-queue-list` owns the spacing and the card edge now - see PatientQueue.css. The
           utility gap came off with the border it was compensating for. */}
-      {queueStatus.failed && <CouldNotCheck />}
+      {readNote}
       {tasksNote}
       {packetNote}
 

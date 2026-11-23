@@ -81,11 +81,14 @@ export const noShowUnavailableReason = (
   if (!Number.isFinite(start)) return undefined;
 
   return start > now.getTime()
-    ? "not until the appointment time has passed"
+    ? "available at the scheduled time"
     : undefined;
 };
 
 const ARRIVAL_OPTIONS = new Set<ReceptionistAppointmentStatus>(["arrived-on-time", "arrived-late"]);
+
+export const isCheckInStatus = (status?: ReceptionistAppointmentStatus): boolean =>
+  status !== undefined && ARRIVAL_OPTIONS.has(status);
 
 export const isCancelledStatusChange = (appointment: Appointment, option: ReceptionistAppointmentStatus): boolean =>
   appointment.status === "cancelled" && option !== "cancelled";
@@ -108,16 +111,16 @@ export const arrivalDayUnavailableReason = (
   timeZone: string | null | undefined,
   now: Date = new Date(),
 ): string | undefined => {
-  if (!ARRIVAL_OPTIONS.has(option) && option !== "fulfilled") return undefined;
+  if (!isCheckInStatus(option) && option !== "fulfilled") return undefined;
   // A visit cannot be completed before its own time, arrived or not: a desk click would close one that has not happened.
   if (option === "fulfilled" && appointment.start) {
     const begins = Date.parse(appointment.start);
-    if (Number.isFinite(begins) && begins > now.getTime()) return "not until the appointment time";
+    if (Number.isFinite(begins) && begins > now.getTime()) return "available at the scheduled time";
   }
   // Nobody is late before their visit has begun.
   if (option === "arrived-late" && appointment.start) {
     const begins = Date.parse(appointment.start);
-    if (Number.isFinite(begins) && begins > now.getTime()) return "not until the appointment time has passed";
+    if (Number.isFinite(begins) && begins > now.getTime()) return "available at the scheduled time";
   }
   if (appointment.status === "arrived" || appointment.status === "checked-in") return undefined;
   if (!appointment.start || !timeZone) return undefined;
@@ -127,7 +130,7 @@ export const arrivalDayUnavailableReason = (
   const today = dayIn(now, timeZone);
   if (!visitDay || !today || visitDay === today) return undefined;
   if (option === "fulfilled") {
-    return start.getTime() > now.getTime() ? "not until the appointment day" : undefined;
+    return start.getTime() > now.getTime() ? "available on the visit day" : undefined;
   }
   return "only on the day of the appointment";
 };

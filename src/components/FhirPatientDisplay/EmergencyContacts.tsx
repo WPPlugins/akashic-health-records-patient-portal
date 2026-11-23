@@ -6,6 +6,7 @@ import { type EmergencyContactDraft } from "../../utils/patientFieldEditors";
 import { formatFhirHumanName } from "../../utils/fhirHumanName";
 import { getFirstContactPointBySystem } from "../../utils/fhirContactPoint";
 import { formatPhoneNumber } from "../../utils/phoneNumber";
+import { isDemographicProjection } from "../../utils/patientProjection";
 import { Input } from "../ui/input";
 import {
   findContainedPhysician,
@@ -26,6 +27,7 @@ const whoToContactOf = (patient: Patient) => ({
 interface EmergencyContactsProps {
   /** The signed-in patient is reading their own record, so the notice says "You". */
   ownRecord?: boolean;
+  isProxyView?: boolean;
   patient: Patient;
   updatePatient: SectionUpdatePatient;
   onSeen?: (patient: Patient) => void;
@@ -179,12 +181,12 @@ const whoToContactDraftOf = (patient: Patient): WhoToContactDraft => {
 };
 
 /** Emergency contacts and the primary physician, edited as one section and saved together. */
-const EmergencyContacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false, ownRecord = false }: EmergencyContactsProps) => {
+const EmergencyContacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false, ownRecord = false, isProxyView = false }: EmergencyContactsProps) => {
   const contacts = patient.contact ?? [];
   const savedPhysician = physicianToDraft(findContainedPhysician(patient));
   // Saved over the record as it is now, only while this section is as it was when editing opened; a write that
   // loses a race is read and checked again, never written over another change here. See useSectionEditor.
-  const { editing, draft, setDraft, opening, saving, error, stale, reloading, open, cancel, save, reload } = useSectionEditor<WhoToContactDraft>({
+  const { editing, draft, setDraft, opening, saving, saved: saveConfirmed, error, stale, reloading, open, cancel, save, reload } = useSectionEditor<WhoToContactDraft>({
     patient,
     pick: whoToContactOf,
     draftOf: whoToContactDraftOf,
@@ -215,9 +217,11 @@ const EmergencyContacts = ({ patient, updatePatient, onSeen, submitting, readOnl
       title="Who to contact"
       icon={<HeartPulse aria-hidden="true" />}
       patientId={patient.id}
-      canEdit={!readOnly && !submitting}
+      // A practice without the patient's consent sees these but cannot change them; the server keeps the stored ones.
+      canEdit={!readOnly && !submitting && !isDemographicProjection(patient)}
       editing={editing}
       saving={saving}
+      saved={saveConfirmed}
       error={error}
       stale={stale}
       reloading={reloading}
@@ -238,7 +242,7 @@ const EmergencyContacts = ({ patient, updatePatient, onSeen, submitting, readOnl
             </ProfileField>
           </ProfileRow>
           <ProfileRow>
-            <ProfileField label="Your primary physician" value={formatPhysician(savedPhysician, formatPhoneNumber)} />
+            <ProfileField label={isProxyView ? "Primary physician" : "Your primary physician"} value={formatPhysician(savedPhysician, formatPhoneNumber)} />
           </ProfileRow>
         </ProfileRows>
       }

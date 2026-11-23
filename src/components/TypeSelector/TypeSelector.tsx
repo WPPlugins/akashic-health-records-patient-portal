@@ -10,6 +10,7 @@ interface TypeSelectorProps {
     context: string;
     options: CustomSelectOption[];
     required?: boolean;
+    requiredMessage?: string;
     disabled?: boolean;
     onChange?: (value: string) => void;
 }
@@ -19,6 +20,7 @@ const TypeSelector: React.FC<TypeSelectorProps> = ({
                                                        context,
                                                        options,
                                                        required = false,
+                                                       requiredMessage,
                                                        disabled = false,
                                                        onChange
                                                    }) => {
@@ -36,7 +38,8 @@ const TypeSelector: React.FC<TypeSelectorProps> = ({
                         control={control}
                         rules={{ required: required }}
                         render={({ field }) => (
-                            <CustomSelectControl
+                            <div ref={element => field.ref(element?.querySelector('button[role="combobox"]') ?? null)}>
+                                <CustomSelectControl
                                                  label={label}
                                                  options={allOptions}
                                                  disabled={disabled}
@@ -49,11 +52,12 @@ const TypeSelector: React.FC<TypeSelectorProps> = ({
                                                          onChange(selectedKey as string);
                                                      }
                                                  }}/>
+                            </div>
                         )}/>
 
             {getNestedError(errors, context) && (
                 <DismissibleAlert status="error">
-                    {label} is required
+                    {requiredMessage ?? `${label} is required`}
                 </DismissibleAlert>
             )}
         </>

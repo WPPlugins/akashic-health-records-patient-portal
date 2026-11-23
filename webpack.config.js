@@ -49,7 +49,21 @@ export default {
         ...(defaultConfig.plugins ?? []).map((plugin) => plugin instanceof MiniCSSExtractPlugin
             ? new MiniCSSExtractPlugin({ ...plugin.options, chunkFilename: '[id].[contenthash].css' })
             : plugin),
-        new webpack.DefinePlugin({ AKASHIC_STACK: JSON.stringify(stack), AKASHIC_CLIENT_VERSION: JSON.stringify(clientVersion) }),
+        new webpack.DefinePlugin({
+            AKASHIC_STACK: JSON.stringify(stack),
+            AKASHIC_CLIENT_VERSION: JSON.stringify(clientVersion),
+            AKASHIC_STEDI_MOCK_ENROLLMENT_ENABLED: JSON.stringify(process.env.AKASHIC_STEDI_MOCK_ENROLLMENT_ENABLED === 'true'),
+            AKASHIC_STEDI_TEST_FIXTURE: JSON.stringify({
+                organizationId: stack === 'staging' ? process.env.AKASHIC_STEDI_TEST_ORGANIZATION_ID : undefined,
+                coverageId: stack === 'staging' ? process.env.AKASHIC_STEDI_TEST_COVERAGE_ID : undefined,
+                claim: stack === 'staging' ? {
+                    invoiceId: process.env.AKASHIC_STEDI_TEST_INVOICE_ID,
+                    visitId: process.env.AKASHIC_STEDI_TEST_VISIT_ID,
+                    lineIds: process.env.AKASHIC_STEDI_TEST_CLAIM_LINE_IDS,
+                    primaryConditionId: process.env.AKASHIC_STEDI_TEST_PRIMARY_CONDITION_ID,
+                } : undefined,
+            }),
+        }),
         // The stack this bundle talks to, for PHP: publishing authority is asked of that stack only.
         {
             apply(compiler) {

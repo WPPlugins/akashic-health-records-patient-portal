@@ -16,6 +16,7 @@ import { useFhirTaskTargetedBroadcast } from '../../../../../../hooks';
 import { useArchive } from '../../../../../../hooks/useArchive';
 import ArchiveConfirmModal from '../../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
 import { describeFetchFailure, describeWriteFailure } from '../../../../../../utils/fetchFailureMessage';
+import { isDiagnosticOrderTask, isFrontDeskWorkspace } from '../../../../../../utils/deskDiagnosticTasks';
 
 interface PatientTaskPageProps {
     // When embedded in a modal: the task id + a back-to-list handler. Absent = routed mode (useParams/navigate).
@@ -33,7 +34,9 @@ const PatientTaskPage = ({ taskId: propTaskId, onExit }: PatientTaskPageProps = 
         if (onExit) onExit();
         else navigate('..', { relative: 'path' });
     };
-    const { currentUser, userRole, USER_ROLES, wpOrganization } = useAuthServiceContext();
+    const auth = useAuthServiceContext();
+    const { currentUser, userRole, USER_ROLES, wpOrganization } = auth;
+    const frontDesk = isFrontDeskWorkspace(auth);
     const { patientState, encounterState } = usePatientServiceContext();
     const {
         fetchTask,
@@ -49,12 +52,14 @@ const PatientTaskPage = ({ taskId: propTaskId, onExit }: PatientTaskPageProps = 
     const [submitting, setSubmitting] = useState(false);
     const [success, setSuccess] = useState<string | undefined>();
     const [error, setError] = useState<string | undefined>();
-    const [task, setTask] = useState<Task | undefined>();
+    const [loaded, setLoaded] = useState<{ task: Task; desk: boolean }>();
+    const task = loaded?.desk === frontDesk && loaded.task.id === taskId ? loaded.task : undefined;
     const [loadFailure, setLoadFailure] = useState<string | undefined>();
 
     const archive = useArchive((reason, note) => archiveTask(task!, reason, note));
 
     const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
+    const readOnly = isPatient || (frontDesk && task !== undefined && isDiagnosticOrderTask(task));
     const isNew = taskId === 'new';
     const spacerMargin = '24px';
 
@@ -93,45 +98,50 @@ const PatientTaskPage = ({ taskId: propTaskId, onExit }: PatientTaskPageProps = 
 
     const init = useCallback((task: Task) => {
         reset(transformFromFhirTask(task));
-        setTask(task);
-    }, [transformFromFhirTask]);
+        setLoaded({ task, desk: frontDesk });
+    }, [transformFromFhirTask, frontDesk]);
 
     useFhirTaskTargetedBroadcast({
         task,
         taskId,
+        recheckOnOpen: false,
         onUpdate: init,
         onDelete: exit
     });
 
     useEffect(() => {
+        let active = true;
         const loadTask = async () => {
-            if (isNew || task) return;
+            if (isNew || !taskId || task?.id === taskId) return;
 
             const foundTask = tasksList?.find(t => t.id === taskId);
 
-            if (foundTask) {
+            if (!frontDesk && foundTask) {
                 init(foundTask);
                 return;
             }
 
             setLoading(true);
+            setLoadFailure(undefined);
 
             try {
-                const fetchedTask = await fetchTask(taskId as string);
-                init(fetchedTask);
+                const fetchedTask = await fetchTask(taskId, { fresh: frontDesk });
+                if (active) init(fetchedTask);
             } catch (err) {
+                if (!active) return;
                 console.error('Error loading task:', err);
                 setLoadFailure(describeFetchFailure(err, 'This task could not be opened'));
             } finally {
-                setLoading(false);
+                if (active) setLoading(false);
             }
         };
 
         loadTask();
-    }, [task, tasksList, taskId, fetchTask, transformFromFhirTask, init]);
+        return () => { active = false; };
+    }, [task, tasksList, taskId, fetchTask, init, isNew, frontDesk]);
 
     const onSubmit = async (data: any) => {
-        if (isPatient) return;
+        if (readOnly) return;
 
         if (!patientState) {
             setError('We could not find this patient. Try again.');
@@ -203,7 +213,7 @@ const PatientTaskPage = ({ taskId: propTaskId, onExit }: PatientTaskPageProps = 
                                 </button>
                             )}
 
-                            {!isPatient && (
+                            {!readOnly && (
                                 <button
                                     className={`btn btn-green${submitting ? ' btn-busy' : ''}`}
                                     disabled={submitting}
@@ -214,7 +224,7 @@ const PatientTaskPage = ({ taskId: propTaskId, onExit }: PatientTaskPageProps = 
                                 </button>
                             )}
 
-                            {!isNew && !isPatient && (
+                            {!isNew && !readOnly && (
                                 <button type="button"
                                         className="btn btn-green"
                                         onClick={archive.open}>
@@ -225,7 +235,7 @@ const PatientTaskPage = ({ taskId: propTaskId, onExit }: PatientTaskPageProps = 
                             {/* The record has to be able to leave the screen. Without this a
                                 patient sending it to somebody not on Akashic photographs a scrolling
                                 page or prints the browser window, navigation and all. */}
-                            {isPatient && task && <PrintRecord/>}
+                            {readOnly && task && <PrintRecord/>}
                         </AppHeader>
 
                         <ScrollableTab>
@@ -258,7 +268,7 @@ const PatientTaskPage = ({ taskId: propTaskId, onExit }: PatientTaskPageProps = 
                                     in the accessibility tree, so a screen reader still reads them as inputs,
                                     and a text range over the subtree returns an EMPTY STRING - a patient
                                     could not select or copy their own record. */}
-                                {isPatient && task ? (
+                                {readOnly && task ? (
                                     <PrintableRegion>
                                         <FhirTaskDisplay task={task}
                                                       isOpen={true}
@@ -271,7 +281,7 @@ const PatientTaskPage = ({ taskId: propTaskId, onExit }: PatientTaskPageProps = 
                             </ProfileLayoutContainer>
                         </ScrollableTab>
 
-                        {!isPatient && (
+                        {!readOnly && (
                             <ArchiveConfirmModal
                                 open={archive.isOpen}
                                 onOpenChange={(o) => { if (!o) archive.close(); }}

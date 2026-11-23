@@ -19,6 +19,7 @@ import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireO
 const BodyStructures = ({ elevated = false }: { elevated?: boolean }) => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES } = useAuthServiceContext();
+    const viewerIsPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const { loading, error, clearError, bodyStructuresList, attempted } = useFhirBodyStructures();
     const [selectedbodyStructure, setSelectedbodyStructure] = useState<BodyStructure | undefined>();
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
@@ -58,8 +59,8 @@ const BodyStructures = ({ elevated = false }: { elevated?: boolean }) => {
                     /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                     attempted={attempted}
-                    resourceLabel="body structures"
-                    emptyMessage="No body structures found."
+                    resourceLabel={viewerIsPatient ? "body areas" : "body structures"}
+                    emptyMessage={viewerIsPatient ? "No body areas recorded here yet." : "No body structures found."}
                     onDismissError={clearError}
                 />
 

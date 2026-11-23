@@ -25,6 +25,7 @@ import { isArchived } from '../../utils/archivedResource';
 import { PRE_SCAN_FILE_WORDS, SCAN_HOLD_WORDS, scanHoldOf, type ScanHold } from '../../utils/uploadScanHold';
 import { isSaveRetired, useSaveScope } from '../../utils/saveOperation';
 import { viewerEpoch, writeThroughViewer } from '../../utils/writeThroughHold';
+import { PatientDocumentFile } from './PatientDocumentFile';
 
 /**
  * AN ATTACHMENT HELD AS AN OBJECT KEY IS NOT A LINK, and this used to render it as one.
@@ -215,8 +216,11 @@ export const FhirDocumentReferenceDisplay: React.FC<FhirDocumentReferenceDisplay
                                                 link to a file elsewhere, were never scanned and stay closed. */}
                                             {content.attachment.url && !/^[a-z][a-z0-9+.-]*:/i.test(content.attachment.url) ? (
                                                 <div className="mt-3">
-                                                    <StoredAttachmentActions attachment={content.attachment}
-                                                        carrier={documentReference.id ? `DocumentReference/${documentReference.id}` : undefined} />
+                                                    {forPatient
+                                                        ? <PatientDocumentFile attachment={content.attachment} fileKey={content.attachment.url}
+                                                            carrier={documentReference.id ? `DocumentReference/${documentReference.id}` : undefined} />
+                                                        : <StoredAttachmentActions attachment={content.attachment}
+                                                            carrier={documentReference.id ? `DocumentReference/${documentReference.id}` : undefined} />}
                                                 </div>
                                             ) : (content.attachment.data || content.attachment.url) ? (
                                                 <p role="note" className="mt-3 text-sm text-muted-foreground">{PRE_SCAN_FILE_WORDS}</p>

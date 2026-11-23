@@ -143,8 +143,8 @@ const ClinicalImpressions = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel="assessments"
-                emptyMessage="No assessments found."
+                resourceLabel={viewerIsPatient ? "visit notes" : "assessments"}
+                emptyMessage={viewerIsPatient ? "No visit notes yet." : "No assessments found."}
                 onDismissError={clearError}
             />
 

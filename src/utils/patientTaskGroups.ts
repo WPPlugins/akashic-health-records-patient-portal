@@ -1,5 +1,10 @@
 import type { Appointment, Task } from 'fhir/r4';
-import { awaitsUnresolvedNextAppointment, resolveTaskAppointment } from '../services/TaskService.tsx';
+import {
+  awaitsUnresolvedNextAppointment,
+  boundNextAppointmentStart,
+  getCustomTaskDueMode,
+  resolveTaskAppointment,
+} from '../services/TaskService.tsx';
 
 /**
  * THE PATIENT'S TASK LIST GROUPS THE ITEMS THAT SHARE AN APPOINTMENT OR A DUE DATE.
@@ -45,11 +50,19 @@ const dayOf = (value: string | undefined): string | undefined => {
   return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : undefined;
 };
 
+const localDayOf = (instant: string): string => {
+  const at = new Date(instant);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+};
+
 export function groupPatientTasks(
   tasks: readonly Task[],
   appointments: readonly Appointment[],
   // Injected rather than read inside, so the ordering is testable without moving the clock.
   nowMs: number = Date.now(),
+  // As for the due line: whether a complete visit list has been read for this patient.
+  noneBookedIsKnown: boolean = true,
 ): PatientTaskGroup[] {
   const groups: PatientTaskGroup[] = [];
   const byKey = new Map<string, PatientTaskGroup>();
@@ -82,12 +95,17 @@ export function groupPatientTasks(
       continue;
     }
 
-    const day = dayOf(task.restriction?.period?.end);
+    // A next visit's time belongs to the visit, not the task, so its heading follows the due line: the stored
+    // start on the viewer's own calendar day while the visits load, and no date once a complete list lacks it.
+    const nextVisit = getCustomTaskDueMode(task) === 'next-appointment';
+    const boundStart = boundNextAppointmentStart(task, appointment, noneBookedIsKnown);
+    const day = boundStart ? localDayOf(boundStart) : nextVisit ? undefined : dayOf(task.restriction?.period?.end);
     if (day) {
       place(`date:${day}`, () => ({ key: `date:${day}`, kind: 'date', dueDate: day, tasks: [] }), task);
       continue;
     }
 
+    // A dropped stale time leaves the task owed by the next visit, as its due line says.
     if (awaitsUnresolvedNextAppointment(task, appointment)) {
       place('next-appointment', () => ({ key: 'next-appointment', kind: 'next-appointment', tasks: [] }), task);
       continue;

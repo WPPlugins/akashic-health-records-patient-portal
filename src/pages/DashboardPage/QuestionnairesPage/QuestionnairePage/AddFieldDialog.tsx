@@ -7,7 +7,9 @@ import { SelectControl } from '../../../../components/ui/select-control';
 import { CheckboxControl } from '../../../../components/ui/checkbox-control';
 import { LoincSearch } from '../../../../components';
 import FieldTypeAssist from '../../../../components/FieldTypeAssist/FieldTypeAssist';
+import type { FieldTypeMatch } from '../../../../services/FieldTypeSuggestionService';
 import type { ExtendedQuestionnaireItem, IValueSet } from '../../../../services';
+import { standardQuestionLabel } from '../../../../utils/standardQuestionLabel';
 import { ANSWER_TYPE_LABELS, buildNewField, isChoiceFieldType, NAMED_FIELD_TYPES, namedFieldType } from './builderFields';
 
 export interface LoincSelection {
@@ -22,6 +24,7 @@ interface Props {
     /** The group the field joins, when it is added inside one. */
     destination?: string;
     itemControls: IValueSet[];
+    initialType?: string;
     onAdd: (field: ExtendedQuestionnaireItem) => void;
     /** `intoDestination` false puts the import at the end of the form, outside every group. */
     onImport: (selection: LoincSelection, intoDestination: boolean) => void;
@@ -29,6 +32,9 @@ interface Props {
 }
 
 const typeLabel = (type: string) => ANSWER_TYPE_LABELS[type] ?? type;
+
+const hasLibraryChoices = (item: ExtendedQuestionnaireItem) =>
+    Boolean(item.answerOption?.length || item.answerValueSet);
 
 const answerLabel = (value: unknown): string => {
     if (!value || typeof value !== 'object') return String(value ?? '');
@@ -57,12 +63,12 @@ const PanelStructure = ({ item }: { item: ExtendedQuestionnaireItem }) => {
 
 // One modal for a new field: basics first, then the catalogue when the author chooses manually.
 // Nothing reaches the form until Add field or a catalogue import; the X leaves the form as it was.
-const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls, onAdd, onImport, onClose }: Props) => {
-    const [step, setStep] = useState<'basics' | 'manual' | 'review'>('basics');
+const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls, initialType = 'string', onAdd, onImport, onClose }: Props) => {
+    const [step, setStep] = useState<'basics' | 'manual' | 'review' | 'confirmQuestion'>('basics');
     const [reviewing, setReviewing] = useState<LoincSelection | null>(null);
     const [insertInto, setInsertInto] = useState<'destination' | 'end'>(destination ? 'destination' : 'end');
     const [label, setLabel] = useState('');
-    const [fieldTypeKey, setFieldTypeKey] = useState('string');
+    const [fieldTypeKey, setFieldTypeKey] = useState(initialType);
     const [required, setRequired] = useState(false);
     const [help, setHelp] = useState('');
     const [choices, setChoices] = useState<string[]>(['', '']);
@@ -71,20 +77,61 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
     const [assisting, setAssisting] = useState(false);
     const [catalogue, setCatalogue] = useState<'question' | 'panel'>('question');
 
-    const type = namedFieldType(fieldTypeKey)?.type ?? 'string';
+    const currentType = namedFieldType(fieldTypeKey);
+    const type = currentType?.type ?? 'string';
+    const currentTypeLabel = currentType?.label ?? typeLabel(type);
+    const draftLabel = label.trim();
+    const changesType = reviewing !== null && reviewing.item.type !== type;
     const isQuestion = type !== 'display' && type !== 'group';
     const isChoice = isChoiceFieldType(fieldTypeKey);
+    const hasAuthoredChoices = choices.some((choice) => choice.trim() !== '');
     const needsCode = clinical && isQuestion && !code;
-    const missing = label.trim() === ''
+    const missing = draftLabel === ''
         ? 'Type a field label to add this field.'
-        : isChoice && !choices.some((choice) => choice.trim() !== '') ? 'Type at least one answer choice to add this field.' : undefined;
+        : isChoice && !hasAuthoredChoices ? 'Type at least one answer choice to add this field.' : undefined;
     const complete = !missing && !needsCode;
 
-    // A standard question picked from the catalogue keeps the wording, help and required state the author typed.
-    const withAuthorWording = (selection: LoincSelection): LoincSelection => {
-        const text = label.trim();
-        if (!text) return selection;
-        return { ...selection, item: { ...selection.item, text, required, ...(help.trim() ? { help: help.trim() } : {}) } };
+    const suggestedType = (match: FieldTypeMatch) => {
+        if (match.answerType === 'choice' && (fieldTypeKey === 'boolean' || isChoice)) return undefined;
+        return NAMED_FIELD_TYPES.find((named) => named.type === match.answerType && !named.itemControl)
+            ?? NAMED_FIELD_TYPES.find((named) => named.type === match.answerType);
+    };
+
+    const replacesFieldLabel = (item: ExtendedQuestionnaireItem) =>
+        draftLabel !== '' && hasLibraryChoices(item) && draftLabel !== item.text?.trim();
+
+    const importStandardQuestion = (selection: LoincSelection) => {
+        const item = selection.item;
+        onImport({
+            ...selection,
+            item: draftLabel ? {
+                ...item,
+                text: hasLibraryChoices(item) ? item.text : draftLabel,
+                required,
+                ...(help.trim() ? { help: help.trim() } : {}),
+            } : item,
+        }, true);
+    };
+
+    const pickStandardField = (selection: LoincSelection) => {
+        if (selection.type === 'group') {
+            setReviewing(selection);
+            setStep('review');
+        } else if (selection.item.type === type && isChoice && hasAuthoredChoices) {
+            keepFieldType(selection);
+        } else if (selection.item.type !== type || replacesFieldLabel(selection.item)) {
+            setReviewing(selection);
+            setStep('confirmQuestion');
+        } else {
+            importStandardQuestion(selection);
+        }
+    };
+
+    const keepFieldType = (selection: LoincSelection) => {
+        if (!label.trim()) setLabel(selection.item.text ?? '');
+        setCode(selection.item.code?.[0]);
+        setReviewing(null);
+        setStep('basics');
     };
 
     const add = () => {
@@ -96,7 +143,7 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
         <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
             <DialogContent className="ak-dialog max-w-none flex flex-col gap-0 p-0">
                 <DialogHeader className="ak-overlay__header border-b border-border">
-                    <DialogTitle>{step === 'review' ? 'Review selected questions' : step === 'manual' ? 'Choose a standard field' : 'Add field'}</DialogTitle>
+                    <DialogTitle>{step === 'review' ? 'Review selected questions' : step === 'manual' || step === 'confirmQuestion' ? 'Choose a standard field' : 'Add field'}</DialogTitle>
                     <DialogDescription>
                         {formTitle} &middot; New field{destination ? ` in ${destination}` : ''}
                     </DialogDescription>
@@ -151,8 +198,12 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
 
                         {code && (
                             <div className="flex flex-wrap items-center gap-2">
-                                <div className="ak-body">Standard question: {code.display}
-                                    <details className="ak-field-help"><summary>Code details</summary>LOINC {code.code}</details>
+                                <div className="ak-body">Standard question: {standardQuestionLabel(code.display ?? '')}
+                                    <details className="ak-field-help">
+                                        <summary>Code details</summary>
+                                        {code.display && standardQuestionLabel(code.display) !== code.display && <p>{code.display}</p>}
+                                        <p>LOINC {code.code}</p>
+                                    </details>
                                 </div>
                                 <button type="button" className="btn btn-blue-ghost-sm" onClick={() => { setCode(undefined); setUnit(undefined); }}>
                                     Remove
@@ -162,23 +213,33 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
 
                         {isQuestion && (
                             <div className="ak-notice flex flex-col gap-2">
-                                <h3 className="ak-section-title">Find the right standard field</h3>
+                                <h3 className="ak-section-title">Question library</h3>
                                 <p className="ak-body">
-                                    Get suggestions for the answer format and a standard question, or choose one
-                                    yourself. Review your choice before adding it.
+                                    Use the field label to find an answer format and a matching question, or browse the library.
                                 </p>
+                                {needsCode && <p className="ak-field-help" role="status">Choose a standard question before adding this field.</p>}
                                 <div className="flex flex-wrap gap-2">
                                     <button type="button" className="btn btn-blue" disabled={label.trim() === ''} onClick={() => setAssisting(true)}>
-                                        Get suggestions
+                                        Suggest a type and question
                                     </button>
                                     <button type="button" className="btn btn-blue-ghost" onClick={() => setStep('manual')}>
-                                        Choose manually
+                                        Browse question library
                                     </button>
                                 </div>
                             </div>
                         )}
 
                         <p className="ak-field-help">The X closes this setup without adding the field. Your existing form is unchanged.</p>
+                    </div>
+                ) : step === 'confirmQuestion' && reviewing ? (
+                    <div className="ak-overlay__body flex flex-col gap-3">
+                        <p className="ak-section-title">
+                            {changesType ? `Change ${currentTypeLabel} to ${typeLabel(reviewing.item.type)}?` : 'Use this library question?'}
+                        </p>
+                        <p className="ak-body">{standardQuestionLabel(reviewing.item.text ?? '')}</p>
+                        {replacesFieldLabel(reviewing.item) && (
+                            <p className="ak-field-help">Using this question replaces your field label and adds the library’s answer choices.</p>
+                        )}
                     </div>
                 ) : step === 'review' && reviewing ? (
                     <div className="ak-overlay__body flex max-h-[60vh] min-h-0 flex-col gap-4 overflow-y-auto">
@@ -213,20 +274,29 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
                                          label={catalogue === 'question' ? 'questions' : 'questionnaire panels'}
                                          type={catalogue}
                                          reviewPanels
-                                         onSelectItem={(selection: LoincSelection) => {
-                                             if (selection.type !== 'group') {
-                                                 onImport(withAuthorWording(selection), true);
-                                                 return;
-                                             }
-                                             setReviewing(selection);
-                                             setStep('review');
-                                         }}/>
+                                         onSelectItem={pickStandardField}/>
                         </div>
                     </div>
                 )}
 
                 {!(step === 'basics' && needsCode) && <DialogFooter className="ak-overlay__footer flex-row">
-                    {step === 'review' ? (
+                    {step === 'confirmQuestion' && reviewing ? (
+                        <>
+                            <button type="button" className="btn btn-blue-ghost mr-auto" onClick={() => setStep('manual')}>
+                                <ArrowLeft className="size-4" aria-hidden="true"/>
+                                Back
+                            </button>
+                            {changesType && (
+                                <button type="button" className="btn btn-blue" onClick={() => keepFieldType(reviewing)}>
+                                    Keep {currentTypeLabel}
+                                </button>
+                            )}
+                            <button type="button" className={changesType ? 'btn btn-blue-ghost' : 'btn btn-blue'}
+                                    onClick={() => importStandardQuestion(reviewing)}>
+                                {changesType ? 'Change type and use question' : 'Use library question'}
+                            </button>
+                        </>
+                    ) : step === 'review' ? (
                         <>
                             <button type="button" className="btn btn-blue-ghost mr-auto" onClick={() => setStep('manual')}>
                                 <ArrowLeft className="size-4" aria-hidden="true"/>
@@ -254,13 +324,13 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
 
             {assisting && (
                 <FieldTypeAssist fieldLabel={label.trim()}
+                                 typeChange={match => {
+                                     const next = suggestedType(match);
+                                     const current = namedFieldType(fieldTypeKey);
+                                     if (next && current && next.key !== current.key) return { from: current.label, to: next.label };
+                                 }}
                                  onAccept={(match) => {
-                                     // A coded list answer fits the Yes / no or list field the author already chose. Otherwise
-                                     // a list takes the first list presentation, since every one carries an item control.
-                                     const keepsType = match.answerType === 'choice' && (fieldTypeKey === 'boolean' || isChoice);
-                                     const suggested = keepsType ? undefined
-                                         : NAMED_FIELD_TYPES.find((named) => named.type === match.answerType && !named.itemControl)
-                                         ?? NAMED_FIELD_TYPES.find((named) => named.type === match.answerType);
+                                     const suggested = suggestedType(match);
                                      if (suggested) setFieldTypeKey(suggested.key);
                                      setCode({ system: 'http://loinc.org', code: match.code, display: match.display });
                                      setUnit(match.unit ? { system: 'http://unitsofmeasure.org', code: match.unit, display: match.unit } : undefined);

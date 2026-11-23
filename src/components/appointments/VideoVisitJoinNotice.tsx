@@ -1,4 +1,5 @@
 import React from "react";
+import { formatInstantForViewer } from "../../utils/practiceTimezone.ts";
 
 /**
  * The appointment's start, as a time of day, or "" when there isn't one worth printing.
@@ -11,7 +12,7 @@ export const timeOf = (instant: string | undefined): string => {
   if (!instant) return "";
   const parsed = new Date(instant);
   if (Number.isNaN(parsed.getTime())) return "";
-  return parsed.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return formatInstantForViewer(parsed);
 };
 
 export interface VideoVisitJoinNoticeProps {

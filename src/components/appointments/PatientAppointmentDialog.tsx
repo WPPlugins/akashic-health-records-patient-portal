@@ -1,4 +1,5 @@
 import type { Appointment } from "fhir/r4";
+import { useCallback, useMemo } from "react";
 import { CalendarDays, Clock4, MapPin, Stethoscope, Video } from "lucide-react";
 import {
   Dialog,
@@ -7,18 +8,25 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog.tsx";
-import { useFhirLocations } from "../../hooks";
+import { useFhirLocations, useFhirTasks } from "../../hooks";
+import { useAppointmentClinicians } from "../../hooks/useAppointmentClinicians";
+import { useAppointmentSites } from "../../hooks/useAppointmentSites";
 import { isVirtualLocation } from "../../utils/roomLocation.ts";
+import { APPOINTMENT_LOCATION_CHECKING, APPOINTMENT_LOCATION_NOT_LISTED, getAppointmentLocationName } from "../../utils/appointmentLocation";
+import { appointmentPracticeId } from "../../utils/appointmentPractice";
+import { resolveAppointmentPractitionerLabel } from "../../utils/appointmentParticipants";
+import { participantActor } from "../../utils/patientOrganizations";
+import { categorizePatientAppointments } from "../../utils/patientAppointmentCategorization";
 import {
   appointmentLocationId,
   formatLocationAddress,
 } from "../../utils/appointmentDirections.ts";
 import { formatDate } from "../../utils/dateUtils.ts";
-import { useFhirTasks } from "../../hooks";
 import { tasksByAppointmentId } from "../../utils/appointmentTasks.ts";
 import AppointmentTaskList from "./AppointmentTaskList.tsx";
 import PatientAppointmentActions from "./PatientAppointmentActions.tsx";
 import { VideoVisitJoinNotice, timeOf } from "./VideoVisitJoinNotice.tsx";
+import { isAwaitingPractice } from "../../utils/appointmentAwaitingPractice.ts";
 
 /**
  * A patient's appointment, opened WHERE THEY ARE. R6, and the fix for worst instance.
@@ -44,8 +52,6 @@ export interface PatientAppointmentDialogProps {
   appointment: Appointment | undefined;
   /** Resolved by the caller, which already has the practitioner records loaded. */
   practitionerName?: string;
-  /** The practice's own name, used only as the fallback `getAppointmentLocationName` already applies. */
-  organizationName?: string;
 }
 
 
@@ -63,34 +69,48 @@ export interface PatientAppointmentDialogProps {
 const AppointmentDetail = ({
   appointment,
   practitionerName,
-  organizationName,
   onOpenChange,
 }: Required<Pick<PatientAppointmentDialogProps, "onOpenChange">> & {
   appointment: Appointment;
   practitionerName?: string;
-  organizationName?: string;
 }) => {
-  const { locationsList } = useFhirLocations();
+  const locationId = appointmentLocationId(appointment);
+  const { locationsList, loading: locationsLoading } = useFhirLocations();
+  const needsPractitioner = Boolean(locationId && !locationsList?.some((site) => site.id === locationId)
+    && !appointmentPracticeId(appointment, [], locationsList ?? [])
+    && (participantActor(appointment, "Practitioner") || participantActor(appointment, "PractitionerRole")));
+  const appointments = useMemo(() => [appointment], [appointment]);
+  const { practitioners: practitionersList, legacyClinicians, loading: practitionersLoading } =
+    useAppointmentClinicians(appointments, locationsList ?? [], { loadStaff: needsPractitioner });
+  const clinicianName = practitionerName || resolveAppointmentPractitionerLabel(appointment, practitionersList, "");
+  const practiceIdOf = useCallback(
+    (visit: Appointment) => appointmentPracticeId(visit, practitionersList ?? [], locationsList ?? [], legacyClinicians),
+    [practitionersList, locationsList, legacyClinicians],
+  );
+  const { sites, pendingLocationIds } = useAppointmentSites(appointments, locationsList ?? [], practiceIdOf);
   //. `autoLoad: false` - every surface that opens this dialog already loads the patient's
   // tasks, so this reads their state rather than firing a second request that could resolve to a
   // different answer. And it is inside `AppointmentDetail`, so a CLOSED dialog still costs nothing.
   const { tasksList } = useFhirTasks({ autoLoad: false });
 
-  const locationId = appointmentLocationId(appointment);
-  const location = locationId
-    ? locationsList?.find((candidate) => candidate.id === locationId)
-    : undefined;
+  const location = locationId ? sites.find((candidate) => candidate.id === locationId) : undefined;
+  const readingPractitioner = needsPractitioner && practitionersLoading;
+  const checkingLocation = Boolean(locationId && !location && (
+    pendingLocationIds.has(locationId) || locationsLoading || readingPractitioner
+  ));
 
   // ONE FACT DECIDES BOTH HALVES: the place's own address. A telehealth Location has none ( -
   // telehealth IS a Location), so it yields no Directions without anyone asking "is this telehealth?",
   // and the same rule also covers a site nobody has finished configuring.
   // Directions itself moved into `PatientAppointmentActions` with the other two controls;
   // the ADDRESS stays here because it is content in this dialog's `<dl>`, not an action.
-  const address = formatLocationAddress(location);
   const isVideoVisit = location ? isVirtualLocation(location) : false;
+  const address = isVideoVisit ? undefined : formatLocationAddress(location);
 
-  const placeName = location?.name?.trim() || organizationName?.trim();
+  const placeName = getAppointmentLocationName(appointment, undefined, sites);
   const start = appointment?.start;
+  const upcoming = categorizePatientAppointments(appointments).upcoming.length > 0;
+  const confirmed = upcoming && !isAwaitingPractice(appointment) && appointment.status !== "waitlist";
 
   // - THIS DIALOG RESTORED A CLICK AND NOT THE CONTENT. It was added to fix (an
   // appointment click used to dump the patient on the list); before that they at least landed somewhere
@@ -123,12 +143,12 @@ const AppointmentDetail = ({
             </div>
           </div>
 
-          {practitionerName && (
+          {clinicianName && (
             <div className="flex items-start gap-2">
               <Stethoscope size={18} className="mt-0.5 shrink-0 text-secondary" aria-hidden="true" />
               <div className="min-w-0">
                 <dt className="sr-only">Who you are seeing</dt>
-                <dd>{practitionerName}</dd>
+                <dd>{clinicianName}</dd>
               </div>
             </div>
           )}
@@ -141,8 +161,11 @@ const AppointmentDetail = ({
             )}
             <div className="min-w-0">
               <dt className="sr-only">Where</dt>
-              <dd>{isVideoVisit ? "Video visit" : placeName}</dd>
-              {address && <p className="text-secondary">{address}</p>}
+              <dd>{placeName || address || (checkingLocation ? APPOINTMENT_LOCATION_CHECKING : APPOINTMENT_LOCATION_NOT_LISTED)}</dd>
+              {placeName && address && placeName !== address && <p className="text-secondary">{address}</p>}
+              {!placeName && !address && !checkingLocation && confirmed && (
+                <p className="text-secondary">Ask the practice where to go.</p>
+              )}
             </div>
           </div>
         </dl>
@@ -153,7 +176,7 @@ const AppointmentDetail = ({
             page, below the fold on a phone) while looking equally authoritative.
             ⇒ So this sets the expectation and says WHERE the button will appear, because "it will pop up"
             does not tell someone where to look. */}
-        <VideoVisitJoinNotice isVideoVisit={isVideoVisit} start={start} />
+        <VideoVisitJoinNotice isVideoVisit={isVideoVisit && confirmed} start={start} />
 
         {/* ⭐ THE NAMED LIST, not the compact count — this is where the patient ACTS on them, so each one
             is a control that opens it. The one-line "1 of 2 done" form belongs on a row that must read
@@ -168,6 +191,7 @@ const AppointmentDetail = ({
             so a patient who used it ended up holding two appointments. */}
         <PatientAppointmentActions
           appointment={appointment}
+          locations={sites}
           onClose={() => onOpenChange(false)}
         />
     </>
@@ -179,7 +203,6 @@ export const PatientAppointmentDialog = ({
   onOpenChange,
   appointment,
   practitionerName,
-  organizationName,
 }: PatientAppointmentDialogProps) => (
   <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="max-w-md">
@@ -189,7 +212,6 @@ export const PatientAppointmentDialog = ({
         <AppointmentDetail
           appointment={appointment}
           practitionerName={practitionerName}
-          organizationName={organizationName}
           onOpenChange={onOpenChange}
         />
       )}

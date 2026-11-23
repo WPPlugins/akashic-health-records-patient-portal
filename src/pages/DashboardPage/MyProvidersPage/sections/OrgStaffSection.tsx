@@ -80,7 +80,7 @@ export const OrgStaffSection = ({ orgId, organizationName, readAgain = 0 }: { or
   const own = read?.generation === generation ? read : undefined;
   const practice = organizationName || "this practice";
   return (
-    <OrgSection label="Your internal care team here">
+    <OrgSection label="Care team at this practice">
       {!own || (!own.staff && !own.failure) ? (
         <div className="flex justify-center py-6"><AppSpinner /></div>
       ) : own.failure ? (

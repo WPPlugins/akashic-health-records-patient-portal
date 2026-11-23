@@ -9,7 +9,7 @@
 // Visibility of all sub-tabs matches Billing itself (BillingPage.tsx); per-row editing inside each is
 // separately gated on canManage('billing'). The four sub-tabs are toggle buttons, pressed = primary fill,
 // as the pricing frame draws them.
-import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import FeeSchedule from './FeeSchedule';
 import FeesCatalog from './FeesCatalog';
 import InventoryCatalog from './InventoryCatalog';
@@ -24,8 +24,8 @@ const SECTIONS = [
 ] as const;
 
 const BillingCatalog = () => {
-    const [current, setCurrent] = useState<(typeof SECTIONS)[number]['value']>('services-rates');
-    const { Panel } = SECTIONS.find((section) => section.value === current) ?? SECTIONS[0];
+    const [query, setQuery] = useSearchParams();
+    const { Panel, value: current } = SECTIONS.find((section) => section.value === query.get('tab')) ?? SECTIONS[0];
 
     return (
         <div className="w-full">
@@ -36,7 +36,12 @@ const BillingCatalog = () => {
                         type="button"
                         className="btn btn-blue-ghost-sm"
                         aria-pressed={current === section.value}
-                        onClick={() => setCurrent(section.value)}
+                        onClick={() => setQuery(previous => {
+                            const next = new URLSearchParams(previous);
+                            if (section.value === SECTIONS[0].value) next.delete('tab');
+                            else next.set('tab', section.value);
+                            return next;
+                        }, { replace: true })}
                     >
                         {section.label}
                     </button>

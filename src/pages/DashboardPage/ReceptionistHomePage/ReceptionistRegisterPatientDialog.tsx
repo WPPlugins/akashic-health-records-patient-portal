@@ -44,9 +44,10 @@ import {
   type AbsenceReason,
 } from "../../../utils/patientFieldAbsence";
 import {
-  canRegisterPatient,
+  EMAIL_PATTERN,
   hasPostalAddress,
   identifiableWithoutEmail,
+  registrationFieldsToComplete,
 } from "../../../utils/registerPatientRequirements";
 import type { MatchCandidate, PatientMatchAdvice, PatientMatchInput } from "../../../services/PatientService";
 import { environment } from '../../../environments/environment';
@@ -77,6 +78,14 @@ import {
 /** A step's check that it still belongs to the opening it started in, with that opening's cancellation. */
 type Owned = (() => boolean) & { signal: AbortSignal; organizationId?: string };
 
+const REGISTRATION_PROGRESS = {
+  matching: "Checking for matches…",
+  saving: "Saving the patient record…",
+  details: "Patient record saved. Adding details…",
+  invitation: "Patient record saved. Inviting the related person…",
+  opening: "Opening the patient record…",
+};
+
 /**
  * What a surface handing this dialog a patient already knows about them.
  *
@@ -90,6 +99,7 @@ export interface RegisterPatientPrefill {
   lastName?: string;
   email?: string;
   phone?: string;
+  birthDate?: string;
   /** The reason already selected by the sending form. */
   emailAbsenceReason?: AbsenceReason;
 }
@@ -97,7 +107,8 @@ export interface RegisterPatientPrefill {
 interface ReceptionistRegisterPatientDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onRegistered: (patient: Patient) => void;
+  onRegistered: (patient: Patient, receipt?: RegistrationReceipt) => void;
+  matchOnly?: boolean;
   /**
  * Seed the form with what the receptionist already typed somewhere else.
  *
@@ -182,8 +193,6 @@ const EMPTY_FORM: RegisterForm = {
   postalCode: "",
 };
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 // The reasons a patient may have no email now live beside ABSENCE_LABEL, because a third surface - the
 // Add Patient form - needed the same list and three copies is how two front-desk screens come to offer
 // different options for one question. Imported above; the order and wording are unchanged.
@@ -238,6 +247,7 @@ export default function ReceptionistRegisterPatientDialog({
   onOpenChange,
   onRegistered,
   prefill,
+  matchOnly = false,
   scope,
 }: ReceptionistRegisterPatientDialogProps) {
   const inSandbox = useInSandbox();
@@ -259,6 +269,7 @@ export default function ReceptionistRegisterPatientDialog({
   // The registration whose outcome this owner could not confirm. Sending the same form again reuses its id, so the
   // server resumes it; a changed form waits until the desk checks it or explicitly registers a separate patient.
   const firstNameInput = useRef<HTMLInputElement>(null);
+  const matchResults = useRef<HTMLDivElement>(null);
   const unresolvedRegistration = useRef<{ id: string; body: string; owner: string } | undefined>(undefined);
   const separateRegistration = useRef(false);
   const [unresolvedChoice, setUnresolvedChoice] = useState(false);
@@ -274,8 +285,9 @@ export default function ReceptionistRegisterPatientDialog({
 
   const [form, setForm] = useState<RegisterForm>(EMPTY_FORM);
   const fieldId = useId();
-  const [submitting, setSubmitting] = useState(false);
-  const [savingDetails, setSavingDetails] = useState(false);
+  const [progress, setProgress] = useState<keyof typeof REGISTRATION_PROGRESS>();
+  const submitting = progress !== undefined;
+  const progressText = matchOnly && progress === "matching" ? "Searching…" : progress && REGISTRATION_PROGRESS[progress];
   const [error, setError] = useState<string | undefined>();
   // fix wave (Important 1b) - ALL candidates the server returned (up to MAX_CANDIDATES),
   // not just the first. `truncated` is surfaced rather than dropped: the receptionist should know
@@ -384,7 +396,7 @@ export default function ReceptionistRegisterPatientDialog({
     separateRegistration.current = false;
     setUnresolvedChoice(false);
     setRecoveryEpoch((epoch) => epoch + 1);
-    setSubmitting(false);
+    setProgress(undefined);
     setError(undefined);
     setCandidates([]);
     setTruncated(false);
@@ -410,12 +422,13 @@ export default function ReceptionistRegisterPatientDialog({
         ...(prefill?.lastName ? { lastName: prefill.lastName } : {}),
         ...(prefill?.email ? { email: prefill.email } : {}),
         ...(prefill?.phone ? { phone: prefill.phone } : {}),
+        ...(prefill?.birthDate ? { birthDate: prefill.birthDate } : {}),
         ...(prefill?.emailAbsenceReason
           ? { emailAbsenceReason: prefill.emailAbsenceReason, portalUse: "none" as const }
           : {}),
       });
       setError(undefined);
-      setSubmitting(false);
+      setProgress(undefined);
       setCandidates([]);
       setTruncated(false);
       setLinkingToken(undefined);
@@ -425,6 +438,12 @@ export default function ReceptionistRegisterPatientDialog({
     // would re-seed the form under a receptionist mid-typing; what matters is the moment it opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+  useEffect(() => {
+    const results = matchResults.current;
+    if (!open || !candidates.length || !results || probeBasis.current?.revision !== revision.current) return;
+    results.scrollIntoView?.({ block: 'start', inline: 'nearest' });
+    results.focus({ preventScroll: true });
+  }, [open, candidates]);
   const currentLane = JSON.stringify(ownerFor());
   useEffect(() => {
     if (!open) return;
@@ -485,7 +504,7 @@ export default function ReceptionistRegisterPatientDialog({
       setCandidates([]);
       setTruncated(false);
       setAdvice(undefined);
-      setSubmitting(false);
+      setProgress(undefined);
       setLinkingToken(undefined);
     }
     setForm((current) => ({ ...current, ...patch }));
@@ -527,13 +546,6 @@ export default function ReceptionistRegisterPatientDialog({
   const managed = form.portalUse === "managed";
   const designating = managed && Boolean(form.managerEmail.trim());
   const managerEmailValid = EMAIL_PATTERN.test(form.managerEmail.trim());
-  const designationReady =
-    (!managed && !designating)
-    || (designating
-      && managerEmailValid
-      && Boolean(form.managerFirstName.trim())
-      && Boolean(form.managerLastName.trim())
-      && form.managerAttested);
   const hasAddress = hasPostalAddress(form);
 
   /**
@@ -543,13 +555,31 @@ export default function ReceptionistRegisterPatientDialog({
  * Do not re-derive any part of it inline; that is how the halves drift and a receptionist learns
  * about the disagreement from a 400.
  */
-  // The designation, when one is being made, is part of what makes this form submittable - an
-  // attestation half-filled is not an attestation, and the tick is the whole of it.
-  const canSubmit = canRegisterPatient(form) && !submitting && designationReady;
+  const missingFields = registrationFieldsToComplete(form, form.portalUse !== "email");
+  if (managed && !managerEmailValid) missingFields.push("the related person’s valid email address");
+  if (designating && !form.managerFirstName.trim()) missingFields.push("the related person’s first name");
+  if (designating && !form.managerLastName.trim()) missingFields.push("the related person’s last name");
+  const needsAttestation = designating && !form.managerAttested;
+  const canFindMatch = Boolean(form.firstName.trim() && form.lastName.trim()
+    && (form.birthDate || form.email.trim() || form.phone.trim()));
+  const canSubmit = !submitting && (matchOnly ? canFindMatch : missingFields.length === 0 && !needsAttestation);
   // While possible existing records are shown, or one is being added, the choice is on the cards. The
   // footer stays shut so a second press cannot re-check and create beside an adoption. Kept apart from
   // `canSubmit`, which "Different person" still needs true to reach the create.
   const choosingAmongCandidates = candidates.length > 0 || Boolean(linkingToken);
+  const submitBlocker = recovering ? "Checking a previous registration…"
+    : unresolvedChoice ? "Choose how to handle the unconfirmed registration above."
+    : adoptionHold || holdUnreadable ? "Resolve the previous attempt to add a patient above."
+    : boundAccount ? "Find the patient’s existing record using the details above."
+    : choosingAmongCandidates || (advice !== undefined && advice !== "complete")
+      ? "Finish checking for an existing record above."
+      : undefined;
+  const fieldHelp = [
+    missingFields.length ? `To register, provide ${missingFields.join(", ")}.` : "",
+    needsAttestation ? "Confirm their authority to manage the patient’s record." : "",
+  ].filter(Boolean).join(" ");
+  const submitHelp = !matchOnly && !submitting ? submitBlocker ?? fieldHelp : undefined;
+  const submitHelpId = `${fieldId}-submit-help`;
   const identifiable = identifiableWithoutEmail(form);
 
   const buildAddress = (): Address[] | undefined => {
@@ -599,7 +629,7 @@ export default function ReceptionistRegisterPatientDialog({
     try { requireNoHeldAdoption(); } catch (heldError) { setError((heldError as Error).message); return; }
     const payload = matchPayload();
     const started = performance.now();
-    setSubmitting(true);
+    setProgress("matching");
     setAdvice(undefined);
     probeBasis.current = undefined;
     try {
@@ -609,15 +639,18 @@ export default function ReceptionistRegisterPatientDialog({
       setTruncated(result.displayLimited || result.truncated === true);
       setAdvice(result.advisory);
       probeBasis.current = { revision: revision.current, payload, started };
-      if (result.candidates.length > 0 || result.advisory !== 'complete' || boundAccount) {
-        setSubmitting(false);
+      if (matchOnly && result.advisory === 'complete' && result.candidates.length === 0) {
+        setError("We found no matching patient. Check the details and search again.");
+      }
+      if (matchOnly || result.candidates.length > 0 || result.advisory !== 'complete' || boundAccount) {
+        setProgress(undefined);
         return;
       }
     } catch {
       if (!current()) return;
       setAdvice('unavailable');
       probeBasis.current = { revision: revision.current, payload, started };
-      setSubmitting(false);
+      setProgress(undefined);
       return;
     }
     await performCreate(current);
@@ -735,7 +768,7 @@ export default function ReceptionistRegisterPatientDialog({
       if (!owner) return;
       adoptionBusy.current = true;
       linkedReadOwner.current = mine;
-      setSubmitting(true);
+      setProgress("opening");
       await holdStore.current.withLinkedHandoff(owner, held, () => fetchKnownLinked(held.patientId, owned, owner));
       if (owned()) readAdoptionHold();
     } catch {
@@ -745,7 +778,7 @@ export default function ReceptionistRegisterPatientDialog({
         linkedReadOwner.current = null;
         adoptionBusy.current = false;
       }
-      if (owned()) setSubmitting(false);
+      if (owned()) setProgress(undefined);
     }
   };
 
@@ -773,7 +806,7 @@ export default function ReceptionistRegisterPatientDialog({
     if (unresolvedRegistration.current?.id === receipt.registrationId) unresolvedRegistration.current = undefined;
     setUnresolvedChoice(false);
     toast.success([RECOVERED_REGISTRATION_COPY, ...accountLines(receipt)].join(" "));
-    onRegistered(receipt.patient);
+    onRegistered(receipt.patient, receipt);
   };
 
   // A Check runs alone: it is refused while a create or adoption is out, and publishes only if nothing started since.
@@ -814,36 +847,21 @@ export default function ReceptionistRegisterPatientDialog({
   // registration, the details, the designation, every message, the callback and the busy state belong to the
   // opening, viewer and practice it was started for. What it already wrote stands.
   const performCreate = async (current: Owned) => {
-    if (!current() || adoptionBusy.current) return;
+    if (matchOnly || !current() || adoptionBusy.current) return;
     // The bound-email panel already says this; a second line would repeat it.
-    if (boundAccount) { setSubmitting(false); setError(undefined); return; }
-    try { requireNoHeldAdoption(); } catch (heldError) { if (current()) { setError((heldError as Error).message); setSubmitting(false); } return; }
+    if (boundAccount) { setProgress(undefined); setError(undefined); return; }
+    try { requireNoHeldAdoption(); } catch (heldError) { if (current()) { setError((heldError as Error).message); setProgress(undefined); } return; }
     const organization = wpOrganization.current;
     if (!organization?.id) {
-      // Fix round 1 ( review): `performCreate` can now be reached AFTER `handleSubmit`
-      // already set `submitting` true (the match-check fallthrough), so this early return must undo
-      // that itself or the "Register Patient" button is stuck disabled behind an error message that
-      // tells the receptionist to "try again" when trying again is impossible without closing and
-      // reopening the dialog. Before this guard ran BEFORE `submitting` was ever set, so it
-      // never needed to reset anything - that invariant no longer holds now that this function has a
-      // caller (handleSubmit's fallthrough) which sets `submitting` before invoking it.
-      setSubmitting(false);
+      // The match check may already have disabled the form before reaching this guard.
+      setProgress(undefined);
       setError("We could not find your practice. Try again.");
       return;
     }
-    // NOTE (same review): the `!canSubmit` guard below does NOT need the same fix. `canSubmit` is a
-    // plain const captured by this closure at render time, not a live read of state - and every path
-    // that reaches `performCreate` already re-checks the identical `canSubmit` value first:
-    // `handleSubmit` (the only caller that sets `submitting` true beforehand) already returned at its
-    // own `if (!canSubmit) return;` before ever setting `submitting` or calling this function, so by
-    // the time this line runs in that path, `canSubmit` is guaranteed true here too (same closure,
-    // same value) - this guard cannot fire there. `handleDismissCandidate` (the only other caller)
-    // never sets `submitting` true before calling this function, so even if `canSubmit` has gone
-    // stale-false by here, nothing is stranded (see deferred item 1 in the review for the
-    // separate "silent no-op" behavior that path already has - not this bug, and not fixed here).
+    // The match-check caller has already checked this same render's `canSubmit` value.
     if (!canSubmit) return;
 
-    setSubmitting(true);
+    setProgress("saving");
     setError(undefined);
 
     try {
@@ -947,7 +965,7 @@ export default function ReceptionistRegisterPatientDialog({
       let enrichUnconfirmed = false;
 
       if (hasExtras) {
-        setSavingDetails(true);
+        setProgress("details");
         // What the write itself threw, so a failed read is never taken for a write that may have landed.
         let writeFailure: unknown;
         try {
@@ -1017,6 +1035,7 @@ export default function ReceptionistRegisterPatientDialog({
       // registration with it. The id that matters was minted by the create and cannot change.
       const registeredPatientId = created?.id;
       if (designating && registeredPatientId) {
+        setProgress("invitation");
         try {
           await submitRelatedPersonInvite(
             {
@@ -1097,7 +1116,7 @@ export default function ReceptionistRegisterPatientDialog({
         );
       }
 
-      onRegistered(finalPatient);
+      onRegistered(finalPatient, receipt);
     } catch (err) {
       console.error("Failed to register patient:", err);
       if (!current()) return;
@@ -1127,8 +1146,7 @@ export default function ReceptionistRegisterPatientDialog({
         );
       }
     } finally {
-      if (current()) setSubmitting(false);
-      setSavingDetails(false);
+      if (current()) setProgress(undefined);
     }
   };
 
@@ -1143,25 +1161,27 @@ export default function ReceptionistRegisterPatientDialog({
         }}
       >
         <DialogHeader className="ahr-reg__head">
-          <DialogTitle>Register a new patient</DialogTitle>
+          <DialogTitle>{matchOnly ? "Find an existing patient" : "Register a new patient"}</DialogTitle>
           {/* The deck draws no line under the title; each portal answer says what follows from it. */}
           <DialogDescription className="sr-only">
             {/* The standing description made the same claim unconditionally, and it is on screen
                 the whole time the receptionist is deciding. It now says what is true before the
                 answer is given, and the email field's own help text says what follows from it. */}
-            Create a patient record. {inSandbox ? SANDBOX_NO_SEND : 'If you enter an email, the patient receives sign-in instructions.'} You can fill in the remaining details later.
+            {matchOnly ? "Check the patient's details to find their existing record." : (
+              <>Create a patient record. {inSandbox ? SANDBOX_NO_SEND : 'If you enter an email, the patient receives sign-in instructions.'} You can fill in the remaining details later.</>
+            )}
           </DialogDescription>
         </DialogHeader>
 
         <div className="ak-overlay__body ahr-reg__body">
-          <RegistrationRecoveryPanel
+          {!matchOnly && <RegistrationRecoveryPanel
             key={recoveryEpoch}
             disabled={submitting || Boolean(linkingToken) || recovering}
             load={loadRegistrations}
             check={checkRegistration}
             onRecovered={handleRecovered}
-          />
-          {unresolvedChoice && unresolvedRegistration.current && (
+          />}
+          {!matchOnly && unresolvedChoice && unresolvedRegistration.current && (
             <div role="alert" className="ahr-reg__matches">
               <p>Your last registration was not confirmed, and this form has changed since. It may already have created that patient.</p>
               <button type="button" className="btn btn-blue" disabled={submitting || recovering}
@@ -1198,13 +1218,13 @@ export default function ReceptionistRegisterPatientDialog({
                   ? 'We could not check for existing records. There may be a match.'
                   : 'We could not check every existing record. There may be other matches.'}</p>
               <button type="button" className="btn btn-blue" disabled={submitting || Boolean(linkingToken)} onClick={retryMatching}>Retry matching</button>
-              <button type="button" className="btn btn-blue" disabled={!canSubmit || Boolean(linkingToken) || candidates.some((candidate) => candidate.sameAccount === true)} onClick={() => void handleDismissCandidates()}>
+              {!matchOnly && <button type="button" className="btn btn-blue" disabled={!canSubmit || Boolean(linkingToken) || candidates.some((candidate) => candidate.sameAccount === true)} onClick={() => void handleDismissCandidates()}>
                 Continue registration
-              </button>
+              </button>}
             </div>
           )}
           {candidates.length > 0 && (
-            <div className="ahr-reg__matches">
+            <div className="ahr-reg__matches" ref={matchResults} tabIndex={-1} role="group" aria-label="Possible matches">
               {candidates.map((c, index) => (
                 <DuplicateCandidateCard
                   key={c.candidateToken}
@@ -1212,7 +1232,7 @@ export default function ReceptionistRegisterPatientDialog({
                   position={candidates.length > 1 ? `${index + 1} of ${candidates.length}` : undefined}
                   onLink={() => handleLink(c)}
                   onDismiss={handleDismissCandidates}
-                  allowCreate={!boundAccount && !candidates.some((candidate) => candidate.sameAccount === true)}
+                  allowCreate={!matchOnly && !boundAccount && !candidates.some((candidate) => candidate.sameAccount === true)}
                   // Every card locks while any link is in flight, so no sibling's "Different person" can fire
                   // performCreate() mid-link; the idle cards' Link also reads as linking, which is true of the hold.
                   linking={Boolean(linkingToken)}
@@ -1232,7 +1252,32 @@ export default function ReceptionistRegisterPatientDialog({
             </div>
           )}
 
-          <div className="ahr-reg__form">
+          {matchOnly ? (
+            <div className="ahr-reg__form">
+              <div className="ahr-reg__pair">
+                <Field label="First name" required htmlFor={`${fieldId}-match-first`}>
+                  <Input id={`${fieldId}-match-first`} value={form.firstName} readOnly={Boolean(prefill?.firstName)}
+                    onChange={event => set({ firstName: event.target.value })} disabled={submitting} />
+                </Field>
+                <Field label="Last name" required htmlFor={`${fieldId}-match-last`}>
+                  <Input id={`${fieldId}-match-last`} value={form.lastName} readOnly={Boolean(prefill?.lastName)}
+                    onChange={event => set({ lastName: event.target.value })} disabled={submitting} />
+                </Field>
+              </div>
+              <Field label="Date of birth" htmlFor={`${fieldId}-match-birth`}>
+                <Input id={`${fieldId}-match-birth`} type="date" value={form.birthDate} readOnly={Boolean(prefill?.birthDate)}
+                  onChange={event => set({ birthDate: event.target.value })} disabled={submitting} />
+              </Field>
+              <Field label="Email" htmlFor={`${fieldId}-match-email`}>
+                <Input id={`${fieldId}-match-email`} type="email" value={form.email}
+                  onChange={event => set({ email: event.target.value })} disabled={submitting} />
+              </Field>
+              <Field label="Phone" htmlFor={`${fieldId}-match-phone`}>
+                <Input id={`${fieldId}-match-phone`} type="tel" value={form.phone}
+                  onChange={event => set({ phone: event.target.value })} disabled={submitting} />
+              </Field>
+            </div>
+          ) : <div className="ahr-reg__form">
             <div className="ahr-reg__pair">
               <Field label="First name" required htmlFor={`${fieldId}-first-name`}>
                 <Input
@@ -1515,7 +1560,7 @@ export default function ReceptionistRegisterPatientDialog({
                 </div>
               </div>
             </Field>
-          </div>
+          </div>}
         </div>
 
         <div className="ak-overlay__footer ahr-reg__foot">
@@ -1525,13 +1570,16 @@ export default function ReceptionistRegisterPatientDialog({
               {error}
             </div>
           )}
+          {submitHelp && <p className="ahr-reg__note w-full" id={submitHelpId}>{submitHelp}</p>}
+          <span role="status" className="sr-only">{progressText}</span>
           <button
             type="button"
             className="btn btn-blue"
             onClick={() => void handleSubmit()}
-            disabled={!canSubmit || recovering || unresolvedChoice || choosingAmongCandidates || Boolean(adoptionHold) || holdUnreadable || boundAccount || (advice !== undefined && advice !== 'complete')}
+            disabled={!canSubmit || Boolean(submitBlocker)}
+            aria-describedby={submitHelp ? submitHelpId : undefined}
           >
-            {submitting ? (savingDetails ? "Saving details…" : "Registering…") : "Register Patient"}
+            {progressText ?? (matchOnly ? "Find patient" : "Register Patient")}
           </button>
         </div>
       </DialogContent>

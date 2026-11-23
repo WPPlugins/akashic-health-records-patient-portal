@@ -27,7 +27,8 @@ import { formatFhirCodeableConcept, getCodeableConceptDisplay } from '../utils/f
 import { useCacheOwner } from '../utils/cacheOwner';
 import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedResource';
 import { codeableStatusLabel } from '../utils/fhirStatusVocabulary.ts';
-import { encounterWithDiagnosis } from '../utils/encounterDiagnosisLink';
+import { isVisitDiagnosisCategory, originalVisitBillingFields, withVisitBillingCode } from '../utils/visitBillingDiagnosis';
+import { encounterWithDiagnosis, type CoordinateDiagnosisLink } from '../utils/encounterDiagnosisLink';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 
@@ -42,6 +43,9 @@ const API_URL = environment.fhirClinicalApi;
  * "failed to create" would send a clinician to record the same diagnosis twice.
  */
 /** What a reader is told when the diagnosis is stored and only its visit link failed. */
+// A clinician's new ongoing problem starts on the problem list; they can change it to a health concern.
+export const PROBLEM_LIST_CATEGORY = { system: 'http://terminology.hl7.org/CodeSystem/condition-category', code: 'problem-list-item', display: 'Problem List Item' };
+
 export const DIAGNOSIS_NOT_LINKED_MESSAGE = 'The diagnosis was saved, but it could not be linked to this visit.'
     + " It is on the patient's record, but this visit will not show it."
     + ' Recording it again will not help.';
@@ -240,7 +244,9 @@ export const useConditionService = () => {
  * snapshot from whenever the workspace last loaded it, and writing an array built from a stale
  * copy is how a second diagnosis erases the first.
  */
-    const linkDiagnosisToItsEncounter = useCallback(async (created: Condition, transport?: SaveTransport): Promise<void> => {
+    const linkDiagnosisToItsEncounter = useCallback(async (
+        created: Condition, transport?: SaveTransport, coordinateLink?: CoordinateDiagnosisLink,
+    ): Promise<void> => {
         // NARROWED RATHER THAN CAST. `extractReferenceId` answers `string | string[]` because it also
         // serves multi-valued fields, and the neighbouring call sites in this file cast it. A cast here
         // would hand an array to a URL and fetch a nonsense encounter; there is exactly one encounter on
@@ -252,10 +258,21 @@ export const useConditionService = () => {
         // tab in between is kept. Already linked: nothing is written, since a version saying something changed
         // when nothing did is a lie the history cannot later tell from a real edit.
         const diagnosis = createReferenceObject('Condition', created.id, formatFhirCodeableConcept(created.code));
-        await changeEncounter(encounterId, (current) => encounterWithDiagnosis(current, diagnosis) ?? 'unchanged', { transport });
+        const link = async () => {
+            let before: Encounter | undefined;
+            const saved = await changeEncounter(encounterId, (current) => {
+                before = current;
+                return encounterWithDiagnosis(current, diagnosis) ?? 'unchanged';
+            }, { transport });
+            return { before, saved };
+        };
+        if (coordinateLink) await coordinateLink(created, link);
+        else await link();
     }, [extractReferenceId, changeEncounter, createReferenceObject]);
 
-    const createCondition = useCallback(async (condition: Condition, transport?: SaveTransport): Promise<Condition> => {
+    const createCondition = useCallback(async (
+        condition: Condition, transport?: SaveTransport, coordinateLink?: CoordinateDiagnosisLink,
+    ): Promise<Condition> => {
         let params = new URLSearchParams();
 
         params.append('subject', extractReferenceId(condition.subject) as string);
@@ -271,7 +288,7 @@ export const useConditionService = () => {
         // the condition, so a caller can say what really happened instead of "failed to create".
         try {
             transport?.admit();
-            await linkDiagnosisToItsEncounter(created, transport);
+            await linkDiagnosisToItsEncounter(created, transport, coordinateLink);
         } catch (cause) {
             throw new DiagnosisVisitLinkError(created, cause);
         }
@@ -330,6 +347,9 @@ export const useConditionService = () => {
             category,
             severity,
             code,
+            visitDiagnosisOriginal,
+            visitDiagnosisOriginalEncounter,
+            visitBillingCode,
             bodySite,
             encounter,
             onsetType,
@@ -378,19 +398,27 @@ export const useConditionService = () => {
             return null;
         }).filter(Boolean);
 
+        const selectedEncounter = encounter === undefined && encounterState?.id
+            ? createReferenceObject('Encounter', encounterState.id, getEncounterDisplay(encounterState))
+            : encounter;
+
         let condition: Condition = {
             resourceType: 'Condition',
             ...((meta || conditionProfile) && { meta: { ...meta, ...(conditionProfile && { profile: [conditionProfile] }) } }),
             ...(patient && { subject: createReferenceObject('Patient', patient.id as string, formatFhirHumanName(patient.name)) }),
             ...(recorder && { recorder: createReferenceObject(recorder.resourceType, recorder.id as string, formatFhirHumanName(recorder.name)) }),
             ...(asserter && { asserter }),
-            ...(encounterState && { encounter: createReferenceObject('Encounter', encounterState?.id as string, getEncounterDisplay(encounterState)) }),
-            ...(encounter && { encounter: encounter }),
+            ...(selectedEncounter && { encounter: selectedEncounter }),
             ...(clinicalStatus && { clinicalStatus: transformToCodeableConcept(clinicalStatus) }),
             ...(verificationStatus && { verificationStatus: transformToCodeableConcept(verificationStatus) }),
             ...(category && category.length !== 0 && { category: transformToCodeableConcept(category) as CodeableConcept[] }),
             ...(severity && { severity: transformToCodeableConcept(severity) }),
-            ...(code && { code: transformToCodeableConcept(code) as CodeableConcept }),
+            ...(code && { code: withVisitBillingCode(
+                transformToCodeableConcept(code) as CodeableConcept,
+                Array.isArray(category) && category.some(isVisitDiagnosisCategory),
+                selectedEncounter?.reference,
+                visitDiagnosisOriginal, visitDiagnosisOriginalEncounter, visitBillingCode,
+            ) }),
             ...(bodySite && bodySite.length !== 0 && { bodySite: transformToCodeableConcept(bodySite) as CodeableConcept[] }),
             ...(onsetType === 'dateTime' && onsetDateTime && { onsetDateTime: formatDateTime(onsetDateTime) }),
             ...(onsetType === 'age' && onsetAge && { onsetAge: transformToFhirAge(onsetAge) }),
@@ -475,6 +503,7 @@ export const useConditionService = () => {
             category: transformFromCodeableConcept(category ?? []),
             severity: transformFromCodeableConcept(severity),
             code: transformFromCodeableConcept(code),
+            ...originalVisitBillingFields({ ...condition, code }),
             bodySite: transformFromCodeableConcept(bodySite ?? []),
             subject: subject,
             encounter: encounter,

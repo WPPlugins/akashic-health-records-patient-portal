@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { ChevronRight, CreditCard, FileText, Scale, Share2, ShieldCheck, TriangleAlert, UsersRound, Wallet } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ChevronRight, CreditCard, FileText, Mail, Scale, Share2, ShieldCheck, TriangleAlert, UsersRound, Wallet } from "lucide-react";
 import { useAuthServiceContext } from "../../../services/AuthService";
 import { useStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
 import { useBillingContext } from "../../../services/BillingContext";
@@ -28,6 +28,8 @@ import { isUnderClosure, usePracticeClosure } from "../../../services/PracticeCl
 import { readOperatingScope } from "../../../utils/operatingScope";
 import "./PracticeAccountPage.css";
 import WordPressConnectionSection from './WordPressConnectionSection';
+import CampaignSendingDomainSection from "./CampaignSendingDomainSection";
+import StaffInvitationSenderSection from "./StaffInvitationSenderSection";
 
 type Panel = "agency" | "owner" | "autopay" | "part2" | "wordpress";
 
@@ -66,7 +68,7 @@ const PracticeAccountPage = () => {
   const navigate = useNavigate();
   const { currentOrganization, currentUser, USER_ROLES, actingAs, actingAsSessionRef } = useAuthServiceContext();
   const receivingOnly = readOperatingScope(currentOrganization) === "receiving";
-  const { activeWorkspace, canManage } = useStaffPermissionServiceContext();
+  const { activeWorkspace, canManage, canView, permissionsSettled } = useStaffPermissionServiceContext();
   const billing = useBillingContext();
   const { practitionersList } = useFhirPractitioners();
   const { getBaa } = useBAAService();
@@ -85,7 +87,7 @@ const PracticeAccountPage = () => {
   const [contractors, setContractors] = useState<OrganizationContractorRow[] | "checking" | undefined>("checking");
   const [panel, setPanel] = useState<Panel | null>(null);
   // A billing warning may link straight to contractor access; it opens once, and only where that row is offered.
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const askedFor = searchParams.get("panel");
   const linkedPanel: Panel | null = askedFor === "agency" || askedFor === "part2" ? askedFor : null;
   const openedFromLink = useRef(false);
@@ -94,8 +96,8 @@ const PracticeAccountPage = () => {
     openedFromLink.current = true;
     setPanel(linkedPanel);
   }, [linkedPanel, isAdminWorkspace]);
-  const autopayViewer = `${currentUser?.fhir?.resourceType}/${currentUser?.fhir?.id}|${actingAs?.relatedPersonId ?? ""}|${actingAsSessionRef?.current ?? ""}`;
-  const autopayOwner = JSON.stringify([currentOrganization?.id, autopayViewer, isAdminWorkspace, canManageOrganization]);
+  const settingsViewer = `${currentUser?.fhir?.resourceType}/${currentUser?.fhir?.id}|${actingAs?.relatedPersonId ?? ""}|${actingAsSessionRef?.current ?? ""}`;
+  const autopayOwner = JSON.stringify([currentOrganization?.id, settingsViewer, isAdminWorkspace, canManageOrganization]);
   const autopayScope = useSaveScope(autopayOwner);
   const [autopayRead, setAutopayRead] = useState<{ owner: string; page?: AutopayPage; checking: boolean }>({ owner: autopayOwner, checking: true });
   const autopayPage = autopayRead.owner === autopayOwner ? autopayRead.page : undefined;
@@ -107,6 +109,20 @@ const PracticeAccountPage = () => {
   const [closureNotice, setClosureNotice] = useState<{ organizationId?: string; text: string }>();
   const closureRead = typeof closure === "string" ? undefined : closure;
   const underClosure = closureRead ? isUnderClosure(closureRead) : false;
+  const emailSetupOrgId = permissionsSettled && isAdminWorkspace && canManageOrganization && !underClosure
+    ? currentOrganization?.id
+    : undefined;
+  const emailSetupOpen = Boolean(emailSetupOrgId) && askedFor === "email";
+  const activePanel = emailSetupOpen ? "email" : panel;
+  const closePanel = (open: boolean) => {
+    if (open) return;
+    setPanel(null);
+    if (emailSetupOpen) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("panel");
+      setSearchParams(next, { replace: true });
+    }
+  };
   const noticeFor = currentOrganization?.id;
   const onReopened = (notice: string) => {
     setClosureNotice({ organizationId: noticeFor, text: notice });
@@ -200,10 +216,10 @@ const PracticeAccountPage = () => {
     if (!isAdminWorkspace || !currentOrganization?.id || !isAutopayOperationId(returnedOperation) || !contractorId) return;
     const row = autopayPage?.arrangements.find((entry) => entry.contractorId === contractorId && entry.setup?.operationId === returnedOperation);
     if (!row) return;
-    const holder = autopayHolder(autopayViewer, currentOrganization.id, contractorId);
+    const holder = autopayHolder(settingsViewer, currentOrganization.id, contractorId);
     if (!readAutopayHold(holder)) writeAutopayHold(holder, { operationId: returnedOperation, opening: newAutopayOperationId(), attempt: newAutopayOperationId(), sent: true });
     setPanel("autopay");
-  }, [searchParams, autopayViewer, currentOrganization?.id, isAdminWorkspace, autopayPage]);
+  }, [searchParams, settingsViewer, currentOrganization?.id, isAdminWorkspace, autopayPage]);
 
   const ownerNeedsAttention = Boolean(
     ownerState && (ownerState.needsOwner || isViewer(ownerState.pendingTransferToPractitionerId)),
@@ -327,6 +343,18 @@ const PracticeAccountPage = () => {
           />
         )}
         {isAdminWorkspace && <AccountRow icon={UsersRound} title="Contractor access" details={[agencySummary]} onOpen={() => setPanel("agency")} />}
+        {emailSetupOrgId && (
+          <AccountRow
+            icon={Mail}
+            title="Email setup"
+            details={["Set up and verify your practice’s email domain."]}
+            onOpen={() => {
+              const next = new URLSearchParams(searchParams);
+              next.set("panel", "email");
+              setSearchParams(next);
+            }}
+          />
+        )}
         {isAdminWorkspace && canManageOrganization && currentOrganization?.id && <AccountRow icon={Share2} title="Connect WordPress" details={["Connect a website to this practice for public forms and portals."]} onOpen={() => setPanel("wordpress")} />}
         {isAdminWorkspace && Array.isArray(arrangements) && arrangements.length > 0 && (
           <AccountRow
@@ -345,7 +373,7 @@ const PracticeAccountPage = () => {
           <AccountRow
             icon={Scale}
             title="Part 2 program status"
-            details={["Declare whether this practice runs a program covered by 42 CFR Part 2."]}
+            details={["Does your practice run a substance use disorder program covered by the federal privacy rule called Part 2?"]}
             onOpen={() => setPanel("part2")}
           />
         )}
@@ -372,40 +400,52 @@ const PracticeAccountPage = () => {
       )}
       </div>
 
-      <Sheet open={panel !== null} onOpenChange={(open) => !open && setPanel(null)}>
+      <Sheet open={activePanel !== null} onOpenChange={closePanel}>
         <SheetContent className="ak-panel gap-0 sm:max-w-none">
           <SheetHeader className="ak-overlay__header">
-            <SheetTitle>{panel === "wordpress" ? "Connect WordPress" : panel === "agency" ? "Contractor access" : panel === "autopay" ? "Contractor auto-pay" : panel === "part2" ? "Part 2 program status" : "Practice owner"}</SheetTitle>
+            <SheetTitle>{activePanel === "email" ? "Email setup" : activePanel === "wordpress" ? "Connect WordPress" : activePanel === "agency" ? "Contractor access" : activePanel === "autopay" ? "Contractor auto-pay" : activePanel === "part2" ? "Part 2 program status" : "Practice owner"}</SheetTitle>
             <SheetDescription>
-              {panel === "wordpress" ? "Use your existing practice on your WordPress website." : panel === "agency"
+              {activePanel === "email" ? "Verify the domain your practice sends email from." : activePanel === "wordpress" ? "Use your existing practice on your WordPress website." : activePanel === "agency"
                 ? "Who from an outside contractor can manage this practice."
-                : panel === "autopay"
+                : activePanel === "autopay"
                   ? "What your contractor may charge for its services, and the card it uses."
-                  : panel === "part2"
+                  : activePanel === "part2"
                   ? "Whether this practice's programs are covered by 42 CFR Part 2."
                   : "The one person nobody else can remove from this practice's account."}
             </SheetDescription>
           </SheetHeader>
           <div className="ak-overlay__body flex-1">
-          {panel === "wordpress" && isAdminWorkspace && canManageOrganization && currentOrganization?.id && (
+          {activePanel === "email" && emailSetupOrgId && (
+            <div key={JSON.stringify([emailSetupOrgId, settingsViewer])} className="space-y-5">
+              <CampaignSendingDomainSection />
+              <StaffInvitationSenderSection />
+              <StaffInvitationSenderSection patientReminders />
+              {canView("campaigns") && (
+                <Link className="btn btn-blue-ghost" to="/dashboard/campaigns/sending-domain#mailing-address">
+                  Campaign mailing address
+                </Link>
+              )}
+            </div>
+          )}
+          {activePanel === "wordpress" && isAdminWorkspace && canManageOrganization && currentOrganization?.id && (
             <WordPressConnectionSection key={currentOrganization.id} organizationId={currentOrganization.id} />
           )}
-          {panel === "agency" && (
+          {activePanel === "agency" && (
             <ContractorAccessSection key={`${currentOrganization?.id ?? ""}|${currentUser?.fhir?.resourceType}/${currentUser?.fhir?.id}`} organizationId={currentOrganization?.id} viewerIsOwner={viewerIsOwner} onRowsRead={setContractors} />
           )}
-          {panel === "autopay" && isAdminWorkspace && currentOrganization?.id && (
+          {activePanel === "autopay" && isAdminWorkspace && currentOrganization?.id && (
             <div className="flex flex-col gap-3">
-              {Array.isArray(arrangements) && <AgencyAutopaySection key={autopayOwner} arrangements={arrangements} organizationId={currentOrganization.id} viewerId={autopayViewer} canManage={isAdminWorkspace && canManageOrganization && Boolean(currentUser?.fhir?.id)} mayAccept={autopayPage?.complete === true} />}
+              {Array.isArray(arrangements) && <AgencyAutopaySection key={autopayOwner} arrangements={arrangements} organizationId={currentOrganization.id} viewerId={settingsViewer} canManage={isAdminWorkspace && canManageOrganization && Boolean(currentUser?.fhir?.id)} mayAccept={autopayPage?.complete === true} />}
               {arrangements === "checking" && <p role="status">Checking contractor auto-pay…</p>}
               {(arrangements === undefined || autopayPage?.complete === false) && <p role="status">We could not fully check contractor auto-pay.</p>}
               {autopayPage?.nextCursor && <button type="button" disabled={autopayReadingMore} onClick={() => void readMoreAutopay()}>Check remaining setups</button>}
               <button type="button" onClick={() => setAutopayRefresh((value) => value + 1)}>Check contractor auto-pay</button>
             </div>
           )}
-          {panel === "part2" && isAdminWorkspace && currentOrganization?.id && (
+          {activePanel === "part2" && isAdminWorkspace && currentOrganization?.id && (
             <Part2DeclarationSection key={currentOrganization.id} organizationId={currentOrganization.id} />
           )}
-          {panel === "owner" && (
+          {activePanel === "owner" && (
             <OrganizationOwnerNotice
               organizationId={currentOrganization?.id}
               canNominate={canManageOrganization}

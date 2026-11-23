@@ -68,7 +68,7 @@ const Encounters = () => {
             case 'in-progress':
                 return { text: 'In Progress', color: '#4CAF50' };
             case 'onleave':
-                return { text: 'On Leave', color: '#FF9800' };
+                return { text: 'On hold', color: '#FF9800' };
             case 'finished':
                 return { text: 'Finished', color: '#607D8B' };
             case 'cancelled':

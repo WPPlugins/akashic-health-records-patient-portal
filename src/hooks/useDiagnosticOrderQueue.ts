@@ -10,6 +10,7 @@ import { useListOwner, type ListOwner } from "./useListOwner";
 import type { OwnedRequest } from "../services/ImagingUploadService.tsx";
 import {
   isDiagnosticOrderState,
+  LAB_RELEASED_EVENT,
   type DiagnosticOrderKind,
   type DiagnosticOrderState,
 } from "../utils/diagnosticOrderQueue";
@@ -188,7 +189,7 @@ export const LAB_ACCEPT_EVENT = "com.akashichealthrecords.fhir.servicerequest.ac
 export const LAB_REFUSE_EVENT = "com.akashichealthrecords.fhir.servicerequest.refused";
 /** Sent to this practice's own staff when another of its screens moves one of its laboratory orders. */
 export const LAB_QUEUED_EVENT = "com.akashichealthrecords.fhir.servicerequest.queued";
-export const LAB_RELEASED_EVENT = "com.akashichealthrecords.fhir.servicerequest.released";
+export { LAB_RELEASED_EVENT };
 export const LAB_SENT_EVENT = "com.akashichealthrecords.fhir.servicerequest.sent";
 export const LAB_ADVANCED_EVENT = "com.akashichealthrecords.fhir.servicerequest.advanced";
 export const LAB_ENTERED_EVENT = "com.akashichealthrecords.fhir.servicerequest.entered";

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Check, ChevronsDown, Circle } from "lucide-react";
+import { Check, ChevronRight, ChevronsDown, Circle } from "lucide-react";
 import { useBookAppointmentDialog } from "../../../components/BookAppointmentDialog/BookAppointmentDialogProvider.tsx";
 import { type PatientSystemTaskDefinition } from "../../../utils/patientSystemTasks.ts";
 import {
@@ -128,6 +128,7 @@ const SetupBanner = ({
                   )}
                 </span>
                 {task === next && <span className="shrink-0 text-[13px] text-primary">Continue</span>}
+                <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-primary" />
               </button>
             </li>
           ))}

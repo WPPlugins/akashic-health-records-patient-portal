@@ -10,10 +10,11 @@ import { useSubjectBirthDate } from '../../services/PatientService';
 import { DATE_NOT_GIVEN, isDateNotGiven } from '../../utils/placeholderDate';
 import { isFromAnotherHealthSystem } from '../../utils/personalRecordSource';
 
-/** A short medicine card; the caller opens the full record. */
-export const MedicationCard = ({ record, onOpen }: {
+/** A short medicine card; the caller opens the full record. A caregiver passes the patient's name as subject. */
+export const MedicationCard = ({ record, onOpen, subject }: {
     record: MedicationRequest | MedicationStatement;
     onOpen: () => void;
+    subject?: string;
 }) => {
     const prescription = record.resourceType === 'MedicationRequest';
     const birthDate = useSubjectBirthDate(record);
@@ -34,8 +35,8 @@ export const MedicationCard = ({ record, onOpen }: {
     const person = prescription
         ? (typeof display === 'string' && display.trim() ? display.trim()
             : isFormalOrder(record.intent) ? 'Prescriber not recorded' : 'Person not recorded')
-        : source?.who === 'patient' ? 'You'
-        : source?.who === 'helper' ? source.name || 'Someone caring for you'
+        : source?.who === 'patient' ? subject ?? 'You'
+        : source?.who === 'helper' ? source.name || (subject ? `Someone caring for ${subject}` : 'Someone caring for you')
         : source?.who === 'clinician' ? source.name || 'A clinician'
         : 'Source not recorded';
 

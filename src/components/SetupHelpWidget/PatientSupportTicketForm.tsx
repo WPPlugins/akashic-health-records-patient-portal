@@ -23,8 +23,8 @@ export type PatientSupportTicketFormProps = {
     backLabel?: string;
     /** The surface being helped with, in the reader's terms. */
     workspace: string;
-    /** The in-app route, so support can open the screen rather than ask which one. */
-    route: string;
+    /** The page name shown to the patient. */
+    pageName: string;
     /** The last thing asked of the assistant, when there was one. */
     lastQuestion?: string;
 };
@@ -33,7 +33,7 @@ export const PatientSupportTicketForm = ({
     onBack,
     backLabel = "Back to the assistant",
     workspace,
-    route,
+    pageName,
     lastQuestion,
 }: PatientSupportTicketFormProps) => {
     const { submitPatientSupportTicket } = usePatientSupportService();
@@ -57,7 +57,7 @@ export const PatientSupportTicketForm = ({
                 subject: subject.trim(),
                 body: body.trim(),
                 workspace,
-                route,
+                route: pageName,
                 lastQuestion,
             });
             setReference(receipt.reference);
@@ -170,7 +170,7 @@ export const PatientSupportTicketForm = ({
                             Sent with your report
                         </p>
                         <p className="mt-1 text-sm text-ink-muted">{workspace}</p>
-                        <p className="text-sm text-ink-muted">{route}</p>
+                        <p className="text-sm text-ink-muted">{pageName}</p>
                         {lastQuestion && (
                             <p className="mt-1 text-sm text-ink-muted">
                                 Your last question: “{lastQuestion}”

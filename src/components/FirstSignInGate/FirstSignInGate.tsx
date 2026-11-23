@@ -656,6 +656,13 @@ const LiveFirstSignInGate = () => {
 
                 {/* The buttons dim while an answer saves; say so, so a slow save is not read as a dead button. */}
                 {submitting && <p role="status" className="text-sm text-secondary">Saving your answer…</p>}
+                {copy && (forChild || (!guardianAccepts && !ageUnknown && !answerUnavailable)) && (
+                    <p className="pt-2 text-sm">
+                        {forChild && actingAs
+                            ? 'If you decline, you’ll return to your own account.'
+                            : 'If you decline, you’ll be signed out.'}
+                    </p>
+                )}
                 <div className="flex flex-wrap justify-end gap-2 pt-2">
                     {/* Leaving Sandbox Mode answers nothing: the live gate still asks for its own agreements. */}
                     {environment.inSandboxMode && (
@@ -680,7 +687,7 @@ const LiveFirstSignInGate = () => {
                             </button>
                             <button
                                 type="button"
-                                className="btn btn-red"
+                                className="btn btn-blue-ghost"
                                 onClick={() => void handleChildDecline()}
                                 disabled={submitting}
                             >
@@ -688,7 +695,7 @@ const LiveFirstSignInGate = () => {
                             </button>
                             <button
                                 type="button"
-                                className="btn btn-green"
+                                className="btn btn-blue"
                                 onClick={() => void handleAccept()}
                                 disabled={submitting}
                             >
@@ -708,7 +715,7 @@ const LiveFirstSignInGate = () => {
                             </button>
                             <button
                                 type="button"
-                                className="btn btn-red"
+                                className="btn btn-blue-ghost"
                                 onClick={() => void handleDecline()}
                                 disabled={submitting}
                             >
@@ -716,7 +723,7 @@ const LiveFirstSignInGate = () => {
                             </button>
                             <button
                                 type="button"
-                                className="btn btn-green"
+                                className="btn btn-blue"
                                 onClick={() => void handleAccept()}
                                 disabled={submitting}
                             >

@@ -47,21 +47,24 @@ export const hasPostalAddress = (form: Pick<RegistrationFields, 'line1' | 'city'
 export const identifiableWithoutEmail = (form: RegistrationFields): boolean =>
     Boolean(form.birthDate) && (isValidPhoneNumber(form.phone) || hasPostalAddress(form));
 
-export const canRegisterPatient = (form: RegistrationFields): boolean => {
-    if (!form.firstName.trim() || !form.lastName.trim()) return false;
+export const registrationFieldsToComplete = (form: RegistrationFields, noPatientEmail: boolean): string[] => {
+    const fields: string[] = [];
+    if (!form.firstName.trim()) fields.push('a first name');
+    if (!form.lastName.trim()) fields.push('a last name');
 
-    if (form.emailAbsenceReason) {
-        // A record cannot be both reachable and unreachable. The server refuses the contradiction, so
-        // the form must never build one.
-        if (form.email.trim()) return false;
-        return identifiableWithoutEmail(form);
+    if (noPatientEmail || form.emailAbsenceReason) {
+        if (form.email.trim()) fields.push('a portal option that matches the patient’s email');
+        if (!form.emailAbsenceReason) fields.push('the reason there is no email');
+        if (!isValidPhoneNumber(form.phone) && !hasPostalAddress(form)) {
+            fields.push('a valid phone number or a postal address');
+        }
+    } else {
+        if (!EMAIL_PATTERN.test(form.email.trim())) fields.push('a valid email address');
+        if (!isValidPhoneNumber(form.phone)) fields.push('a valid phone number');
     }
 
-    return (
-        EMAIL_PATTERN.test(form.email.trim())
-        && isValidPhoneNumber(form.phone)
-        && Boolean(form.birthDate)
-    );
+    if (!form.birthDate) fields.push('a date of birth');
+    return fields;
 };
 
 /** The three codes the server accepts. A fourth invented here would be refused at the door. */

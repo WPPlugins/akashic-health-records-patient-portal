@@ -154,7 +154,7 @@ const MediaList = () => {
 
             {!loading && (!mediaBundle?.entry || mediaList.length === 0) && (
                 <DismissibleAlert status="info">
-                    No media items found.
+                    No photos or recordings yet.
                 </DismissibleAlert>
             )}
             <>

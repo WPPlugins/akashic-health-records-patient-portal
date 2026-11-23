@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Flex, FlexItem } from '../components/ui/flex';
 import { DismissibleAlert } from '../components/ui/dismissible-alert';
 import { Modal } from '../components/ui/wp-modal-shim';
-import { useForm, FormProvider } from 'react-hook-form';
+import { useForm, FormProvider, useWatch } from 'react-hook-form';
 import { MedicationRequest } from 'fhir/r4';
 import {
     useMedicationRequestServiceContext,
@@ -10,6 +10,7 @@ import {
     usePatientServiceContext
 } from '../services';
 import { FhirMedicationRequest, FhirMedicationRequestDisplay } from '../components';
+import { PrescriptionAllergySummary, PrescriptionAllergyWarning, prescriptionRxCui, usePrescriptionAllergyPreview } from '../components/PrescriptionAllergy/PrescriptionAllergyPanel';
 import { PrintableRegion, PrintRecord } from '../components/ui/print-record';
 import { useFhirMedicationRequestTargetedBroadcast, useActiveEncounterReference } from '../hooks';
 import { describeWriteFailure } from '../utils/fetchFailureMessage';
@@ -38,12 +39,14 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
                                                                               }) => {
     const { currentUser, userRole, USER_ROLES } = useAuthServiceContext();
     const { patientState, encounterState } = usePatientServiceContext();
+    const patientId = /^Patient\/([^/]+)$/.exec(medicationRequest?.subject?.reference ?? '')?.[1] ?? patientState?.id;
     const activeEncounter = useActiveEncounterReference();
     const {
         transformToFhirMedicationRequest,
         transformFromFhirMedicationRequest,
         createMedicationRequest,
-        updateMedicationRequest
+        updateMedicationRequest,
+        checkPrescriptionAllergies,
     } = useMedicationRequestServiceContext();
 
     const [submitting, setSubmitting] = useState(false);
@@ -80,6 +83,9 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
     });
 
     const { handleSubmit, reset, formState: { dirtyFields } } = methods;
+    const medicine = useWatch({ control: methods.control, name: 'medicationCodeableConcept' });
+    const allergyPreview = usePrescriptionAllergyPreview(isOpen && !isPatient ? patientId : undefined,
+        prescriptionRxCui(medicine), checkPrescriptionAllergies);
 
     // A REFUSED CLICK SAYS SO WHERE IT HAPPENED. The button is in the modal header, above a form that
     // can be several screens tall, and react-hook-form reports each problem inline beside its field -
@@ -110,13 +116,14 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
     const onSubmit = async (data: any) => {
         if (isPatient) return;
 
-        if (!patientState) {
+        if (!patientState || patientState.id !== patientId) {
             const errorMsg = 'We could not find this patient. Close this and open the patient again.';
             setError(errorMsg);
             onError?.(errorMsg);
             return;
         }
 
+        if (!allergyPreview.confirmSave(prescriptionRxCui(data.medicationCodeableConcept))) return;
         setSubmitting(true);
         setSuccess(undefined);
         setError(undefined);
@@ -125,7 +132,8 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
             let result: MedicationRequest;
 
             if (isNew) {
-                result = await createMedicationRequest(transformToFhirMedicationRequest(data, patientState, encounterState, currentUser?.fhir), undefined, ownEntry.source);
+                const recorder = currentUser?.fhir?.resourceType === 'Practitioner' ? currentUser.fhir : undefined;
+                result = await createMedicationRequest(transformToFhirMedicationRequest(data, patientState, encounterState, recorder), undefined, ownEntry.source);
                 ownEntry.clear();
             } else {
                 if (!storedRequest) return;
@@ -217,11 +225,14 @@ export const MedicationRequestModal: React.FC<MedicationRequestModalProps> = ({
                             </PrintableRegion>
                         ) : (
                             <>
+                                <PrescriptionAllergySummary patientId={patientId} />
+                                <PrescriptionAllergyWarning preview={allergyPreview} />
                                 {ownEntry.asks && (
                                     <OwnEntryQuestion name="prescription-source" value={ownEntry.source} onChange={ownEntry.setSource}
                                                       editing={ownEntry.editing} disabled={submitting}/>
                                 )}
                                 <FhirMedicationRequest elevated={false}
+                                                       prefillRequester={isNew && !isPatient && ownEntry.source !== 'from-elsewhere'}
                                                        originalRequest={storedRequest}
                                                        disabled={submitting}
                                                        enableInlineActions={false}/>

@@ -42,7 +42,7 @@ export default function DeskPatientQuickView({ patientId, onClose, onBack, backL
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="ahr-qv ahr-qv--desk w-full">
         <DialogHeader className="ahr-qv__head">
-          {patient && <PatientMark name={name} photo={patient.photo?.[0]} />}
+          {patient && <PatientMark name={name} photo={patient.photo?.[0]} patientId={patient.id} />}
           <div className="ahr-qv__heading">
             <DialogTitle className="ahr-qv__title">Patient Quick View</DialogTitle>
             <DialogDescription className="ahr-qv__who">

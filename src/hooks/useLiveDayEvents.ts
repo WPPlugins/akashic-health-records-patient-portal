@@ -7,11 +7,11 @@ import { DAY_EVENT_TYPES, readDayEvent, type DayEvent } from '../utils/liveDayEv
  * back, since events sent while it was down are gone. Subscribes once; the handlers are read through refs.
  * Without a socket provider it does nothing and the board keeps its fallback read.
  */
-export const useLiveDayEvents = (onEvent: (event: DayEvent) => void, onReconnect: () => void): void => {
+export const useLiveDayEvents = (onEvent: (event: DayEvent) => void, onReconnect: () => void, enabled = true): void => {
     const socket = useOptionalWebSocketServiceContext();
-    const subscribe = socket?.subscribe;
-    const unsubscribe = socket?.unsubscribe;
-    const isConnected = socket?.isConnected ?? false;
+    const subscribe = enabled ? socket?.subscribe : undefined;
+    const unsubscribe = enabled ? socket?.unsubscribe : undefined;
+    const isConnected = enabled && (socket?.isConnected ?? false);
     const handlers = useRef({ onEvent, onReconnect });
     handlers.current = { onEvent, onReconnect };
 

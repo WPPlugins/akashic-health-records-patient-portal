@@ -14,7 +14,7 @@
  * ── 🚨 WHY THIS IS PLAIN JS AND NOT PART OF THE PORTAL BUNDLE ───────────────────────────────────────
  * The point of the frame is that the practice's page STOPS running the form's code. Enqueuing the portal
  * to size the frame would put that code straight back on the page it was just removed from. This file has
- * no dependencies, no build step, and knows nothing about the form — only about a rectangle's height.
+ * no dependencies and no build step.
  *
  * ── ⛔ AND WHY EVERY MESSAGE IS CHECKED THREE WAYS ──────────────────────────────────────────────────
  * This listener runs on the PRACTICE'S OWN page, alongside whatever else they load. A `postMessage`
@@ -47,6 +47,8 @@
      * registered domains and answers there. ⛔ It cannot name an origin — only BE one.
      */
     var HELLO_TYPE = 'akashic:public-form:hello';
+    var URL_REQUEST_TYPE = 'akashic:public-form:url-request';
+    var URL_VALUES_TYPE = 'akashic:public-form:url-values';
 
     /**
      * The introduction is retried, because there is no way to know the frame's script has run yet.
@@ -230,13 +232,27 @@
             // one page — it is never the thing that makes a message trustworthy; ① and ② are.
             var data = event.data;
 
-            if (!data || data.type !== MESSAGE_TYPE) {
+            if (!data || (handle && data.handle !== handle)) {
                 return;
             }
 
-            if (handle && data.handle !== handle) {
+            if (data.type === URL_REQUEST_TYPE && handle) {
+                if (typeof data.requestId !== 'string' || data.requestId.length > 64
+                    || !Array.isArray(data.names) || data.names.length > 60) return;
+                var query = new URLSearchParams(root.location.search);
+                var values = Object.create(null);
+                data.names.forEach(function (name) {
+                    if (typeof name !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(name)) return;
+                    var value = query.get(name);
+                    if (value && value.trim() && value.length <= 5000) values[name] = value;
+                });
+                frame.contentWindow.postMessage({
+                    type: URL_VALUES_TYPE, handle: handle, requestId: data.requestId, values: values
+                }, expectedOrigin);
                 return;
             }
+
+            if (data.type !== MESSAGE_TYPE) return;
 
             var height = clampHeight(data.height);
 

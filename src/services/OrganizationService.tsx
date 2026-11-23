@@ -1,4 +1,5 @@
 import type { SaveTransport } from '../utils/saveOperation';
+import type { InsuranceBillingSettingsChange } from '../utils/organizationInsuranceBilling';
 import { useCallback, createContext, useContext, ReactNode } from 'react';
 import type { TimeZoneLookupAddress, TimeZoneLookupResult } from '../utils/locationTimeZoneCheck';
 import {
@@ -25,6 +26,7 @@ import type { DiagnosticsDeclaration } from '../utils/organizationDiagnostics';
 import type { Part2DeclarationAnswer, Part2Status } from '../utils/part2Declaration';
 import type { SmsRegistrationForm, SmsRegistrationPublic } from '../config/smsRegistration';
 import type { CampaignSendingAnswer, CampaignSendingCheck, CampaignSendingRequest } from '../config/campaignMailingAddress';
+import type { StaffInvitationSenderAction, StaffInvitationSenderStatus } from '../config/staffInvitationSender';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 
 /**
@@ -58,6 +60,8 @@ export interface MyPracticeHostname {
 }
 
 const API_URL = environment.fhirBaseApi;
+// Form notification and referral routing settings are served by the intake stack (10-fhir-intake.yaml).
+const INTAKE_API_URL = environment.fhirIntakeApi;
 
 /** The server's read-only answer about the practice's own processor account; "unknown" claims neither way. */
 export type PaymentReadiness =
@@ -275,10 +279,10 @@ export const useOrganizationService = () => {
     // Practices the patient is affiliated with but has not answered the agreements of. Same route and
     // the same no-header rule as above; the server derives them from the caller's own record and marks
     // each one pending, so this list never doubles as the authorized-care list.
-    const fetchPendingPractices = useCallback(async (): Promise<Organization[]> => {
+    const fetchPendingPractices = useCallback(async ({ includeListedPractices = false } = {}): Promise<Organization[]> => {
         // SEARCH-BOUNDED: `/my-organizations` returns the caller's practices whole, pending ones included.
         const bundle = await get<Bundle<Organization>>(
-            `${environment.orgAuthorizationApi}/my-organizations?relationship=pending`,
+            `${environment.orgAuthorizationApi}/my-organizations?relationship=pending${includeListedPractices ? '&includeListedPractices=true' : ''}`,
         );
 
         return (bundle?.entry ?? [])
@@ -306,7 +310,9 @@ export const useOrganizationService = () => {
         authStorage.setItem(`${LOCAL_STORAGE_PREFIX}_organizationId`, organization.id as string);
     }, []);
 
-    const getOrganization = useCallback((): string | null => {
+    const getOrganization = useCallback((installationId?: string): string | null => {
+        // A reconnected site may now serve another practice; resolve the current installation instead of the old cached id.
+        if (installationId?.startsWith('practice-connected:')) return null;
         return authStorage.getItem(`${LOCAL_STORAGE_PREFIX}_organizationId`);
     }, []);
 
@@ -410,7 +416,7 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     const updateFormSubmissionNotifications = useCallback(
         async (settings: { enabled: boolean; recipients: string[] }, transport?: SaveTransport) =>
             put<{ organization: Organization; settings: { enabled: boolean; recipients: string[] } }>(
-                `${API_URL}/form-submission-notification-settings`, settings, { ...transport }),
+                `${INTAKE_API_URL}/form-submission-notification-settings`, settings, { ...transport }),
         [put],
     );
 
@@ -542,7 +548,7 @@ const updateOrganization = useCallback(async (organization: Organization, transp
     const updateReferralRoutingSettings = useCallback(
         async (settings: ReferralRoutingPolicy, transport?: SaveTransport) =>
             put<{ organization: Organization; settings: ReferralRoutingPolicy }>(
-                `${API_URL}/referral-routing-settings`,
+                `${INTAKE_API_URL}/referral-routing-settings`,
                 { destination: settings.destination ?? null },
                 { ...transport },
             ),
@@ -603,6 +609,30 @@ const updateOrganization = useCallback(async (organization: Organization, transp
         [post],
     );
 
+    const readStaffInvitationSender = useCallback(
+        (transport?: SaveTransport) =>
+            get<StaffInvitationSenderStatus>(`${environment.orgAuthorizationApi}/staff-invitation-sender`, { ...transport }),
+        [get],
+    );
+
+    const changeStaffInvitationSender = useCallback(
+        (action: StaffInvitationSenderAction, transport?: SaveTransport) =>
+            post<StaffInvitationSenderStatus>(`${environment.orgAuthorizationApi}/staff-invitation-sender`, { action }, { ...transport }),
+        [post],
+    );
+
+    const readPatientReminderSender = useCallback(
+        (transport?: SaveTransport) =>
+            get<StaffInvitationSenderStatus>(`${environment.orgAuthorizationApi}/patient-reminder-sender`, { ...transport }),
+        [get],
+    );
+
+    const changePatientReminderSender = useCallback(
+        (action: StaffInvitationSenderAction, transport?: SaveTransport) =>
+            post<StaffInvitationSenderStatus>(`${environment.orgAuthorizationApi}/patient-reminder-sender`, { action }, { ...transport }),
+        [post],
+    );
+
     const getSmsRegistration = useCallback(
         async (transport?: SaveTransport) => get<SmsRegistrationPublic>(`${API_URL}/sms-registration`, { ...transport }),
         [get],
@@ -621,6 +651,12 @@ const updateOrganization = useCallback(async (organization: Organization, transp
         async (transport?: SaveTransport) =>
             post<SmsRegistrationPublic>(`${API_URL}/sms-registration/check`, {}, { ...transport }),
         [post],
+    );
+
+    const updateInsuranceBillingSettings = useCallback(
+        (settings: InsuranceBillingSettingsChange, transport?: SaveTransport) =>
+            put<{ organization: Organization }>(`${API_URL}/organization-insurance-billing`, settings, { ...transport }),
+        [put],
     );
 
     const updateTaxSettings = useCallback(
@@ -971,11 +1007,16 @@ const updateOrganization = useCallback(async (organization: Organization, transp
         getCampaignSendingIdentity,
         updateCampaignSendingIdentity,
         checkCampaignSendingIdentity,
+        readStaffInvitationSender,
+        changeStaffInvitationSender,
+        readPatientReminderSender,
+        changePatientReminderSender,
         getSmsRegistration,
         saveSmsRegistration,
         submitSmsRegistration,
         checkSmsRegistration,
         updateTaxSettings,
+        updateInsuranceBillingSettings,
         updateInvoiceTermsSettings,
         updatePaymentSettings,
         readPaymentReadiness,

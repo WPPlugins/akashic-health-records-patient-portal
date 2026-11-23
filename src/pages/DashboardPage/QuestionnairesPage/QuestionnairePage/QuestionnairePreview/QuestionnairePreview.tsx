@@ -8,9 +8,12 @@ import { ExternalLink } from "../../../../../components/ui/external-link";
 import { CustomSelectControl } from "../../../../../components/ui/custom-select-control";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../../../components/ui/popover";
 import { UnitControl } from "../../../../../components/ui/unit-control";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../../../components/ui/select';
 import type { CustomSelectOption } from "../../../../../components/ui/custom-select-control";
-import type { WPUnitControlUnit } from "../../../../../components/ui/unit-control";
-import { DndContext, DragEndEvent, PointerSensor, closestCenter, useDroppable, useSensor, useSensors } from '@dnd-kit/core';
+import { questionnaireQuantityUnits, recordedQuantityUnit } from '../../../../../utils/questionnaireQuantity';
+import { answerToText } from '../../../../../utils/questionnaireAnswerText';
+import { DndContext, DragEndEvent, PointerSensor, closestCenter, pointerWithin, useDndContext, useDroppable, useSensor, useSensors } from '@dnd-kit/core';
+import type { CollisionDetection } from '@dnd-kit/core';
 import { SortableContext, rectSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { moveItemInTree, moveWithinList } from '../../../../../utils/questionnaireReorder';
@@ -26,7 +29,7 @@ import { Flex, FlexItem, FlexBlock } from '../../../../../components/ui/flex';
 import { Text } from '../../../../../components/ui/text';
 import { Spacer } from '../../../../../components/ui/spacer';
 import { Disabled } from '../../../../../components/ui/disabled';
-import { Info, PlusCircle, Trash2 } from 'lucide-react';
+import { GripVertical, Info, PlusCircle, Trash2 } from 'lucide-react';
 import {
     ExtendedQuestionnaireItem,
     ExtendedQuestionnaireItemAnswerOption,
@@ -56,7 +59,7 @@ interface QuestionnairePreviewProps {
     // fresh (post-reset) item instead of leaving it pointed at a stale object/path.
     onSelectItem?: (item: ExtendedQuestionnaireItem | null) => void;
     // Builder-only: a click on a field selects it for editing. Receives the field's linkId.
-    onFieldClick?: (linkId: string) => void;
+    onFieldClick?: (linkId: string, moving?: boolean) => void;
     // IS SOMEBODY ACTUALLY FILLING THIS IN? This component is three surfaces wearing one name: the
     // AUTHOR's preview in the builder, the PATIENT's answering form on TaskPage, and the staff
     // READ-BACK of a submitted response. For every question type but one that distinction did not
@@ -72,6 +75,10 @@ interface QuestionnairePreviewProps {
     answerable?: boolean;
     // Where the surface around the form already names it, as the task dialog does.
     hideTitle?: boolean;
+    showIntroduction?: boolean;
+    renderEditorLayout?: (canvas: React.ReactNode) => React.ReactNode;
+    renderFieldActions?: (item: ExtendedQuestionnaireItem) => React.ReactNode;
+    onInsertField?: (typeKey: string, parentLinkId: string | null, beforeLinkId?: string) => void;
 }
 
 interface SortableColumnProps {
@@ -80,9 +87,26 @@ interface SortableColumnProps {
     parentLinkId: string | null;
     span: number;
     listPath: string;
-    onSelect?: (linkId: string) => void;
+    onSelect?: (linkId: string, moving?: boolean) => void;
+    label: string;
+    actions?: React.ReactNode;
     children: React.ReactNode;
 }
+
+const editorCollision: CollisionDetection = args => {
+    if (args.active.data.current?.kind !== 'new-questionnaire-field') {
+        return closestCenter({
+            ...args,
+            droppableContainers: args.droppableContainers.filter(target => !target.data.current?.insertOnly),
+        });
+    }
+    // A new tile follows the pointer; a nested field wins over its containing group.
+    const area = (id: string | number) => {
+        const rect = args.droppableRects.get(id);
+        return rect ? rect.width * rect.height : Infinity;
+    };
+    return pointerWithin(args).sort((a, b) => area(a.id) - area(b.id));
+};
 
 // A sortable column. Must be its own component: useSortable is a hook and cannot run inside a.map.
 //
@@ -97,30 +121,41 @@ interface SortableColumnProps {
 // `parentLinkId` is the linkId of the GROUP that owns this sibling list, or null at the top level. It
 // rides along for the same reason `linkId` does: when this column is the drop target, handleDragEnd needs
 // the destination parent's identity, and recovering it by string-slicing `listPath` would be guesswork.
-const SortableColumn = ({ id, linkId, parentLinkId, span, listPath, onSelect, children }: SortableColumnProps) => {
-    const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, data: { listPath, linkId, parentLinkId } });
+const SortableColumn = ({ id, linkId, parentLinkId, span, listPath, onSelect, label, actions, children }: SortableColumnProps) => {
+    const { listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging, isOver } = useSortable({ id, data: { listPath, linkId, parentLinkId } });
+    const { active } = useDndContext();
+    const insertBefore = isOver && active?.data.current?.kind === 'new-questionnaire-field';
     // Pressing a field or tabbing into one selects it. Capture runs outer to inner, so the innermost
     // field in a nested group is the one left selected.
-    const select = onSelect ? () => onSelect(linkId) : undefined;
+    const select = onSelect ? (event: React.SyntheticEvent) => {
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        const target = event.target as Element;
+        const grip = Boolean(target.closest('.ak-editor-grip'));
+        if (target.closest('.ak-editor-field-tools') && !grip) return;
+        onSelect(linkId, grip);
+    } : undefined;
 
-    // The WHOLE column is the drag surface -- no visible grip. dnd-kit's pointer `listeners` go on the
-    // wrapper, and the `--draggable` modifier paints a `move` cursor as the affordance. `attributes`
-    // (role=button/tabIndex, dnd-kit's keyboard-drag hooks) are deliberately NOT spread: keyboard moves
-    // stay in field settings (Move up/down, Move to), and role=button wrapping a live input is an a11y smell.
-    // A press on an input still just interacts with it (the 4px activation threshold lets clicks through);
-    // the resize handle stops propagation on the right edge, so it resizes rather than drags.
     return (
         <div
             ref={setNodeRef}
-            className={`ahr-q-col ahr-q-col--span-${span} ahr-q-col--draggable${isDragging ? ' is-dragging' : ''}`}
+            className={`ahr-q-col ahr-q-col--span-${span} ahr-q-col--draggable${isDragging ? ' is-dragging' : ''}${insertBefore ? ' ak-editor-drop-before' : ''}`}
+            data-field-link-id={linkId}
             style={{
                 transform: CSS.Transform.toString(transform),
                 transition
             }}
-            {...listeners}
             onPointerDownCapture={select}
             onFocusCapture={select}
         >
+            <div className="ak-editor-field-tools">
+                <button ref={setActivatorNodeRef} type="button" className="btn btn-blue-ghost ak-editor-grip"
+                        {...listeners} aria-label={`Move ${label}`}
+                        onClick={() => onSelect?.(linkId, false)}
+                        title="Drag to move. Press Enter to open field settings.">
+                    <GripVertical aria-hidden="true"/>
+                </button>
+                {actions}
+            </div>
             {children}
         </div>
     );
@@ -128,7 +163,7 @@ const SortableColumn = ({ id, linkId, parentLinkId, span, listPath, onSelect, ch
 
 interface GroupDropZoneProps {
     listPath: string;
-    parentLinkId: string;
+    parentLinkId: string | null;
 }
 
 // A landing zone for a structurally EMPTY group (no child item definitions). renderRows returns a
@@ -141,19 +176,20 @@ interface GroupDropZoneProps {
 // is a plain function invoked a variable number of times per render -- calling a hook directly inside it
 // would violate the rules of hooks. Used via JSX (<GroupDropZone.../>), so React tracks each instance
 // correctly regardless of how many times renderGroup itself runs.
-// `parentLinkId` is non-null by construction: a drop zone only ever renders INSIDE a group (renderGroup),
-// so there is always an owning group to name as the destination parent.
 const GroupDropZone = ({ listPath, parentLinkId }: GroupDropZoneProps) => {
-    const { setNodeRef, isOver } = useDroppable({ id: `${listPath}::empty-group`, data: { listPath, parentLinkId } });
+    const { setNodeRef, isOver } = useDroppable({
+        id: `${listPath}::empty-group`,
+        data: { listPath, parentLinkId, insertOnly: parentLinkId === null },
+    });
 
     return (
         <div ref={setNodeRef} className={`ahr-q-group-dropzone${isOver ? ' is-over' : ''}`}>
-            Drop a field here to move it into this group
+            {parentLinkId ? 'Drop a field here in this group' : 'Drop a field here at the end'}
         </div>
     );
 };
 
-const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidation = false, elevated = false, layoutEditable = false, answerable = false, hideTitle = false, onSelectItem, onFieldClick }: QuestionnairePreviewProps) => {
+const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidation = false, elevated = false, layoutEditable = false, answerable = false, hideTitle = false, showIntroduction = false, onSelectItem, onFieldClick, renderEditorLayout, renderFieldActions, onInsertField }: QuestionnairePreviewProps) => {
     const [visiblePopovers, setVisiblePopovers] = useState<Record<string, boolean>>({});
     // A pending cross-group move, held while the confirm is open. Null when nothing is pending.
     //
@@ -182,6 +218,8 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
     const { control, watch, getValues, setValue, reset } = useFormContext();
     const spacerMargin = '24px';
     const allItemFields = getValues('item');
+    const recordedQuantities = getValues('recordedQuantities') === true;
+    const introduction = showIntroduction ? watch('description')?.trim() : undefined;
 
     const sensors = useSensors(
         // A small distance threshold so a plain click/tap on a field still interacts with it (focus a text
@@ -257,7 +295,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
             if (isInGroup && predicateQuestion) {
                 const root = findRootGroup(predicateQuestion);
                 const answerItem = findAnswer(root, predicateQuestion);
-                answers = answerItem?.value.answer;
+                answers = answerItem?.answer ?? [];
             } else {
                 answers = predicateQuestion?.answer;
             }
@@ -576,6 +614,67 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
         );
     };
 
+    const renderQuantity = (item: ExtendedQuestionnaireItem, original: ExtendedQuestionnaireItem, answer: ExtendedQuestionnaireItemAnswerOption, answerIndex: number) => {
+        const label = original.text ?? original.linkId;
+        const units = questionnaireQuantityUnits(original).map(({ code }) => ({ code, label: code }));
+        const recordedUnit = recordedQuantityUnit(answer.recordedQuantity);
+        if (recordedUnit && !units.some(option => option.code === recordedUnit)) {
+            units.push({ code: recordedUnit, label: recordedUnit });
+        }
+
+        return (
+            <>
+                {renderQuestionText(item, original, answerIndex)}
+                {recordedQuantities ? (
+                    <Text>{answerToText({ valueQuantity: answer.recordedQuantity })}</Text>
+                ) : (
+                    <Controller
+                        name={`${item.answerPath}.answer[${answerIndex}]`}
+                        control={control}
+                        rules={{
+                            validate: (entry: ExtendedQuestionnaireItemAnswerOption) => {
+                                if (ignoreValidation) return true;
+                                const amount = String(entry?.value ?? '').trim();
+                                if (!amount) return !original.required || `${label} is required`;
+                                const number = Number(amount);
+                                if (!Number.isFinite(number)) return `Enter an amount for ${label}`;
+                                if (original.minValue != null && number < Number(original.minValue)) return `${label} must be at least ${original.minValue}`;
+                                if (original.maxValue != null && number > Number(original.maxValue)) return `${label} cannot exceed ${original.maxValue}`;
+                                return !units.length || Boolean(entry.unitCode) || number === entry.recordedQuantity?.value
+                                    || `Choose a unit for ${label}`;
+                            }
+                        }}
+                        render={({ field, fieldState }) => {
+                            const current: ExtendedQuestionnaireItemAnswerOption = field.value ?? answer;
+                            const unit = current.unitCode ?? units[0]?.code ?? '';
+                            return (
+                                <>
+                                    <div className='wp-unit-control flex items-center gap-1'>
+                                        <InputControl type='number' step='any' aria-label={label} value={current.value ?? ''}
+                                                      onBlur={field.onBlur}
+                                                      onChange={value => field.onChange({ ...current, value: value ?? '', unitCode: unit })}/>
+                                        {units.length > 0 && (
+                                            <Select value={unit} onValueChange={unitCode => field.onChange({ ...current, unitCode })}>
+                                                <SelectTrigger aria-label={`Unit for ${label}`} className='w-auto shrink-0'>
+                                                    <SelectValue placeholder='Unit not recorded'/>
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    {units.map(option => <SelectItem key={option.code} value={option.code}>{option.label}</SelectItem>)}
+                                                </SelectContent>
+                                            </Select>
+                                        )}
+                                    </div>
+                                    {fieldState.error && <DismissibleAlert status='error'>{fieldState.error.message}</DismissibleAlert>}
+                                </>
+                            );
+                        }}
+                    />
+                )}
+                <Spacer margin={spacerMargin}/>
+            </>
+        );
+    };
+
     const renderTextInput = (item: ExtendedQuestionnaireItem, original: ExtendedQuestionnaireItem, answer: ExtendedQuestionnaireItemAnswerOption, answerIndex: number) => {
         const type = original.type;
         const isSlider = (type === 'integer' || type === 'decimal') && original.itemControl.code === 'slider';
@@ -646,25 +745,14 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
                                             )}
                                         </>
                                     );
-                                } else if (type === 'quantity' || (type === 'integer' && unit) || (type === 'decimal' && unit)) {
-                                    let units: WPUnitControlUnit[] = [];
-
-                                    if (type === 'quantity') {
-                                        units = original.unitOption.map((unit) => ({
-                                            label: unit.code,
-                                            value: unit.code
-                                        }));
-                                    } else if (unit) {
-                                        units = [{ label: unit.code ?? '', value: unit.code ?? '' }];
-                                    }
-
+                                } else if ((type === 'integer' || type === 'decimal') && unit) {
                                     return (
                                         <>
                                             <UnitControl
                                                          className='wp-unit-control'
-                                                         value={type === 'quantity' ? field.value : field.value + original.unit}
+                                                         value={field.value + original.unit}
                                                          onChange={field.onChange}
-                                                         units={units}
+                                                         units={[{ label: unit.code ?? '', value: unit.code ?? '' }]}
                                                          aria-label={original.text}
                                                          onValidate={() => {}}/>
 
@@ -1084,9 +1172,9 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
         );
     };
 
-    const getOriginal = (item: ExtendedQuestionnaireItem) => {
-        // return findItemInTree(item.linkId);
-        return getValues(item.path);
+    const getOriginal = (item: ExtendedQuestionnaireItem): ExtendedQuestionnaireItem => {
+        const template = getValues(item.path);
+        return item.recordedText ? { ...template, text: item.recordedText } : template;
     };
 
     // A field only occupies grid space if it actually renders. renderItem returns null for hidden /
@@ -1158,6 +1246,14 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
         const { active, over } = event;
 
         if (!over || active.id === over.id) {
+            return;
+        }
+
+        if (active.data.current?.kind === 'new-questionnaire-field') {
+            const typeKey = active.data.current.fieldTypeKey;
+            if (typeof typeKey === 'string' && over.data.current?.listPath) {
+                onInsertField?.(typeKey, over.data.current.parentLinkId ?? null, over.data.current.linkId);
+            }
             return;
         }
 
@@ -1268,6 +1364,8 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
                                         parentLinkId={parentLinkId}
                                         span={normalizeColumnSpan(original.columnSpan)}
                                         listPath={listPath}
+                                        label={original.text || 'field'}
+                                        actions={renderFieldActions?.(original)}
                                         onSelect={onFieldClick}>
                             {renderItem(item, original, index)}
                             <ColumnResizeHandle
@@ -1313,7 +1411,9 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
                      key={`${item.linkId}-${index}`}
                      className={`ahr-q-item${selectedItem?.linkId === item.linkId ? ' selected-item' : ''}`}>
                     {item.answer.map((answer: ExtendedQuestionnaireItemAnswerOption, answerIndex: number) => {
-                        if (['string', 'integer', 'decimal', 'quantity', 'url'].includes(original.type)) {
+                        if (original.type === 'quantity') {
+                            return renderQuantity(item, original, answer, answerIndex);
+                        } else if (['string', 'integer', 'decimal', 'url'].includes(original.type)) {
                             return renderTextInput(item, original, answer, answerIndex);
                         } else if (original.type === 'boolean') {
                             return renderBoolean(item, original, answer, answerIndex);
@@ -1335,8 +1435,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
         );
     };
 
-    return allItemFields && (
-        <>
+    const canvas = (
             <Card className={elevated ? 'ahr-q-card--flat' : undefined}>
                 {!hideTitle && (
                     <CardHeader className="ahr-q-card-header">
@@ -1351,18 +1450,33 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
                 )}
 
                 <CardBody>
-                    {layoutEditable ? (
-                        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-                            {renderRows(allItemFields ?? [], (item) => item, 'root', 'item', null)}
-                        </DndContext>
-                    ) : (
-                        renderRows(allItemFields ?? [], (item) => item, 'root')
+                    {introduction && (
+                        <Text as="p" className="ak-body mb-4 whitespace-pre-wrap break-words">{introduction}</Text>
                     )}
+                    {renderRows(allItemFields ?? [], (item) => item, 'root', layoutEditable ? 'item' : undefined, null)}
+                    {layoutEditable && onInsertField && <GroupDropZone listPath="item" parentLinkId={null}/>}
                 </CardBody>
 
                 {elevated && <Elevation value={5}/>}
             </Card>
+    );
 
+    return allItemFields && (
+        <>
+            {layoutEditable ? (
+                <DndContext sensors={sensors} collisionDetection={editorCollision} onDragEnd={handleDragEnd}
+                            accessibility={{
+                                screenReaderInstructions: { draggable: 'Use the field menu to move a field with a keyboard.' },
+                                announcements: {
+                                    onDragStart: () => 'Moving a field.',
+                                    onDragOver: ({ over }) => over ? 'Drop here to choose this place.' : 'Move onto the form.',
+                                    onDragEnd: () => 'Drop finished.',
+                                    onDragCancel: () => 'Move cancelled.',
+                                },
+                            }}>
+                    {renderEditorLayout ? renderEditorLayout(canvas) : canvas}
+                </DndContext>
+            ) : canvas}
             {pendingMove && (
                 <Dialog open onOpenChange={(open) => !open && setPendingMove(null)}>
                     <DialogContent>

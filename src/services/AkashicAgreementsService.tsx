@@ -1,8 +1,10 @@
-import { useCallback, createContext, useContext, useEffect, useMemo, useRef, ReactNode } from 'react';
+import { useCallback, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, ReactNode } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { onViewerChange, viewerEpoch } from '../utils/writeThroughHold.ts';
 import { authSessionId, credentials } from './authStorage';
+import { useAuthServiceContext } from './AuthService';
+import { isHostedMount } from '../utils/hostedMount';
 import { isPatientExperience } from '../utils/mountContext.ts';
 import { BirthDateSaveRetired, BirthDateSaveUnconfirmed } from './ownBirthDateOutcome.ts';
 
@@ -15,6 +17,11 @@ export interface GateRequestOptions {
     /** The caller's own lifetime: aborting it retires the request. */
     signal?: AbortSignal;
     deadlineMs?: number;
+}
+
+interface OutstandingReadOptions extends GateRequestOptions {
+    organizationId?: string;
+    admit?: () => void;
 }
 
 // Settles the operation the moment it is stopped, even when token or proof preparation never answers; the abort
@@ -217,8 +224,12 @@ export const useAkashicAgreementsService = () => {
     // flow that would fix it, because proofing sits behind this same gate. See
     // AkashicAgreementsService.test.ts's lockout-guard test, which asserts this against the source,
     // not just this comment.
-    const getOutstanding = useCallback(async (surface: AgreementSurface, options?: GateRequestOptions): Promise<OutstandingAgreementsResponse> => {
-        return withDeadline((signal) => get<OutstandingAgreementsResponse>(`${API_URL}/akashic-agreements?surface=${encodeURIComponent(surface)}`, { signal }), options);
+    const getOutstanding = useCallback(async (surface: AgreementSurface, options?: OutstandingReadOptions): Promise<OutstandingAgreementsResponse> => {
+        const { organizationId, admit } = options ?? {};
+        return withDeadline((signal) => get<OutstandingAgreementsResponse>(
+            `${API_URL}/akashic-agreements?surface=${encodeURIComponent(surface)}`,
+            { signal, cache: 'no-store', ...(organizationId ? { organizationId, admit } : {}) },
+        ), options);
     }, [get]);
 
     // POST {apiUrl}/akashic-terms/{accept|decline} or {apiUrl}/akashic-privacy-consent/{accept|decline},
@@ -275,14 +286,34 @@ export const useAkashicAgreementsService = () => {
 
 const AkashicAgreementsServiceContext = createContext<ReturnType<typeof useAkashicAgreementsService> | undefined>(undefined);
 
+interface EarlyAgreementRead {
+    epoch: string;
+    surface: AgreementSurface;
+    startedAt: number;
+    answer: Promise<OutstandingAgreementsResponse>;
+    practice?: { id: string; owns: () => boolean };
+}
+
+// A completed answer has the same startup window as an in-flight read. Wall time counts time
+// spent suspended; an answer made before a clock rollback needs a fresh read too.
+const withinStartupReadWindow = (held: EarlyAgreementRead): boolean => {
+    const age = Date.now() - held.startedAt;
+    return age >= 0 && age < GATE_REQUEST_DEADLINE_MS;
+};
+
 export const AkashicAgreementsServiceProvider = ({ children }: { children: ReactNode }) => {
     const service = useAkashicAgreementsService();
-    // The gate's read starts when this page sees a new sign-in land, beside the Practitioner read, not after it. The
-    // gate's first read for that session and surface joins it; any other read, and every retry, asks afresh.
-    const early = useRef<{ epoch: string; surface: AgreementSurface; answer: Promise<OutstandingAgreementsResponse> }>();
+    const { credentialEpoch, isLoggedIn, wpOrganization, actingAsRef, portalArrivalReturnPath } = useAuthServiceContext();
+    const hostedStaff = isHostedMount() && !isPatientExperience();
+    const practiceId = wpOrganization?.current?.id;
+    const hostedReadAllowed = hostedStaff && isLoggedIn && !portalArrivalReturnPath
+        && !actingAsRef?.current && !environment.inSandboxMode;
+    const early = useRef<EarlyAgreementRead>();
     const read = useRef(service.getOutstanding);
     read.current = service.getOutstanding;
+
     useEffect(() => {
+        if (hostedStaff) return;
         let last = credentials().current();
         return credentials().onChange((view) => {
             const before = last;
@@ -290,18 +321,64 @@ export const AkashicAgreementsServiceProvider = ({ children }: { children: React
             if (view.state !== 'signed-in' || before.state === 'loading') return;
             if (before.state === 'signed-in' && before.session.epoch === view.session.epoch) return;
             const surface: AgreementSurface = isPatientExperience() ? 'patient-portal' : 'staff';
+            const startedAt = Date.now();
             const answer = read.current(surface);
             answer.catch(() => undefined);
-            early.current = { epoch: view.session.epoch, surface, answer };
+            early.current = { epoch: view.session.epoch, surface, startedAt, answer };
         });
-    }, []);
-    const getOutstanding = useCallback((surface: AgreementSurface, options?: GateRequestOptions): Promise<OutstandingAgreementsResponse> => {
+    }, [hostedStaff]);
+
+    // A restored staff session already has its token. Once the hostname supplies the practice, Terms,
+    // the profile and the tenant check can run together. The gate publishes only after normal admission.
+    useLayoutEffect(() => {
+        if (!hostedReadAllowed || !practiceId || !credentialEpoch) return;
+        const view = credentials().current();
+        if (view.state !== 'signed-in' || view.session.epoch !== credentialEpoch
+            || view.session.tuple.clientId !== environment.cognitoPractitionerClient) return;
+
+        const controller = new AbortController();
+        const owns = () => !controller.signal.aborted && authSessionId() === credentialEpoch
+            && wpOrganization.current?.id === practiceId && !actingAsRef?.current;
+        const startedAt = Date.now();
+        const answer = read.current('staff', {
+            signal: controller.signal,
+            organizationId: practiceId,
+            admit: () => { if (!owns()) throw new DOMException('The read was cancelled.', 'AbortError'); },
+        });
+        answer.catch(() => undefined);
+        const pending: EarlyAgreementRead = {
+            epoch: credentialEpoch, surface: 'staff', startedAt, answer, practice: { id: practiceId, owns },
+        };
+        early.current = pending;
+        return () => {
+            controller.abort();
+            if (early.current === pending) early.current = undefined;
+        };
+    }, [hostedReadAllowed, credentialEpoch, practiceId, wpOrganization, actingAsRef]);
+
+    const getOutstanding = useCallback((surface: AgreementSurface, options?: OutstandingReadOptions): Promise<OutstandingAgreementsResponse> => {
         const held = early.current;
-        if (held && held.surface === surface && held.epoch === authSessionId()) {
-            early.current = undefined;
-            return withDeadline(() => held.answer, options);
+        if (!held || held.surface !== surface || held.epoch !== authSessionId() || held.practice?.owns() === false) {
+            return service.getOutstanding(surface, options);
         }
-        return service.getOutstanding(surface, options);
+        early.current = undefined;
+        if (!withinStartupReadWindow(held)) return service.getOutstanding(surface, options);
+        const practice = held.practice;
+
+        return withDeadline(async (signal) => {
+            const answer = await held.answer.catch((error: unknown) => {
+                if (!practice && withinStartupReadWindow(held)) throw error;
+                return undefined;
+            });
+            const admit = () => {
+                if (signal.aborted || authSessionId() !== held.epoch || practice?.owns() === false) {
+                    throw new DOMException('The read was cancelled.', 'AbortError');
+                }
+            };
+            admit();
+            if (answer && withinStartupReadWindow(held)) return answer;
+            return service.getOutstanding(surface, { ...options, signal, ...(practice ? { organizationId: practice.id, admit } : {}) });
+        }, options);
     }, [service.getOutstanding]);
     const akashicAgreementsService = useMemo(() => ({ ...service, getOutstanding }), [service, getOutstanding]);
     return (

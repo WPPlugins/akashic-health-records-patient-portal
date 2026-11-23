@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Appointment, Attachment, Patient } from "fhir/r4";
 import { usePatientServiceContext } from "../services/PatientService.tsx";
 import { formatFhirHumanName } from "../utils/fhirHumanName.tsx";
+import { firstUsablePatientContact } from "../utils/patientContactCopy.ts";
 import { patientHasLogin } from "../utils/cognitoIdentity.ts";
 import {
   appointmentPatientId,
@@ -46,7 +47,7 @@ const photoOf = (patient?: Patient): Attachment | undefined =>
   patient?.photo?.find((photo) => Boolean(photo?.url || photo?.data));
 
 const phoneOf = (patient?: Patient): string | undefined =>
-  patient?.telecom?.find((telecom) => telecom.system === "phone" && telecom.value?.trim())?.value?.trim();
+  patient && firstUsablePatientContact(patient, "phone");
 
 // THE LABEL RULE AND THE PARTICIPANT HELPERS MOVED to `utils/appointmentParticipants.ts`, where the
 // PRACTITIONER half now lives beside them (/337). Three surfaces held three different answers

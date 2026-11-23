@@ -52,12 +52,16 @@ import {
     useHealthcareServiceServiceContext,
     useInvoiceServiceContext,
 } from '../../../services';
-import type { InvoicePatientCandidate, InvoicePatientLookup } from '../../../services/InvoiceService';
+import { invoiceCandidatePatient, invoicePatientLookupOf } from '../../../utils/invoicePatientSearch';
+import type { FinishedVisitChoice } from '../../../services/BillingExportService';
+import { HttpError } from '../../../services/HttpService';
+import { startVisitInvoiceSave } from './pendingVisitInvoice';
 import { useFhirHealthcareServices } from '../../../hooks';
 import { isAdolescentPatient } from '../../../utils/adolescentFeatureGate';
 import {
     buildInvoiceResource,
     computeDueDate,
+    invoiceTotalCents,
     lineAmountCents,
     mergeEditorManagedExtensions,
     readInvoiceAllowPartialPay,
@@ -68,6 +72,7 @@ import {
     type InvoiceDraft,
 } from '../../../utils/invoiceTransform';
 import { getServiceTimeRate, isTimedService, type TimeUnit } from '../../../config/serviceTimeRate';
+import { getServicePriceCents } from '../../../config/servicePrice';
 import { isFeeCid, isInventoryCid, readFee, readInventory } from '../../../config/chargeItemDefinition';
 import { formatMoney, parseDollarsToCents } from '../../../utils/money';
 import { getOrganizationTaxRate } from '../../../utils/organizationTaxRate';
@@ -132,7 +137,9 @@ export type InvoiceEditorProps = {
     onOpenChange: (open: boolean) => void;
     patientId?: string;
     invoice?: Invoice;
-    onSaved: (invoice: Invoice) => void;
+    finishedVisit?: FinishedVisitChoice;
+    visitService?: HealthcareService & { id: string };
+    onSaved: (invoice: Invoice, issueUnconfirmed?: boolean, recovered?: boolean) => void;
 };
 
 // One page per type-to-search query - the biller narrows the catalog by typing, so a short capped
@@ -196,24 +203,23 @@ const pickerEmptyText = (
     // The refusal outranks the count. Zero results BECAUSE we were refused is not zero results.
     return failure ?? nothingMatched;
 };
-/** A lookup answer as the minimal Patient the picker, the adolescent notice and the saved name read. */
-const candidatePatient = (candidate: InvoicePatientCandidate): Patient => ({
-    resourceType: 'Patient',
-    id: candidate.id,
-    ...(candidate.name ? { name: [{ text: candidate.name }] } : {}),
-    ...(candidate.birthDate ? { birthDate: candidate.birthDate } : {}),
-});
-
-/** A typed date of birth (year-month-day, or month/day/year) searches by date; anything else by name. */
-const patientLookupOf = (query: string): InvoicePatientLookup => {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(query)) return { birthDate: query };
-    const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(query);
-    if (us) return { birthDate: `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}` };
-    return { name: query };
+const visitCreateRefusal = (error: unknown): string | undefined => {
+    if (!(error instanceof HttpError)) return undefined;
+    const code = (error.body as { code?: string } | undefined)?.code;
+    if (error.status === 409 && code === 'VISIT_ALREADY_INVOICED') {
+        return 'This visit already has an invoice. Find it in Billing before trying again.';
+    }
+    if (error.status === 422 && code === 'VISIT_UNAVAILABLE') {
+        return 'This visit is unavailable for billing. Refresh finished visits.';
+    }
+    if (error.status === 422 && code === 'VISIT_INVOICE_NOT_SAVED') {
+        return 'The invoice wasn’t saved. Review the invoice details and try again.';
+    }
+    return undefined;
 };
 
-const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: InvoiceEditorProps) => {
-    const { createInvoice, updateInvoiceDraft, setInvoiceStatus, fetchInvoicesForPatient, findInvoicePatients } = useInvoiceServiceContext();
+const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, finishedVisit, visitService, onSaved }: InvoiceEditorProps) => {
+    const { createInvoice, updateInvoiceDraft, setInvoiceStatus, fetchInvoicesForPatient, findInvoicePatients, fetchInvoice } = useInvoiceServiceContext();
     const { fetchAppointments } = useAppointmentServiceContext();
     const { unpackBundle } = useFhirServiceContext();
     const { healthcareServicesList } = useFhirHealthcareServices();
@@ -236,6 +242,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
     // Replaces the old eager fetch-whole-catalog-on-open loads, so the pickers work against an
     // arbitrarily large catalog instead of one capped page.
     const [serviceQuery, setServiceQuery] = useState('');
+    const [serviceAnsweredQuery, setServiceAnsweredQuery] = useState<string>();
     const [serviceResults, setServiceResults] = useState<(HealthcareService & { id: string })[]>([]);
     const [serviceSearching, setServiceSearching] = useState(false);
     const [feeQuery, setFeeQuery] = useState('');
@@ -257,6 +264,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
     const [inventoryFailure, setInventoryFailure] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState<'save' | 'issue' | null>(null);
     const [error, setError] = useState<string | undefined>();
+    const [recoveredDraft, setRecoveredDraft] = useState<Invoice>();
     // Invoice-level due date (YYYY-MM-DD) + the terms preset it was derived from ('custom' once the date
     // is hand-edited or an existing invoice's fixed date doesn't match a preset). Seeded on open below.
     const [dueDate, setDueDate] = useState('');
@@ -293,7 +301,8 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
     const [lockedPatientBirthDate, setLockedPatientBirthDate] = useState<string | undefined>();
     // Held alongside the birth date because it comes from the same fetch and is written at the same
     // moment; splitting them would invite one to be set without the other.
-    const [lockedPatientDisplay, setLockedPatientDisplay] = useState<string | undefined>(undefined);
+    const [lockedPatientName, setLockedPatientName] = useState<{ id: string; name: string }>();
+    const lockedPatientDisplay = lockedPatientName?.id === lockedPatientId ? lockedPatientName?.name : undefined;
 
     // Held in a ref rather than listed as a dependency. `fetchPatient` is a useCallback over
     // `[get, patientList]`, so its identity changes every time the shared patient list updates -
@@ -313,14 +322,15 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
         let active = true;
         findPatientsRef.current({ id: lockedPatientId })
             .then((candidates) => {
-                const patient = candidates[0] ? candidatePatient(candidates[0]) : undefined;
+                const patient = candidates[0] ? invoiceCandidatePatient(candidates[0]) : undefined;
                 if (!active) return;
                 setLockedPatientBirthDate(patient?.birthDate);
                 // THE NAME WAS ALREADY HERE AND WAS BEING THROWN AWAY, which is the whole of the
                 // "Unknown patient" defect: this lookup ran for the adolescent notice and kept only
                 // the birth date, so an invoice raised from a patient's chart froze no name onto
                 // itself and the org-wide Billing list had nothing to show. It is the same fetch.
-                setLockedPatientDisplay(formatFhirHumanName(patient?.name, { emptyText: '' }) || undefined);
+                const name = formatFhirHumanName(patient?.name, { emptyText: '' });
+                setLockedPatientName(name ? { id: lockedPatientId, name } : undefined);
             })
             // Advisory only — a failed lookup silently shows no notice rather than blocking the editor
             // or surfacing an error. The server generalizes for a proxy regardless, so nothing is
@@ -328,7 +338,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
             .catch(() => {
                 if (!active) return;
                 setLockedPatientBirthDate(undefined);
-                setLockedPatientDisplay(undefined);
+                setLockedPatientName(undefined);
             });
 
         return () => { active = false; };
@@ -344,9 +354,33 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
     // (and would discard in-progress edits).
     useEffect(() => {
         if (!open) return;
-        setLines(invoice ? readInvoiceLines(invoice).map(toRow) : []);
+        if (invoice) {
+            setLines(readInvoiceLines(invoice).map(toRow));
+        } else if (finishedVisit) {
+            const flatPrice = getServicePriceCents(visitService);
+            const rate = flatPrice === undefined ? getServiceTimeRate(visitService) : undefined;
+            const usableRate = rate && (rate.unit === 'session' || (finishedVisit.minutes ?? 0) > 0);
+            const line = visitService ? buildServiceLine(visitService) : {
+                ...buildCustomLine(), description: finishedVisit.label,
+            };
+            const row = toRow({ ...line, appointmentId: finishedVisit.id });
+            const timed = visitService && usableRate
+                ? toRow(buildTimedLine({
+                    resourceType: 'Appointment',
+                    id: finishedVisit.id,
+                    status: 'fulfilled',
+                    participant: [],
+                    start: finishedVisit.start,
+                    minutesDuration: finishedVisit.minutes,
+                }, visitService))
+                : null;
+            setLines([timed ?? (flatPrice !== undefined ? row : { ...row, unitPriceCents: 0, amountText: '' })]);
+        } else {
+            setLines([]);
+        }
         setAddLineType('service');
         setServiceQuery('');
+        setServiceAnsweredQuery(undefined);
         setServiceResults([]);
         setFeeQuery('');
         setFeeResults([]);
@@ -357,6 +391,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
         setPatientResults([]);
         setError(undefined);
         setSubmitting(null);
+        setRecoveredDraft(undefined);
         setUnbilledAppts([]);
         setUnbilledError(undefined);
         setTimedApptId('');
@@ -377,7 +412,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
         // netDaysDefault above.
         setAllowPartialPay(invoice ? readInvoiceAllowPartialPay(invoice) : getOrgAllowPartialPayments(currentOrganization ?? undefined));
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, invoice?.id]);
+    }, [open, invoice?.id, finishedVisit, visitService]);
 
     // Debounced patient search (name or date of birth, via the invoice patient lookup) - only runs while the
     // picker is showing, i.e. neither locked nor already resolved to a selection.
@@ -393,11 +428,11 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
         let active = true;
         setPatientSearching(true);
         const timeout = window.setTimeout(() => {
-            findInvoicePatients(patientLookupOf(trimmed))
+            findInvoicePatients(invoicePatientLookupOf(trimmed))
                 .then((candidates) => {
                     if (!active) return;
                     setPatientFailure(null);
-                    setPatientResults(candidates.map(candidatePatient));
+                    setPatientResults(candidates.map(invoiceCandidatePatient));
                 })
                 .catch((searchError) => {
                     console.error('Patient search failed:', searchError);
@@ -421,6 +456,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
     // billable going forward - the same guard the old catalogServices derive applied).
     useEffect(() => {
         const trimmed = serviceQuery.trim();
+        setServiceAnsweredQuery(undefined);
         if (trimmed.length < 2) {
             setServiceResults([]);
             return;
@@ -438,6 +474,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                                 Boolean(resource.id) && resource.active !== false,
                         ),
                     );
+                    setServiceAnsweredQuery(trimmed);
                 })
                 .catch((searchError) => {
                     console.error('Service search failed:', searchError);
@@ -569,15 +606,16 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
         }
     }, [effectivePatientId, fetchInvoicesForPatient, fetchAppointments, unpackBundle]);
 
+    const shouldReadUnbilled = !finishedVisit || addLineType === 'time';
     useEffect(() => {
-        if (!open || !effectivePatientId) {
+        if (!open || !effectivePatientId || !shouldReadUnbilled) {
             setUnbilledAppts([]);
             setUnbilledError(undefined);
             return;
         }
         void loadUnbilledAppointments();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, effectivePatientId]);
+    }, [open, effectivePatientId, shouldReadUnbilled]);
 
     // Active services only - a service the org has retired shouldn't be billable going forward.
     const catalogServices = useMemo(
@@ -754,7 +792,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
         [lines, taxRatePercent],
     );
     const linesValid = lines.length > 0 && lines.every(isRowAmountValid);
-    const canSubmit = linesValid && Boolean(effectivePatientId) && submitting === null;
+    const canSubmit = linesValid && Boolean(effectivePatientId) && submitting === null && !recoveredDraft;
 
     // Builds the FHIR-shaped lineItem/totals via the shared transform (never hand-rolled here - that's
     // the one place cents<->decimal Money conversion is allowed to happen, and the only place tax is
@@ -768,7 +806,9 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
     // when there's no tax, and JSON.stringify omits an undefined key, so the PUT clears them rather than
     // leaving the old taxed shape behind). Only id/status/subject/identifier/meta/etc. are preserved from
     // `invoice` via the spread.
-    const persistDraft = async (): Promise<Invoice> => {
+    const linkedVisitIds = [...new Set(lines.flatMap(({ appointmentId }) => appointmentId ? [appointmentId] : []))].sort();
+    const linkedCreate = !invoice && linkedVisitIds.length > 0;
+    const persistDraft = async (): Promise<{ saved: Invoice; recovered: boolean }> => {
         if (!effectivePatientId) {
             throw new Error('A patient is required to save this invoice.');
         }
@@ -782,7 +822,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
         // the org-wide list, which has no patient context to fall back on, could not say who it was.
         const patientDisplay = selectedPatient
             ? formatFhirHumanName(selectedPatient.name, { emptyText: '' }) || undefined
-            : lockedPatientDisplay;
+            : lockedPatientDisplay ?? finishedVisit?.patientName;
         const draft: InvoiceDraft = {
             patientId: effectivePatientId,
             ...(patientDisplay ? { patientDisplay } : {}),
@@ -791,6 +831,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
             lines: lines.map(fromRow),
         };
         let saved: Invoice;
+        let recovered = false;
         if (invoice) {
             const built = buildInvoiceResource(draft, taxRatePercent);
             // Merge the editor-managed extensions (due-date, allow-partial-pay) authoritatively via the
@@ -811,6 +852,18 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                 totalGross: built.totalGross,
                 totalPriceComponent: built.totalPriceComponent,
             });
+        } else if (linkedCreate) {
+            const organizationId = currentOrganization?.id;
+            if (!organizationId) throw new Error('Choose a practice before saving the visit invoice.');
+            const attempt = startVisitInvoiceSave(organizationId, linkedVisitIds);
+            recovered = attempt.recovering;
+            try {
+                saved = await createInvoice(draft, taxRatePercent, { appointmentId: finishedVisit?.id, key: attempt.key });
+            } catch (error) {
+                if (visitCreateRefusal(error)) attempt.finish();
+                throw error;
+            }
+            attempt.finish();
         } else {
             saved = await createInvoice(draft, taxRatePercent);
         }
@@ -834,7 +887,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
          * own decision recorded in its own header - not something this invalidation was delivering,
          * because it only ever invalidated the context of the person doing the saving.
          */
-        return saved;
+        return { saved, recovered };
     };
 
     const handleSaveDraft = async () => {
@@ -842,11 +895,15 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
         setSubmitting('save');
         setError(undefined);
         try {
-            const saved = await persistDraft();
-            onSaved(saved);
+            const { saved, recovered } = await persistDraft();
+            if (recovered && saved.status === 'draft') setRecoveredDraft(saved);
+            else if (recovered) onSaved(saved, false, true);
+            else onSaved(saved);
         } catch (saveError) {
             console.error('Failed to save invoice draft:', saveError);
-            setError('We could not save the invoice. Try again.');
+            setError(linkedCreate
+                ? visitCreateRefusal(saveError) ?? 'We could not confirm the draft. Retry to recover this visit’s invoice.'
+                : 'We could not save the invoice. Try again.');
         } finally {
             setSubmitting(null);
         }
@@ -856,13 +913,27 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
         if (!canSubmit) return;
         setSubmitting('issue');
         setError(undefined);
+        let saved: Invoice | undefined;
         try {
-            const saved = await persistDraft();
-            const issued = await setInvoiceStatus(saved, 'issued');
+            const outcome = await persistDraft();
+            saved = outcome.saved;
+            if (outcome.recovered) {
+                if (saved.status === 'draft') setRecoveredDraft(saved);
+                else onSaved(saved, false, true);
+                return;
+            }
+            const issued = linkedCreate && saved.status !== 'draft' ? saved : await setInvoiceStatus(saved, 'issued');
             onSaved(issued);
         } catch (issueError) {
             console.error('Failed to issue invoice:', issueError);
-            setError('We could not issue the invoice. Try again.');
+            if (linkedCreate && saved?.id) {
+                const current = await fetchInvoice(saved.id, true).catch(() => undefined);
+                onSaved(current ?? saved, current?.status !== 'issued');
+                return;
+            }
+            setError(linkedCreate
+                ? visitCreateRefusal(issueError) ?? 'We could not confirm the draft. Retry to recover it, then review the saved amount before issuing.'
+                : 'We could not issue the invoice. Try again.');
         } finally {
             setSubmitting(null);
         }
@@ -891,7 +962,10 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
     });
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
+        <Dialog open={open} onOpenChange={(nextOpen) => {
+            if (!nextOpen && recoveredDraft) onSaved(recoveredDraft, false, true);
+            onOpenChange(nextOpen);
+        }}>
             <DialogContent className="ak-dialog max-w-none gap-0 p-0">
                 <DialogHeader className="ak-overlay__header flex-col items-stretch gap-2 pr-10 shrink-0 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                     <DialogTitle className="ak-overlay__title text-wrap sm:shrink-0">{invoice ? 'Edit Invoice Draft' : 'New Invoice'}</DialogTitle>
@@ -900,12 +974,24 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                     </DialogDescription>
                 </DialogHeader>
 
-                <div className="ak-overlay__body min-h-0 flex-1 overflow-y-auto space-y-4">
+                {recoveredDraft && (
+                    <div className="ak-overlay__body">
+                        <p role="status" className="ak-notice ak-notice--success">
+                            Recovered a draft for {formatMoney(invoiceTotalCents(recoveredDraft))}. Open the saved draft to review its amounts and re-enter any unapplied edits before issuing.
+                        </p>
+                    </div>
+                )}
+                {!recoveredDraft && <div className="ak-overlay__body min-h-0 flex-1 overflow-y-auto space-y-4">
 
                 {error && (
                     <div className="ak-notice ak-notice--error">
                         {error}
                     </div>
+                )}
+                {finishedVisit && (
+                    <p className="ak-field-help">
+                        {finishedVisit.label} · {formatDateTime(finishedVisit.start)}
+                    </p>
                 )}
 
                 <div className="space-y-1">
@@ -915,7 +1001,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
 
                     {isPatientLocked ? (
                         <div className="ak-field-shell flex items-center">
-                            Linked to the current patient.
+                            {finishedVisit ? (lockedPatientDisplay ?? finishedVisit.patientName ?? 'Selected patient') : 'Linked to the current patient.'}
                         </div>
                     ) : selectedPatient ? (
                         <div className="ak-field-shell flex items-center justify-between">
@@ -1030,7 +1116,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                                 value={addLineType}
                                 onValueChange={(value) => setAddLineType(value as 'service' | 'time' | 'fee' | 'inventory' | 'custom')}
                             >
-                                <SelectTrigger className="w-28" aria-label="New line type">
+                                <SelectTrigger className="w-28 self-start" aria-label="New line type">
                                     <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -1050,6 +1136,20 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                                         placeholder="Search services…"
                                         ariaLabel="Search services"
                                         noResultsText={pickerEmptyText(serviceSearching, serviceFailure, 'No matching services found.')}
+                                        noResultsAction={!invoice && !serviceSearching && !serviceFailure
+                                            && serviceAnsweredQuery === serviceQuery.trim() && (
+                                            <button
+                                                type="button"
+                                                className="btn btn-blue-ghost-sm"
+                                                onClick={() => {
+                                                    setAddLineType('custom');
+                                                    setServiceQuery('');
+                                                    addCustomLine();
+                                                }}
+                                            >
+                                                Add custom line
+                                            </button>
+                                        )}
                                         onValueChange={setServiceQuery}
                                         onSelect={(option) => addServiceLine(option.value)}
                                     />
@@ -1230,14 +1330,14 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                                                 {formatMoney(lineAmountCents(row))}
                                             </span>
                                         </div>
-                                        <button
+                                        {(!finishedVisit || row.appointmentId !== finishedVisit.id) && <button
                                             type="button"
                                             className="btn-icon-delete mb-2 shrink-0"
                                             aria-label="Remove line"
                                             onClick={() => removeLine(row)}
                                         >
                                             <Trash2 className="h-4 w-4" />
-                                        </button>
+                                        </button>}
                                     </div>
                                 );
                             })}
@@ -1275,7 +1375,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                     )}
                 </div>
 
-                </div>
+                </div>}
 
                 <div className="ak-overlay__footer">
                     {/* THE DESK DOOR SITS WITH THE PATIENT, NOT WITH THE MONEY. F3 step 5: the biller has
@@ -1285,7 +1385,11 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                         <TellTheFrontDesk patientId={effectivePatientId} />
                     </div>
 
-                    <div className="flex justify-end gap-2">
+                    {recoveredDraft ? (
+                        <button type="button" className="btn btn-blue" onClick={() => onSaved(recoveredDraft, false, true)}>
+                            Done
+                        </button>
+                    ) : <div className="flex justify-end gap-2">
                     {/* A Save is green wherever it appears - the standard's own words, and
                         saving a draft is still saving. */}
                     <button
@@ -1304,7 +1408,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, onSaved }: Invo
                     >
                         {submitting === 'issue' ? 'Issuing…' : 'Issue'}
                     </button>
-                    </div>
+                    </div>}
                 </div>
             </DialogContent>
         </Dialog>

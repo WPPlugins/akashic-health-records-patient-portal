@@ -2,11 +2,12 @@ import React, { useState, useEffect, useRef } from "react";
 import { Check } from "lucide-react";
 import { Attachment, Patient } from "fhir/r4";
 import { FhirCodeableConceptDisplay } from "../../utils/fhirCodeableConcept";
-import { FhirHumanNameDisplay } from "../../utils/fhirHumanName";
+import { FhirHumanNameDisplay, getDisplayName } from "../../utils/fhirHumanName";
 import { FHIRAddressDisplay } from "../../utils/fhirAddress";
 import { FHIRContactPointDisplay } from "../../utils/fhirContactPoint";
 import { FhirIdentifierDisplay } from "../../utils/fhirIdentifier";
 import { FhirReferenceDisplay } from "../../utils/fhirReference";
+import { MANAGING_PRACTICE_LABEL, NO_MANAGING_PRACTICE } from "../../utils/patientOrganizations";
 import { FhirPeriodDisplay } from "../../utils/fhirPeriod";
 import { formatDate } from "../../utils/dateUtils";
 import { ProfilePhoto } from "../index.ts";
@@ -14,6 +15,8 @@ import { renderField } from "../../utils/renderField";
 import PatientInfo from "./PatientInfo.tsx";
 import Contacts, { addressLabel } from "./Contacts.tsx";
 import EmergencyContacts from "./EmergencyContacts.tsx";
+import { findContainedPhysician } from "./primaryPhysician";
+import { Text } from "../ui/text";
 import { usePatientServiceContext } from "../../services/PatientService.tsx";
 import { useAuthServiceContext } from "../../services/AuthService.tsx";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
@@ -28,16 +31,19 @@ import { PatientRecordOrigin } from "../PatientProfileCard/PatientRecordOrigin";
 import type { SaveOperation } from "../../utils/saveOperation";
 import { newerOf } from "../../utils/saveOverCurrent";
 import { olderThan } from "../../utils/versionOrder";
+import { patientContactEmailFallback, patientPortalAccountStatus } from "../../utils/patientContactCopy";
 
 interface FhirPatientDisplayProps {
   patient: Patient;
   isOpen?: boolean;
   onClose?: () => void;
   title?: string;
+  pageTitle?: string;
   asModal?: boolean;
   isLoading?: boolean;
   showEditButton?: boolean;
   showProfileBlocks?: boolean;
+  showPortalAccountStatus?: boolean;
   contentOnly?: boolean;
   /** The profile sections without Edit controls or the photo card. */
   readOnly?: boolean;
@@ -49,11 +55,13 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
   isOpen = true,
   onClose,
   title = "Patient Details",
+  pageTitle = "Profile",
   asModal = true,
   isLoading,
   showEditButton = false,
   onPatientUpdated,
   showProfileBlocks = true,
+  showPortalAccountStatus = false,
   contentOnly = false,
   readOnly = false,
 }) => {
@@ -61,6 +69,7 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
   const { currentUser, setCurrentUser, actingAs } = useAuthServiceContext();
 
   const [currentPatient, setCurrentPatient] = useState<Patient>(patient);
+  const isProxyView = Boolean(actingAs && currentPatient?.id === actingAs.subjectPatientId);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [photo, setPhoto] = useState<Attachment | undefined>(
     patient?.photo?.[0],
@@ -269,6 +278,7 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
             <div className="flex items-center gap-8">
               <ProfilePhoto
                 photo={currentPatient?.photo?.[0]}
+                carrier={currentPatient?.id ? `Patient/${currentPatient.id}` : undefined}
                 size={asModal ? "medium" : "large"}
               />
               <div>
@@ -330,10 +340,16 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
           PROFILE_HISTORY.phone,
         )}
         {renderField(
-          "Email",
-          <FHIRContactPointDisplay contact={currentPatient?.telecom} system="email" />,
+          "Contact email",
+          <FHIRContactPointDisplay
+            contact={currentPatient?.telecom}
+            system="email"
+            emptyText={patientContactEmailFallback(currentPatient)}
+          />,
           PROFILE_HISTORY.email,
         )}
+        {showPortalAccountStatus && !isProxyView && currentPatient &&
+          renderField("Patient portal account", patientPortalAccountStatus(currentPatient))}
         {otherContacts.length > 0 &&
           renderField("Contact", <FHIRContactPointDisplay contact={otherContacts} />)}
         {renderField(
@@ -362,21 +378,28 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
         <FieldGroup>
           {renderField(
             "General Practitioner",
-            <FhirReferenceDisplay
-              references={currentPatient?.generalPractitioner}
-            />,
+            (() => {
+              // The physician the patient typed in is held in the record itself, so it is shown by name, never by its local id.
+              const entered = currentPatient ? findContainedPhysician(currentPatient)?.name?.[0]?.text : undefined;
+              const linked = currentPatient?.generalPractitioner?.filter((ref) => !ref.reference?.startsWith("#"));
+              if (!entered) return <FhirReferenceDisplay references={linked} />;
+              return (
+                <>
+                  <Text>{entered}</Text>
+                  {linked && linked.length > 0 && <FhirReferenceDisplay references={linked} />}
+                </>
+              );
+            })(),
           )}
         </FieldGroup>
       </Section>
 
-      <Section title="Managing Organization">
+      <Section title={MANAGING_PRACTICE_LABEL}>
         <FieldGroup>
-          {renderField(
-            "Managing Organization",
-            <FhirReferenceDisplay
-              references={currentPatient?.managingOrganization}
-            />,
-          )}
+          <FhirReferenceDisplay
+            references={currentPatient?.managingOrganization}
+            emptyMessage={NO_MANAGING_PRACTICE}
+          />
         </FieldGroup>
       </Section>
     </>
@@ -392,7 +415,7 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
         <div className="text-start mb-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <h1 className="ahr-view-title">Profile</h1>
+              <h1 className="ahr-view-title">{pageTitle}</h1>
               {/* WHERE THIS RECORD CAME FROM, on the screen that holds what it says.
                   A patient the front desk registered has never been shown the name, date of birth and
                   phone number somebody typed for them, and nothing anywhere asks them to look. The
@@ -402,6 +425,8 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
                 <PatientRecordOrigin
                   patientId={patient.id}
                   audience="self"
+                  caregiverReading={isProxyView}
+                  subjectName={isProxyView ? actingAs?.subjectName?.trim() || getDisplayName(currentPatient?.name) || undefined : undefined}
                   /* Who is reading, so the line can tell somebody else's typing from their own. The
                      related person is in it because a guardian acting for a child created that record
                      themselves and has no one to check after. */
@@ -424,6 +449,7 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
             <div className="profile-sections__col">
             <PatientInfo
               readOnly={readOnly}
+              isProxyView={isProxyView}
               data={currentPatient}
               isLoading={isLoading}
               submitting={submitting}
@@ -437,6 +463,7 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
             <div className="profile-sections__col">
             <Contacts
               readOnly={readOnly}
+              isProxyView={isProxyView}
               data={currentPatient?.telecom || []}
               patient={currentPatient}
               updatePatient={handleUpdatePatient}
@@ -446,6 +473,7 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
             />
             <EmergencyContacts
               readOnly={readOnly}
+              isProxyView={isProxyView}
               patient={currentPatient}
               ownRecord={!actingAs && currentUser?.fhir?.resourceType === "Patient" && currentUser.fhir.id === currentPatient?.id}
               updatePatient={handleUpdatePatient}

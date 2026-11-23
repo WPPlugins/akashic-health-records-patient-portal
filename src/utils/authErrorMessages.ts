@@ -36,6 +36,7 @@ export type AuthErrorKind =
     | 'wrong-password'
     | 'too-many-attempts'
     | 'temporarily-locked'
+    | 'risk-blocked'
     | 'account-inactive'
     | 'no-account'
     | 'unknown'
@@ -148,6 +149,13 @@ const WRONG_PRACTICE =
 
 // The trigger refuses an org-less sign-in with one generic sentence for everyone who is not an invited
 // collaborator, so a prober learns nothing. Retrying cannot change it; this says where to go instead.
+// Cognito's risk check refused the first call, code or password path alike: NotAuthorizedException "Unable to login
+// because of security reasons." (adaptive block) or "Request not allowed due to security reasons." (blocked address).
+// No code was sent. An unknown address gets Cognito's ordinary reply, so this discloses nothing new.
+const RISK_BLOCKED =
+    'We stopped this sign-in to protect your account because it looked unusual. '
+    + 'Try again later, from a device and network you usually use. If it keeps happening, contact Akashic support.'
+
 const NOT_HERE =
     'This account can’t sign in here. If a practice invited you, use the sign-in address they gave you.'
 
@@ -164,6 +172,7 @@ export const AUTH_ERROR_SENTENCES: readonly string[] = [
     PASSWORD_NOT_SET,
     TOO_MANY_ATTEMPTS,
     TEMPORARILY_LOCKED,
+    RISK_BLOCKED,
     ACCOUNT_INACTIVE,
     GENERIC,
 ]
@@ -248,6 +257,10 @@ export function describeAuthError(error: unknown): AuthErrorCopy {
     // password and a revoked session.
     if (raw.includes('too many invalid credentials attempts') || raw.includes('user temporarily locked')) {
         return { kind: 'temporarily-locked', message: TEMPORARILY_LOCKED, canResendCode: false }
+    }
+
+    if (raw.includes('because of security reasons') || raw.includes('due to security reasons')) {
+        return { kind: 'risk-blocked', message: RISK_BLOCKED, canResendCode: false }
     }
 
     if (raw.includes('incorrect username or password')) {

@@ -5,7 +5,7 @@ import { CHANGED_HERE_TEXT, changedHere, withheldText } from "../../utils/return
 import "./ObservationResultPanel.css";
 import { shownUnit } from "../../utils/plainUnit";
 import { DATE_NOT_GIVEN, isDateNotGiven } from "../../utils/placeholderDate";
-import { componentReadings, componentValueText } from "../../utils/observationPanelValue";
+import { componentReadings, componentValueText, plainReadingName } from "../../utils/observationPanelValue";
 
 const ABOVE = new Set(["H", "HH", "HU", ">"]);
 const BELOW = new Set(["L", "LL", "LU", "<"]);
@@ -14,7 +14,7 @@ export const isLaboratoryResult = (observation: Observation): boolean =>
   (observation.category ?? []).some((category) => (category.coding ?? []).some((coding) => coding.code === "laboratory"));
 
 export const resultName = (observation: Observation): string =>
-  observation.code?.text || observation.code?.coding?.[0]?.display || "Result";
+  plainReadingName(observation, observation.code?.text || observation.code?.coding?.[0]?.display || "Result");
 
 const conceptText = (concept: CodeableConcept): string =>
   concept.text || (concept.coding ?? []).map((coding) => coding.display || coding.code).filter(Boolean).join(", ");

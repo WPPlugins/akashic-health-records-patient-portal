@@ -1,5 +1,4 @@
-import { isAwaitingPractice } from "../../../utils/appointmentAwaitingPractice";
-import type { Appointment, CommunicationRequest } from "fhir/r4";
+import type { CommunicationRequest } from "fhir/r4";
 import { selectCounts, type Countable } from "../../../utils/counting/countingSelector";
 
 /**
@@ -23,7 +22,7 @@ import { selectCounts, type Countable } from "../../../utils/counting/countingSe
  * it.
  */
 
-export type QueueKind = "form" | "message" | "payment" | "appointment";
+export type QueueKind = "form" | "message" | "payment";
 export type QueueTier = "now" | "today" | "week";
 
 export type QueueItem = Countable & {
@@ -89,30 +88,10 @@ export type QueueItem = Countable & {
  * open in place.
  */
   to: string;
-  /**
- * R5 - what this row OPENS, right here, instead of leaving the page.
- *
- * The overview exists to prevent being sent off to another section for quick things, and every list
- * on it was doing the opposite: an appointment click landed the patient on the appointments LIST, where
- * they had to find the same appointment and click it again. That is not a dead control - it is a
- * downgrade that reads as a feature, which is why it survived review.
- *
- * A discriminated union rather than a callback: the queue is DERIVED data, and a function on a derived
- * item cannot be compared, serialized or tested for equality. Adding a kind here is how the next surface
- * opts in.
- */
+  /** Details a queue row can open on Home. */
   opens?:
-    | { kind: "appointment"; appointment: Appointment }
     | { kind: "message"; request: CommunicationRequest }
-    /*
-     * A TASK CARRIES ONLY ITS ID, unlike the two above which carry the resource.
-     *
-     * Not an inconsistency. An appointment and a message are fully described by what the queue has
-     * already fetched, so passing the resource saves a round trip and the dialog renders immediately.
-     * A task's screen needs its questionnaire, its existing response and its autosave state - none of
-     * which the queue holds - so handing it a stale Task would mean the dialog either refetched
-     * anyway or rendered from data that is one revision behind.
-     */
+    /** Task pages read the current questionnaire, response and autosave state by ID. */
     | { kind: "task"; taskId: string }
     | { kind: "referral"; referralId: string };
 };
@@ -140,7 +119,6 @@ export const LIST_ROUTE_FOR_KIND: Record<QueueKind, string> = {
   form: "/dashboard/patient/tasks",
   message: "/dashboard/messages",
   payment: "/dashboard/my-invoices",
-  appointment: "/dashboard/my-appointments",
 };
 
 export type RankedItem = QueueItem & {
@@ -224,17 +202,6 @@ export const buildPatientQueue = (items: QueueItem[], now: Date = new Date()): Q
     const kinds = [...new Set(inTier.map((entry) => entry.item.kind))];
     const visible = kinds.map((kind) => {
       const ofKind = inTier.filter((entry) => entry.item.kind === kind);
-      if (kind === "appointment") {
-        const requestTime = (item: QueueItem) => {
-          if (item.opens?.kind !== "appointment" || !isAwaitingPractice(item.opens.appointment)) return undefined;
-          return Date.parse(item.opens.appointment.created ?? item.opens.appointment.meta?.lastUpdated ?? "") || 0;
-        };
-        ofKind.sort((a, b) => {
-          const first = requestTime(a.item), second = requestTime(b.item);
-          return (tier === "now" ? -1 : 1) * (Number(second !== undefined) - Number(first !== undefined))
-            || (first !== undefined && second !== undefined ? second - first : 0);
-        });
-      }
       const [lead, ...peers] = ofKind;
       const peerItems = peers.map((entry) => entry.item);
       return {

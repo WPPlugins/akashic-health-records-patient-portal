@@ -388,9 +388,9 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
         context: VideoContext, sessionId: string | undefined, opening: Opening,
     ): Promise<'joined' | 'failed' | 'retired' | 'not-found'> => {
         const { owns } = opening;
-        const joinTarget = async (target: { sessionId: string; initiator?: string; createdAt?: string }) => {
+        const joinTarget = async (target: { sessionId: string; initiator?: string; createdAt?: string; practiceName?: string }) => {
             claimSession(opening, target.sessionId);
-            dispatch({ type: 'CREATED', sessionId: target.sessionId, initiator: target.initiator, createdAt: target.createdAt });
+            dispatch({ type: 'CREATED', sessionId: target.sessionId, initiator: target.initiator, createdAt: target.createdAt, practiceName: target.practiceName });
             const joined = await transport.joinSession(target.sessionId);
             if (!owns()) {
                 await abandonSession(joined.sessionId, opening);
@@ -442,6 +442,7 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
                 type: 'CREATED',
                 sessionId: created.sessionId,
                 createdAt: created.createdAt,
+                practiceName: created.practiceName,
                 initiator: sessionUserIdRef.current ? `Practitioner/${sessionUserIdRef.current}` : undefined,
                 room: created.room,
                 findability: created.discovery || created.noticeUnconfirmed
@@ -568,6 +569,7 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
         // nobody can end the conference at all.
         const departingInitiator = call.initiator;
         const departingCreatedAt = call.createdAt;
+        const departingPracticeName = call.practiceName;
         try {
             // The transport calls are authenticated network calls - gate those on the session. Local
             // SDK teardown (below) must run regardless: if the session dropped mid-call (token expiry),
@@ -618,9 +620,10 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
                 initiator: departingInitiator,
                 returning: true,
                 createdAt: departingCreatedAt,
+                practiceName: departingPracticeName,
             });
         }
-    }, [call.sessionId, call.context, call.initiator, call.createdAt]);
+    }, [call.sessionId, call.context, call.initiator, call.createdAt, call.practiceName]);
 
     // LEAVE, not END (Lane A §3.3). This is what a participant clicking "Leave" runs, and routing it
     // to the host-only `/end` meant a Chime DeleteMeeting: a patient leaving tore the meeting down FOR
@@ -725,7 +728,7 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
         // `available` never touches `phase` - a meeting becoming available can neither disturb a call
         // in progress nor be lost while the user is busy.
         const onAvailable = (d: CallAvailableEvent) => {
-            dispatch({ type: 'AVAILABLE', sessionId: d.sessionId, context: d.context, initiator: d.initiator, createdAt: d.createdAt });
+            dispatch({ type: 'AVAILABLE', sessionId: d.sessionId, context: d.context, initiator: d.initiator, createdAt: d.createdAt, practiceName: d.practiceName });
             if (d.createdAt) return;
             // An untimed offer cannot be ranked, so its creation time is read from the authorized list.
             void transportRef.current.listAvailable().then((sessions) => {
@@ -738,6 +741,7 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
                     initiator: listed.initiator,
                     returning: listed.returning,
                     createdAt: listed.createdAt,
+                    practiceName: listed.practiceName,
                 });
             }, () => undefined);
         };
@@ -870,6 +874,7 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
                     // cannot answer this itself.
                     returning: s.returning,
                     createdAt: s.createdAt,
+                    practiceName: s.practiceName,
                 });
             }
         })();

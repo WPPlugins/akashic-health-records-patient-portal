@@ -1,7 +1,7 @@
 import { ReactNode, useCallback, createContext, useContext, useRef } from 'react';
 import { useHttpService } from './HttpService.tsx';
 import { environment } from '../environments/environment.ts';
-import { Questionnaire } from 'fhir/r4';
+import { Parameters, Questionnaire } from 'fhir/r4';
 import {
     isSubstitutedValueSet,
     mergeExpansionContains,
@@ -677,6 +677,15 @@ export const useValueSetService = () => {
         return fetched.results;
     }, [fetchValueSetInternalWithStatus]);
 
+    /** fetchValueSet's cached read, except that a failed request rejects rather than reading as an empty list. */
+    const fetchChoiceList = useCallback(async (url: string): Promise<IValueSet[]> => {
+        if (cacheRef.current[url]) return cacheRef.current[url];
+        const fetched = await fetchValueSetInternalWithStatus(url);
+        if (fetched.outcome === 'unavailable') throw new Error('The choice list could not be read');
+        cacheRef.current[url] = fetched.results;
+        return fetched.results as IValueSet[];
+    }, [fetchValueSetInternalWithStatus]);
+
     /**
      * The IANA time zones, sorted for reading. `utils/timezoneOptions.ts` carries the reasoning, and
      * the reason it is fetched through one function rather than sorted in each form: three screens offer
@@ -806,11 +815,38 @@ export const useValueSetService = () => {
     const searchValueSetWithStatus = useCallback(async (
         valueSetUrl: string,
         filter: string,
+        systemVersion?: string,
     ): Promise<{ outcome: 'ok'; results: IValueSet[] } | { outcome: 'unavailable' }> => {
         const trimmed = filter.trim();
         if (!valueSetUrl || trimmed.length < 2) return { outcome: 'ok', results: [] };
 
         const [baseUrl] = valueSetUrl.split('|');
+
+        const icd10System = 'http://hl7.org/fhir/sid/icd-10-cm';
+        const prefix = icd10System + '|';
+        const edition = systemVersion?.startsWith(prefix) ? systemVersion.slice(prefix.length) : undefined;
+        const exactIcdCode = trimmed.toUpperCase();
+        if (baseUrl === valueSetUrls.icd10cmDiagnosis && edition
+            && /^(?:[A-Z][0-9][A-Z0-9]|QA[0-9])(?:\.[A-Z0-9]{1,4})?$/.test(exactIcdCode)) {
+            // Snowstorm's expansion filter searches display terms. Exact billing codes need a versioned lookup.
+            const params = new URLSearchParams({ system: icd10System, code: exactIcdCode, version: edition });
+            try {
+                const reply = await get<Parameters>(`${terminologyServerUrl}/CodeSystem/$lookup?${params}`, {
+                    bypassAuth: true, bypassOrganization: true,
+                });
+                const parameter = (name: string) => {
+                    const found = reply?.parameter?.filter(each => each.name === name) ?? [];
+                    return found.length === 1 ? found[0].valueString : undefined;
+                };
+                const display = parameter('display');
+                if (reply?.resourceType !== 'Parameters' || parameter('system') !== icd10System
+                    || parameter('version') !== edition || !display?.trim()) return { outcome: 'unavailable' };
+                return { outcome: 'ok', results: [{ system: icd10System, code: exactIcdCode, display }] };
+            } catch (error) {
+                // A 404 can also mean the edition is missing. The versioned expansion below distinguishes the two.
+                if ((error as { status?: number } | undefined)?.status !== 404) return { outcome: 'unavailable' };
+            }
+        }
 
         // The type-ahead is the surface the drug ranking exists for, so the tiers apply here too -
         // without them this path leads with substances again and asks Snowstorm for its default page
@@ -843,20 +879,26 @@ export const useValueSetService = () => {
         const url = `${terminologyServerUrl}/ValueSet/$expand`
             + `?url=${encodeURIComponent(baseUrl)}`
             + `&filter=${encodeURIComponent(trimmed)}`
+            + (systemVersion ? `&system-version=${encodeURIComponent(systemVersion)}` : '')
             + '&incomplete-ok=true';
 
         try {
-            const response = await get<{ expansion?: { contains?: IValueSet[] } }>(url, {
+            const response = await get<{ expansion?: { contains?: IValueSet[]; total?: number; parameter?: { name: string; valueUri?: string }[] } }>(url, {
                 bypassAuth: true,
                 bypassOrganization: true,
             });
 
             // A response with no expansion at all is not an empty expansion - it is a shape we do not
             // understand, and calling it "no matches" is the same erasure one layer along.
-            const contains = response?.expansion?.contains;
-            if (contains === undefined) return { outcome: 'unavailable' };
+            const expansion = response?.expansion;
+            if (systemVersion) {
+                if (!expansion?.parameter?.some(parameter => parameter.name === 'version' && parameter.valueUri === systemVersion)) {
+                    return { outcome: 'unavailable' };
+                }
+                if (expansion.total === 0 && expansion.contains === undefined) return { outcome: 'ok', results: [] };
+            }
+            const contains = expansion?.contains;
             if (!Array.isArray(contains)) return { outcome: 'unavailable' };
-
             return { outcome: 'ok', results: contains };
         } catch (error) {
             console.error('Value set search failed:', valueSetUrl, error);
@@ -925,7 +967,7 @@ export const useValueSetService = () => {
             return response.expansion?.contains ? processValueSet(response.expansion) : [];
         } catch (error) {
             console.error('SNOMED search failed:', error);
-            return [];
+            throw error;
         }
     }, [get, processValueSet, terminologyServerUrl]);
 
@@ -941,6 +983,7 @@ export const useValueSetService = () => {
 
         valueSetUrls,
         fetchValueSet,
+        fetchChoiceList,
         fetchTimezoneOptions,
         fetchValueSetInternal,
         fetchValueSetInternalWithStatus,

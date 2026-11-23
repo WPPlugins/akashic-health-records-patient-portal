@@ -111,7 +111,7 @@ const SendForReadingDialog = ({
 
         <div className="refusal-form">
           {readers.length > 0 && (
-            <ToggleGroupControl label="The reading practice is" value={where} disabled={busy} isBlock className="whitespace-nowrap"
+            <ToggleGroupControl label="The reading provider is" value={where} disabled={busy} isBlock className="whitespace-nowrap"
               onChange={(value) => setWhere(value === "outside" ? "outside" : "akashic")}>
               <ToggleGroupControlOption value="akashic" label="On Akashic" />
               <ToggleGroupControlOption value="outside" label="Not on Akashic" />
@@ -151,7 +151,7 @@ const SendForReadingDialog = ({
                 comes back to this order.
               </p>
               <div className="refusal-field">
-                <Label htmlFor="outside-reader">Reading practice *</Label>
+                <Label htmlFor="outside-reader">Reading provider *</Label>
                 <Input id="outside-reader" value={outside.reader} disabled={busy}
                   onChange={(e) => setOutside({ ...outside, reader: e.target.value })} />
               </div>

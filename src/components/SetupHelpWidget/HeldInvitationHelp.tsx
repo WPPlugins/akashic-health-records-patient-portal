@@ -63,6 +63,9 @@ export const HeldInvitationHelp = ({ reference, opening }: { reference: string; 
       {pressed?.outcome === "existing-draft" && (
         <p className="mt-1">A ticket you started is already open in the help panel, so it was left as it was. Quote this reference in it.</p>
       )}
+      {pressed?.outcome === "existing-receipt" && (
+        <p className="mt-1">The help panel is showing your last ticket confirmation. Choose Back to the assistant, then request help again.</p>
+      )}
       {pressed?.outcome === "refused" && (
         <p className="mt-1">The help panel cannot open during a call. Afterwards, open the assistant, choose to submit a ticket, and quote this reference.</p>
       )}

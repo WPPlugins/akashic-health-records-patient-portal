@@ -72,6 +72,8 @@ interface Props {
     noteText: string;
     /** The recording the inserted text came from travels with it, so the editor knows which draft it used. */
     onInsert: (nextText: string, jobId: string) => void;
+    /** While the note cannot take an edit, such as before the saved note has loaded, nothing can be added. */
+    insertLocked?: boolean;
     /**
  * E2 - a draft with grounded text is available for this encounter.
  *
@@ -136,7 +138,7 @@ const REFUSED_TEXT: Record<string, string> = {
 };
 
 export const ScribeDraftPanel: React.FC<Props> = ({
-    patientId, encounterId, noteText, onInsert, onDraftReady, pendingSince, restored = false,
+    patientId, encounterId, noteText, onInsert, insertLocked = false, onDraftReady, pendingSince, restored = false,
 }) => {
     // Read through a ref, and the effect depends only on the ids - see the note on ScribeConsentControl.
     // The provider returns a new object every render, so depending on `getDraft` re-runs this effect on
@@ -307,10 +309,10 @@ export const ScribeDraftPanel: React.FC<Props> = ({
     }, [draft]);
 
     const insertWithheld = useCallback((sentence: WithheldSentence, key: string) => {
-        if (!draft) return;
+        if (!draft || insertLocked) return;
         onInsert(appendWithheldSentence(noteText, sentence), draft.jobId);
         setInserted((previous) => new Set(previous).add(key));
-    }, [draft, noteText, onInsert]);
+    }, [draft, insertLocked, noteText, onInsert]);
 
     if (loading) {
         return (
@@ -477,7 +479,7 @@ export const ScribeDraftPanel: React.FC<Props> = ({
                                 <button
                                     type="button"
                                     className="btn btn-blue-ghost-sm shrink-0"
-                                    disabled={alreadyInserted}
+                                    disabled={alreadyInserted || insertLocked}
                                     onClick={() => insertWithheld(sentence, key)}
                                 >
                                     <Plus className="w-3.5 h-3.5" />{alreadyInserted ? 'Added' : 'Add'}

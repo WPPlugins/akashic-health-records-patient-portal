@@ -46,7 +46,7 @@ const CAN_HOLD_INVITATIONS = new Set(['Practitioner', 'RelatedPerson']);
 
 export const MyVisitInvitations = ({ className }: { className?: string }) => {
     const { fetchMyVisitInvitations } = useAppointmentServiceContext();
-    const { currentUser } = useAuthServiceContext();
+    const { currentUser, actingAs } = useAuthServiceContext();
     const { mayCall } = useCapabilityServiceContext();
     const agreements = useFirstSignInGateStatus();
 
@@ -66,21 +66,11 @@ export const MyVisitInvitations = ({ className }: { className?: string }) => {
     // from the first render after a change; epochs only grow, so A-B-A is a new owner.
     const [ownedBy, setOwnedBy] = useState<number | null>(null);
 
-    const viewerType = currentUser?.fhir?.resourceType;
+    const viewerType = currentUser?.fhir && (actingAs ? 'RelatedPerson' : currentUser.fhir.resourceType);
 
-    // - ask the session what it may call, and fall back to the identity rule only when there is
-    // no answer to be had.
-    //
-    // THE `??` IS LOAD-BEARING AND IT IS NOT THE `??`-FALLBACK DEFECT FAMILY. `mayCall` returns
-    // `undefined` for NOT KNOWN - never for "no" - and the fallback is the rule this component used
-    // before the signal existed, not an invented value. That is what makes the two halves of this fix
-    // safe to deploy in either order: until the server route is live, `mayCall` is `undefined`
-    // everywhere and this component behaves exactly as it did yesterday. A version that treated
-    // "unknown" as "denied" would hide every genuine invitation for the whole window between the two
-    // merges - and an unanswered invitation going unnoticed is the one failure this list exists to
-    // prevent.
-    const eligible = agreements === 'clear' && (mayCall('GET', '/my-visit-invitations')
-        ?? Boolean(viewerType && CAN_HOLD_INVITATIONS.has(viewerType)));
+    // A patient cannot be a visit invitee. A cached permission can outlive a switch back to their own account.
+    const eligible = agreements === 'clear' && !actingAs?.scope && Boolean(viewerType && CAN_HOLD_INVITATIONS.has(viewerType))
+        && mayCall('GET', '/my-visit-invitations') !== false;
 
     const load = useCallback(async () => {
         // Don't ask a question whose answer is structurally "no". This is also what lets the component be

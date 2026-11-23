@@ -12,12 +12,13 @@ const SectionHistory = ({ title }: { title: string }) => {
     <button
       type="button"
       className="btn btn-blue-ghost-sm"
+      aria-label={`View edit history for ${title}`}
       aria-pressed={isActive}
       disabled={loading}
       onClick={isActive ? deactivate : activate}
     >
       {loading ? <Loader2 className="animate-spin" aria-hidden="true" /> : <History aria-hidden="true" />}
-      History{" "}<span className="sr-only">of {title}</span>
+      History
     </button>
   );
 };
@@ -46,6 +47,8 @@ export interface ProfileSectionProps {
   canEdit: boolean;
   editing: boolean;
   saving: boolean;
+  /** The last save was confirmed; shown and announced until the next edit. */
+  saved?: boolean;
   error?: string | null;
   /** This opening can save nothing more (refused, out of date, or unconfirmed): Reload record or Cancel. */
   stale?: boolean;
@@ -65,6 +68,7 @@ export const ProfileSection = ({
   canEdit,
   editing,
   saving,
+  saved = false,
   error,
   stale = false,
   reloading = false,
@@ -84,6 +88,8 @@ export const ProfileSection = ({
             {title}
           </h3>
           <div className="profile-section__actions">
+            {/* Always mounted, so a screen reader announces the word when it appears. */}
+            <span role="status" className="ak-field-help">{saved && !editing ? "Saved" : ""}</span>
             <SectionHistory title={title} />
             {/* A hidden span names the section, so the icon-only floor leaves this labelled button alone. */}
             {canEdit && !editing && (

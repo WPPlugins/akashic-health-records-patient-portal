@@ -4,7 +4,7 @@ import { EmptyState } from '../../../components/ui/empty-state';
 import { Spinner } from '../../../components/ui/spinner';
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
-import { awaitingReplyHeading, newFormsHeading, type RoleFilterOption } from './frontDeskRail';
+import { awaitingReplyHeading, countScheduledPeople, formatRelativeAge, newFormsHeading, roleFilterOptions, type ReplyRail } from './frontDeskRail';
 import type { WorkScheduleItem } from './ReceptionistHomePage';
 import type { NewFormSubmissionsStatus } from '../../../services/FormSubmissionNotificationService';
 
@@ -98,7 +98,7 @@ export interface RailMessage {
   name: string;
   reference?: string;
   message: string;
-  age: string;
+  timestamp: number;
   unread: boolean;
   /** The message the row shows, for a dismissal that applies to exactly what was seen. */
   latestMessageId?: string;
@@ -108,8 +108,9 @@ export interface RailMessage {
  * DISMISS IS NOT A SECOND DOOR. It does not open or answer the thread; it takes it off MY owed list
  * (the same personal mark the thread's own Dismiss writes), so it is the one control besides the row.
  */
-const MessageRow = ({ item, onOpen, onDismiss, dismissing = false }: {
+const MessageRow = ({ item, now, onOpen, onDismiss, dismissing = false }: {
   item: RailMessage;
+  now: number;
   onOpen: (item: RailMessage) => void;
   onDismiss?: (item: RailMessage) => void;
   dismissing?: boolean;
@@ -129,7 +130,7 @@ const MessageRow = ({ item, onOpen, onDismiss, dismissing = false }: {
     <div className="ahr-fd-mrow__line">
       {item.reference && <PresenceDot reference={item.reference} className="align-middle" />}
       <span className="ahr-fd-mrow__who">{item.name}</span>
-      <span className="ahr-fd-mrow__age">{item.age}</span>
+      <span className="ahr-fd-mrow__age">{formatRelativeAge(item.timestamp, now)}</span>
       {onDismiss && (
         <button
           type="button"
@@ -152,8 +153,9 @@ const MessageRow = ({ item, onOpen, onDismiss, dismissing = false }: {
 );
 
 export interface FrontDeskRailColumnProps {
-  patientsAwaitingReply: RailMessage[];
-  colleaguesAwaitingReply: RailMessage[];
+  now: number;
+  patientsAwaitingReply: ReplyRail;
+  colleaguesAwaitingReply: ReplyRail;
   onOpenPatientThread: (item: RailMessage) => void;
   onOpenColleagueThread: (item: RailMessage) => void;
   onOpenAllMessages: (tab: 'patients' | 'colleagues') => void;
@@ -177,13 +179,14 @@ export interface FrontDeskRailColumnProps {
   onRetryNewForms: () => void;
   onOpenFormSubmissions: () => void;
 
+  /** All scheduled shifts for today. The role filter applies to the count and the rows. */
   onToday: WorkScheduleItem[];
-  roleOptions: RoleFilterOption[];
   roleFilter?: string;
   onRoleFilterChange: (role: string | undefined) => void;
   onOpenPerson: (item: WorkScheduleItem) => void;
   loadingStaff: boolean;
   staffError?: string;
+  onRetryStaff?: () => void;
   /**
  * Where the "On today" heading goes - the full schedule, on TODAY.
  *
@@ -199,19 +202,21 @@ export interface FrontDeskRailColumnProps {
 }
 
 export const FrontDeskRailColumn = ({
-  patientsAwaitingReply, colleaguesAwaitingReply,
+  now, patientsAwaitingReply, colleaguesAwaitingReply,
   newFormsSubmitted, newFormSubmissions = [], newFormsStatus, onRetryNewForms, onOpenFormSubmissions,
   onOpenPatientThread, onOpenColleagueThread, onOpenAllMessages,
   onDismissPatientThread, onDismissColleagueThread, isDismissing = () => false,
   loadingMessages, messagesError,
-  onToday, roleOptions, roleFilter, onRoleFilterChange, onOpenPerson,
-  loadingStaff, staffError, onOpenScheduleToday,
+  onToday, roleFilter, onRoleFilterChange, onOpenPerson,
+  loadingStaff, staffError, onRetryStaff, onOpenScheduleToday,
 }: FrontDeskRailColumnProps) => {
+  const visibleShifts = roleFilter ? onToday.filter(item => item.role.trim() === roleFilter) : onToday;
+  const roleOptions = roleFilterOptions(onToday);
   // A ZERO IS A CLAIM, so it is only drawn once the message read has actually answered. Loading and
   // FAILED are both "not read yet" here: an unread list is not an empty one, and neither is a list whose
   // fetch fell over. The heading names the section without a number until it knows.
-  const owedCount = (items: RailMessage[]) =>
-    (loadingMessages || messagesError ? undefined : items.length);
+  const owedCount = (rail: ReplyRail) =>
+    (loadingMessages || messagesError || rail.pending ? undefined : rail.items.length);
 
   // Counts what the section is not drawing; nothing is drawn when every row is visible or the total
   // is not known yet. The heading itself stays a door either way.
@@ -234,8 +239,8 @@ export const FrontDeskRailColumn = ({
   const quietLine = (total: number | undefined, line: string) =>
     total === 0 ? <p className="ahr-fd-section-empty">{line}</p> : null;
 
-  const visiblePatients = patientsAwaitingReply.slice(0, RAIL_VISIBLE_ROWS);
-  const visibleColleagues = colleaguesAwaitingReply.slice(0, RAIL_VISIBLE_ROWS);
+  const visiblePatients = patientsAwaitingReply.items.slice(0, RAIL_VISIBLE_ROWS);
+  const visibleColleagues = colleaguesAwaitingReply.items.slice(0, RAIL_VISIBLE_ROWS);
   const visibleForms = newFormSubmissions.slice(0, RAIL_VISIBLE_ROWS);
   const formsCount = newFormsStatus === 'ready' ? newFormsSubmitted : undefined;
   // Unavailable in a demo visit: nothing here opens the forms page the demo refuses.
@@ -264,7 +269,7 @@ export const FrontDeskRailColumn = ({
     >
       {quietLine(owedCount(patientsAwaitingReply), 'No patient is waiting on a reply')}
       {visiblePatients.map((item) => (
-        <MessageRow key={item.id} item={item} onOpen={onOpenPatientThread}
+        <MessageRow key={item.id} item={item} now={now} onOpen={onOpenPatientThread}
           onDismiss={onDismissPatientThread} dismissing={isDismissing(item.id)} />
       ))}
     </Section>
@@ -278,7 +283,7 @@ export const FrontDeskRailColumn = ({
     >
       {quietLine(owedCount(colleaguesAwaitingReply), 'No colleague is waiting on a reply')}
       {visibleColleagues.map((item) => (
-        <MessageRow key={item.id} item={item} onOpen={onOpenColleagueThread}
+        <MessageRow key={item.id} item={item} now={now} onOpen={onOpenColleagueThread}
           onDismiss={onDismissColleagueThread} dismissing={isDismissing(item.id)} />
       ))}
     </Section>
@@ -309,7 +314,7 @@ export const FrontDeskRailColumn = ({
       )}
       {quietLine(formsCount, 'No new form submissions')}
       {visibleForms.map((item) => (
-        <MessageRow key={item.id} item={item} onOpen={onOpenFormSubmissions} />
+        <MessageRow key={item.id} item={item} now={now} onOpen={onOpenFormSubmissions} />
       ))}
     </Section>
 
@@ -318,7 +323,7 @@ export const FrontDeskRailColumn = ({
       // calendar shape - two icons for the same place is how a receptionist learns to distrust both.
       glyph={<CalendarDays size={13} className="ahr-fd-rail-glyph shrink-0" aria-hidden="true" />}
       heading="On today"
-      count={onToday.length}
+      count={loadingStaff || staffError ? undefined : countScheduledPeople(visibleShifts)}
       countFirst
       onOpen={onOpenScheduleToday}
       trailing={
@@ -349,18 +354,27 @@ export const FrontDeskRailColumn = ({
         </>
       }
     >
-      {staffError && <DismissibleAlert status="error">{staffError}</DismissibleAlert>}
+      {staffError && (
+        <DismissibleAlert status="error">
+          {staffError}{' '}
+          {onRetryStaff && (
+            <button type="button" className="btn btn-blue-ghost-sm" onClick={onRetryStaff} disabled={loadingStaff}>
+              Retry
+            </button>
+          )}
+        </DismissibleAlert>
+      )}
       {loadingStaff && (
-        <div className="ahr-receptionist-loading">
+        <div className="ahr-receptionist-loading" role="status">
           <Spinner />
-          <span className="ahr-receptionist-text-muted">Loading today's rota...</span>
+          <span className="ahr-receptionist-text-muted">Loading today’s staff schedule…</span>
         </div>
       )}
-      {!loadingStaff && onToday.length === 0 && (
+      {!loadingStaff && !staffError && visibleShifts.length === 0 && (
         <EmptyState size="compact" title="No staff scheduled for today." />
       )}
 
-      {onToday.map((item) => (
+      {visibleShifts.map((item) => (
         // CLICKING A PERSON OPENS THE QUICK-MESSAGE COMPOSER - settled 2026-07-14: "an in-overview
         // quick-message modal + a 'View full conversation' deep-link; do NOT navigate away to send."
         // That doc specified a message ICON; the whole row opens it instead, matching the message

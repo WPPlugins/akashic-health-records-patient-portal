@@ -39,12 +39,15 @@ export interface ScopeInput {
   locationNameById: Map<string, string>;
   /** Only used to word the "all N services" widening. Optional: absent simply reads as 0 rather than failing. */
   orgCatalogSize?: number;
+  hasOnlineStart?: (schedule: Schedule, serviceId: string | undefined) => boolean;
 }
 
 export interface ScopeResult {
   combinations: Combination[];
   bookableCount: number;
   totalCount: number;
+  orgCatalogSize: number;
+  orgLocationCount: number;
 }
 
 const inScope = (schedule: Schedule, scope: BookabilityScope, ctx: BookabilityContext): boolean => {
@@ -116,6 +119,7 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
           ctx,
         );
 
+        const noOnlineStart = result?.bookable && input.hasOnlineStart && !input.hasOnlineStart(schedule, service.id);
         const combination: Combination = {
           serviceId: service.id,
           serviceName: service.display,
@@ -125,9 +129,9 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
           locationName: locationId
             ? input.locationNameById.get(locationId) ?? locationId
             : 'All locations',
-          bookable: result?.bookable ?? false,
+          bookable: Boolean(result?.bookable && !noOnlineStart),
           staffBookable: result?.staffBookable ?? false,
-          blockers: result?.blockers ?? [],
+          blockers: noOnlineStart ? ['BLOCK_NO_ONLINE_START'] : result?.blockers ?? [],
           wideners: result?.wideners ?? [],
         };
 
@@ -171,5 +175,7 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
     combinations,
     bookableCount: combinations.filter((c) => c.bookable).length,
     totalCount: combinations.length,
+    orgCatalogSize: input.orgCatalogSize ?? 0,
+    orgLocationCount: input.locationNameById.size,
   };
 }

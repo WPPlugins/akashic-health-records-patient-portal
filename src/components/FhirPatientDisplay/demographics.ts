@@ -1,5 +1,6 @@
 import type { Coding, Extension, Patient } from "fhir/r4";
 import type { IValueSet } from "../../services/ValueSetService";
+import { codedAnswerLabel } from "../../utils/codedAnswerLabel";
 import { enrolledOf, TRIBAL_AFFILIATION_URL, tribalAffiliationExtension } from "../../utils/tribalAffiliation";
 
 // Race, ethnicity and tribal affiliation are US Core extensions; languages are Patient.communication.
@@ -155,4 +156,26 @@ export const applyDemographics = (next: Patient, answers: Demographics, was?: De
   }
 };
 
-export const listDisplays = (items: IValueSet[]): string => items.map((item) => item.display).join(", ");
+// The Sex picker in a fixed, familiar order, whatever order the value set lists them in. A code not
+// listed here keeps its place after these. Only the order changes; each option is passed on as it came.
+const SEX_ORDER = ["female", "male", "other", "unknown"];
+const sexRank = (code: string | undefined) => {
+  const at = SEX_ORDER.indexOf(code ?? "");
+  return at < 0 ? SEX_ORDER.length : at;
+};
+export const inSexOrder = (options: IValueSet[]): IValueSet[] =>
+  [...options].sort((a, b) => sexRank(a.code) - sexRank(b.code));
+
+// Marital status in an everyday order, whatever order the value set lists it in: the common answers first,
+// then the rarer ones, then any code not listed here, and Unknown last. Only the order changes.
+const MARITAL_ORDER = ["S", "M", "T", "L", "D", "W", "C", "U", "A", "I", "P"];
+const MARITAL_LAST = ["UNK", "ASKU"];
+const maritalRank = (code: string | undefined) => {
+  if (MARITAL_LAST.includes(code ?? "")) return MARITAL_ORDER.length + 1;
+  const at = MARITAL_ORDER.indexOf(code ?? "");
+  return at < 0 ? MARITAL_ORDER.length : at;
+};
+export const inMaritalOrder = (options: IValueSet[]): IValueSet[] =>
+  [...options].sort((a, b) => maritalRank(a.code) - maritalRank(b.code));
+
+export const listDisplays = (items: IValueSet[]): string => items.map((item) => codedAnswerLabel(item)).join(", ");

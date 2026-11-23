@@ -18,6 +18,7 @@ import { nextAuditPage, type AuditActionCode } from '../../../utils/auditEventQu
 import { forThisViewer, ownedRead } from '../../../utils/ownedRead';
 import { onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
 import { accessLogName, accessLogOutcome, accessLogResource } from '../../../utils/accessLogDisplay';
+import { definitionOf } from '../ReportsPage/reportDefinitions';
 
 // How long a page of the log may take before the screen says it could not be loaded.
 const AUDIT_READ_DEADLINE_MS = 20_000;
@@ -61,6 +62,14 @@ const whenOf = (auditEvent: AuditEvent): string => {
     if (!auditEvent.recorded) return '';
     const at = new Date(auditEvent.recorded);
     return Number.isNaN(at.getTime()) ? '' : at.toLocaleString();
+};
+
+const detailReportLabel = (type: string | undefined, name: string | undefined): string | undefined => {
+    if (type === 'BillingExport') return 'Billing export';
+    if (type !== 'PracticeReport') return undefined;
+    const kind = name?.match(/^Practice report ([a-z-]+)$/)?.[1];
+    const report = definitionOf(kind);
+    return report && `${report.title} report`;
 };
 
 const AuditEventsPage = () => {
@@ -243,6 +252,11 @@ const AuditEventsPage = () => {
                                         : undefined;
                                     const actorName = (row.actor && staffNames.get(row.actor)) || accessLogName(row.who, row.actor);
                                     const subjectName = accessLogName(subject?.what?.display || subject?.name, row.subject);
+                                    const action = ACTION_LABELS[auditEvent.action || ''] || 'Activity';
+                                    const resource = accessLogResource(row, auditEvent.action);
+                                    const reportName = row.entityName ?? auditEvent.entity?.[0]?.what?.display;
+                                    const detailResource = detailReportLabel(row.resourceType, reportName) ?? resource;
+                                    const when = whenOf(auditEvent);
                                     return (
                                         <Item key={auditEvent.id} className="min-w-0 max-w-full [overflow-wrap:anywhere]">
                                             <Flex>
@@ -250,8 +264,7 @@ const AuditEventsPage = () => {
                                                     <Flex align="center" justify="space-between" wrap gap="4px 16px">
                                                         <FlexItem>
                                                             <Text>
-                                                                {ACTION_LABELS[auditEvent.action || ''] || 'Activity'}
-                                                                {' · '}{accessLogResource(row.resourceType)}
+                                                                {action}{' · '}{resource}
                                                             </Text>
                                                         </FlexItem>
                                                         <FlexItem>
@@ -261,7 +274,7 @@ const AuditEventsPage = () => {
                                                             <Text>{subjectName || (row.subject ? 'Patient record' : '')}</Text>
                                                         </FlexItem>
                                                         <FlexItem>
-                                                            <Text>{whenOf(auditEvent)}</Text>
+                                                            <Text>{when}</Text>
                                                         </FlexItem>
                                                         <FlexItem>
                                                             <Text>
@@ -271,7 +284,12 @@ const AuditEventsPage = () => {
                                                     </Flex>
                                                     <details className="mt-2 min-w-0 max-w-full text-xs">
                                                         <summary className="cursor-pointer">Details</summary>
-                                                        <pre className="mt-2 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(auditEvent, null, 2)}</pre>
+                                                        <dl className="mt-2 space-y-1">
+                                                            <div><dt className="inline font-medium">Who</dt>{' '}<dd className="inline">{actorName || 'Name not recorded'}</dd></div>
+                                                            <div><dt className="inline font-medium">What</dt>{' '}<dd className="inline">{action}{' · '}{detailResource}</dd></div>
+                                                            <div><dt className="inline font-medium">When</dt>{' '}<dd className="inline">{when || 'Time not recorded'}</dd></div>
+                                                            <div><dt className="inline font-medium">Workspace</dt>{' '}<dd className="inline">Not recorded</dd></div>
+                                                        </dl>
                                                     </details>
                                                 </FlexBlock>
                                             </Flex>

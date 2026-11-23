@@ -76,12 +76,14 @@ const toWireVisibility = (
     };
 };
 
+const ALL_STAFF_AUDIENCE = "All staff, including front desk";
+
 const visibilityLabel = (
     note: OrgNote,
     getVisibilityCategoriesForNote: (note: OrgNote) => string[],
 ): string => {
     if (note.visibility.mode === "me-only") return "Me only";
-    if (note.visibility.mode === "all-staff") return "All staff";
+    if (note.visibility.mode === "all-staff") return ALL_STAFF_AUDIENCE;
     const labels = getVisibilityCategoriesForNote(note);
     return labels.length > 0 ? labels.join(", ") : "Specific role categories";
 };
@@ -305,10 +307,12 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
         (authorId?: string): string => {
             if (!authorId) return "Staff member";
             const match = practitionersList.find((entry) => entry.practitioner.id === authorId);
-            if (!match) return "Staff member";
-            return formatFhirHumanName(match.practitioner.name) || "Staff member";
+            const listed = match ? formatFhirHumanName(match.practitioner.name).trim() : "";
+            // The directory can miss the signed-in author, who still has their own profile name.
+            if (authorId === currentUserPractitionerId) return formatFhirHumanName(currentUser?.fhir?.name).trim() || listed || "You";
+            return listed || "Staff member";
         },
-        [practitionersList],
+        [practitionersList, currentUserPractitionerId, currentUser],
     );
 
     // ONE LIST DRIVES THE BUTTON AND THE SENTENCE BENEATH IT. Walking C9 on 2026-09-07 found Save
@@ -547,7 +551,7 @@ const PatientNotes = ({ patientId, variant }: PatientNotesProps) => {
 
     const audienceSummary = (value: NoteVisibilityValue): string => {
         const practice = currentOrganization?.name ? ` in ${currentOrganization.name}` : "";
-        if (value.mode === "all-staff") return `All staff${practice}`;
+        if (value.mode === "all-staff") return `${ALL_STAFF_AUDIENCE}${practice}`;
         if (value.mode === "me-only") return "Only you";
         if (value.mode === "roles") return `${value.categoryLabels.join(", ")}${practice}`;
         return "";

@@ -214,8 +214,8 @@ const PatientAccessLog = ({ patientId }: PatientAccessLogProps) => {
     return (
         <div className="space-y-3 min-w-0 max-w-full [overflow-wrap:anywhere]">
             <p className="text-sm text-muted-foreground">
-                Who accessed and who changed this patient's record. Accesses are shown for your
-                organization; changes are shown from every practice that holds this record.
+                See who accessed this patient's record at your practice.
+                The log also shows who changed the record, wherever the change was made.
             </p>
 
             {/*

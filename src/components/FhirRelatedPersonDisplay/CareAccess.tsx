@@ -476,7 +476,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
           // A change made here was never confirmed, so what is in force is not known until it is finished.
           <div role="alert" className="care-access-alert">
             <p className="care-access-alert-text">
-              A change to what this person may do was not confirmed, so nothing here can be changed until it is finished.
+              We are not sure your last change to their access was saved. Finish saving it before you change anything else.
             </p>
             <button type="button" className="btn btn-blue-ghost-sm" disabled={saving} onClick={() => void save(unfinished)}>
               Finish saving
@@ -486,7 +486,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
           // Pending, and not this browser's to finish: reading again cannot settle it, choosing again can.
           <div role="alert" className="care-access-alert">
             <p className="care-access-alert-text">
-              A change to what this person may do was started and never finished, and it can&rsquo;t be finished from here.
+              A change to their access was started and did not finish.
               Choose what they may do again to replace it.
             </p>
             <button type="button" className="btn btn-blue-ghost-sm" onClick={chooseAgain}>
@@ -497,7 +497,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
           // The read answered; the link is not readable yet (just invited, the list catching up). Not a failure.
           <div role="status" className="care-access-alert">
             <p className="care-access-alert-text">
-              What this person may do isn&rsquo;t ready to read yet, so nothing here can be changed. Try again in a moment.
+              We could not check their access. Choose Try again.
             </p>
             <button type="button" className="btn btn-blue-ghost-sm" disabled={loading} onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
               Try again

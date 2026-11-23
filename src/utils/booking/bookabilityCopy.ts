@@ -37,6 +37,7 @@ export const BLOCKER_COPY: Record<BookabilityBlocker, string> = {
     'New patients must book a consultation first, and no schedule here allows one.',
   BLOCK_NO_HOURS: 'This schedule has no weekly hours set.',
   BLOCK_NO_PLANNING_HORIZON: 'This schedule has no start and end date.',
+  BLOCK_NO_ONLINE_START: 'No online booking time fits this visit.',
   BLOCK_HORIZON_EXPIRED: 'This schedule’s date range has ended.',
 };
 

@@ -6,7 +6,7 @@ import type { Communication } from "fhir/r4";
 import { useCommunicationServiceContext } from "../services/CommunicationService";
 import { useWebSocketServiceContext } from "../services/WebSocketService";
 import { buildCollabTeamThreadId, buildCollabTeamAsideThreadId } from "../utils/collaborationTeamThread";
-import { describeFetchFailure, isRetryableFailure, relayServerFailure } from "../utils/fetchFailureMessage";
+import { describeFetchFailure, isRetryableFailure, relayServerFailure, isRefusedRead } from "../utils/fetchFailureMessage";
 import { onViewerChange, viewerEpoch } from "../utils/writeThroughHold";
 import { useRereadWhileSeen } from "./useRereadWhileSeen";
 import { withinDeadline } from "../utils/withinDeadline";
@@ -55,13 +55,22 @@ export const useCollaborationTeamThreadMessages = (
     teamId: string | null,
     variant: 'public' | 'aside' = 'public',
     threadIdOverride: string | null = null,
-    { followMembership = false }: { followMembership?: boolean } = {},
+    { followMembership = false, pollOnlyWhenDisconnected = false }: {
+        followMembership?: boolean;
+        pollOnlyWhenDisconnected?: boolean;
+    } = {},
 ) => {
     const { fetchCommunicationByThread, getCommunicationThreadId } = useCommunicationServiceContext();
-    const { subscribe, unsubscribe } = useWebSocketServiceContext();
+    const { isConnected, subscribe, unsubscribe } = useWebSocketServiceContext();
     const [messages, setMessages] = useState<Communication[]>([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // The opening whose read drew a 403, coded or not: it names the heading and hides the thread. Only a later
+    // successful read of the same opening clears it. Membership decisions keep to `participation`.
+    const [readRefusedAt, setReadRefusedAt] = useState<string | null>(null);
+    // Reads of one opening can overlap; only a result newer than the last one taken may change the thread.
+    const readSeq = useRef(0);
+    const takenSeq = useRef(0);
     const [canRetry, setCanRetry] = useState(true);
     const threadId = threadIdOverride ?? (teamId
         ? (variant === 'aside' ? buildCollabTeamAsideThreadId(teamId) : buildCollabTeamThreadId(teamId))
@@ -90,6 +99,9 @@ export const useCollaborationTeamThreadMessages = (
     const opening = `${ownership.current.generation}|${owner}`;
     const openingRef = useRef(opening);
     openingRef.current = opening;
+    const readRefused = readRefusedAt === opening;
+    const readRefusedRef = useRef(readRefused);
+    readRefusedRef.current = readRefused;
     const [participationOf, setParticipationOf] = useState<{ opening: string; state: ThreadParticipation } | null>(null);
     const participation: ThreadParticipation = participationOf?.opening === opening ? participationOf.state : "current";
     const refused = participation === "refused";
@@ -125,12 +137,14 @@ export const useCollaborationTeamThreadMessages = (
             && viewerEpoch() === epoch && !opts?.signal?.aborted;
         // A reader following membership owns its pages: none is prepared or sent once its opening has moved on.
         const admit = () => { if (!stillShown()) throw new SaveRetiredError(); };
-        if (!silent) { setLoading(true); setError(null); }
+        const seq = ++readSeq.current;
+        const newest = () => { if (seq < takenSeq.current) return false; takenSeq.current = seq; return true; };
+        if (!silent) { setLoading(true); if (!readRefusedRef.current) setError(null); }
         try {
             const bundle = followMembership
                 ? await fetchCommunicationByThread(threadId, { admit, signal: opts?.signal })
                 : await fetchCommunicationByThread(threadId);
-            if (!stillShown()) return;
+            if (!stillShown() || !newest()) return;
             if (refusedOpenings.current.has(readFor)) return;
             noteParticipation(readFor, "current");
             setConfirmedOf({ opening: readFor, seq: ++confirmations.current });
@@ -140,12 +154,18 @@ export const useCollaborationTeamThreadMessages = (
             // `messages` via the same `upsert` helper. A full overwrite here would silently drop that
             // live message if the fetched bundle hasn't caught up to it yet.
             setMessages((prev) => list.reduce((merged, message) => upsert(merged, message), prev));
+            setReadRefusedAt((at) => (at === readFor ? null : at));
+            if (readRefusedRef.current) { readRefusedRef.current = false; setError(null); }
         } catch (err) {
-            if (!stillShown()) return;
+            if (!stillShown() || seq < takenSeq.current) return;
             if (isNotAParticipant(err)) noteParticipation(readFor, "refused");
             else if (silent) noteParticipation(readFor, "unconfirmed");
             // A refusal keeps the server's reason and offers no retry: pressing again is refused identically.
-            if (!silent) {
+            // It is definitive even on a background reread, so it replaces what the open thread showed.
+            // A failure that is not a refusal proves nothing about access, so it leaves a denial standing.
+            const refusedRead = isRefusedRead(err);
+            if (refusedRead) { takenSeq.current = seq; readRefusedRef.current = true; setMessages([]); setReadRefusedAt(readFor); }
+            if (refusedRead || (!silent && !readRefusedRef.current)) {
                 setError(relayServerFailure(err, describeFetchFailure(err, "These messages could not be loaded")));
                 setCanRetry(isRetryableFailure(err));
             }
@@ -163,10 +183,23 @@ export const useCollaborationTeamThreadMessages = (
         try {
             await withinDeadline(refetch({ silent: true, signal }), MEMBERSHIP_CHECK_DEADLINE_MS, "membership check");
         } catch {
-            if (openingRef.current === at) noteParticipation(at, "unconfirmed");
+            if (!signal.aborted && openingRef.current === at) noteParticipation(at, "unconfirmed");
         }
     }, [refetch, noteParticipation]);
-    useRereadWhileSeen(followMembership && Boolean(threadId) && !refused, recheck);
+    const shouldPoll = followMembership && (!pollOnlyWhenDisconnected || !isConnected);
+    useRereadWhileSeen(shouldPoll && Boolean(threadId) && !refused, recheck);
+
+    const socket = useRef({ connected: isConnected, opening });
+    useEffect(() => {
+        const previous = socket.current;
+        socket.current = { connected: isConnected, opening };
+        // A reply can arrive before the first socket opens or during an outage. The socket does not replay notices.
+        const opened = isConnected && !previous.connected;
+        if (!pollOnlyWhenDisconnected || !followMembership || !threadId || refused || !opened || previous.opening !== opening) return;
+        const controller = new AbortController();
+        void recheck(controller.signal).finally(() => controller.abort());
+        return () => controller.abort();
+    }, [isConnected, opening, pollOnlyWhenDisconnected, followMembership, threadId, refused, recheck]);
 
     /**
      * A send, owned by the opening it was pressed in: its answer is used, and its refusal settles participation, only
@@ -190,6 +223,7 @@ export const useCollaborationTeamThreadMessages = (
     const appendOptimistic = useCallback((communication: Communication) => {
         const sentIn = getCommunicationThreadId(communication);
         if (sentIn && sentIn !== activeThreadRef.current) return;
+        if (readRefusedRef.current) return;
         setMessages((prev) => upsert(prev, communication));
     }, [getCommunicationThreadId]);
 
@@ -198,7 +232,7 @@ export const useCollaborationTeamThreadMessages = (
         if (!threadId || refused) return;
         const onEvent = (cloudEvent: { type: string; data: Communication }) => {
             const payload = cloudEvent.data;
-            if (getCommunicationThreadId(payload) !== threadId) return;
+            if (getCommunicationThreadId(payload) !== threadId || readRefusedRef.current) return;
             setMessages((prev) => cloudEvent.type.endsWith(".deleted")
                 ? prev.filter((m) => m.id !== payload.id)
                 : upsert(prev, payload));
@@ -229,5 +263,5 @@ export const useCollaborationTeamThreadMessages = (
         return () => unsubscribe("message.thread.updated", onThreadUpdated);
     }, [threadId, refused, subscribe, unsubscribe, refetch]);
 
-    return { messages, loading, error, canRetry, refetch, appendOptimistic, participation, lastConfirmed, beginSend, sendOpening: { at: opening, epoch: viewer } };
+    return { messages, loading, error, readRefused, canRetry, refetch, appendOptimistic, participation, lastConfirmed, beginSend, sendOpening: { at: opening, epoch: viewer } };
 };

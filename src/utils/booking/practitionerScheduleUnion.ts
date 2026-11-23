@@ -25,6 +25,7 @@
 
 import type { Schedule } from 'fhir/r4';
 import { availabilityWindowsFor, type AvailabilityEventLike } from './scheduleYieldsTimes';
+import { calendarDateInZone, wallClockInZone } from '../practiceTimezone';
 
 /**
  * The minimum an availability window needs for the union.
@@ -34,7 +35,17 @@ import { availabilityWindowsFor, type AvailabilityEventLike } from './scheduleYi
  */
 export interface DatedAvailabilityEvent extends AvailabilityEventLike {
     start?: string | Date;
+    end?: string | Date;
 }
+
+// Minute precision on the practice clock when one is given, so a picked practice time compares with it as text.
+const localStampOf = (value: string | Date | undefined, zone?: string | null): string => {
+    if (typeof value === 'string') return value.slice(0, 16);
+    if (!(value instanceof Date) || Number.isNaN(value.getTime())) return '';
+    if (zone) return calendarDateInZone(value, zone) + 'T' + wallClockInZone(value, zone);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return localDateOf(value) + 'T' + pad(value.getHours()) + ':' + pad(value.getMinutes());
+};
 
 /**
  * The calendar date this window starts on, in the LOCAL zone.
@@ -44,9 +55,10 @@ export interface DatedAvailabilityEvent extends AvailabilityEventLike {
  * whole module exists for was a Thursday 9:00am-11:00pm block, and 11:00 PM Central is already Friday in
  * UTC - so the naive form would have reproduced the bug while looking like a fix.
  */
-const localDateOf = (start: string | Date | undefined): string => {
+const localDateOf = (start: string | Date | undefined, zone?: string | null): string => {
     if (typeof start === 'string') return start.slice(0, 10);
     if (!(start instanceof Date) || Number.isNaN(start.getTime())) return '';
+    if (zone) return calendarDateInZone(start, zone);
 
     const month = `${start.getMonth() + 1}`.padStart(2, '0');
     const day = `${start.getDate()}`.padStart(2, '0');
@@ -118,21 +130,43 @@ export const unionAvailability = <TEvent extends DatedAvailabilityEvent>(
  * question about ONE schedule. Choosing the day from a union and then filing it against whichever
  * schedule happened to be selected is how a Thursday booking lands on the Mon/Wed block.
  *
- * FIRST MATCH IN CANDIDATE ORDER, and that is deliberate rather than arbitrary. Two blocks covering
- * one day is a real configuration (a morning site and an afternoon site), and there is no rule here that
- * could pick between them better than the order the caller already narrowed them into. What matters is
- * that it is a schedule that ACTUALLY covers the date, which is exactly what the old behaviour could not
- * promise.
+ * Two blocks can cover one day (a morning and an afternoon shift). The block already chosen stays while it
+ * covers the date and the picked time, so reopening a saved visit keeps its block. Otherwise the first block
+ * holding the picked time wins, then the first covering the date, in the order the caller narrowed them.
+ * Dates and times are read on the practice clock in `zone`; without one the browser clock is used.
  */
 export const scheduleCoveringDate = <TEvent extends DatedAvailabilityEvent>(
     perSchedule: ScheduleWithEvents<TEvent>[],
     dateISO: string,
+    keep?: { chosen?: Schedule | null; time?: string; zone?: string | null },
 ): Schedule | undefined => {
     if (!dateISO) return undefined;
 
-    return perSchedule.find(({ events }) =>
-        availabilityWindowsFor(events).some((event) => localDateOf(event.start) === dateISO),
-    )?.schedule;
+    const zone = keep?.zone;
+    const covering = perSchedule.filter(({ events }) =>
+        availabilityWindowsFor(events).some((event) => localDateOf(event.start, zone) === dateISO),
+    );
+    const at = keep?.time ? dateISO + 'T' + keep.time.slice(0, 5) : '';
+    const holdingTime = at
+        ? covering.filter(({ events }) => availabilityWindowsFor(events).some((event) =>
+            localStampOf(event.start, zone) <= at && (!event.end || at < localStampOf(event.end, zone))))
+        : [];
+    const pool = holdingTime.length > 0 ? holdingTime : covering;
+    const chosenId = keep?.chosen?.id;
+    return (pool.find(({ schedule }) => chosenId !== undefined && schedule.id === chosenId) ?? pool[0])?.schedule;
+};
+
+/**
+ * The blocks that book the same kind of visit as the chosen one: video-only with video-only, in person with in
+ * person. With none chosen, the in-person blocks.
+ */
+export const blocksOfChosenKind = <T extends ScheduleWithEvents<DatedAvailabilityEvent>>(
+    perSchedule: T[],
+    chosen: Schedule | null,
+    videoOnly: (schedule: Schedule) => boolean,
+): T[] => {
+    const chosenVideoOnly = chosen ? videoOnly(chosen) : false;
+    return perSchedule.filter(({ schedule }) => videoOnly(schedule) === chosenVideoOnly);
 };
 
 /** A block, its windows, and the PHYSICAL site its hours are written at. */

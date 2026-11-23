@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Search } from "lucide-react";
 import { usePatientNav } from "../../patientNav.tsx";
 import { PATIENT_RECORD_DESTINATIONS } from "../../patientRecordNav.tsx";
@@ -16,6 +16,8 @@ import {
 } from "../../../../components/ui/accordion.tsx";
 import { Input } from "../../../../components/ui/input.tsx";
 import { EmptyState } from "../../../../components/ui/empty-state.tsx";
+import { useOptionalAuthServiceContext } from "../../../../services/AuthService";
+import { patientAccountLabel } from "../../../../utils/patientAccountLabel";
 
 /**
  * The patient's way around their own record..
@@ -37,31 +39,36 @@ import { EmptyState } from "../../../../components/ui/empty-state.tsx";
  */
 export const PatientRecordNav = ({
   variant = "browse",
-  label = "Your record",
 }: {
   variant?: "index" | "browse";
-  // What this list is called where it sits. It leads the chart as "Your record"; under the visit list
-  // it is the second way in and says so. One component either way, so the two cannot drift apart.
-  label?: string;
 }) => {
   const navigate = useNavigate();
   const navItems = usePatientNav();
+  const actingAs = useOptionalAuthServiceContext()?.actingAs;
+  const label = actingAs ? "Browse the record" : "Browse your record";
   const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState<string[]>([]);
+  const [collapsedSections, setCollapsedSections] = useState<string[]>([]);
 
-    // The authored destinations are handed in as the fallback the resolver uses when the sidebar
+  // The authored destinations are handed in as the fallback the resolver uses when the sidebar
   // offers no record children - which is every patient today. Without it this list is empty and the
   // component returns null, which is exactly how the record lost its second way in.
-  const sections = useMemo(() => resolvePatientRecordSections(navItems, PATIENT_RECORD_DESTINATIONS), [navItems]);
+  const sections = useMemo(() => resolvePatientRecordSections(navItems, PATIENT_RECORD_DESTINATIONS).map((section) => ({
+    ...section,
+    label: patientAccountLabel(section.label, actingAs),
+    destinations: section.destinations.map((destination) => ({
+      ...destination,
+      label: patientAccountLabel(destination.label, actingAs),
+    })),
+  })), [navItems, actingAs]);
   const matching = useMemo(
     () => sections.filter((section) => sectionMatchesQuery(section, query)),
     [sections, query],
   );
 
-  // A search that finds a section but leaves it shut has not answered the question. Typing opens
-  // every match; clearing returns to whatever the patient had opened themselves.
+  // Groups start open. A search also reveals matches in groups the patient has collapsed.
   const searching = query.trim().length > 0;
-  const openSections = searching ? matching.map((section) => section.id) : expanded;
+  const groupIds = matching.filter((section) => section.destinations.length > 1).map((section) => section.id);
+  const openSections = searching ? groupIds : groupIds.filter((id) => !collapsedSections.includes(id));
 
   // Nothing published (outside the dashboard shell) - render nothing rather than an empty frame
   // implying the record is empty.
@@ -91,7 +98,7 @@ export const PatientRecordNav = ({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Find a section"
-          aria-label="Find a section of your record"
+          aria-label={actingAs ? "Find a section of the record" : "Find a section of your record"}
           /* `!pl-9` - measured on the running app: the computed padding was 14px, so the
  placeholder started at x43 while the magnifying glass ran to x57. Fourteen pixels of the
  icon sat under the text. Spencer: *"the magnifying glass icon and text overlaps."*
@@ -112,17 +119,27 @@ export const PatientRecordNav = ({
         <EmptyState
           size="compact"
           title={`No section matches “${query.trim()}”`}
-          description="This finds sections of your record, not the items inside them."
+          description={actingAs ? "Search by section name." : "This finds sections of your record, not the items inside them."}
           data-testid="record-nav-search-empty"
         />
       ) : (
         <Accordion
           type="multiple"
           value={openSections}
-          onValueChange={setExpanded}
+          onValueChange={(open) => {
+            if (!searching) setCollapsedSections(groupIds.filter((id) => !open.includes(id)));
+          }}
           className="rounded-lg border border-border bg-card overflow-hidden"
         >
-          {matching.map((section) => (
+          {matching.map((section) => section.destinations.length === 1 ? (
+            <Link
+              key={section.id}
+              to={section.destinations[0].to}
+              className="block border-b px-3 py-4 text-sm font-medium hover:bg-accent last:border-b-0"
+            >
+              {section.destinations[0].label}
+            </Link>
+          ) : (
             <AccordionItem key={section.id} value={section.id} className="border-b last:border-b-0">
               <AccordionTrigger className="px-3 text-sm font-medium hover:no-underline">
                 {section.label}
@@ -144,15 +161,12 @@ export const PatientRecordNav = ({
         </Accordion>
       )}
 
-      {/* The patient's own account. Declared rather than derived — see PROFILE_SECTION: the profile
-          route exists and NOTHING in the nav points at it, which is why it would otherwise be the one
-          part of a patient's record they cannot reach from their own chart. */}
       <button
         type="button"
         onClick={() => navigate(PROFILE_SECTION.to)}
         className="w-full text-left text-sm text-primary px-3 py-2 rounded-lg border border-border bg-card hover:bg-accent"
       >
-        {PROFILE_SECTION.label}
+        {patientAccountLabel(PROFILE_SECTION.label, actingAs)}
       </button>
     </div>
   );
@@ -169,7 +183,7 @@ export const PatientRecordNav = ({
   return (
     <details className="mb-4 rounded-lg border border-border bg-card">
       <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">
-        Browse your record
+        {label}
       </summary>
       <div className="p-3 pt-0">{body}</div>
     </details>

@@ -64,6 +64,8 @@ export interface AssistantQuestion {
     page?: string;
     setupHints?: AssistantSetupHints;
     practiceSetupSteps?: readonly SetupStep[];
+    /** This device's clock, so a record time is told on it when the patient and practice have none saved. */
+    timeZone?: string;
 }
 
 export const useAssistantService = () => {

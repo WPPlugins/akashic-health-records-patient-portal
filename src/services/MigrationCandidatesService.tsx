@@ -12,6 +12,8 @@ const UNREADABLE = 'The migrated candidates answer could not be read';
 
 const KINDS = ['AllergyIntolerance', 'Condition', 'MedicationStatement', 'MedicationRequest', 'Immunization', 'Observation', 'Procedure'] as const;
 export const MIGRATED_PATIENT_STATES = ['pending', 'retained', 'reviewing', 'filed', 'held-access', 'failed', 'foreign', 'excluded'] as const;
+const MIGRATED_PATIENT_ACCESS = ['allowed', 'held', 'unknown'] as const;
+export type MigratedPatientAccess = typeof MIGRATED_PATIENT_ACCESS[number];
 export type MigratedPatientState = typeof MIGRATED_PATIENT_STATES[number];
 
 export interface MigratedPatient { key: string; state: MigratedPatientState; patientId?: string; counts: Record<string, number> }
@@ -63,6 +65,14 @@ export const useMigrationCandidatesService = () => {
         return readMigrationCandidates(body, opId, patientKey);
     }, [get]);
 
+    const checkMigrationPatientAccess = useCallback(async (opId: string, patientKey: string,
+        transport: ImportTransport): Promise<MigratedPatientAccess> => {
+        const body = await get<unknown>(migrationCandidatesUrl(API_URL, opId, patientKey) + '?access=only', transport);
+        transport.admit();
+        if (!record(body) || body.opId !== opId || body.patientKey !== patientKey || !oneOf(MIGRATED_PATIENT_ACCESS, body.access)) return unreadable();
+        return body.access;
+    }, [get]);
+
     /** Decides one candidate as the records import does; the answer is the candidate as it now stands. */
     const decideMigratedCandidate = useCallback(async (opId: string, patientKey: string, candidate: MigratedCandidate,
         decision: CandidateDecision): Promise<MigratedCandidate> => {
@@ -71,5 +81,5 @@ export const useMigrationCandidatesService = () => {
         return candidateOf(record(body) ? body.candidate : undefined);
     }, [post]);
 
-    return { listMigrationCandidates, decideMigratedCandidate };
+    return { listMigrationCandidates, checkMigrationPatientAccess, decideMigratedCandidate };
 };

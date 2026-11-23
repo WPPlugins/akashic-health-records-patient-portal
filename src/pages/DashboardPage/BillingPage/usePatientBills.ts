@@ -55,10 +55,9 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
     const [retryKey, setRetryKey] = useState(0);
     // A new viewer, even one reading the same patient id, starts a new read rather than leaving the old one retired.
     const [viewer, setViewer] = useState(0);
-    const lastPractices = useRef<Practice[] | undefined>();
-    const onlyFailed = useRef<Practice[] | undefined>();
-
     const readScope = useMemo(() => ({ patientId, enabled, epoch: viewerEpoch(), editions: new Map<string, Invoice>() }), [patientId, enabled, viewer]);
+    const [publishedScope, setPublishedScope] = useState<typeof readScope>();
+    const onlyFailed = useRef<{ scope: typeof readScope; practices: Practice[] }>();
     const currentScope = useRef(readScope);
     currentScope.current = readScope;
     const ownsRead = () => currentScope.current === readScope && readScope.epoch === viewerEpoch() && enabled && Boolean(patientId);
@@ -86,7 +85,6 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
     useEffect(() => onViewerChange(() => {
         generation.current += 1;
         inFlight.current.forEach((controller) => controller.abort());
-        lastPractices.current = undefined;
         onlyFailed.current = undefined;
         setState(EMPTY);
         setViewer((epoch) => epoch + 1);
@@ -95,18 +93,19 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
     useEffect(() => {
         generation.current += 1;
         const mine = generation.current;
-        const owns = () => generation.current === mine;
+        const owns = () => generation.current === mine && ownsRead();
         const requests = inFlight.current;
         const owned = { deadlineMs: PRACTICE_READ_DEADLINE_MS, owns, track: requests };
         if (!enabled || !patientId) {
             setState(EMPTY);
             return;
         }
-        const retrying = onlyFailed.current;
+        const retrying = onlyFailed.current?.scope === readScope ? onlyFailed.current.practices : undefined;
         onlyFailed.current = undefined;
+        setPublishedScope(readScope);
 
         const run = async () => {
-            let practices = retrying ?? lastPractices.current;
+            let practices = retrying;
             if (!retrying) {
                 setState(EMPTY);
                 try {
@@ -117,7 +116,6 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
                     return;
                 }
                 if (!owns()) return;
-                lastPractices.current = practices;
             } else {
                 setState((current) => ({ ...current, loading: true }));
             }
@@ -145,7 +143,7 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
             const answered = read.filter((entry): entry is Extract<typeof entry, { bills: Invoice[] }> => 'bills' in entry);
             const fresh = answered.flatMap(({ practice, bills }) => bills.map((invoice) => ({ invoice, practiceId: practice.id, practiceName: practice.name })));
             const readIds = new Set(read.map((entry) => entry.practice.id));
-            setState((current) => ({
+            setState((current) => owns() ? ({
                 loading: false,
                 discoveryFailed: false,
                 // A retry keeps what the other practices already answered and replaces only what it read again.
@@ -159,7 +157,7 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
                     ...answered.filter((entry) => entry.truncated).map((entry) => entry.practice),
                 ],
                 unresolved: (retrying ? current.unresolved : 0) + answered.reduce((sum, entry) => sum + entry.unresolved, 0),
-            }));
+            }) : current);
         };
         void run();
         return () => {
@@ -170,13 +168,15 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [patientId, enabled, reloadKey, retryKey, viewer]);
 
-    const shown = useRef(state);
-    shown.current = state;
+    const visible = publishedScope === readScope && ownsRead() ? state : EMPTY;
+    const shown = useRef(visible);
+    shown.current = visible;
     const retry = useCallback(() => {
         const current = shown.current;
-        onlyFailed.current = current.discoveryFailed || current.failed.length === 0 ? undefined : current.failed;
+        onlyFailed.current = current.discoveryFailed || current.failed.length === 0
+            ? undefined : { scope: currentScope.current, practices: current.failed };
         setRetryKey((key) => key + 1);
     }, []);
 
-    return { ...state, retry, acceptRead };
+    return { ...visible, retry, acceptRead };
 };

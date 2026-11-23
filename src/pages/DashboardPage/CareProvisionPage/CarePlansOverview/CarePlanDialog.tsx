@@ -50,7 +50,7 @@ const GoalRow = ({ goal }: { goal: PlanGoal }) => (
 );
 
 /** The readings a measuring step asked for, as the deck's thin line. Two or more, or nothing drawn. */
-const StepLine = ({ readings }: { readings: PlanStep["readings"] }) => {
+const StepLine = ({ readings, subject }: { readings: PlanStep["readings"]; subject?: string }) => {
     if (readings.length < 2) return null;
     const values = readings.map((reading) => reading.value);
     const low = Math.min(...values);
@@ -60,7 +60,7 @@ const StepLine = ({ readings }: { readings: PlanStep["readings"] }) => {
         .join(" ");
     return (
         <svg className="ak-cp-dlg__spark" viewBox="0 0 240 54" preserveAspectRatio="none" role="img"
-            aria-label={`Your readings: ${readings.map((reading) => reading.value).join(", ")}`}>
+            aria-label={`${subject ? `Readings for ${subject}` : "Your readings"}: ${values.join(", ")}`}>
             <polyline points={points} />
         </svg>
     );
@@ -96,11 +96,12 @@ const LinkedTeams = ({ card, read }: { card: PlanCard; read: PlanTeamsRead }) =>
 };
 
 const PlanBody = ({
-    card, steps, teams, onOpenActivity, onOpenStep,
+    card, steps, teams, subject, onOpenActivity, onOpenStep,
 }: {
     card: PlanCard;
     steps: PlanStepsRead;
     teams: PlanTeamsRead;
+    subject?: string;
     onOpenActivity: (card: PlanCard) => void;
     onOpenStep: (taskId: string) => void;
 }) => {
@@ -114,7 +115,9 @@ const PlanBody = ({
         <>
             <div className="ak-cp-dlg__head">
                 <DialogTitle>{card.title}</DialogTitle>
-                <DialogDescription className="sr-only">What this plan asks of you, and its goals.</DialogDescription>
+                <DialogDescription className="sr-only">
+                    {subject ? `Activities and goals in the care plan for ${subject}.` : "What this plan asks of you, and its goals."}
+                </DialogDescription>
             </div>
             <div className="ak-cp-dlg__meta">
                 {card.organization && card.by && (
@@ -129,7 +132,7 @@ const PlanBody = ({
             <LinkedTeams card={card} read={teams} />
             <div className="ak-cp-dlg__body">
                 {(owed.length > 0 || card.activities.length > 0 || !steps.answered || steps.failed) && (
-                    <div className="ak-caption ak-cp-dlg__gh">What you are doing</div>
+                    <div className="ak-caption ak-cp-dlg__gh">{subject ? `Activities for ${subject}` : "What you are doing"}</div>
                 )}
                 {!steps.answered && !steps.failed && (
                     <div className="ak-card ak-cp-dlg__act">
@@ -142,7 +145,8 @@ const PlanBody = ({
                 )}
                 {steps.failed && (
                     <p className="ak-cp-dlg__empty" role="alert">
-                        What this plan asks of you could not be loaded just now. Please try again.
+                        {subject ? `We couldn’t load the activities in this plan for ${subject}. Please try again.`
+                            : "What this plan asks of you could not be loaded just now. Please try again."}
                     </p>
                 )}
                 {owed.map((step) => (
@@ -150,7 +154,7 @@ const PlanBody = ({
                         <span className="ak-cp-dlg__sp" aria-hidden="true" />
                         <span className="ak-cp-dlg__tx">
                             <b>{step.title}</b>
-                            <StepLine readings={step.readings} />
+                            <StepLine readings={step.readings} subject={subject} />
                             <span className="ak-cp-dlg__due">
                                 {step.due.startsWith("Due by: ")
                                     ? <><b>Due by:</b> {step.due.slice("Due by: ".length)}</>
@@ -194,7 +198,8 @@ const PlanBody = ({
                 )}
                 {nothingOn && (
                     <p className="ak-cp-dlg__empty">
-                        This plan has no activities or goals yet. Your clinician adds them as you plan your care together.
+                        {subject ? `This plan has no activities or goals for ${subject} yet.`
+                            : "This plan has no activities or goals yet. Your clinician adds them as you plan your care together."}
                     </p>
                 )}
             </div>
@@ -208,6 +213,7 @@ const CarePlanDialog = ({
     loading,
     steps,
     teams,
+    subject,
     onClose,
     onOpenActivity,
     onOpenStep,
@@ -217,6 +223,7 @@ const CarePlanDialog = ({
     loading: boolean;
     steps: PlanStepsRead;
     teams: PlanTeamsRead;
+    subject?: string;
     onClose: () => void;
     onOpenActivity: (card: PlanCard) => void;
     onOpenStep: (taskId: string) => void;
@@ -228,12 +235,12 @@ const CarePlanDialog = ({
             <DialogContent className="ak-cp-dlg">
                 <div key={planId} className="contents">
                     {card ? (
-                        <PlanBody card={card} steps={steps} teams={teams} onOpenActivity={onOpenActivity} onOpenStep={onOpenStep} />
+                        <PlanBody card={card} steps={steps} teams={teams} subject={subject} onOpenActivity={onOpenActivity} onOpenStep={onOpenStep} />
                     ) : (
                         <>
                             <div className="ak-cp-dlg__head">
-                                <DialogTitle>{loading ? "A plan from your care team" : "We could not find that plan"}</DialogTitle>
-                                <DialogDescription className="sr-only">One of your care plans.</DialogDescription>
+                                <DialogTitle>{loading ? subject ? `A care plan for ${subject}` : "A plan from your care team" : "We could not find that plan"}</DialogTitle>
+                                <DialogDescription className="sr-only">{subject ? `A care plan for ${subject}.` : "One of your care plans."}</DialogDescription>
                             </div>
                             {loading ? (
                                 <div className="ak-cp-dlg__meta">
@@ -242,7 +249,8 @@ const CarePlanDialog = ({
                                 </div>
                             ) : (
                                 <p className="ak-cp-dlg__empty pb-4">
-                                    It may have finished or been withdrawn. Your other plans are still on the list.
+                                    {subject ? `It may have finished or been withdrawn. Other plans for ${subject} are still on the list.`
+                                        : "It may have finished or been withdrawn. Your other plans are still on the list."}
                                 </p>
                             )}
                         </>

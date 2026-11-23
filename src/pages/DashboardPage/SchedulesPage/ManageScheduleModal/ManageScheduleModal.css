@@ -1,3 +1,9 @@
+/* Positions the dialog's screen-reader-only text inside the scrolling body; without it that text
+   sits below the dialog and gives the dialog a second scroll bar. */
+.ahr-manage-schedule-modal {
+    position: relative;
+}
+
 .ahr-manage-schedule-block__summary {
     display: flex;
     flex-direction: column;

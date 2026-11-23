@@ -182,6 +182,20 @@ export const useEncounterService = () => {
         });
     }, [get]);
 
+    /** The visit records linked to some of one patient's bookings, in one search: the server needs the patient named. */
+    const fetchVisitsForBookings = useCallback(async (patientId: string, appointmentIds: readonly string[]): Promise<Bundle<Encounter>> => {
+        return fetchAllPagesAsBundle<Encounter>((pageParam) => {
+            const params = new URLSearchParams();
+            params.append('_count', searchPageSize('100'));
+            params.append('subject', patientId);
+            params.append('appointment', appointmentIds.join(','));
+
+            if (pageParam) params.set('page', pageParam);
+
+            return get<Bundle<Encounter>>(`${API_URL}/Encounter?${params.toString()}`, initiatorHeaders('background'));
+        });
+    }, [get]);
+
     const fetchEncountersWithPolling = useCallback(async (patient: Patient, forceReload = false): Promise<Bundle<Encounter>> => {
         const now = Date.now();
         const cacheAge = now - lastFetchTimeRef.current;
@@ -239,8 +253,8 @@ export const useEncounterService = () => {
      * The encounter as the server holds it now - never the cached list. A status write built on
      * `fetchEncounter` could be built on the same stale copy it exists to avoid.
      */
-    const readEncounter = useCallback(async (id: string, transport?: SaveTransport): Promise<Encounter> => {
-        return get<Encounter>(`${API_URL}/Encounter/${id}`, { ...transport });
+    const readEncounter = useCallback(async (id: string, transport?: SaveTransport, initiator: ReadInitiator = 'user'): Promise<Encounter> => {
+        return get<Encounter>(`${API_URL}/Encounter/${id}`, { ...initiatorHeaders(initiator), ...transport });
     }, [get]);
 
     const fetchEncounterHistory = useCallback(async (id: string, options?: ReadOptions): Promise<Bundle<Encounter>> => {
@@ -374,13 +388,13 @@ export const useEncounterService = () => {
         options?: EncounterWriteOptions,
     ): Promise<Encounter> => {
         for (let attempt = 1; ; attempt += 1) {
-            const current = await readEncounter(id, options?.transport);
+            const [current, startEvidence] = await Promise.all([readEncounter(id, options?.transport), options?.startEvidence]);
             options?.transport?.admit();
             const next = change(JSON.parse(JSON.stringify(current)) as Encounter);
             if (next === 'unchanged') return current;
             if (next === 'refused') throw new RecordChangedError(VISIT_CHANGED_MESSAGE, false, current);
             try {
-                return await updateEncounter(next, current.meta?.versionId, options);
+                return await updateEncounter(next, current.meta?.versionId, startEvidence ? { ...options, ...startEvidence } : options);
             } catch (error) {
                 if (!isRecordChanged(error) || (error as RecordChangedError).outOfDate || attempt >= 2) throw error;
             }
@@ -718,6 +732,7 @@ export const useEncounterService = () => {
 
         fetchEncounters,
         fetchMyOpenEncounters,
+        fetchVisitsForBookings,
         fetchEncountersWithPolling,
         fetchEncounter,
         readEncounter,
@@ -747,6 +762,8 @@ export interface EncounterWriteOptions {
     operationId?: string;
     /** The original view this start names, sent only with its operation. */
     viewReference?: Record<string, string>;
+    /** Started alongside the visit read. The write still waits for both results. */
+    startEvidence?: Promise<Pick<EncounterWriteOptions, 'operationId' | 'viewReference'>>;
     transport?: SaveTransport;
     /** The visit was saved finished, and closing its appointment is left to the server's own settlement. */
     onSettlementPending?: () => void;

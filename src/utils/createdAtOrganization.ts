@@ -18,6 +18,9 @@ type ResourceWithExtensions = {
     extension?: Array<{ url?: string; valueReference?: Reference }>;
 };
 
+export const createdAtOrganizationReference = (resource?: ResourceWithExtensions): Reference | undefined =>
+    resource?.extension?.find((extension) => extension.url === CREATED_AT_ORGANIZATION_EXTENSION)?.valueReference;
+
 /**
  * The organization the extension points at, id and display name.
  *
@@ -27,9 +30,7 @@ type ResourceWithExtensions = {
 export const createdAtOrganization = (
     resource?: ResourceWithExtensions,
 ): { id?: string; name?: string } => {
-    const reference = (resource?.extension ?? []).find(
-        (extension) => extension.url === CREATED_AT_ORGANIZATION_EXTENSION,
-    )?.valueReference;
+    const reference = createdAtOrganizationReference(resource);
 
     return {
         id: reference?.reference?.split('/').pop() || undefined,

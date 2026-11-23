@@ -374,7 +374,7 @@
 }
 
 /* The org's own notes stay visibly apart from the clinical note the patient can read. */
-#akashic-health-records-patient-portal-root .chart-record-internal { margin-bottom: 13px; }
+#akashic-health-records-patient-portal-root .chart-record-internal { margin-bottom: 13px; padding-top: 13px; border-top: 1px solid var(--line-soft); }
 
 /* Each internal note is the deck's tinted note: a red rule, the words, then who and who can see it. */
 #akashic-health-records-patient-portal-root .ahr-patient-notes--record { gap: 8px; }

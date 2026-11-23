@@ -43,7 +43,7 @@ export interface MigrationStatus {
     opId: string; sourceId: string; state: MigrationState; version: number; deadline: string; counts: MigrationCounts;
     lastError?: { code: string; at: string };
     /** The patient import batch the roster is reviewed in, once the export has been counted. */
-    roster?: { batchId: string };
+    roster?: { batchId: string; reviewed?: boolean };
 }
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -91,8 +91,12 @@ export function readMigrationStatus(body: unknown, opId: string): MigrationStatu
         if (!record(body.lastError) || !text(body.lastError.code) || !text(body.lastError.at)) return unreadable('migration status');
         lastError = { code: body.lastError.code, at: body.lastError.at };
     }
-    if (body.roster !== undefined && !(record(body.roster) && text(body.roster.batchId))) return unreadable('migration status');
-    const roster = record(body.roster) ? { batchId: body.roster.batchId as string } : undefined;
+    let roster: MigrationStatus['roster'];
+    if (body.roster !== undefined) {
+        if (!record(body.roster) || !text(body.roster.batchId)
+            || (body.roster.reviewed !== undefined && typeof body.roster.reviewed !== 'boolean')) return unreadable('migration status');
+        roster = { batchId: body.roster.batchId, reviewed: body.roster.reviewed };
+    }
     return { opId, sourceId: body.sourceId, state: body.state, version: body.version, deadline: body.deadline, counts,
         ...(lastError ? { lastError } : {}), ...(roster ? { roster } : {}) };
 }

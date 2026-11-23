@@ -104,7 +104,8 @@ export interface OrganizationQuery {
 }
 
 export interface PractitionerQuery {
-    postalCode: string;
+    npi?: string;
+    postalCode?: string;
     street?: string;
     specialty?: string;
     state?: string;
@@ -166,6 +167,7 @@ export const useReferralDirectory = () => {
         query: PractitionerQuery,
     ): Promise<DirectoryResult<DirectoryPractitioner>> => {
         const params = paramsOf({
+            npi: query.npi,
             postalCode: query.postalCode,
             street: query.street,
             specialty: query.specialty,

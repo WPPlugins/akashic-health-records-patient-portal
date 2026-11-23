@@ -9,7 +9,7 @@ const VisitNoteSection: React.FC<{ state: VisitNoteState }> = ({ state }) => (
             <p className="text-sm italic text-muted-foreground">Loading the visit note...</p>
         )}
         {state.status === 'failed' && (
-            <p className="text-sm text-destructive">The visit note could not be loaded. Close and open the encounter to try again.</p>
+            <p className="text-sm text-destructive">The visit note could not be loaded. Close and open the visit to try again.</p>
         )}
         {state.status === 'ready' && state.texts.map((text, index) => (
             <p key={index} className="whitespace-pre-wrap text-sm text-foreground">{text}</p>

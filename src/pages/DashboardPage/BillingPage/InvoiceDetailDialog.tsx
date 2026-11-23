@@ -30,7 +30,7 @@ export const InvoiceDetailDialog = ({ invoice, patientLabel, canManage, onClose,
                         {invoice && <TellTheFrontDesk patientId={extractReferenceId(invoice.subject) as string | undefined} />}
                         {invoice && <InvoiceDetail invoice={invoice} canManage={canManage} onChanged={onChanged} />}
                     </div>
-                    <OverlayFooter />
+                    <OverlayFooter className="flex-wrap" />
                 </OverlayFooterHost>
             </DialogContent>
         </Dialog>

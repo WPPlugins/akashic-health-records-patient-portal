@@ -35,3 +35,22 @@ export const todayWhereScheduleRuns = (
     const zone = locationTimeZoneOf(site) ?? practiceZone;
     return zone ? todayIn(zone, now) : null;
 };
+
+/**
+ * Whether a schedule's period is over. A date-only end runs through that whole day in the site's zone,
+ * so without a zone this runtime can read it the period is kept rather than judged on another clock.
+ * A timed end with an offset is a fixed moment; a period with no end never expires.
+ */
+export const scheduleHasEnded = (schedule: Schedule, zone: string | null | undefined, now = new Date()): boolean => {
+    const end = schedule.planningHorizon?.end;
+    if (!end) return false;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(end)) {
+        if (!zone) return false;
+        try {
+            return end < todayIn(zone, now);
+        } catch {
+            return false;
+        }
+    }
+    return /(Z|[+-]\d{2}:\d{2})$/.test(end) && new Date(end).getTime() < now.getTime();
+};

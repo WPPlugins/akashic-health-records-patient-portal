@@ -29,33 +29,31 @@ export interface CurrentBillingAccess extends BillingAccess {
 }
 
 export const useCurrentBillingAccess = (): CurrentBillingAccess => {
-    const { currentUser } = useAuthServiceContext();
+    const { currentUser, actingAs } = useAuthServiceContext();
     const { patientState } = usePatientServiceContext();
     // useMyProxies self-gates on "logged in as a plain Patient" and sends bypassActingAs, so this stays
     // MY list even while switched into someone else - which is exactly the list we need to look the
     // displayed patient up in.
-    const { proxies, isLoading, listAnswered, error, refetch } = useMyProxies();
+    const { proxies, isLoading, listAnswered, latestUnconfirmed, error, refetch } = useMyProxies();
 
     const loggedInPatientId =
         currentUser?.fhir?.resourceType === 'Patient' ? currentUser.fhir.id : undefined;
     const displayedPatientId = patientState?.id;
 
-    // Self is answered on the first render, before the list is read; so are no displayed patient and a session
-    // the list does not serve. A helper's rights are known only once this account's own list has answered:
-    // `listAnswered` is false on a fresh mount and for another account, so an empty or older list never reads as
-    // a "no". Until then access stays withheld, the same as before, but is reported as not yet known.
-    const forSomeoneElse = !!displayedPatientId && !!loggedInPatientId && displayedPatientId !== loggedInPatientId;
-    const answered = !forSomeoneElse || listAnswered;
+    // On Exit, the next expected patient is the signed-in account, even if patientState still holds the last subject.
+    const patientId = actingAs?.subjectPatientId ?? loggedInPatientId;
+    const subjectReady = !patientId || displayedPatientId === patientId;
+    const answered = subjectReady && (!actingAs || (listAnswered && !latestUnconfirmed));
 
     const [timedOutFor, setTimedOutFor] = useState<string | undefined>();
     useEffect(() => {
-        if (answered || !displayedPatientId) return undefined;
-        const timer = setTimeout(() => setTimedOutFor(displayedPatientId), PROXY_REREAD_DEADLINE_MS);
+        if (answered || !patientId) return undefined;
+        const timer = setTimeout(() => setTimedOutFor(patientId), PROXY_REREAD_DEADLINE_MS);
         return () => clearTimeout(timer);
-    }, [answered, displayedPatientId, timedOutFor]);
+    }, [answered, patientId, timedOutFor]);
 
-    const access = resolveBillingAccess(displayedPatientId, loggedInPatientId, answered ? proxies : undefined);
-    const failed = !answered && ((!isLoading && !!error) || timedOutFor === displayedPatientId);
+    const access = resolveBillingAccess(answered ? patientId : undefined, loggedInPatientId, proxies, actingAs?.relatedPersonId);
+    const failed = !answered && ((!isLoading && !!actingAs && (!!error || latestUnconfirmed)) || timedOutFor === patientId);
     const retry = useCallback(() => {
         setTimedOutFor(undefined);
         void refetch(undefined, PROXY_REREAD_DEADLINE_MS);

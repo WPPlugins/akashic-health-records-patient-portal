@@ -33,6 +33,7 @@ import type {
 } from 'fhir/r4';
 
 import { cn } from '../../lib/utils';
+import { formatFhirDateTimeForDisplay } from '../../utils/fhirDateTimeDisplay';
 import type { SnapshotItem, SnapshotTypeResult } from '../../hooks/usePatientSnapshot';
 import { SNAPSHOT_SECTION_ORDER, SNAPSHOT_TYPES } from './snapshotRegistry';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
@@ -195,7 +196,7 @@ export function SnapshotChart({
 
     const renderRow = (result: SnapshotTypeResult, item: SnapshotItem) => {
         const clickable = DISPLAYABLE.has(item.resourceType);
-        const updated = item.lastUpdated ? new Date(item.lastUpdated).toLocaleString() : '';
+        const updated = item.lastUpdated ? formatFhirDateTimeForDisplay(item.lastUpdated) : '';
         const writtenText = showWrittenText ? writtenTextOf(item.resource) : '';
         if (writtenText) {
             return (
@@ -218,6 +219,7 @@ export function SnapshotChart({
         return (
             <div
                 key={key}
+                data-snapshot-row=""
                 role={clickable ? 'button' : undefined}
                 tabIndex={clickable ? 0 : undefined}
                 onClick={clickable ? () => openItem(item.resourceType, item.resource) : undefined}
@@ -238,7 +240,7 @@ export function SnapshotChart({
                         : 'cursor-default',
                 )}
             >
-                <span className="text-foreground">{item.label || result.label}</span>
+                <span className="text-foreground" data-snapshot-label="">{item.label || result.label}</span>
                 {/* An archived record keeps its recorded status in its label; this says it is no longer current. */}
                 <ArchivedBadge resource={item.resource as unknown as Record<string, unknown>} />
                 {updated && (
@@ -294,7 +296,7 @@ export function SnapshotChart({
 
                 {result.status === 'ready' && result.omitsDeleted && (
                     <p className="text-xs italic text-muted-foreground">
-                        {result.label} deleted from the record since this date are not shown.
+                        {result.label} removed after this date are not listed.
                     </p>
                 )}
             </div>

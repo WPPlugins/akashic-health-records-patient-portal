@@ -1,6 +1,9 @@
 import type { Appointment, Patient, Organization, Reference } from "fhir/r4";
 import type { PractitionerWithRoles } from "../services/PractitionerService.tsx";
 
+export const MANAGING_PRACTICE_LABEL = "Practice listed on this profile";
+export const NO_MANAGING_PRACTICE = "No practice listed";
+
 /** The Organization ids from a patient's generalPractitioner list.
  *
  * An org is appended when the patient BOOKS an appointment there AND an active clinical authorization
@@ -92,18 +95,28 @@ export const appointmentOrgRef = (
 ): Reference | undefined => {
   const own = participantActor(appointment, "Organization");
   if (own?.display || own?.reference) return own;
+  return appointmentClinicianOrgRef(appointment, practitioners);
+};
 
-  const practitionerId = appointment.participant
-    ?.find((participant) => participant.actor?.reference?.startsWith("Practitioner/"))
-    ?.actor?.reference?.slice("Practitioner/".length);
-  if (!practitionerId) return undefined;
-
-  const roles = practitioners.find((entry) => entry.practitioner.id === practitionerId)?.roles ?? [];
+export const appointmentClinicianOrgRef = (
+  appointment: Appointment,
+  practitioners: readonly PractitionerWithRoles[],
+  { requireBookedRole = false, practiceId }: { requireBookedRole?: boolean; practiceId?: string } = {},
+): Reference | undefined => {
+  const practitionerId = participantActor(appointment, "Practitioner")?.reference?.slice("Practitioner/".length);
   // The role the booking names settles a clinician who works at more than one practice; without
   // it, their roles must agree or the practice is unknown.
   const bookedRoleId = participantActor(appointment, "PractitionerRole")?.reference?.slice("PractitionerRole/".length);
-  const booked = bookedRoleId ? roles.find((role) => role.id === bookedRoleId)?.organization : undefined;
-  if (booked?.reference || booked?.display) return booked;
-  const named = roles.map((role) => role.organization).filter((organization) => organization?.reference || organization?.display);
+  const roles = practitionerId
+    ? practitioners.find((entry) => entry.practitioner.id === practitionerId)?.roles ?? []
+    : [];
+  const booked = bookedRoleId
+    ? (practitionerId ? roles : practitioners.flatMap((entry) => entry.roles))
+      .find((role) => role.id === bookedRoleId)?.organization
+    : undefined;
+  if (requireBookedRole || booked?.reference || booked?.display) return booked;
+  const named = roles.map((role) => role.organization).filter((organization) => practiceId
+    ? organization?.reference === `Organization/${practiceId}`
+    : organization?.reference || organization?.display);
   return new Set(named.map((organization) => organization?.reference || organization?.display)).size === 1 ? named[0] : undefined;
 };

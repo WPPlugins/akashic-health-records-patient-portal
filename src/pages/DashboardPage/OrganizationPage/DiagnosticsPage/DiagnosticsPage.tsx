@@ -29,8 +29,8 @@ const DiagnosticsPage = ({ title = "Lab and imaging setup" }: { title?: string }
                 <TabsList variant="line" className="flex-wrap">
                     <TabsTrigger value="setup">Practice setup</TabsTrigger>
                     <TabsTrigger value="laboratories">External laboratories</TabsTrigger>
-                    <TabsTrigger value="readers">Reading practices</TabsTrigger>
-                    <TabsTrigger value="catalogue">Our test catalogue</TabsTrigger>
+                    <TabsTrigger value="readers">Reading providers</TabsTrigger>
+                    <TabsTrigger value="catalogue">Our test catalog</TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="setup" className="pt-4">

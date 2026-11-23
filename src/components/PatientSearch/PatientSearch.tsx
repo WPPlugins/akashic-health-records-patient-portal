@@ -23,6 +23,7 @@ interface PatientSearchProps {
     onPatientSelected?: (patient: Patient | null) => void;
     /** Replaces the chart search, for a caller who may only search through a narrower route. */
     search?: (searchTerm: string) => Promise<Patient[]>;
+    getOptionLabel?: (patient: Patient) => string;
     showSelectedPatient?: boolean;
     selectedPatientStyle?: 'button' | 'text';
 }
@@ -36,6 +37,7 @@ const PatientSearch: React.FC<PatientSearchProps> = ({
                                                          allowClear = true,
                                                          onPatientSelected,
                                                          search,
+                                                         getOptionLabel,
                                                          showSelectedPatient = true,
                                                          selectedPatientStyle = 'button'
                                                      }) => {
@@ -197,7 +199,7 @@ const PatientSearch: React.FC<PatientSearchProps> = ({
                                                          value={selectedPatient?.id ?? ''}
                                                          options={patientSearchResults.map(patient => ({
                                                              value: patient.id ?? '',
-                                                             label: formatFhirHumanName(patient.name)
+                                                             label: getOptionLabel?.(patient) ?? formatFhirHumanName(patient.name)
                                                          }))}
                                                          onFilterValueChange={(inputValue) => {
                                                              searchPatientParticipants(inputValue);

@@ -30,43 +30,11 @@
     color: var(--ink-muted);
 }
 
-#akashic-health-records-patient-portal-root .practice-dashboard__meta-short {
-    display: none;
-}
-
-#akashic-health-records-patient-portal-root .practice-dashboard__summary {
-    flex: none;
-    text-align: right;
-    font-size: var(--ak-font-12-5);
-    color: var(--ink-muted);
-}
-
-#akashic-health-records-patient-portal-root .practice-dashboard__attention {
-    display: block;
-    font-size: var(--ak-font-15);
-    font-weight: 400;
-    color: var(--warning);
-}
-
-#akashic-health-records-patient-portal-root .practice-dashboard__attention--ok {
+#akashic-health-records-patient-portal-root .practice-dashboard__setup-complete {
+    margin: 5px 0 0;
+    font-size: var(--ak-font-13);
+    font-weight: 500;
     color: var(--sage-ink);
-}
-
-#akashic-health-records-patient-portal-root .practice-dashboard__attention--error {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--danger);
-}
-
-#akashic-health-records-patient-portal-root .practice-dashboard__attention--error svg {
-    width: 16px;
-    height: 16px;
-    flex: none;
-}
-
-#akashic-health-records-patient-portal-root .practice-dashboard__working {
-    color: var(--ink-muted);
 }
 
 #akashic-health-records-patient-portal-root .practice-dashboard__checking {
@@ -402,22 +370,9 @@
     color: var(--danger);
 }
 
-/* Phone: the verdict replaces the counts line, and the summary column goes (deck #s-dashboard .w-ph). */
 @media (max-width: 639px) {
     #akashic-health-records-patient-portal-root .practice-dashboard__header {
         align-items: flex-start;
-    }
-
-    #akashic-health-records-patient-portal-root .practice-dashboard__summary {
-        display: none;
-    }
-
-    #akashic-health-records-patient-portal-root .practice-dashboard__meta--verdict .practice-dashboard__meta-full {
-        display: none;
-    }
-
-    #akashic-health-records-patient-portal-root .practice-dashboard__meta--verdict .practice-dashboard__meta-short {
-        display: inline;
     }
 
     #akashic-health-records-patient-portal-root .practice-dashboard__ability {

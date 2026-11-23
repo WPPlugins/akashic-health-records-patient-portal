@@ -1,7 +1,7 @@
 import { useContext, useMemo } from "react";
 import { useFhirRelatedPersons } from "../../../hooks/useFhirRelatedPersons";
 import { useMyProxies } from "../../../hooks/useMyProxies";
-import { usePatientServiceContext, useRelatedPersonServiceContext } from "../../../services";
+import { useAuthServiceContext, usePatientServiceContext, useRelatedPersonServiceContext } from "../../../services";
 import { PatientInboxContext } from "../../../components/PatientInbox/patientInboxContext";
 import { usePracticeSwitcher } from "../../../components/PracticeSwitcher/PracticeSwitcherProvider";
 import { familyCount, ownTeamCount, type PatientHomeDoorCounts } from "./patientHomeDoorCounts";
@@ -12,15 +12,16 @@ export const usePatientHomeDoorCounts = (): PatientHomeDoorCounts => {
   const { practiceCount } = usePracticeSwitcher();
   const inbox = useContext(PatientInboxContext);
   const { patientState } = usePatientServiceContext();
+  const { actingAs } = useAuthServiceContext();
   const { cachedForPatientId } = useRelatedPersonServiceContext();
-  const { loading, error, relatedPersonsList } = useFhirRelatedPersons();
+  const { loading, error, relatedPersonsList } = useFhirRelatedPersons({ autoLoad: !actingAs });
   const { proxies, isLoading: helpingLoading, error: helpingError } = useMyProxies();
   const patientId = patientState?.id;
 
   return useMemo(
     () => ({
       practices: practiceCount,
-      family: familyCount({
+      family: actingAs ? undefined : familyCount({
         patientId,
         answeredFor: cachedForPatientId,
         loading,
@@ -37,6 +38,6 @@ export const usePatientHomeDoorCounts = (): PatientHomeDoorCounts => {
         })
         : undefined,
     }),
-    [practiceCount, patientId, cachedForPatientId, loading, error, relatedPersonsList, helpingLoading, helpingError, proxies, inbox],
+    [practiceCount, patientId, cachedForPatientId, loading, error, relatedPersonsList, helpingLoading, helpingError, proxies, inbox, actingAs],
   );
 };

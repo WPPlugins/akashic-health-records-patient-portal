@@ -12,7 +12,7 @@ import { announceSupportTicketRaised } from '../utils/supportTicketRaised.ts';
  * Its own service rather than a flag on the practice one - see
  * `_TESTS/__tests__/aPatientTicketNeverReachesThePracticeSurface.test.ts`, which holds that fence.
  *
- * Nothing clinical travels. The context attached is the surface they were on, the route, and the
+ * Nothing clinical travels. The context attached is the surface they were on, the page name, and the
  * question the assistant failed to answer - their own words, never a capture of the screen.
  */
 
@@ -25,7 +25,7 @@ export type PatientSupportTicketDraft = {
     body: string;
     /** The surface in the reader's terms, which on this side is always the patient portal. */
     workspace: string;
-    /** The in-app route, so whoever answers can open the same screen. */
+    /** The human page name, under the existing support context field. */
     route: string;
     /** The last thing they asked the assistant, when there was one. */
     lastQuestion?: string;

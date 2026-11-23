@@ -218,7 +218,7 @@ class AKASHERE_Public_Form_Shortcode {
             return null;
         }
 
-        $api_base = AKASHERE_Public_Forms::get_api_base();
+        $api_base = AKASHERE_Public_Forms::get_embed_api_base($handle);
 
         // ⛔ No `empty($api_base) ||` in front of this, deliberately: `is_trustworthy_url('')` is already
         // false, so the extra clause would only add a branch nothing can observe — and an unobservable
@@ -283,7 +283,7 @@ class AKASHERE_Public_Form_Shortcode {
             self::EMBED_SCRIPT_HANDLE,
             AKASHERE_URL . 'assets/js/public-form-embed.js',
             array(),
-            AKASHERE_VERSION,
+            AKASHERE_VERSION . '-url-fields',
             true
         );
     }

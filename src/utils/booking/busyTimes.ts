@@ -1,4 +1,6 @@
 import type { Appointment, Bundle, Schedule, Slot } from 'fhir/r4';
+import { isTransportFailure } from '../fetchFailureMessage';
+import { viewerEpoch } from '../writeThroughHold';
 
 /** A span the practitioner is held anywhere, as the held-times read answers it: bare start and end. */
 export type HeldTime = { start: string; end: string };
@@ -6,6 +8,19 @@ export type HeldTime = { start: string; end: string };
 export interface BusyTimes {
     slots: Slot[];
     held: HeldTime[];
+}
+
+async function readWithOneRetry<T>(read: () => Promise<T>): Promise<T> {
+    const viewer = viewerEpoch();
+    try {
+        return await read();
+    } catch (error) {
+        if (viewerEpoch() !== viewer) throw error;
+        const status = (error as { status?: unknown } | null | undefined)?.status;
+        const transientStatus = typeof status === 'number' && (status === 408 || status === 429 || status >= 500);
+        if (!isTransportFailure(error) && !transientStatus) throw error;
+        return read();
+    }
 }
 
 /**
@@ -24,8 +39,8 @@ export async function readBusyTimes(
     organizationId?: string,
 ): Promise<BusyTimes> {
     const [slotBundles, held] = await Promise.all([
-        Promise.all(schedules.map((schedule) => reads.fetchSlots(schedule, start, end, organizationId))),
-        Promise.all(schedules.map((schedule) => reads.fetchHeldTimes(schedule, start, end, organizationId))),
+        Promise.all(schedules.map((schedule) => readWithOneRetry(() => reads.fetchSlots(schedule, start, end, organizationId)))),
+        Promise.all(schedules.map((schedule) => readWithOneRetry(() => reads.fetchHeldTimes(schedule, start, end, organizationId)))),
     ]);
     return { slots: slotBundles.flatMap((bundle) => reads.unpack(bundle as Bundle<Slot>)), held: held.flat() };
 }
@@ -50,15 +65,28 @@ export function withoutOwnVisit(held: HeldTime[], own: { start?: string; end?: s
     });
 }
 
+const INVITEE_SYSTEM = 'https://akashichealthrecords.com/fhir/CodeSystem/appointment-participation';
 const INVITEE_CODE = 'collaboration-team-invitee';
 
-/** The visit's host clinician: its one Practitioner who is not an invited guest, as the server reads the host. */
-export function hostPractitionerOf(appointment: Appointment | undefined): string | undefined {
-    const hosts = new Set((appointment?.participant ?? [])
-        .filter((participant) => !participant.type?.some((type) => type.coding?.some((coding) => coding.code === INVITEE_CODE)))
-        .map((participant) => participant.actor?.reference)
-        .filter((reference): reference is string => Boolean(reference?.startsWith('Practitioner/')))
-        .map((reference) => reference.slice('Practitioner/'.length)));
+/**
+ * The visit's host clinician: its one Practitioner who is not an invited guest, as the server reads the host.
+ * Given practitionerOfRole, role participants count as the person they name, and a role it cannot place
+ * means no one host, as the server refuses it.
+ */
+export function hostPractitionerOf(
+    appointment: Appointment | undefined,
+    practitionerOfRole?: (roleId: string) => string | undefined,
+): string | undefined {
+    const hosts = new Set<string | undefined>();
+    for (const participant of appointment?.participant ?? []) {
+        if (participant.type?.some((type) => type.coding?.some((coding) =>
+            coding.system === INVITEE_SYSTEM && coding.code === INVITEE_CODE))) continue;
+        const reference = participant.actor?.reference ?? '';
+        if (reference.startsWith('Practitioner/')) hosts.add(reference.slice('Practitioner/'.length));
+        else if (practitionerOfRole && reference.startsWith('PractitionerRole/')) {
+            hosts.add(practitionerOfRole(reference.slice('PractitionerRole/'.length)));
+        }
+    }
     return hosts.size === 1 ? [...hosts][0] : undefined;
 }
 

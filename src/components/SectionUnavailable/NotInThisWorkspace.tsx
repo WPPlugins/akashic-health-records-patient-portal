@@ -12,7 +12,7 @@ import AccessNotSettled from "./AccessNotSettled";
  * address from HR or Referrals. Nothing of the page mounts. A person who also holds a workspace that includes it is
  * told to switch; anyone else is told whom to ask.
  */
-const NotInThisWorkspace = ({ workspace, includedIn }: { workspace: string; includedIn?: string }) => {
+const NotInThisWorkspace = ({ workspace, includedIn, unavailableMessage }: { workspace: string; includedIn?: string; unavailableMessage?: string }) => {
   const label = getWorkspaceLabel(workspace as StaffWorkspace);
 
   return (
@@ -21,7 +21,7 @@ const NotInThisWorkspace = ({ workspace, includedIn }: { workspace: string; incl
       <p className="text-sm text-secondary">
         {includedIn
           ? `Switch to your ${getWorkspaceLabel(includedIn as StaffWorkspace)} workspace to open it.`
-          : "Patient records and the practice’s clinical and front-desk pages aren’t part of your role at this practice. If you need them, ask a practice administrator."}
+          : unavailableMessage ?? "Patient records and the practice’s clinical and front-desk pages aren’t part of your role at this practice. If you need them, ask a practice administrator."}
       </p>
       <Link className="btn btn-blue-ghost" to={getDefaultDashboardPath(workspace)}>
         Go to my {label} workspace
@@ -38,7 +38,7 @@ export const CHART_WORKSPACES: readonly string[] = [...PATIENT_LIST_WORKSPACES, 
  * Renders the page only in these workspaces, and says so in place otherwise. Nothing of it mounts until a workspace
  * resolves: the wait is visible, and one that never ends offers a retry.
  */
-export const OnlyInWorkspaces = ({ workspaces, children }: { workspaces: readonly string[]; children: ReactNode }) => {
+export const OnlyInWorkspaces = ({ workspaces, children, unavailableMessage }: { workspaces: readonly string[]; children: ReactNode; unavailableMessage?: string }) => {
   const { availableWorkspaces } = useAuthServiceContext();
   const { activeWorkspace } = useStaffPermissionServiceContext();
   const stalled = useHasStalled(!activeWorkspace);
@@ -56,8 +56,15 @@ export const OnlyInWorkspaces = ({ workspaces, children }: { workspaces: readonl
     <NotInThisWorkspace
       workspace={activeWorkspace}
       includedIn={(availableWorkspaces ?? []).find((workspace: string) => workspaces.includes(workspace))}
+      unavailableMessage={unavailableMessage}
     />
   );
 };
+
+export const SubscriptionWorkspace = ({ children }: { children: ReactNode }) => (
+  <OnlyInWorkspaces workspaces={[STAFF_WORKSPACES.ADMIN]} unavailableMessage="Ask a practice administrator about the subscription.">
+    {children}
+  </OnlyInWorkspaces>
+);
 
 export default NotInThisWorkspace;

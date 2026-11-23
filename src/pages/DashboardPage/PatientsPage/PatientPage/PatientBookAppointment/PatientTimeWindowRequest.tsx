@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Appointment, AppointmentParticipant, Organization } from "fhir/r4";
 import { toast } from "sonner";
 import "./PatientBookAppointment.css";
@@ -28,7 +28,28 @@ import {
 } from "../../../../../components/booking/CheckingYourBooking";
 import { BOOKING_STORAGE_UNAVAILABLE, BookingStorageUnavailableError, type BookingOperationEntry } from "../../../../../utils/booking/bookingOperation";
 
+/** What the patient has entered so far, held by the booking form so a change of booking mode keeps it. */
+export interface TimeWindowDraft {
+  reason: string;
+  days: string[];
+  times: string[];
+}
+export const EMPTY_TIME_WINDOW_DRAFT: TimeWindowDraft = { reason: "", days: [], times: [] };
+export const TIME_WINDOW_OPENING = "time-window-request" as const;
+export const TIME_WINDOW_REQUESTED = "Your request was sent. The practice will contact you about possible times.";
+type BookingControl = ReturnType<typeof useBookingOperation>;
+
 interface PatientTimeWindowRequestProps {
+  /**
+   * The request's booking operation, held by the booking form so a request still being confirmed is shown even after
+   * the practice changes how it takes bookings. Opened with `TIME_WINDOW_OPENING`.
+   */
+  operation: BookingControl;
+  /** Told while a request is being sent or its receipt is shown, so neither is replaced before Done. */
+  onHeld?: (held: boolean) => void;
+  /** Held by the caller when given, so the entries outlive this form. */
+  draft?: TimeWindowDraft;
+  onDraftChange?: (draft: TimeWindowDraft) => void;
   onSuccess?: (message: string, appointment?: Appointment) => void;
   onClose?: () => void;
   /** The practice being asked, when it is not the portal's own. */
@@ -39,6 +60,10 @@ interface PatientTimeWindowRequestProps {
 // and their general availability (preferred days + times of day) with NO practitioner or slot; the
 // receptionist offers concrete options and places the actual appointment.
 const PatientTimeWindowRequest = ({
+  operation,
+  onHeld,
+  draft,
+  onDraftChange,
   onSuccess,
   onClose,
   bookingOrganization,
@@ -49,18 +74,20 @@ const PatientTimeWindowRequest = ({
   const { createReferenceObject } = useFhirServiceContext();
   const { createAppointment } = useAppointmentServiceContext();
 
-  const [reason, setReason] = useState("");
-  const [selectedDays, setSelectedDays] = useState<string[]>([]);
-  const [selectedTimes, setSelectedTimes] = useState<string[]>([]);
+  const [localDraft, setLocalDraft] = useState<TimeWindowDraft>(EMPTY_TIME_WINDOW_DRAFT);
+  const entries = draft ?? localDraft;
+  const change = onDraftChange ?? setLocalDraft;
+  const { reason, days: selectedDays, times: selectedTimes } = entries;
+  const setReason = (next: string) => change({ ...entries, reason: next });
+  const setSelectedDays = (next: string[]) => change({ ...entries, days: next });
+  const setSelectedTimes = (next: string[]) => change({ ...entries, times: next });
   const [submitting, setSubmitting] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
-  const booking = useBookingOperation({
-    opening: "time-window-request",
-    practice: practice?.id,
-    patient: patientState?.id,
-  });
-  const requestedMessage =
-    "Your request has been submitted. The practice will reach out with appointment options.";
+  const booking = operation;
+  const requestedMessage = TIME_WINDOW_REQUESTED;
+  const held = submitting || sent !== null;
+  useEffect(() => { onHeld?.(held); }, [held, onHeld]);
+  useEffect(() => () => onHeld?.(false), [onHeld]);
   booking.onBooked((appointment) => onSuccess?.(requestedMessage, appointment));
 
   const toggle = (
@@ -175,7 +202,7 @@ const PatientTimeWindowRequest = ({
         <div className="self-booking-sent">
           <span className="self-booking-sent-mark" aria-hidden="true">◷</span>
           <h3 className="self-booking-done-title">
-            Your request has been submitted. The practice will reach out with appointment options.
+            Your request was sent. The practice will contact you about possible times.
           </h3>
           <p className="self-booking-done-sub">{sent}</p>
         </div>
@@ -196,7 +223,7 @@ const PatientTimeWindowRequest = ({
         {practice?.name && (
           <p className="self-booking-practice px-2">{practice.name}</p>
         )}
-        <p className="ahr-field-help px-2 pb-2">
+        <p className="ahr-field-help self-booking-emergency px-2 pb-2">
           If emergency, call 911 or go to nearest emergency room.
         </p>
       </div>

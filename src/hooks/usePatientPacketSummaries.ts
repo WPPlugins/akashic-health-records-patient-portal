@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Task } from 'fhir/r4';
 import { useQuestionnairePacketService, usePacketPractice, type PacketSummary } from '../services/QuestionnairePacketService';
 import { onViewerChange, viewerEpoch } from '../utils/writeThroughHold';
@@ -10,6 +10,8 @@ export interface PatientPacketSummaries {
     packets?: PacketSummary[];
     complete: boolean;
     failed: boolean;
+    /** The current request is pending, even if cached packet rows are available. */
+    refreshing?: boolean;
 }
 
 const UNREAD: PatientPacketSummaries = { complete: true, failed: false };
@@ -29,9 +31,12 @@ export const usePatientPacketSummaries = (patientId: string | undefined, enabled
     const [viewer, setViewer] = useState(viewerEpoch);
     useEffect(() => onViewerChange(() => setViewer(viewerEpoch())), []);
     const key = enabled && patientId ? `${patientId}|${practice ?? ''}|${viewer}` : undefined;
-    const [read, setRead] = useState<{ key: string; value: PatientPacketSummaries }>();
+    const request = useMemo(() => ({ key, refresh, patientId, practice, listPacketSummaries }),
+        [key, refresh, patientId, practice, listPacketSummaries]);
+    const [read, setRead] = useState<{ request: typeof request; value: PatientPacketSummaries }>();
 
     useEffect(() => {
+        const { key, patientId, practice, listPacketSummaries } = request;
         if (!key || !patientId) return;
         const controller = new AbortController();
         const startedFor = viewerEpoch();
@@ -43,17 +48,19 @@ export const usePatientPacketSummaries = (patientId: string | undefined, enabled
                 const packets = Array.isArray(answer?.assignments) ? answer.assignments : [];
                 const value = { packets, complete: answer?.complete !== false, failed: false };
                 known.set(key, value);
-                setRead({ key, value });
+                setRead({ request, value });
             })
             .catch(() => {
                 if (!current()) return;
-                setRead({ key, value: { complete: false, failed: true } });
+                setRead({ request, value: { complete: false, failed: true } });
             });
         return () => controller.abort();
-    }, [key, refresh, patientId, practice, listPacketSummaries]);
+    }, [request]);
 
-    if (!key) return UNREAD;
-    return read?.key === key ? read.value : known.get(key) ?? UNREAD;
+    const cached = key ? known.get(key) : undefined;
+    const latest = (read && read.request.key === key ? read.value : cached) ?? UNREAD;
+    const refreshing = Boolean(key && read?.request !== request);
+    return useMemo(() => refreshing ? { ...latest, refreshing } : latest, [refreshing, latest]);
 };
 
 /** Reads the packets only while it is mounted, and takes back what it reported when it goes. */

@@ -16,19 +16,20 @@ import { useFhirConditionTargetedBroadcast, useActiveEncounterReference } from '
 import { ARCHIVE_ABANDONED, useArchive } from '../../../../../hooks/useArchive';
 import { useEditBaseline } from '../../../../../hooks/useEditBaseline';
 import { isSaveRetired, useSaveScope, outcomeUnknown, TIMED_OUT_MAY_HAVE_SAVED } from '../../../../../utils/saveOperation';
-import { DiagnosisVisitLinkError, DIAGNOSIS_NOT_LINKED_MESSAGE } from '../../../../../services/ConditionService';
+import { DiagnosisVisitLinkError, DIAGNOSIS_NOT_LINKED_MESSAGE, PROBLEM_LIST_CATEGORY } from '../../../../../services/ConditionService';
 import { onViewerChange, viewerEpoch } from '../../../../../utils/writeThroughHold';
 import { StaleRecordNotice } from '../../../../../components/StaleRecordNotice/StaleRecordNotice';
 import { reloadBaseline, saveOverBaseline } from '../../../../../utils/saveOverBaseline';
 import { isRecordChanged } from '../../../../../utils/recordChanged';
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
-import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
+import { describeConditionWriteFailure, describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
 import { useProxyCannotAddToRecord } from '../../../../../hooks/useProxyCannotAddToRecord';
 import { describeProxyCannotAddToRecord } from '../../../../../utils/proxyFormAuthority';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
 import { isOwnNativeEntry, type ConditionSource } from '../../../../../utils/conditionContentClass';
 import { ConditionContentClassSection, ConditionSourceQuestion, hasPendingConditionClassification, PatientConditionSourceQuestion } from './ConditionAuthorship';
 import type { SelfReportSource } from '../../../../../utils/selfReport';
+import { severityKeyForCode } from '../../../../../components/SimpleConditionForm/severityOptions';
 
 const EditConditionPage: React.FC = () => {
     const { conditionId } = useParams<{ conditionId: string }>();
@@ -149,7 +150,7 @@ const EditConditionPage: React.FC = () => {
     });
 
     const { handleSubmit, reset } = methods;
-    // A report carries only the concern, its status and when it started: a severity or description makes it ordinary.
+    // A report with a severity or description carries them instead of an answer to where it came from.
     const watched = methods.watch() as unknown as { note?: Array<{ text?: string }>; severity?: unknown };
     const reportable = !(Array.isArray(watched.note) ? watched.note : []).some((n) => n?.text?.trim()) && !watched.severity;
     // What a new record starts from: no profile and the base values, never the last record the form held. The
@@ -164,7 +165,7 @@ const EditConditionPage: React.FC = () => {
             }
         } else if (conditionProfile === 'us-core-condition-problems-health-concerns') {
             if (isNew) {
-                reset({ ...baseCondition, ...usCoreConditionProblemsHealthConcernsProfile });
+                reset({ ...baseCondition, ...usCoreConditionProblemsHealthConcernsProfile, ...(isSimple ? {} : { category: [PROBLEM_LIST_CATEGORY] }) });
             }
         }
     }, [conditionProfile]);
@@ -392,16 +393,22 @@ const EditConditionPage: React.FC = () => {
                     const entry = transformToFhirCondition(data, patientState, encounterState, currentUser?.fhir);
                     const chosen = entry.code?.coding?.[0];
                     const report = patientReportsForSelf && reportable ? reportSource : undefined;
-                    if (report && !(chosen?.system && chosen.code)) {
+                    const severity = severityKeyForCode(entry.severity?.coding?.[0]?.code);
+                    const noteText = (entry.note ?? []).map((n) => n.text?.trim()).filter(Boolean).join('\n');
+                    const detail = patientReportsForSelf && !reportable
+                        ? { ...(severity ? { severity } : {}), ...(noteText ? { note: noteText } : {}) } : undefined;
+                    if ((report || detail) && !(chosen?.system && chosen.code)) {
                         setError('Choose your health concern from the list.');
                         return;
                     }
-                    await operation.step(() => (report && chosen?.system && chosen.code
-                        ? recordOwnConditionReport(patientState.id as string, {
-                            type: 'condition', source: report, clinicalStatus: 'active',
-                            code: { system: chosen.system, code: chosen.code, display: chosen.display ?? chosen.code },
-                            ...(entry.onsetDateTime ? { onsetDateTime: entry.onsetDateTime } : {}),
-                        }, operation.transport)
+                    const base = chosen?.system && chosen.code ? {
+                        type: 'condition' as const, clinicalStatus: 'active' as const,
+                        code: { system: chosen.system, code: chosen.code, display: chosen.display ?? chosen.code },
+                        ...(entry.onsetDateTime ? { onsetDateTime: entry.onsetDateTime } : {}),
+                    } : undefined;
+                    await operation.step(() => (base && (report || detail)
+                        ? recordOwnConditionReport(patientState.id as string,
+                            detail ? { ...base, ...detail } : { ...base, source: report as SelfReportSource }, operation.transport)
                         : source && isClinician
                         ? createOwnCondition(patientState.id as string, entry, source, operation.transport)
                         : createCondition(entry, operation.transport)), true);
@@ -450,7 +457,7 @@ const EditConditionPage: React.FC = () => {
         } catch (err: any) {
             if (isSaveRetired(err) || !operation.belongs()) return;
             console.error(`Error ${isNew ? 'creating' : 'updating'} condition:`, err);
-            setError(describeWriteFailure(err, 'We could not save this condition'));
+            setError(describeConditionWriteFailure(err, 'We could not save this condition'));
         } finally {
             if (operation.belongs()) setSubmitting(false);
         }
@@ -531,7 +538,7 @@ const EditConditionPage: React.FC = () => {
                         {patientReportsForSelf && isNew && !proxyCannotAdd && (reportable ? (
                             <PatientConditionSourceQuestion value={reportSource} onChange={setReportSource} disabled={submitting}/>
                         ) : (
-                            <p className="mb-4 text-sm text-muted-foreground">A concern with a severity or description is saved as an ordinary record, without where it came from.</p>
+                            <p className="mb-4 text-sm text-muted-foreground">When you add a severity or description, we do not ask where this came from.</p>
                         ))}
                         {isClinician && (isNew || ownEntry) && (
                             <ConditionSourceQuestion value={source} onChange={setSource} editing={!isNew} disabled={submitting}/>

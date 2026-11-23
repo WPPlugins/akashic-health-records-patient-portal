@@ -61,20 +61,18 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
     });
     const phoneOnly = matchedFieldNames.length === 1 && matchedFieldNames[0] === "phone";
 
-    // The one case where the card is not guessing. Everything else here is a possible match the
-    // receptionist has to judge; this is the address the person signs in with, and the server will
-    // refuse to create a second record for it either way.
+    // The match can come from the record email or the sign-in email. The field verdict only compares the record.
     const sameAccount = candidate.sameAccount === true;
 
     return (
         <div className="ahr-dup" role="alert">
             <div>
                 <p className="ahr-dup__title">
-                    {sameAccount ? "This person already has an Akashic account" : position ? `Possible existing record ${position}` : "Possible existing record"}
+                    {sameAccount ? "This person already has an Akashic record" : position ? `Possible existing record ${position}` : "Possible existing record"}
                 </p>
                 <p className="ahr-dup__text">
                     {sameAccount
-                        ? "That email address is how they sign in, so this is them. Add them to this practice rather than creating a second record."
+                        ? "The email you entered matches. Add them to this practice."
                         : "Someone is already registered with Akashic whose details overlap with what you entered. To protect their privacy, you only see which of your entries match their record."}
                 </p>
             </div>
@@ -83,13 +81,14 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
                 {ORDER.map((name) => {
                     const field = candidate.fields[name];
                     if (!field?.submitted) return null;
+                    const matchesSignIn = name === "email" && sameAccount && !field.matches;
                     return (
                         <div key={name} className="ahr-dup__field">
                             <dt>{LABELS[name]}</dt>
                             <dd>{field.value}</dd>
-                            {field.matches ? (
+                            {field.matches || matchesSignIn ? (
                                 <span className="ahr-dup__verdict ahr-dup__verdict--same">
-                                    <Check aria-hidden="true" /> matches their record
+                                    <Check aria-hidden="true" /> {matchesSignIn ? "matches their sign-in email" : "matches their record"}
                                 </span>
                             ) : (
                                 <span className="ahr-dup__verdict">

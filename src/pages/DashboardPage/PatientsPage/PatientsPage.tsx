@@ -12,12 +12,15 @@ import { useCapabilityServiceContext } from '../../../services/CapabilityService
 import { frontDeskActionGrants } from '../../../components/PortalFrameHeader/frontDeskHeaderAction';
 import { PatientMark } from '../ReceptionistHomePage/PatientMark.tsx';
 import { patientRowSummary } from './patientRowSummary';
+import { firstUsablePatientContact, patientContactDetailsFallback } from '../../../utils/patientContactCopy';
+import type { RegistrationReceipt } from '../../../services/registrationReceipt';
+import { onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
 import './PatientsPage.css';
 
 const PatientsPage = () => {
     const navigate = useNavigate();
     const { userRole, USER_ROLES } = useAuthServiceContext();
-    const { fetchPatientsMatching, setPatientState } = usePatientServiceContext();
+    const { fetchPatient, fetchPatientsMatching, setPatientState } = usePatientServiceContext();
     // - declares AND releases on unmount; see the hook.
     const declareExpectedPatient = useSurfaceExpectedPatient();
     const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
@@ -29,7 +32,35 @@ const PatientsPage = () => {
     const mayRegister = frontDeskActionGrants({ isPatientViewer: false, closedToStaff: false, isReceptionist, deskWorkspace: true, mayCall }).register;
     const [registerOpen, setRegisterOpen] = useState(false);
     // The receptionist's quick view is keyed by the patient it was opened for.
-    const [quickViewId, setQuickViewId] = useState<string | undefined>();
+    const [quickView, setQuickView] = useState<{ patientId: string; registration?: RegistrationReceipt }>();
+    const selectedPatientId = selectedPatient?.id;
+
+    useEffect(() => {
+        if (!selectedPatientId) return;
+        const controller = new AbortController();
+        const viewer = viewerEpoch();
+        const unsubscribe = onViewerChange(() => {
+            controller.abort();
+            setSelectedPatient(null);
+            setShowDisplayModal(false);
+        });
+        void fetchPatient(selectedPatientId, false, undefined, true, {
+            signal: controller.signal,
+            admit: () => controller.signal.throwIfAborted(),
+        })
+            .then(patient => {
+                if (!controller.signal.aborted && viewer === viewerEpoch() && patient?.id === selectedPatientId) {
+                    setSelectedPatient(current => current?.id === selectedPatientId ? patient : current);
+                }
+            })
+            .catch(() => {
+                // The list row can still be shown; its account status stays unavailable.
+            });
+        return () => {
+            controller.abort();
+            unsubscribe();
+        };
+    }, [selectedPatientId, fetchPatient]);
 
     useEffect(() => {
         if (userRole && ![USER_ROLES.PRACTITIONER, USER_ROLES.RECEPTIONIST].includes(userRole as string)) {
@@ -37,19 +68,15 @@ const PatientsPage = () => {
         }
     }, [userRole]);
 
-    // Receptionist: row-click opens the read-only-default workspace modal in place. Practitioner: keep the full
-    // patient chart route - they need the clinical chart, so their path is deliberately left unchanged.
-    const viewPatient = (patient: Patient) => {
+    const viewPatient = (patient: Patient, registration?: RegistrationReceipt) => {
+        if (!patient.id) return;
         if (isReceptionist) {
-            setQuickViewId(patient.id);
+            setQuickView({ patientId: patient.id, registration });
             return;
         }
-        // - seeded here so the chart has a patient before its own effect runs; `PatientPage`
-        // re-declares the same id from the route on arrival. Both declare the SAME id, so the two agree
-        // by construction rather than by ordering.
         declareExpectedPatient(patient.id);
-        setPatientState(patient);
-        navigate(patient.id as string, { relative: 'route' });
+        setPatientState(undefined);
+        navigate(patient.id, { relative: 'route' });
     };
 
     // Receptionist: "Quick View" also opens the workspace (retires the legacy FhirPatientDisplay for them).
@@ -57,7 +84,7 @@ const PatientsPage = () => {
     const quickViewPatient = (event: React.MouseEvent, patient: Patient) => {
         event.stopPropagation();
         if (isReceptionist) {
-            setQuickViewId(patient.id);
+            viewPatient(patient);
             return;
         }
         setSelectedPatient(patient);
@@ -72,8 +99,8 @@ const PatientsPage = () => {
             {patients.map((patient: Patient) => {
                 const birthDate = patient.birthDate ? new Date(patient.birthDate) : null;
                 const age = birthDate ? Math.floor((Date.now() - birthDate.getTime()) / (365.25 * 24 * 60 * 60 * 1000)) : null;
-                const phone = patient.telecom?.find(contact => contact.system === 'phone')?.value;
-                const email = patient.telecom?.find(contact => contact.system === 'email')?.value;
+                const phone = firstUsablePatientContact(patient, 'phone');
+                const email = firstUsablePatientContact(patient, 'email');
                 const gender = patient.gender ? patient.gender.charAt(0).toUpperCase() + patient.gender.slice(1) : '';
 
                 return (
@@ -85,7 +112,7 @@ const PatientsPage = () => {
                             className="ahr-patients__open"
                             onClick={() => viewPatient(patient)}
                         >
-                            <PatientMark name={formatFhirHumanName(patient.name) || '?'} photo={patient.photo?.[0]} />
+                            <PatientMark name={formatFhirHumanName(patient.name) || '?'} photo={patient.photo?.[0]} patientId={patient.id} />
                             {/* Block spans: a button may only hold phrasing content, and the two lines must stack. */}
                             <span className="ahr-patients__who">
                                 <span className="ahr-patients__name">
@@ -94,11 +121,10 @@ const PatientsPage = () => {
                                 </span>
                                 <span className="ahr-patients__sum">
                                     {/* The joining lives in `patientRowSummary` so it can be tested. */}
-                                    {patientRowSummary(age, gender, phone, email)}
+                                    {patientRowSummary(age, gender, phone, email, patientContactDetailsFallback(patient))}
                                 </span>
                             </span>
                         </button>
-                        {/* Holds its width so the name block wraps instead; icon only on a phone. */}
                         <button
                             type="button"
                             className="btn btn-blue-ghost-sm ahr-patients__quick"
@@ -107,7 +133,7 @@ const PatientsPage = () => {
                             onClick={(event: React.MouseEvent) => quickViewPatient(event, patient)}
                         >
                             <Zap aria-hidden="true" />
-                            <span className="ahr-patients__quick-label">Quick View</span>
+                            <span>Quick View</span>
                         </button>
                     </li>
                 );
@@ -169,6 +195,7 @@ const PatientsPage = () => {
 
             {selectedPatient && (
                 <FhirPatientDisplay patient={selectedPatient}
+                                    showPortalAccountStatus={userRole === USER_ROLES.PRACTITIONER}
                                     isOpen={showDisplayModal}
                                     onClose={() => {
                                         setShowDisplayModal(false);
@@ -180,18 +207,19 @@ const PatientsPage = () => {
                 <ReceptionistRegisterPatientDialog
                     open={registerOpen}
                     onOpenChange={setRegisterOpen}
-                    onRegistered={(patient) => {
+                    onRegistered={(patient, registration) => {
                         setRegisterOpen(false);
-                        if (patient.id) viewPatient(patient);
+                        if (patient.id) viewPatient(patient, registration);
                     }}
                 />
             )}
 
-            {isReceptionist && quickViewId && (
+            {isReceptionist && quickView && (
                 <FrontDeskPatientQuickView
-                    key={quickViewId}
-                    patientId={quickViewId}
-                    onClose={() => setQuickViewId(undefined)}
+                    key={quickView.patientId}
+                    patientId={quickView.patientId}
+                    registration={quickView.registration}
+                    onClose={() => setQuickView(undefined)}
                     backLabel="Back to patients"
                 />
             )}

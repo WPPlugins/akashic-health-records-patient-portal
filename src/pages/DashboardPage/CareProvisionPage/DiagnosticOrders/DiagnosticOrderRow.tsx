@@ -7,7 +7,8 @@ import { CardContent } from "../../../../components/ui/card";
 import { LabReports } from "../../../../components/LabReports/LabReports";
 import { ReportAddenda } from "../../../../components/LabReports/ReportAddenda";
 import { SignedReportText } from "../../../../components/LabReports/SignedReportText";
-import type { OrderResultDetail } from "../../../../hooks/useOrderLabReports.ts";
+import { resultAllowsReview, type OrderResultDetail } from "../../../../hooks/useOrderLabReports.ts";
+import { referencedId } from "../../../../utils/fhirReferencedId";
 import { qualityControlAtRelease, qualityControlNotice } from "../../../../utils/qualityControlNotice";
 import { formatDateTime } from "../../../../utils/dateUtils";
 import { openOrderRefusal, specimenRefusal } from "../../../../utils/orderRefusal";
@@ -39,9 +40,6 @@ import {
 
 const LABORATORY_CODE = "108252007";
 const IMAGING_CODE = "363679005";
-
-const patientIdOf = (order: ServiceRequest): string | undefined =>
-  order.subject?.reference?.startsWith("Patient/") ? order.subject.reference.split("/")[1] : undefined;
 
 /** The category is the discriminator, the same one the server branches on. */
 const kindOf = (order: ServiceRequest): "laboratory" | "imaging" | undefined => {
@@ -96,6 +94,8 @@ export const DiagnosticOrderRow = ({
   const tubeRefused = withdrawn || state === "resulted" || state === "reviewed" ? undefined : specimenRefusal(order);
   const signature = readDiagnosticOrderReview(order);
   const mine = mayMarkReviewed(order, callerPractitionerId);
+  const reviewable = resultAllowsReview(result);
+  const patientId = referencedId(order.subject?.reference, "Patient");
   // Said only when the released report carries a stamped position that is not a current pass, and said as at release.
   const qualityNotice = result?.qualityControl && qualityControlNotice(result.qualityControl, order.code?.text)
     ? qualityControlAtRelease(result.qualityControl, order.code?.text) : undefined;
@@ -135,8 +135,8 @@ export const DiagnosticOrderRow = ({
               {order.encounter ? " — ordered at a visit" : ""}
               {" · "}
               {order.authoredOn
-                ? `Ordered ${formatDateTime(order.authoredOn)}`
-                : "Ordered date not recorded"}
+                ? `Placed ${formatDateTime(order.authoredOn)}`
+                : "Date placed not recorded"}
               {refusal?.reason && <span>{" · "}{refusal.reason}</span>}
               {tubeRefused && (
                 <span>
@@ -202,7 +202,7 @@ export const DiagnosticOrderRow = ({
             )}
 
 
-            {state === "resulted" && order.id && mine && (
+            {state === "resulted" && order.id && mine && reviewable && (
               <Button
                 size="sm"
                 className={confirming === order.id ? "btn btn-blue" : "btn btn-blue-ghost"}
@@ -219,6 +219,10 @@ export const DiagnosticOrderRow = ({
                     ? "Confirm — this cannot be undone"
                     : "Mark reviewed"}
               </Button>
+            )}
+
+            {state === "resulted" && mine && !reviewable && !result?.checking && (
+              <p className="text-sm text-muted-foreground">You can mark this reviewed when the full result is visible.</p>
             )}
 
             {state === "resulted" && !mine && (
@@ -241,7 +245,7 @@ export const DiagnosticOrderRow = ({
         )}
         {result?.unproven && (
           <CardContent className="pt-0">
-            <p className="text-sm text-destructive" role="alert">The report filed on this order does not match this patient's order, so it is not shown.</p>
+            <p className="text-sm text-destructive" role="alert">The report filed on this order could not be confirmed.</p>
           </CardContent>
         )}
         {result?.unavailable && (
@@ -254,7 +258,7 @@ export const DiagnosticOrderRow = ({
             <p className="text-sm text-muted-foreground" data-testid="order-result-withheld">{result.withheld}</p>
           </CardContent>
         )}
-        {Boolean(result?.values?.length || result?.valuesUnread || result?.valuesDenied || result?.valuesUnproven) && (
+        {Boolean(result?.values?.length || result?.valuesUnread || result?.valuesDenied || result?.valuesUnproven || result?.valuesWithdrawn || result?.valuesCancelled) && (
           <CardContent className="pt-0">
             {result?.values && result.values.length > 0 && (
               <ul className="space-y-1 text-sm" aria-label="Result values">
@@ -284,6 +288,16 @@ export const DiagnosticOrderRow = ({
                 {result.valuesUnread === 1 ? "1 value could not be loaded" : `${result.valuesUnread} values could not be loaded`}. Reload the page to try again.
               </p>
             ) : null}
+            {result?.valuesWithdrawn ? (
+              <p className="text-sm text-muted-foreground">
+                {result.valuesWithdrawn === 1 ? "1 value was withdrawn" : `${result.valuesWithdrawn} values were withdrawn`}.
+              </p>
+            ) : null}
+            {result?.valuesCancelled ? (
+              <p className="text-sm text-muted-foreground">
+                {result.valuesCancelled === 1 ? "1 value was cancelled" : `${result.valuesCancelled} values were cancelled`}.
+              </p>
+            ) : null}
           </CardContent>
         )}
 
@@ -301,12 +315,12 @@ export const DiagnosticOrderRow = ({
           </CardContent>
         )}
 
-        {result?.studies && result.studies.length > 0 && patientIdOf(order) && (
+        {result?.studies && result.studies.length > 0 && patientId && (
           <CardContent className="pt-0">
             <p className="text-sm">
               Images:{" "}
               {result.studies.map((studyId) => (
-                <a key={studyId} className="ak-link" href={`#/dashboard/patients/${patientIdOf(order)}/diagnostics/imaging-studies/${studyId}`}>
+                <a key={studyId} className="ak-link" href={`#/dashboard/patients/${patientId}/diagnostics/imaging-studies/${studyId}`}>
                   View images
                 </a>
               ))}

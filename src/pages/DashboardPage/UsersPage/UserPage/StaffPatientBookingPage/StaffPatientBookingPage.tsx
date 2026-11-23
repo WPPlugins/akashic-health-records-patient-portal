@@ -1,13 +1,21 @@
 import { useMemo } from 'react';
+import type { Schedule } from 'fhir/r4';
 import { useNavigate } from 'react-router-dom';
 import { Check, X } from 'lucide-react';
-import { usePractitionerServiceContext } from '../../../../../services';
+import { useAuthServiceContext, usePractitionerServiceContext } from '../../../../../services';
 import { useFhirLocations } from '../../../../../hooks';
 import { useServiceCatalogueBasis } from '../../../../../hooks/useServiceCatalogueBasis';
 import { useFhirSchedules } from '../../../../../hooks/useFhirSchedules';
 import { useStaffBookabilityContext } from '../../../../../hooks/useStaffBookabilityContext';
 import { useStaffPermissionServiceContext } from '../../../../../services/StaffPermissionService';
 import { formatFhirHumanName } from '../../../../../utils/fhirHumanName';
+import { resolveAppointmentDurationMinutes } from '../../../../../config/appointmentDuration';
+import { getOrganizationPolicyFlags } from '../../../../../config/bookingPolicy';
+import { getScheduleSlotIncrement } from '../../../../../config/scheduleSlotIncrement';
+import { blockHasOnlineStart } from '../../../../../utils/bookingAvailabilityUnion';
+import { availabilityWindowsFor } from '../../../../../utils/booking/scheduleYieldsTimes';
+import { isWholeCatalogue } from '../../../../../utils/booking/serviceCatalogueBasis';
+import { resolveScope } from '../../../../../utils/booking/bookabilityScopes';
 import { resolveProviderSetupChain } from '../../../../../utils/booking/providerSetupChain';
 import BookabilityPanel from '../../../../../components/booking/BookabilityPanel';
 import { scheduleLinkFor } from '../../../SchedulesPage/scheduleDrill';
@@ -24,14 +32,21 @@ import { scheduleLinkFor } from '../../../SchedulesPage/scheduleDrill';
 
 const StaffPatientBookingPage = () => {
     const { practitionerState } = usePractitionerServiceContext();
+    const { currentUser, currentOrganization } = useAuthServiceContext();
     const { canManage } = useStaffPermissionServiceContext();
     const navigate = useNavigate();
     const serviceBasis = useServiceCatalogueBasis();
     const healthcareServicesList = serviceBasis.services;
     const { locationsList } = useFhirLocations();
-    const { schedulesList } = useFhirSchedules();
+    const { schedulesList, schedulesBundle, loading, error, restricted, maySeeSchedules, loadSchedules } = useFhirSchedules({ requireCurrentCoverage: true });
 
     const practitionerId = practitionerState?.practitioner?.id;
+    const viewingOwnSchedules = currentUser?.fhir?.resourceType === 'Practitioner' && currentUser.fhir.id === practitionerId;
+    const schedulesHidden = !maySeeSchedules || (restricted && !viewingOwnSchedules);
+    const schedulesChecking = loading || (!schedulesBundle && !error);
+    const schedulesUnavailable = Boolean(error || (schedulesBundle && !isWholeCatalogue(schedulesBundle)));
+    const policy = useMemo(() => getOrganizationPolicyFlags(currentOrganization ?? undefined), [currentOrganization]);
+    const canReport = serviceBasis.state === 'complete' && !schedulesHidden && !schedulesChecking && !schedulesUnavailable;
 
     const bookabilityCtx = useStaffBookabilityContext({
         practitioners: practitionerState ? [practitionerState] : [],
@@ -40,8 +55,10 @@ const StaffPatientBookingPage = () => {
     });
 
     const chain = useMemo(
-        () => (practitionerState ? resolveProviderSetupChain(practitionerState, schedulesList, bookabilityCtx) : []),
-        [practitionerState, schedulesList, bookabilityCtx],
+        () => (canReport && practitionerState
+            ? resolveProviderSetupChain(practitionerState, schedulesList, bookabilityCtx, healthcareServicesList)
+            : []),
+        [canReport, practitionerState, schedulesList, bookabilityCtx, healthcareServicesList],
     );
 
     const scopeInput = useMemo(
@@ -65,15 +82,52 @@ const StaffPatientBookingPage = () => {
                     ] as [string, string]),
             ),
             orgCatalogSize: healthcareServicesList.length,
+            hasOnlineStart: (schedule: Schedule, serviceId: string | undefined) => {
+                const service = healthcareServicesList.find((candidate) => candidate.id && candidate.id === serviceId);
+                if (!service) return false;
+                const now = bookabilityCtx.now.getTime();
+                const windows = availabilityWindowsFor(bookabilityCtx.accessors.availabilityEvents(schedule)).flatMap((event) => {
+                    if (!event.start || !event.end) return [];
+                    const start = new Date(event.start);
+                    const end = new Date(event.end);
+                    return start < end ? [{ start: start.toISOString(), end: end.toISOString() }] : [];
+                });
+                return blockHasOnlineStart(windows, getScheduleSlotIncrement(schedule), {
+                    durationMinutes: resolveAppointmentDurationMinutes(service, policy.defaultAppointmentDurationMinutes),
+                    earliest: new Date(now + policy.minimumNoticeHours * 3_600_000),
+                    latest: new Date(now + policy.bookingWindowDays * 86_400_000),
+                });
+            },
         }),
-        [schedulesList, bookabilityCtx, practitionerId, practitionerState, locationsList, healthcareServicesList],
+        [schedulesList, bookabilityCtx, practitionerId, practitionerState, locationsList, healthcareServicesList, policy],
     );
 
-    if (!practitionerId) {
+    const scope = useMemo(
+        () => practitionerId ? { kind: 'practitioner' as const, practitionerId } : undefined,
+        [practitionerId],
+    );
+    const report = useMemo(
+        () => canReport && scope ? resolveScope(scope, scopeInput) : undefined,
+        [canReport, scope, scopeInput],
+    );
+    const canBookOnline = Boolean(report?.bookableCount);
+
+    if (!scope) {
         return <p className="ak-empty ak-empty--compact">Select a staff member to see their booking setup.</p>;
     }
 
     const firstUndone = chain.find((link) => !link.done);
+    const checklist = [...chain, {
+        id: 'onlineBookingAvailable',
+        label: 'At least one service is open for online booking',
+        detail: 'Check the booking details above.',
+        done: canBookOnline,
+    }];
+    const checklistSummary = canBookOnline
+        ? 'Patients can book this provider online.'
+        : firstUndone
+            ? `Next step: ${firstUndone.label.toLowerCase()}.`
+            : 'Patients can’t book this provider online yet.';
 
     return (
         <div className="ak-card ak-card--panel flex flex-col gap-4">
@@ -89,10 +143,19 @@ const StaffPatientBookingPage = () => {
                     {serviceBasis.state === 'checking' ? 'Checking available services' : 'Available services could not be verified.'}
                     {serviceBasis.state === 'unavailable' && <button type="button" className="btn btn-blue ml-2" onClick={() => void serviceBasis.retry()}>Retry</button>}
                 </div>
+            ) : !report ? (
+                <div className="ak-notice flex-wrap" role="status">
+                    {schedulesHidden
+                        ? "You do not have access to check this provider's schedules."
+                        : schedulesChecking && !error ? 'Checking schedules' : 'Schedules could not be checked.'}
+                    {!schedulesHidden && schedulesUnavailable && !loading && (
+                        <button type="button" className="btn btn-blue ml-2" onClick={() => void loadSchedules(true)}>Retry</button>
+                    )}
+                </div>
             ) : (<>
             <BookabilityPanel
-                scope={{ kind: 'practitioner', practitionerId }}
-                input={scopeInput}
+                scope={scope}
+                report={report}
                 canManageSection={(section) => canManage(section)}
                 defaultOpen
             />
@@ -101,13 +164,11 @@ const StaffPatientBookingPage = () => {
                 <div>
                     <h3 className="ak-section-title">What has to be true</h3>
                     <p className="ak-card__meta">
-                        {firstUndone
-                            ? `Next step: ${firstUndone.label.toLowerCase()}.`
-                            : 'Every step is done — patients can book this provider.'}
+                        {checklistSummary}
                     </p>
                 </div>
                 <ul className="flex flex-col">
-                    {chain.map((link) => (
+                    {checklist.map((link) => (
                         <li key={link.id} className="ak-row items-start">
                             <span className="mt-0.5 shrink-0" aria-hidden>
                                 {link.done ? (
@@ -130,7 +191,7 @@ const StaffPatientBookingPage = () => {
                                 )}
                                 {!link.done && link.id === 'scheduleWithHours' && canManage('schedules') && (
                                     <button type="button" className="btn btn-blue-ghost-sm mt-2"
-                                            onClick={() => navigate(...scheduleLinkFor(practitionerId))}>
+                                            onClick={() => navigate(...scheduleLinkFor(scope.practitionerId))}>
                                         Set up schedule
                                     </button>
                                 )}

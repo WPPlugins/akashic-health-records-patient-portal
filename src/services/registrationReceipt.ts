@@ -15,6 +15,15 @@ export interface RegistrationReceipt {
     invitation?: InvitationStatus;
 }
 
+export function registrationReceiptForView(
+    opening: { registration?: RegistrationReceipt; viewer?: number } | undefined,
+    patientId: string | undefined,
+    viewer: number,
+): RegistrationReceipt | undefined {
+    const receipt = opening?.registration;
+    return patientId && opening?.viewer === viewer && receipt?.patient.id === patientId ? receipt : undefined;
+}
+
 export interface RegistrationListEntry {
     registrationId: string;
     startedAt: string;

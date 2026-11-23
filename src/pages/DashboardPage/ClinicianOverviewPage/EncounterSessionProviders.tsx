@@ -37,9 +37,9 @@ import { FloatingEncounterNotes } from './FloatingEncounterNotes';
  */
 export const EncounterSessionProviders: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // The signed-in practitioner is the author of the notes written in this session.
-  const { currentUser, currentOrganization } = useAuthServiceContext();
+  const { currentUser } = useAuthServiceContext();
   const noteAuthor = useMemo(() => noteAuthorOf(currentUser?.fhir), [currentUser?.fhir]);
-  const notes = useEncounterNotesStore(noteAuthor, currentOrganization?.id);
+  const notes = useEncounterNotesStore(noteAuthor);
   const activeEncounter = useActiveEncounterStore();
   return (
     <EncounterNotesProvider value={notes}>

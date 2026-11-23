@@ -9,10 +9,12 @@ import type {
 } from "fhir/r4";
 import { medicationNameOf } from "./medicationName";
 import { ALLERGY_VERIFICATION_WORDS, allergyVerificationCode } from "./allergyVerification";
-import { isAllergyPlaceholder } from "./allergyPlaceholder";
+import { isAllergyPlaceholder, mixedAllergyName } from "./allergyPlaceholder";
 import { requestMeaning, requestMeaningOn, todayKey, statementMeaning, statementSource } from "./medicationMeaning";
 import { twinKindWords } from "./conditionKind";
-import { groupConditionRecords } from "./conditionDisplayGroups";
+import { groupConditionConcepts, groupConditionRecords } from "./conditionDisplayGroups";
+import { formatFhirCodeableConcept } from "./fhirCodeableConcept";
+import { codeableStatusLabel } from "./fhirStatusVocabulary";
 import { formatDate, partialDateWords } from "./dateUtils";
 import { immunizationsNewestFirst } from "./immunizationOrder";
 
@@ -101,7 +103,7 @@ const monthAndYear = (when?: string): string | undefined => {
  */
 export const allergyRows = (allergies: readonly AllergyIntolerance[]): SummaryRow[] =>
     allergies
-        // Another system's "Not on File" note says nothing was recorded; it is never an allergy here.
+        // Standalone source markers stay in the saved original. Mixed entries keep their chart details.
         .filter((allergy) => isCurrent(allergy) && !isAllergyPlaceholder(allergy))
         .map((allergy) => {
             const reaction = allergy.reaction?.[0];
@@ -121,7 +123,7 @@ export const allergyRows = (allergies: readonly AllergyIntolerance[]): SummaryRo
 
             return {
                 id: allergy.id ?? "",
-                title: textOf(allergy.code) ?? "Allergy",
+                title: mixedAllergyName(allergy) ?? textOf(allergy.code) ?? "Allergy",
                 detail: [verification && ALLERGY_VERIFICATION_WORDS[verification], severity, manifestation].filter(Boolean).join(" · ") || undefined,
                 // Red is reserved for the two things that change what somebody does: a high criticality,
                 // or a severe reaction. A moderate rash is real and is not this.
@@ -132,28 +134,34 @@ export const allergyRows = (allergies: readonly AllergyIntolerance[]): SummaryRo
 /** Conditions a patient still has. They OPEN - a condition is the `About` facet's own subject. */
 export const conditionRows = (conditions: readonly Condition[]): SummaryRow[] => {
     const current = conditions.filter(isCurrent);
-    const rowOf = (condition: Condition): SummaryRow => {
+    const rowOf = (condition: Condition, sharedTitle?: string): SummaryRow => {
+        const name = formatFhirCodeableConcept(condition.code);
         const since = monthAndYear(condition.onsetDateTime ?? condition.recordedDate);
         const who = condition.recorder?.display?.trim() || condition.asserter?.display?.trim();
         // Two current conditions with one name (a problem-list entry and its visit diagnosis) say which is which.
         const kind = twinKindWords(condition, current, (each) => textOf(each.code));
+        const clinical = sharedTitle ? codeableStatusLabel(condition.clinicalStatus) : undefined;
+        const verification = sharedTitle && condition.verificationStatus?.coding?.[0]?.code !== "confirmed"
+            ? codeableStatusLabel(condition.verificationStatus) : undefined;
 
         return {
             id: condition.id ?? "",
-            title: textOf(condition.code) ?? "Condition",
-            detail: [kind, since && `Since ${since}`, who].filter(Boolean).join(" · ") || undefined,
+            title: name || "Condition",
+            detail: [sharedTitle && name !== sharedTitle && name, kind, clinical, verification, since && `Since ${since}`, who]
+                .filter(Boolean).join(" · ") || undefined,
             // History needs each record's ID, including records with no other events yet.
             to: condition.id
-                ? `/dashboard/patient?about=${encodeURIComponent(condition.id)}&name=${encodeURIComponent(textOf(condition.code) ?? "")}`
+                ? `/dashboard/patient?about=${encodeURIComponent(condition.id)}&name=${encodeURIComponent(name)}`
                 : undefined,
         };
     };
-    return groupConditionRecords(current).map(group => {
-        const records = group.map(rowOf);
-        return records.length === 1 ? records[0] : {
-            id: records[0].id,
-            title: records[0].title,
-            records,
+    return groupConditionConcepts(groupConditionRecords(current)).map(group => {
+        if (group.length === 1) return rowOf(group[0]);
+        const title = group.map(condition => formatFhirCodeableConcept(condition.code)).find(Boolean) || "Condition";
+        return {
+            id: group[0].id ?? "",
+            title,
+            records: group.map(condition => rowOf(condition, title)),
         };
     });
 };

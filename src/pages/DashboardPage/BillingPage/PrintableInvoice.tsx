@@ -32,7 +32,9 @@ const PrintableInvoice = ({ invoice, ledger }: { invoice: Invoice; ledger?: Invo
 
             <div className="pi-meta">
                 <div>
-                    <div className="pi-title">Invoice {model.invoiceNumber}</div>
+                    <div className="pi-title">
+                        {model.ledger.kind === 'read' && model.ledger.receipt ? 'Receipt for invoice' : 'Invoice'} {model.invoiceNumber}
+                    </div>
                     <div>Invoice date: {model.dateText}</div>
                     <div>Status: {model.statusLabel}</div>
                 </div>
@@ -78,11 +80,11 @@ const PrintableInvoice = ({ invoice, ledger }: { invoice: Invoice; ledger?: Invo
                         {model.ledger.rows.length ? (
                             <table className="pi-lines">
                                 <thead>
-                                    <tr><th>Paid on</th><th>Amount</th></tr>
+                                    <tr><th>Paid on</th><th>Payment method</th><th>Amount</th></tr>
                                 </thead>
                                 <tbody>
                                     {model.ledger.rows.map((row, i) => (
-                                        <tr key={i}><td>{row.date}</td><td>{row.amount}</td></tr>
+                                        <tr key={i}><td>{row.date}</td><td>{row.method}</td><td>{row.amount}</td></tr>
                                     ))}
                                 </tbody>
                             </table>
@@ -91,8 +93,10 @@ const PrintableInvoice = ({ invoice, ledger }: { invoice: Invoice; ledger?: Invo
                         )}
                         <div className="pi-totals">
                             <div><span>Total paid</span><span>{model.ledger.paid}</span></div>
+                            {model.ledger.refunded && <div><span>Refund issued</span><span>{model.ledger.refunded}</span></div>}
                             <div className="pi-total"><span>Balance due</span><span>{model.ledger.balance}</span></div>
                         </div>
+                        {model.ledger.refundNote && <p>{model.ledger.refundNote}</p>}
                     </>
                 )}
             </section>

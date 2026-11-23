@@ -55,10 +55,12 @@ const OutstandingAgreementsNotice = ({
                 aria-hidden="true"
             />
 
-            <p className="col-start-2 row-start-1 text-sm leading-snug">
-                {organizationName} needs the following agreements to access your medical information and
-                provide care:
-            </p>
+            <div className="col-start-2 row-start-1 min-w-0 text-sm leading-snug">
+                <h2 className="font-semibold">Review your practice agreements</h2>
+                <p className="mt-1">
+                    {organizationName} needs these agreements to see your medical information and provide care.
+                </p>
+            </div>
 
             {/*
               * THREE LINKS, NOT ONE BUTTON, and not cards either.
@@ -129,17 +131,12 @@ const OutstandingAgreementsNotice = ({
 
                     return (
                         <li key={instrument} data-testid={`agreement-${instrument}`} data-answer={answer}>
-                            {/* A name to tap, not a button - and it says so in a NAMED rule now.
-                                The utilities that used to say it were beaten by the mount's own
-                                `button { color: ... }` and by the weight remap, so this rendered as
-                                prose in the same colour as the sentence beside it, on the notice the
-                                consent blocker sends a stuck patient to. See ahr-inline-word-control. */}
                             <button
                                 type="button"
                                 onClick={() => onOpenAgreement(instrument)}
-                                className="ahr-inline-word-control text-sm"
+                                className="btn btn-blue-tonal min-h-[44px] whitespace-normal text-left text-sm"
                             >
-                                {name}
+                                Review {name}
                             </button>
                         </li>
                     );

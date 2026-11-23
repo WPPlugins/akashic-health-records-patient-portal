@@ -73,6 +73,8 @@
 #akashic-health-records-patient-portal-root .role-permissions__control {
   display: block;
   width: 100%;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -116,9 +118,11 @@
   color: #fff;
 }
 
-#akashic-health-records-patient-portal-root .role-permissions__level--required {
-  background: var(--sunken);
-  color: var(--ink-muted);
+#akashic-health-records-patient-portal-root .role-permissions__value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
 }
 
 #akashic-health-records-patient-portal-root .role-permissions__scope {
@@ -138,10 +142,24 @@
   list-style: none;
 }
 
-#akashic-health-records-patient-portal-root .role-permissions__line .role-permissions__control {
-  width: auto;
-  margin-left: auto;
-  text-align: left;
+#akashic-health-records-patient-portal-root .role-permissions__lines .role-permissions__line {
+  padding: 0;
+}
+
+#akashic-health-records-patient-portal-root .role-permissions__line .role-permissions__control,
+#akashic-health-records-patient-portal-root .role-permissions__line .role-permissions__read-only {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  text-align: start;
+}
+
+#akashic-health-records-patient-portal-root .role-permissions__line .ak-row__name {
+  white-space: normal;
 }
 
 #akashic-health-records-patient-portal-root .role-permissions__word .role-permissions__scope {
@@ -152,10 +170,10 @@
   display: block;
   font-size: var(--ak-font-12);
   font-weight: 400;
+  text-align: end;
 }
 
-#akashic-health-records-patient-portal-root .role-permissions__word--none,
-#akashic-health-records-patient-portal-root .role-permissions__word--required {
+#akashic-health-records-patient-portal-root .role-permissions__word--none {
   color: var(--ink-muted);
 }
 
@@ -186,4 +204,10 @@
   min-height: 0;
   padding: 0;
   border: 1px solid var(--line-soft);
+}
+
+#akashic-health-records-patient-portal-root .role-permissions__legend {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }

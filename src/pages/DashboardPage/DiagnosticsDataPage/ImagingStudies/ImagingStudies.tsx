@@ -279,7 +279,7 @@ const ImagingStudies = () => {
     // for the upload flow's "did a NEW study land" check, not "does this patient have ANY studies at
     // all." For a patient with zero studies - every patient, at launch - a minCount-1 poll never finds
     // one and burns all 20 retries at 3s: a ~57s spinner and 20 PHI-access AuditEvents before showing
-    // "No imaging studies found." minCount: 0 treats the very first read (empty or not) as sufficient,
+    // "No scans or X-rays yet." minCount: 0 treats the very first read (empty or not) as sufficient,
     // so this call always resolves in exactly one request. Do NOT touch the post-upload call in
     // runUpload below - that one's `baseline + 1` is a separate, deliberate fix for a different bug.
     const loadData = useCallback(async () => {
@@ -451,7 +451,7 @@ const ImagingStudies = () => {
                                         disabled={uploading}
                                         onClick={() => folderInputRef.current?.click()}>
                                     <Upload />
-                                    Upload Folder
+                                    Upload folder
                                 </button>
                                 <input ref={folderInputRef}
                                        type="file"
@@ -472,11 +472,11 @@ const ImagingStudies = () => {
                                         disabled={uploading}
                                         onClick={() => zipInputRef.current?.click()}>
                                     <Upload />
-                                    Upload ZIP
+                                    Upload ZIP file
                                 </button>
                                 <input ref={zipInputRef}
                                        type="file"
-                                       aria-label="Upload ZIP"
+                                       aria-label="Upload ZIP file"
                                        accept=".zip"
                                        hidden
                                        disabled={uploading}
@@ -536,7 +536,7 @@ const ImagingStudies = () => {
 
             {!loading && !failed && imagingStudyList.length === 0 && (
                 <DismissibleAlert status="info">
-                    No imaging studies found.
+                    No scans or X-rays yet.
                 </DismissibleAlert>
             )}
 

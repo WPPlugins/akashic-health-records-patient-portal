@@ -8,6 +8,7 @@ import {
     Extension,
     Organization,
     Patient,
+    Quantity,
     Questionnaire,
     QuestionnaireItem,
     QuestionnaireItemAnswerOption,
@@ -31,15 +32,25 @@ import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { COLUMN_GRID, COLUMN_SPAN_EXTENSION_URL, normalizeColumnSpan } from '../utils/questionnaireLayout';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { PUBLIC_FORM_TAG } from '../utils/publicFormKind';
+import { isHiddenTextField, isUrlParameterName, PUBLIC_FORM_URL_PARAMETER, QUESTIONNAIRE_HIDDEN_URL } from '../utils/publicFormUrlField';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { questionnaireIdFromReference } from '../utils/questionnaireReference';
 import { isPinnedEdition, PACKET_RESOURCE_ID, packetPinOf, PIN_UNREADABLE, RESPONSE_EDITION_EXTENSION, type PacketPin } from '../utils/packetAnswerContinuation';
 import { isCompatibilityVersioned, questionnaireCompatibilityStamp, readBooleanInitial } from '../utils/questionnaireCompatibility';
+import { questionnaireQuantityUnits, recordedQuantityUnit } from '../utils/questionnaireQuantity';
+
+interface QuestionnaireAnswer {
+    value: any;
+    unitCode?: string;
+    recordedQuantity?: Quantity;
+}
 
 export interface ExtendedQuestionnaireItem extends QuestionnaireItem {
-    answer: { value: any }[];
+    recordedText?: string;
+    answer: QuestionnaireAnswer[];
     prefix: string;
     hidden: boolean;
+    urlParameter?: string;
     minLength: number | null;
     minValue: number | string | null;
     maxValue: number | string | null;
@@ -64,9 +75,7 @@ export interface ExtendedQuestionnaireItem extends QuestionnaireItem {
     parent: ExtendedQuestionnaireItem | undefined;
 }
 
-export interface ExtendedQuestionnaireItemAnswerOption extends QuestionnaireItemAnswerOption {
-    value: any;
-}
+export interface ExtendedQuestionnaireItemAnswerOption extends QuestionnaireItemAnswerOption, QuestionnaireAnswer {}
 
 export interface ExtendedQuestionnaireItemEnableWhen extends Omit<QuestionnaireItemEnableWhen, 'question'> {
     answer: any;
@@ -130,7 +139,7 @@ export const useQuestionnaireService = () => {
 
     const ucumSystemUrl = 'http://unitsofmeasure.org';
     const extensionUrls = {
-        hidden: 'http://hl7.org/fhir/StructureDefinition/questionnaire-hidden',
+        hidden: QUESTIONNAIRE_HIDDEN_URL,
         itemControl: 'http://hl7.org/fhir/StructureDefinition/questionnaire-itemControl',
         displayCategory: 'http://hl7.org/fhir/StructureDefinition/questionnaire-displayCategory',
         minLength: 'http://hl7.org/fhir/StructureDefinition/minLength',
@@ -375,7 +384,7 @@ export const useQuestionnaireService = () => {
         setQuestionnaireList(prev => prev.filter(q => q.id !== resource.id));
     }, [del]);
 
-    const transformToFhirQuestionnaire = useCallback((input: any): Questionnaire => {
+    const transformToFhirQuestionnaire = useCallback((input: any, allowUrlCapture = false): Questionnaire => {
         const {
             status,
             title,
@@ -455,7 +464,7 @@ export const useQuestionnaireService = () => {
             ...(description && { description: description }),
             ...(purpose && { purpose: purpose }),
             ...(copyright && { copyright: copyright }),
-            ...(item && item.length !== 0 && { item: item.map((iitem: any) => transformToFhirQuestionnaireItem(iitem)) }),
+            ...(item && item.length !== 0 && { item: item.map((iitem: any) => transformToFhirQuestionnaireItem(iitem, allowUrlCapture)) }),
             ...(extensions?.length && { extension: extensions })
         };
 
@@ -474,7 +483,7 @@ export const useQuestionnaireService = () => {
         return withoutPeriod;
     }, [fhirService, extensionUrls]);
 
-    const transformToFhirQuestionnaireItem = useCallback((item: any): QuestionnaireItem => {
+    const transformToFhirQuestionnaireItem = useCallback((item: any, allowUrlCapture = false): QuestionnaireItem => {
         const {
             prefix,
             required,
@@ -509,6 +518,7 @@ export const useQuestionnaireService = () => {
             path,
             answerPath,
             parent,
+            urlParameter,
             ...rest
         } = item;
 
@@ -641,6 +651,10 @@ export const useQuestionnaireService = () => {
         }
 
         const extensions: Extension[] = [];
+        const parameter = typeof urlParameter === 'string' ? urlParameter.trim() : '';
+        if (allowUrlCapture && isHiddenTextField(item) && isUrlParameterName(parameter)) {
+            extensions.push({ url: PUBLIC_FORM_URL_PARAMETER, valueString: parameter });
+        }
 
         if (item.linkId.split('_').at(-1) !== 'help') {
             extensions.push({
@@ -806,7 +820,7 @@ export const useQuestionnaireService = () => {
         }
 
         const processedChildItems = item.type === 'group'
-            ? childItems?.map((childItem: QuestionnaireItem) => transformToFhirQuestionnaireItem(childItem))
+            ? childItems?.map((childItem: QuestionnaireItem) => transformToFhirQuestionnaireItem(childItem, allowUrlCapture))
             : [];
 
         if (help) {
@@ -843,10 +857,13 @@ export const useQuestionnaireService = () => {
         };
     }, [extensionUrls, codeableConceptUrls, ucumSystemUrl]);
 
-    const transformFromFhirQuestionnaire = useCallback((questionnaire: Questionnaire, questionnaireResponse?: QuestionnaireResponse) => {
+    const transformFromFhirQuestionnaire = useCallback((
+        questionnaire: Questionnaire, questionnaireResponse?: QuestionnaireResponse, wording?: 'recorded'
+    ) => {
         const extensions: Extension[] = questionnaire.extension ?? [];
 
         const formData: any = {
+            ...(wording === 'recorded' && { recordedQuantities: true }),
             status: questionnaire.status ?? '',
             title: questionnaire.title ?? '',
             url: questionnaire.url ?? '',
@@ -886,7 +903,8 @@ export const useQuestionnaireService = () => {
             signatureType: extensions
                 .filter((extension: Extension) => extension.url === extensionUrls.signatureRequired)
                 .map((extension: Extension) => extension.valueCodeableConcept?.coding?.[0] ?? {}),
-            item: (questionnaire.item ?? []).map((item: QuestionnaireItem, index: number) => transformFromFhirQuestionnaireItem(item, questionnaire, index, questionnaireResponse?.item))
+            item: (questionnaire.item ?? []).map((item, index) =>
+                transformFromFhirQuestionnaireItem(item, questionnaire, index, questionnaireResponse?.item, undefined, 'item', 'item', wording))
         };
 
         if (questionnaire.effectivePeriod) {
@@ -904,7 +922,11 @@ export const useQuestionnaireService = () => {
         return formData;
     }, [fhirService, extensionUrls]);
 
-    const transformFromFhirQuestionnaireItem = useCallback((item: QuestionnaireItem | ExtendedQuestionnaireItem, questionnaire: Questionnaire, index?: number, responseItems?: QuestionnaireResponseItem[], parent?: ExtendedQuestionnaireItem, basePath: string = 'item', baseAnswerPath: string = 'item') => {
+    const transformFromFhirQuestionnaireItem = useCallback((
+        item: QuestionnaireItem | ExtendedQuestionnaireItem, questionnaire: Questionnaire, index?: number,
+        responseItems?: QuestionnaireResponseItem[], parent?: ExtendedQuestionnaireItem,
+        basePath = 'item', baseAnswerPath = 'item', wording?: 'recorded'
+    ) => {
         const childItems = item.item ?? [];
         const extensions: Extension[] = item.extension ?? [];
         const minOccurs = extensions.find((ext) => ext.url === extensionUrls.minOccurs)?.valueInteger ?? 1;
@@ -912,6 +934,7 @@ export const useQuestionnaireService = () => {
         const path = `${basePath}[${index}]`;
         const answerPath = `${baseAnswerPath}[${index}]`;
         const responseItem = (responseItems ?? []).find((responseItem: QuestionnaireResponseItem) => responseItem.linkId === item.linkId);
+        const recordedText = wording === 'recorded' && responseItem?.text?.trim() ? responseItem.text : undefined;
         const versioned = isCompatibilityVersioned(questionnaire);
 
         const parentRef = parent ? {
@@ -929,9 +952,11 @@ export const useQuestionnaireService = () => {
             answerPath: answerPath,
             linkId: item.linkId,
             prefix: item.prefix ?? '',
-            text: item.text,
+            text: recordedText ?? item.text,
+            ...(recordedText && { recordedText }),
             type: item.type,
             hidden: extensions.find((extension: Extension) => extension.url === extensionUrls.hidden)?.valueBoolean || false,
+            urlParameter: extensions.find((extension) => extension.url === PUBLIC_FORM_URL_PARAMETER)?.valueString,
             columnSpan: normalizeColumnSpan(
                 extensions.find((extension: Extension) => extension.url === extensionUrls.columnSpan)?.valueInteger
             ),
@@ -987,7 +1012,9 @@ export const useQuestionnaireService = () => {
             // formData.answer = transformFromQuestionnaireItemInitialToAnswer(item);
             formData.answer = (responseItem && responseItem.answer)
                 ? transformFromQuestionnaireResponseItemAnswer(responseItem.answer, item.type)
-                : transformFromQuestionnaireItemInitialToAnswer(item, versioned);
+                : wording === 'recorded' && item.type === 'quantity'
+                    ? [{ value: '' }]
+                    : transformFromQuestionnaireItemInitialToAnswer(item, versioned);
             formData.unit = extensions.find((extension: Extension) => extension.url === extensionUrls.unit)?.valueCoding ?? null;
         }
 
@@ -1002,7 +1029,10 @@ export const useQuestionnaireService = () => {
                             childItems
                                 .filter((childItem: QuestionnaireItem) => childItem.linkId !== `${item.linkId}_help`)
                                 .map((childItem: QuestionnaireItem, childIndex: number) =>
-                                    transformFromFhirQuestionnaireItem(childItem, questionnaire, childIndex, answerGroup.item, formData, `${path}.item`, `${answerPath}.answer[${formData.answer.length}]`))
+                                    transformFromFhirQuestionnaireItem(
+                                        childItem, questionnaire, childIndex, answerGroup.item, formData,
+                                        `${path}.item`, `${answerPath}.answer[${formData.answer.length}]`, wording
+                                    ))
                         );
                     }
                 });
@@ -1011,7 +1041,7 @@ export const useQuestionnaireService = () => {
             formData.item = childItems
                 .filter((childItem: QuestionnaireItem) => childItem.linkId !== `${item.linkId}_help`)
                 .map((childItem: QuestionnaireItem, childIndex: number) =>
-                    transformFromFhirQuestionnaireItem(childItem, questionnaire, childIndex, responseItem?.item, formData, `${path}.item`));
+                    transformFromFhirQuestionnaireItem(childItem, questionnaire, childIndex, responseItem?.item, formData, `${path}.item`, 'item', wording));
         }
 
         // If it's a group, initialize its answers to track repetitions
@@ -1146,6 +1176,14 @@ export const useQuestionnaireService = () => {
         let answers: any[] = [];
 
         initialArray.forEach((initial: QuestionnaireItemInitial) => {
+            if (item.type === 'quantity' && 'valueQuantity' in initial) {
+                answers.push({
+                    value: initial.valueQuantity?.value,
+                    unitCode: recordedQuantityUnit(initial.valueQuantity),
+                    recordedQuantity: initial.valueQuantity,
+                });
+                return;
+            }
             let value: any = '';
 
             if ('valueBoolean' in initial) value = readBooleanInitial(initial.valueBoolean, versioned);
@@ -1183,8 +1221,15 @@ export const useQuestionnaireService = () => {
         return answers;
     }, [extensionUrls]);
 
-    const transformFromQuestionnaireResponseItemAnswer = useCallback((answers: QuestionnaireResponseItemAnswer[], itemType: string): { value: any }[] => {
+    const transformFromQuestionnaireResponseItemAnswer = useCallback((answers: QuestionnaireResponseItemAnswer[], itemType: string): QuestionnaireAnswer[] => {
         return answers.map((answer: QuestionnaireResponseItemAnswer) => {
+            if (itemType === 'quantity' && 'valueQuantity' in answer) {
+                return {
+                    value: answer.valueQuantity?.value,
+                    unitCode: recordedQuantityUnit(answer.valueQuantity),
+                    recordedQuantity: answer.valueQuantity,
+                };
+            }
             let value: any;
 
             if ('valueBoolean' in answer) {
@@ -1467,16 +1512,28 @@ export const useQuestionnaireService = () => {
                         case 'reference':
                             responseAnswer.valueReference = answer.value;
                             break;
-                        case 'quantity':
-                            responseAnswer.valueQuantity = {
-                                value: parseFloat(answer.value),
-                                ...(item.unit && {
-                                    unit: item.unit.display,
-                                    system: item.unit.system,
-                                    code: item.unit.code
-                                })
-                            };
+                        case 'quantity': {
+                            const value = Number(answer.value);
+                            if (!Number.isFinite(value) || !['number', 'string'].includes(typeof answer.value)) {
+                                throw new Error(`Enter an amount for ${item.text ?? item.linkId}.`);
+                            }
+
+                            const options = questionnaireQuantityUnits(item);
+                            const recorded = answer.recordedQuantity;
+                            const unit = answer.unitCode ?? '';
+                            if (recorded && unit === recordedQuantityUnit(recorded)
+                                && (unit || value === recorded.value || options.length === 0)) {
+                                responseAnswer.valueQuantity = { ...recorded, value };
+                                break;
+                            }
+
+                            const selected = options.find(option => option.code === unit);
+                            if ((unit || options.length) && !selected) throw new Error(`Choose a unit for ${item.text ?? item.linkId}.`);
+                            responseAnswer.valueQuantity = selected ? {
+                                value, unit: selected.display?.trim() || selected.code, system: selected.system, code: selected.code,
+                            } : { value };
                             break;
+                        }
                         case 'choice':
                         case 'open-choice':
                             if (typeof answer.value === 'object' && answer.value !== null) {

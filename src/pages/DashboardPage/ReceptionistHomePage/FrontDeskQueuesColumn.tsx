@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Attachment } from 'fhir/r4';
 import FrontDeskQueueRow from './FrontDeskQueueRow';
-import { allocateQueueRows, type FrontDeskQueues, type FrontDeskRow } from './frontDeskQueues';
+import { allocateQueueHeights, isTallQueueRow, type FrontDeskQueues, type FrontDeskRow } from './frontDeskQueues';
 
 /** The four queues in priority order, each capped and scrolling inside itself. */
 
 /** Caps are counted in rows so they survive a change to the pitch. */
 const ROW_HEIGHT_PX = 36;
+// A two-line row; the row's own CSS holds it at this height so the cap and the budget agree.
+const TALL_ROW_HEIGHT_PX = 48;
 const ROW_GAP_PX = 0;
 
 // Heading block and inter-section divider heights; both mirror the page CSS.
@@ -16,13 +18,18 @@ const SECTION_BOUNDARY_PX = 10;
 // An empty section's sentence, counted so quiet sections cannot grant rows the column lacks.
 const EMPTY_LINE_PX = 22;
 
-// The row height is a CSS variable so the taller stacked phone row gets whole rows, not half of one.
-// No rows granted leaves the section uncapped; calc would clamp it to 0.
-const capForRows = (rows: number) =>
-  rows < 1 ? undefined : `calc(${rows} * var(--ahr-fd-row-h, ${ROW_HEIGHT_PX}px) + ${(rows - 1) * ROW_GAP_PX}px)`;
+// Row heights are CSS variables so the taller stacked phone row gets whole rows, not half of one.
+// A queue granted no rows draws no list at all (see Section), so no cap is needed for it.
+const capForRows = (rows: FrontDeskRow[], count: number) => {
+  if (count < 1) return undefined;
+  const tall = rows.slice(0, count).filter(isTallQueueRow).length;
+  return `calc(${count - tall} * var(--ahr-fd-row-h, ${ROW_HEIGHT_PX}px) + ${tall} * var(--ahr-fd-row-tall-h, ${TALL_ROW_HEIGHT_PX}px) + ${(count - 1) * ROW_GAP_PX}px)`;
+};
 
-/** Rows that fit the height the grid gives the wrapper, not this column's content; undefined until measured. */
-const useAvailableRows = (overheadPx: number) => {
+const heightsOf = (rows: FrontDeskRow[]) => rows.map((row) => (isTallQueueRow(row) ? TALL_ROW_HEIGHT_PX : ROW_HEIGHT_PX) + ROW_GAP_PX);
+
+/** The height the grid gives the wrapper for rows, not this column's content; undefined until measured. */
+const useAvailableHeight = (overheadPx: number) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const [height, setHeight] = useState<number | undefined>();
 
@@ -45,12 +52,9 @@ const useAvailableRows = (overheadPx: number) => {
     if (wrapperRef.current) setHeight(wrapperRef.current.clientHeight);
   }, [overheadPx]);
 
-  if (height === undefined || height <= 0) return { wrapperRef, rows: undefined };
+  if (height === undefined || height <= 0) return { wrapperRef, budgetPx: undefined };
 
-  return {
-    wrapperRef,
-    rows: Math.max(0, Math.floor((height - overheadPx + ROW_GAP_PX) / (ROW_HEIGHT_PX + ROW_GAP_PX))),
-  };
+  return { wrapperRef, budgetPx: Math.max(0, height - overheadPx + ROW_GAP_PX) };
 };
 
 interface SectionProps {
@@ -62,17 +66,19 @@ interface SectionProps {
   now: number;
   onOpen: (row: FrontDeskRow) => void;
   photoFor?: (patientId: string) => Attachment | undefined;
+  leading?: ReactNode;
   trailing?: ReactNode;
   /** What this section says when it is genuinely empty. */
   emptyLine: string;
   /** Until the count is read the heading shows no count and no empty sentence. */
   countsRead: boolean;
+  loading: boolean;
   /** The heading's colour, one per queue. */
   tone: 'attention' | 'scheduled' | 'checked-in' | 'roomed';
 }
 
 const Section = ({
-  label, count, capRows, rows, now, onOpen, photoFor, trailing, emptyLine, countsRead, tone,
+  label, count, capRows, rows, now, onOpen, photoFor, leading, trailing, emptyLine, countsRead, loading, tone,
 }: SectionProps) => {
   const empty = rows.length === 0;
 
@@ -85,19 +91,24 @@ const Section = ({
         {(countsRead || !empty) && (
           <span className="ahr-fd-section-count">· {count}</span>
         )}
+        {loading && empty && !countsRead && (
+          <span className="ahr-fd-section-count" aria-hidden="true">Loading…</span>
+        )}
         {trailing}
       </div>
+      {leading}
 
       {/* The cap makes the zone scroll; flex-none keeps the rows from being compressed to fit it. */}
+      {/* A queue the column has no room for keeps its heading and count; an uncapped list would push the queues below out. */}
       {empty ? (
         countsRead ? (
           <p className="ahr-fd-section-empty">{emptyLine}</p>
         ) : null
-      ) : (
+      ) : capRows < 1 ? null : (
         <div
           className="ahr-fd-zone flex flex-col overflow-y-auto overflow-x-hidden [overscroll-behavior:contain] [&>*]:flex-none"
           // runtime-style: the cap is measured from the space this column is given.
-          style={{ maxHeight: capForRows(capRows) }}
+          style={{ maxHeight: capForRows(rows, capRows) }}
         >
           {rows.map((row) => (
             <FrontDeskQueueRow
@@ -121,8 +132,10 @@ export interface FrontDeskQueuesColumnProps {
   onOpenFullDay: () => void;
   /** The patient's photograph for the row mark, when the board has read one. */
   photoFor?: (patientId: string) => Attachment | undefined;
+  lateNotices?: ReactNode[];
   /** Required, so a caller never states zeroes it did not read. */
   countsRead: boolean;
+  loading?: boolean;
   /** False for a practice that does not room patients: the Roomed band is not drawn. */
   rooming?: boolean;
 }
@@ -131,7 +144,7 @@ export interface FrontDeskQueuesColumnProps {
 const BASELINE_CAPS = { needsYou: 3, waitingRoom: 3, inRooms: 3, stillToCome: 3 };
 
 export const FrontDeskQueuesColumn = ({
-  queues, now, onOpen, onOpenFullDay, photoFor, countsRead, rooming = true,
+  queues, now, onOpen, onOpenFullDay, photoFor, lateNotices, countsRead, loading = false, rooming = true,
 }: FrontDeskQueuesColumnProps) => {
   const demand = {
     needsYou: queues.needsYou.length,
@@ -157,8 +170,17 @@ export const FrontDeskQueuesColumn = ({
     </span>
   ) : undefined;
 
-  const { wrapperRef, rows } = useAvailableRows(overheadPx);
-  const caps = rows === undefined ? BASELINE_CAPS : allocateQueueRows(demand, rows);
+  const { wrapperRef, budgetPx } = useAvailableHeight(overheadPx);
+  const caps = budgetPx === undefined ? BASELINE_CAPS : allocateQueueHeights({
+    needsYou: heightsOf(queues.needsYou),
+    waitingRoom: heightsOf(queues.waitingRoom),
+    inRooms: rooming ? heightsOf(queues.inRooms) : [],
+    stillToCome: heightsOf(queues.stillToCome),
+  }, budgetPx);
+  const checkingIn = queues.waitingRoom.filter(row => row.checkingIn).length;
+  const checkedIn = queues.waitingRoom.length - checkingIn;
+  const checkInCount = checkingIn === 0 ? checkedIn
+    : `${countsRead || checkedIn > 0 ? `${checkedIn} · ` : ''}${checkingIn} checking in`;
 
   return (
     // min-h-0 + overflow-hidden make the measurement the height the column HAS, not the height it wants.
@@ -172,10 +194,12 @@ export const FrontDeskQueuesColumn = ({
         now={now}
         onOpen={onOpen}
         photoFor={photoFor}
+        leading={lateNotices?.length ? <div className="ahr-fd-late-notices grid gap-2 mb-2">{lateNotices}</div> : undefined}
         emptyLine={markedElsewhere
           ? 'Nothing urgent. Check the marked visits below.'
           : 'Nothing needs your attention right now'}
         countsRead={countsRead}
+        loading={loading}
       />
 
       <Section
@@ -187,8 +211,9 @@ export const FrontDeskQueuesColumn = ({
         now={now}
         onOpen={onOpen}
         photoFor={photoFor}
-        emptyLine={queues.visitedToday ? 'No more visits scheduled for today' : 'Nobody is scheduled for today yet'}
+        emptyLine={queues.visitedToday ? 'No visits in this list' : 'Nobody is scheduled for today yet'}
         countsRead={countsRead}
+        loading={loading}
         trailing={
           // The door to the full day stays at zero: a quiet day is when somebody has time to use it.
           <button
@@ -205,7 +230,7 @@ export const FrontDeskQueuesColumn = ({
       <Section
         label="Checked in"
         tone="checked-in"
-        count={queues.waitingRoom.length}
+        count={checkInCount}
         capRows={caps.waitingRoom}
         rows={queues.waitingRoom}
         now={now}
@@ -213,6 +238,7 @@ export const FrontDeskQueuesColumn = ({
         photoFor={photoFor}
         emptyLine="Nobody is checked in"
         countsRead={countsRead}
+        loading={loading}
         trailing={rooming ? undefined : runningBehind}
       />
 
@@ -227,6 +253,7 @@ export const FrontDeskQueuesColumn = ({
         photoFor={photoFor}
         emptyLine="Nobody is currently roomed"
         countsRead={countsRead}
+        loading={loading}
         trailing={runningBehind}
       />}
     </div>

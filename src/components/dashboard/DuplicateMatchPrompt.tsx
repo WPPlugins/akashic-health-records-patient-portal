@@ -118,9 +118,15 @@ const DuplicateMatchPrompt = () => {
             return;
         }
 
-        fetchOpenMatches().then(setMatches).catch((err) => {
-            console.error('Failed to fetch duplicate matches:', err);
+        let active = true;
+        fetchOpenMatches().then((answer) => {
+            if (active) setMatches(answer);
+        }).catch((err) => {
+            if (active && !(err instanceof DOMException && err.name === 'AbortError')) {
+                console.error('Failed to fetch duplicate matches:', err);
+            }
         });
+        return () => { active = false; };
     }, [canHaveMatches, fetchOpenMatches]);
 
     const closeModal = useCallback(() => {
@@ -516,7 +522,7 @@ const DuplicateMatchPrompt = () => {
     return (
         <>
             {waiting.slice(0, 1).map((match) => (
-                <DismissibleAlert key={match.matchId} status="warning" className="ahr-dup-match-banner">
+                <DismissibleAlert key={match.matchId} status={match.continuation ? "warning" : "info"} className="ahr-dup-match-banner">
                     {/* The row wrapper is new: DismissibleAlert puts its children in an AlertDescription
                         that is itself a grid, so the text and the Review button would stack instead of
                         sitting side by side. `ahr-dup-match-banner__row` carries the flex layout that
@@ -525,7 +531,7 @@ const DuplicateMatchPrompt = () => {
                     <span className="ahr-dup-match-banner__row">
                         <span className="ahr-dup-match-banner__text">
                             {match.continuation ? (match.linkStatus === 'linked' ? 'Your linked accounts have unfinished follow-up work.' : 'Your original account-link request is unfinished.')
-                                : <>We noticed another account with similar information (matched on: {match.matchedOn.join(', ')}).</>}
+                                : 'Please check a possible account match.'}
                             {more > 0 && ` ${more} more to review.`}
                         </span>
 
@@ -558,7 +564,7 @@ const DuplicateMatchPrompt = () => {
             ))}
 
             {activeMatch && (
-                <Modal title="Review duplicate account" onRequestClose={closeModal}>
+                <Modal title="Review account match" onRequestClose={closeModal}>
                     {renderModalContent()}
                 </Modal>
             )}

@@ -11,7 +11,7 @@ import { formatDayMonthYear } from './dateUtils';
  */
 
 export type InvitationTone = 'plain' | 'attention' | 'done' | 'danger' | 'ended';
-export type InvitationAction = 'send' | 'retry' | 'resend' | 'renew' | 'assign-seat' | 'set-up' | 'none';
+export type InvitationAction = 'send' | 'retry' | 'resend' | 'renew' | 'check-seat' | 'assign-seat' | 'set-up' | 'none';
 
 export interface InvitationState {
     words: string;
@@ -56,8 +56,8 @@ export const invitationStateOf = (invitation: ClinicianInvitation, { seated }: {
             tone: 'done',
             detail: seated === false
                 ? 'They signed in and hold a practitioner role here. No clinician seat is assigned yet.'
-                : 'They signed in and hold a practitioner role here.',
-            action: 'assign-seat',
+                : 'Check whether they already have a clinician seat.',
+            action: seated === false ? 'assign-seat' : 'check-seat',
             revocable: false,
         };
     }

@@ -131,6 +131,11 @@
   border-bottom: 1px solid var(--line);
 }
 
+#akashic-health-records-patient-portal-root .self-booking-emergency {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 #akashic-health-records-patient-portal-root p.self-booking-practice {
   margin: 0 0 4px;
   font-size: 13px;

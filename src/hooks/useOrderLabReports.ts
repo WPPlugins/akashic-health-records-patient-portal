@@ -4,15 +4,15 @@ import { useDiagnosticReportServiceContext } from "../services/DiagnosticReportS
 import { readQualityControlPosition, type QualityControlPosition } from "../utils/qualityControlNotice";
 import { useHttpService } from "../services/HttpService.tsx";
 import { useOptionalWebSocketServiceContext } from "../services/WebSocketService.tsx";
-import { returnedResultWithheld } from "../utils/returnedPublication";
+import { isReturnedResult, returnedResultWithheld, withheldText, WITHDRAWN_RESULT_TEXT } from "../utils/returnedPublication";
 import { environment } from "../environments/environment.ts";
 import type { DiagnosticOrderStudy } from "./useDiagnosticOrderStudies.ts";
 import { readEnteredReportReference } from "../utils/diagnosticOrderResult";
-import { referencedId } from "../utils/fhirReferencedId";
+import { referencedId, referencedTarget } from "../utils/fhirReferencedId";
 import { SaveRetiredError, type SaveTransport } from "../utils/saveOperation";
 import { isSignedReport, readAddenda, readerOf, type ReportAddendum } from "../utils/reportAddendum";
 import { readReportText } from "../utils/reportText";
-import { buildResultDetail, type ResultLine } from "../utils/patientResultDetail";
+import { buildResultDetail, isRemovedResultValue, type ResultLine } from "../utils/patientResultDetail";
 import { onViewerChange, viewerEpoch } from "../utils/writeThroughHold";
 
 // Refused to this viewer, which a reload does not change: read off the status every HTTP failure here carries.
@@ -46,6 +46,10 @@ export interface OrderResultDetail {
   valuesDenied?: number;
   /** Values the report names that are not this patient's on this order, or not named in a form that can be read. */
   valuesUnproven?: number;
+  /** Values that were withdrawn from the report. */
+  valuesWithdrawn?: number;
+  /** Values the performing practice cancelled. */
+  valuesCancelled?: number;
   /** The report is not this patient's on this order, or not named in a form that can be read: nothing of it is shown. */
   unproven?: boolean;
   /** This row's current report is still being read; nothing of an earlier one is shown meanwhile. */
@@ -61,6 +65,11 @@ export interface SignedReport {
   by?: string;
   at?: string;
 }
+
+export const resultAllowsReview = (result: OrderResultDetail | undefined): boolean =>
+  Boolean(result && !result.checking && !result.denied && !result.unavailable && !result.unproven && !result.withheld
+    && !result.valuesDenied && !result.valuesUnread && !result.valuesUnproven && !result.valuesWithdrawn && !result.valuesCancelled
+    && (result.values?.length || result.signed?.findings || result.signed?.impression));
 
 /**
  * What a chart shows off the report on each of a list of orders, keyed by order.
@@ -197,61 +206,102 @@ export const useOrderLabReports = (orders: ServiceRequest[] | null, patientId?: 
       }
     };
 
-    // The values the report names, each read by id and shown only as this patient's value on this order.
+    // Read through the clinical gateway so its current access and publication checks apply.
     const readValues = async (report: DiagnosticReport, orderId: string) => {
-      const named = report.result ?? [];
-      const ids = named.map((ref) => referencedId(ref.reference, "Observation"));
-      let unproven = ids.filter((id) => !id).length;
+      const returned = isReturnedResult(report);
+      const reads = new Map<string, Promise<Observation>>();
+      const checked = new Set<string>();
+      const resolved = new Map<string, Observation>();
+      let unproven = 0;
       let denied = 0;
-      const read = await Promise.all(ids.filter((id): id is string => Boolean(id)).map(async (id) => {
-        try {
-          const observation = await getter.current<Observation>(`${environment.fhirClinicalApi}/Observation/${id}`, transport);
-          if (observation?.resourceType === "Observation" && observation.id === id && boundTo(observation, patientId, orderId)) return observation;
-          unproven += 1;
-        } catch (error) {
-          if (isRefusal(error)) denied += 1;
-        }
-        return undefined;
-      }));
-      const observations = read.filter((observation): observation is Observation => Boolean(observation));
-      // A returned result is paired against everything its report names, so a value not read here holds the set back.
+      let unread = 0;
+      const readLinked = async (links: readonly Reference[]): Promise<void> => {
+        if (!owns()) return;
+        await Promise.all(links.map(async ({ reference }) => {
+          const target = referencedTarget(reference, "Observation");
+          if (!target) { unproven += 1; return; }
+          const { id, version } = target;
+          const key = `${id}/${version ?? ""}`;
+          if (checked.has(key)) return;
+          checked.add(key);
+          let observation: Observation;
+          try {
+            let read = reads.get(id);
+            if (!read) {
+              watched.current.set(id, orderId);
+              read = getter.current<Observation>(`${environment.fhirClinicalApi}/Observation/${id}`, transport);
+              reads.set(id, read);
+            }
+            observation = await read;
+          } catch (error) {
+            if (isRefusal(error)) denied += 1;
+            else unread += 1;
+            return;
+          }
+          // A returned publication proves its direct values against this report, including local corrections.
+          if (observation?.resourceType !== "Observation" || observation.id !== id || !boundTo(observation, patientId, orderId)
+            || (!returned && version && observation.meta?.versionId !== version)) {
+            unproven += 1;
+            return;
+          }
+          if (resolved.has(id)) return;
+          resolved.set(id, observation);
+          if (!returned && !isRemovedResultValue(observation) && !withheldText(observation)) {
+            await readLinked(observation.hasMember ?? []);
+          }
+        }));
+      };
+
+      await readLinked(report.result ?? []);
+      const observations = [...resolved.values()];
       const withheld = returnedResultWithheld(report, observations);
-      if (withheld) return { values: [], unread: 0, denied, unproven, withheld };
-      const proven = { ...report, result: observations.map((observation) => ({ reference: `Observation/${observation.id}` })) };
-      const values = buildResultDetail(proven, observations).lines;
-      // A value withdrawn here is not one still to arrive.
+      if (withheld) return { values: [], unread: 0, denied, unproven, withdrawn: 0, cancelled: 0, withheld };
+      const resolveMember = (reference: string | undefined, publicationMember = false) => {
+        const target = referencedTarget(reference, "Observation");
+        if (!target) return undefined;
+        const observation = resolved.get(target.id);
+        return publicationMember || !target.version || observation?.meta?.versionId === target.version ? observation : undefined;
+      };
+      if (returned) {
+        // A child outside the proved set still prevents review even if its panel has an inline value.
+        unproven += observations.flatMap((observation) => observation.hasMember ?? [])
+          .filter((member) => !resolveMember(member.reference)).length;
+      }
+      const detail = buildResultDetail(report, observations, (reference) => resolveMember(reference, returned));
       const withdrawn = observations.filter((observation) => observation.status === "entered-in-error").length;
-      return { values, unread: Math.max(0, named.length - values.length - denied - unproven - withdrawn), denied, unproven };
+      const cancelled = observations.filter((observation) => observation.status === "cancelled").length;
+      return { values: detail.lines, unread: unread + detail.named - detail.lines.length, denied, unproven, withdrawn, cancelled, withheld: detail.withheld };
     };
 
     wanted.forEach((want) => void (async () => {
       const { orderId, kind } = want;
       const key = keyOf(want);
-      const reportId = referencedId(want.reference, "DiagnosticReport");
-      if (!reportId) return publish(orderId, key, UNPROVEN);
+      const target = referencedTarget(want.reference, "DiagnosticReport");
+      if (!target) return publish(orderId, key, UNPROVEN);
+      const { id: reportId, version } = target;
       try {
-        const report = await fetcher.current(reportId, false, transport);
+        const report = await fetcher.current(reportId, true, transport);
         if (!owns()) return;
         watched.current.set(reportId, orderId);
-        (report?.result ?? []).forEach((each) => {
-          const id = referencedId(each.reference, "Observation");
-          if (id) watched.current.set(id, orderId);
-        });
-        if (report?.resourceType !== "DiagnosticReport" || report.id !== reportId || !boundTo(report, patientId, orderId)) {
+        if (report?.resourceType !== "DiagnosticReport" || report.id !== reportId || !boundTo(report, patientId, orderId)
+          || (version && report.meta?.versionId !== version)) {
           return publish(orderId, key, UNPROVEN);
+        }
+        if (report.status === "entered-in-error" || report.status === "cancelled") {
+          return publish(orderId, key, { reports: [], addenda: [], withheld: WITHDRAWN_RESULT_TEXT });
         }
         const named = (report.imagingStudy ?? [])
           .map((study) => referencedId(study.reference, "ImagingStudy"))
           .filter((id): id is string => Boolean(id));
         const studies = named.length || kind !== "imaging" ? named : await ownStudies(orderId);
         if (!owns()) return;
-        const { values, unread, denied, unproven, withheld } = await readValues(report, orderId);
+        const { values, unread, denied, unproven, withdrawn, cancelled, withheld } = await readValues(report, orderId);
         // A held-back set keeps its words, documents and checks back with its numbers.
         const forms = withheld ? [] : (report.presentedForm ?? []).filter((form) => Boolean(form.url));
         const addenda = withheld ? [] : readAddenda(report);
         const signed = withheld ? undefined : readSigned(report);
         const qualityControl = withheld ? undefined : readQualityControlPosition(report);
-        if (!(forms.length || addenda.length || signed || studies.length || values.length || unread || denied || unproven || withheld || qualityControl)) {
+        if (!(forms.length || addenda.length || signed || studies.length || values.length || unread || denied || unproven || withdrawn || cancelled || withheld || qualityControl)) {
           return publish(orderId, key);
         }
         publish(orderId, key, {
@@ -263,6 +313,8 @@ export const useOrderLabReports = (orders: ServiceRequest[] | null, patientId?: 
           ...(unread ? { valuesUnread: unread } : {}),
           ...(denied ? { valuesDenied: denied } : {}),
           ...(unproven ? { valuesUnproven: unproven } : {}),
+          ...(withdrawn ? { valuesWithdrawn: withdrawn } : {}),
+          ...(cancelled ? { valuesCancelled: cancelled } : {}),
           ...(withheld ? { withheld } : {}),
           ...(qualityControl ? { qualityControl } : {}),
         });

@@ -30,6 +30,7 @@ const Item = ({ item }: { item: SummaryItem }) => {
   // "not loaded" stopped being distinguishable from "nothing owed".
   // A FALSE ZERO IS NOT A LOADING STATE, IT IS AN ASSERTION. Say nothing until the answer is known.
   const unknown = item.count === undefined;
+  const status = item.status;
 
   return (
     <button
@@ -45,7 +46,7 @@ const Item = ({ item }: { item: SummaryItem }) => {
       {/* Count INLINE with its label, not stacked above it — two tight lines per item instead of
           three. On a phone, vertical space is the budget everything else is drawn from. */}
       <span className="flex items-baseline gap-0.5">
-        {unknown ? (
+        {status ? null : unknown ? (
           /* The tile KEEPS ITS SHAPE - same size, same position, still clickable - because the band is
  the navigation and it must not move about while it loads. Only the number is withheld, and
  `aria-hidden` keeps a screen reader from announcing the placeholder as content: the tile's
@@ -68,6 +69,14 @@ const Item = ({ item }: { item: SummaryItem }) => {
         {/* Ink, never black, and the one part of the tile that is not coloured. */}
         <span className="ahr-summary-label truncate text-[13px] text-ink">{item.label}</span>
       </span>
+      {status && (
+        <>
+          {" "}
+          <span className="block text-[11px] text-ink-muted">
+            {status === "not-shared" ? "Not shared" : "Couldn’t check"}
+          </span>
+        </>
+      )}
       {/* Only the value is amber, never "Total:" before it. The line exists only when there is a fact
           to state, so a quiet tile stays one line tall. */}
       {item.fact && (

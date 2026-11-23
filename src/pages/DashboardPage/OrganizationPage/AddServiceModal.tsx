@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { SelectControl } from "../../../components/ui/select-control";
 import { TextControl } from "../../../components/ui/text-control";
 import { FormTokenField } from "../../../components/ui/form-token-field";
@@ -24,7 +24,8 @@ import {
     SERVICE_DEFAULT_DURATION_EXTENSION_URL,
     DURATION_QUICK_PICK_MINUTES,
     getServiceDefaultDurationMinutes,
-    formatDurationLabel,
+    isVisitLengthMinutes,
+    VISIT_LENGTH_MINUTES_REQUIRED,
 } from '../../../config/appointmentDuration';
 import {
     SERVICE_PATIENT_SELF_BOOKABLE_EXTENSION_URL,
@@ -46,6 +47,7 @@ import { widenerCopy } from '../../../utils/booking/bookabilityCopy';
 // - WordPress's ToggleControl, swapped for the ui/* adapter. Same props, same JSX;
 // only `__nextHasNoMarginBottom` is dropped, which means nothing outside WordPress.
 import { ToggleControl } from '../../../components/ui/toggle-control';
+import { VisitLengthField } from '../../../components/VisitLengthField/VisitLengthField';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
 
 const TYPE_REQUIRED = 'Search and select a service type.';
@@ -89,6 +91,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             : undefined;
     });
     const [name, setName] = useState(() => service?.name ?? '');
+    const nameInputId = useId();
     const [locationIds, setLocationIds] = useState<string[]>(() =>
         (service?.location ?? [])
             .map((ref) => ref.reference?.split('/').pop())
@@ -105,12 +108,12 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
     // Per-service duration override. '' = inherit the org default; a number string = a quick-pick; 'custom' reveals
     // a free minutes input (uncapped - e.g. a multi-day hospital stay).
     const [durationValue, setDurationValue] = useState<string>(() => {
-        const existing = getServiceDefaultDurationMinutes(service);
+        const existing = getServiceDefaultDurationMinutes(service ?? undefined);
         if (!existing) return '';
         return DURATION_QUICK_PICK_MINUTES.includes(existing) ? String(existing) : 'custom';
     });
     const [customDurationMinutes, setCustomDurationMinutes] = useState<string>(() => {
-        const existing = getServiceDefaultDurationMinutes(service);
+        const existing = getServiceDefaultDurationMinutes(service ?? undefined);
         return existing && !DURATION_QUICK_PICK_MINUTES.includes(existing) ? String(existing) : '';
     });
 
@@ -146,7 +149,9 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
     }, [isEdit, scopedCategories, categoryCode]);
 
     // The same scoped search the full service editor uses; it rests while a concept is chosen.
-    const { results, searching } = useScopedServiceTypeSearch(selectedCategory, query, Boolean(selectedConcept));
+    const { results, searching, failed: searchFailed, empty: searchEmpty } = useScopedServiceTypeSearch(
+        selectedCategory, query, Boolean(selectedConcept),
+    );
 
     /*
      * THE NAME IS SEEDED FROM THE CONCEPT, NOT OWNED BY IT, and the difference is the whole point of the
@@ -189,11 +194,13 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         [locationsList],
     );
 
-    // Services the practice already has whose name contains what was typed, so a second copy is not made by mistake.
-    const typed = query.trim().toLowerCase();
-    const existingMatches = typed.length < 3 ? [] : healthcareServicesList
-        .filter((each) => each.id !== service?.id && each.name?.trim().toLowerCase().includes(typed))
-        .slice(0, 3);
+    const normalizedName = name.trim().toLowerCase();
+    const sameName = normalizedName && healthcareServicesList.find((each) =>
+        each.id !== service?.id && each.name?.trim().toLowerCase() === normalizedName,
+    );
+    const duplicateNameWarning = sameName
+        ? `The practice already has a service called "${sameName.name?.trim()}". Edit that one, or use a different name.`
+        : undefined;
 
     const handleSave = async () => {
         const organization = wpOrganization.current;
@@ -201,6 +208,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             setError('We could not find your practice. Try again.');
             return;
         }
+        if (searching) return;
         if (!selectedConcept) {
             setError(TYPE_REQUIRED);
             return;
@@ -209,10 +217,9 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             setError('Enter a service name.');
             return;
         }
-        const sameName = healthcareServicesList.find((each) => each.id !== service?.id
-            && each.name?.trim().toLowerCase() === name.trim().toLowerCase());
         if (sameName) {
-            setError(`The practice already has a service called "${sameName.name?.trim()}". Edit that one, or use a different name.`);
+            setError(undefined);
+            document.getElementById(nameInputId)?.focus();
             return;
         }
         const trimmedPrice = priceInput.trim();
@@ -231,6 +238,10 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             && (!Number.isInteger(futureLimit) || futureLimit < 1)
         ) {
             setError('Enter a whole number of one or more, or leave it blank for no limit.');
+            return;
+        }
+        if (durationValue === 'custom' && !isVisitLengthMinutes(customDurationMinutes)) {
+            setError(VISIT_LENGTH_MINUTES_REQUIRED);
             return;
         }
 
@@ -462,11 +473,6 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                         disabled={!selectedCategory}
                         onChange={setQuery}
                     />
-                    {!isEdit && existingMatches.length > 0 && (
-                        <p className="ak-field-help">
-                            Your practice already has {existingMatches.map((each) => each.name?.trim()).join(', ')}. To change it, close this and edit that service.
-                        </p>
-                    )}
                     {selectedCategory &&
                         query.trim().length > 0 &&
                         query.trim().length < MIN_SNOMED_SEARCH_CHARS && (
@@ -476,9 +482,12 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                         )}
                     {searching && (
                         <div className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
-                            <Spinner /> Searching…
+                            <Spinner label="Searching for service types…" />
+                            <span aria-hidden="true">Searching for service types…</span>
                         </div>
                     )}
+                    {searchFailed && <p role="status" className="ak-field-help">Service types could not be loaded. Try another search.</p>}
+                    {searchEmpty && <p role="status" className="ak-field-help">No service types found. Try different words.</p>}
                     {!searching && results.length > 0 && (
                         <ul className="mt-1 max-h-48 overflow-y-auto rounded-md border">
                             {results.map((result) => (
@@ -499,8 +508,12 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             <Spacer margin={4} />
 
             <TextControl
+                id={nameInputId}
                 label="Name"
-                help="What your practice calls it — patients and staff see this label."
+                help={duplicateNameWarning
+                    ? <span role="status" className="text-destructive">{duplicateNameWarning}</span>
+                    : "What your practice calls it — patients and staff see this label."}
+                aria-invalid={Boolean(duplicateNameWarning)}
                 value={name}
                 onChange={setName}
             />
@@ -532,35 +545,17 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             )}
             <Spacer margin={4} />
 
-            <SelectControl
-                label="Visit length"
-                help="How long this visit usually takes. The front desk can change it on any booking."
+            <VisitLengthField
                 value={durationValue}
-                options={[
-                    { label: 'Practice default', value: '' },
-                    ...DURATION_QUICK_PICK_MINUTES.map((minutes) => ({
-                        label: formatDurationLabel(minutes),
-                        value: String(minutes),
-                    })),
-                    { label: 'Custom…', value: 'custom' },
-                ]}
+                customMinutes={customDurationMinutes}
                 onChange={setDurationValue}
+                onCustomMinutesChange={setCustomDurationMinutes}
             />
-            {durationValue === 'custom' && (
-                <>
-                    <Spacer margin={2} />
-                    <TextControl
-                        label="Visit length in minutes"
-                        type="number"
-                        value={customDurationMinutes}
-                        onChange={setCustomDurationMinutes}
-                    />
-                </>
-            )}
             <Spacer margin={4} />
 
             <ToggleControl
-                label="Active (bookable now)"
+                label="Active"
+                help="Patients can book it only after it is added to a clinician's schedule, under Schedules, then Services offered here. Turn this off to stop new bookings."
                 checked={active}
                 onChange={setActive}
             />
@@ -683,7 +678,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                             type="button"
                             className={`btn btn-green${saving ? ' btn-busy' : ''}`}
                             onClick={handleSave}
-                            disabled={saving}
+                            disabled={saving || searching}
                         >
                             Save
                         </button>

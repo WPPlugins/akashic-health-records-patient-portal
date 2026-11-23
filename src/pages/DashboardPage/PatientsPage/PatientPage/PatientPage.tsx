@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
 import { useState, useEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
 import { useReminderClearance } from "../../../../components/Chat/useReminderClearance";
 import { Outlet, useNavigate, useParams, useLocation } from "react-router-dom";
@@ -43,6 +44,7 @@ import PatientRecordNav from "./PatientRecordNav.tsx";
 import { usePatientNav } from "../../patientNav.tsx";
 import { patientRecordPageTitle } from "./patientRecordSections.ts";
 import { FAMILY_HISTORY_PATH, PATIENT_RECORD_DESTINATIONS } from "../../patientRecordNav.tsx";
+import { patientAccountLabel } from "../../../../utils/patientAccountLabel";
 import {
   EMAIL_ABSENCE_OPTIONS,
   type AbsenceReason,
@@ -53,7 +55,7 @@ import { RecordPracticeBar, RecordPracticeProvider, isRecordReadingPath } from "
 import { isOrglessPatientsHost } from "../../../../utils/hostedMount";
 import { onViewerChange, viewerEpoch } from "../../../../utils/writeThroughHold";
 import { flagLoadNotice } from "./flagLoadNotice";
-import { openVisitState } from '../../ClinicianOverviewPage/openVisitState';
+import { isChartFromBoard, openVisitState } from '../../ClinicianOverviewPage/openVisitState';
 
 interface NewPatientFormData {
   email: string;
@@ -117,7 +119,7 @@ const PatientPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const { currentUser, userRole, USER_ROLES, wpOrganization } =
+  const { currentUser, userRole, USER_ROLES, wpOrganization, actingAs } =
     useAuthServiceContext();
   const { activeWorkspace } = useStaffPermissionServiceContext();
   const {
@@ -213,7 +215,8 @@ const PatientPage = () => {
   // The insurance deck draws the page on the paper: its own title row with Add insurance beside it, no
   // shell card and no browse row. CoverageListPage titles itself on this path.
   const isOwnInsurance = isPatient && isInsurance;
-  // Family health history sits under My Profile in the deck: its own title, no record browse row.
+  // Family health history has its own title and layout.
+  const isRecordProfile = location.pathname === "/dashboard/patient/profile";
   const isFamilyHistory = location.pathname.startsWith(FAMILY_HISTORY_PATH);
   // / B20 - the record page's own title, from the nav's authored label. `undefined` on the
   // index route (which IS the nav) and anywhere the nav offers no destination, so no heading renders
@@ -230,6 +233,11 @@ const PatientPage = () => {
       ? `/dashboard/encounters/${encounterStateId}/patients/${id}`
       : `/dashboard/patients/${id}`
     : undefined;
+  const boardChart = useRef<string>();
+  // The chart stays open across its sections, even when a section link has no router state.
+  if (isChartFromBoard(location.state, id)) boardChart.current = staffPatientBasePath;
+  else if (boardChart.current !== staffPatientBasePath) boardChart.current = undefined;
+  const backToBoard = Boolean(boardChart.current);
   const isPractitionerWorkspace = activeWorkspace === USER_ROLES.PRACTITIONER;
   // Practitioner: full chart + management. Receptionist/other staff: lean + Management (reach Encounters).
   const staffPatientSections: PatientNavSection[] = isPractitionerWorkspace
@@ -320,7 +328,7 @@ const PatientPage = () => {
 
       setLoading(true);
       try {
-        const fhirPatient: Patient = await fetchPatient(id);
+        const fhirPatient: Patient = await fetchPatient(id, false, undefined, true);
 
         setPatientState(fhirPatient);
       } catch (error) {
@@ -668,9 +676,11 @@ const PatientPage = () => {
     <div className="space-y-3">
 
       {!isPatient && (
-        <AppHeader showBackButton={true} onBack={encounterStateId && id
-          ? () => navigate('/dashboard/overview', { state: openVisitState(encounterStateId, id) })
-          : undefined}>
+        <AppHeader showBackButton={true} onBack={backToBoard
+          ? () => navigate('/dashboard/overview')
+          : encounterStateId && id
+            ? () => navigate('/dashboard/overview', { state: openVisitState(encounterStateId, id) })
+            : undefined}>
 
           {staffPatientBasePath && (
             <button
@@ -705,7 +715,7 @@ const PatientPage = () => {
 
       {/* Patient header. The Medicines heading stays above
           both columns, like the other patient page titles. */}
-      {isPatient && !isCarePlans && !isInsurance && (
+      {isPatient && !isCarePlans && !isInsurance && !isRecordProfile && (
         <>
           {/* <Flex align="center" justify="space-between">
             <FlexItem>
@@ -757,7 +767,11 @@ const PatientPage = () => {
                     afternoon and neither could see the other — post to the patient-portal pair log
                     before touching it again. */}
                 <h1 className="ahr-view-title">
-                  {isTasks ? "My Tasks" : isMedications ? "Medicines" : isInsurance ? "Insurance" : isFamilyHistory ? "Family health history" : <>My Visits &amp; Results</>}
+                  {isTasks ? PATIENT_PAGE_LABELS.tasks
+                    : isMedications ? PATIENT_PAGE_LABELS.medicines
+                    : isInsurance ? PATIENT_PAGE_LABELS.insurance
+                    : isFamilyHistory ? PATIENT_PAGE_LABELS["family-history"]
+                    : patientAccountLabel(PATIENT_PAGE_LABELS["my-records"], actingAs)}
                 </h1>
                 {isRecordIndex && <RecordImportLink />}
               </div>
@@ -874,7 +888,7 @@ const PatientPage = () => {
                       cohort. Collapsed here because the page below is what the patient came for; on
                       the chart's index route the same component renders open as the landing surface
                       (see `renderPatientRoutes` in App.tsx). */}
-                  {isPatient && !isRecordIndex && !isRecordStream && !isTasks && !isMedications && !isCarePlans && !isFamilyHistory && !isInsurance && <PatientRecordNav variant="browse" />}
+                  {isPatient && !isRecordIndex && !isRecordStream && !isTasks && !isMedications && !isCarePlans && !isFamilyHistory && !isInsurance && !isRecordProfile && <PatientRecordNav variant="browse" />}
                   {/* CARD 240 / B20 — THE PAGE SAYS WHAT IT IS. Ten of the fifteen record sections
                       render no heading of their own, so eleven pages announced only "My Records" to a
                       screen reader: someone navigating by heading heard the shell's title and could not
@@ -891,7 +905,7 @@ const PatientPage = () => {
                       each renders its own heading. Without this, Goals printed 'Goals' here and then
                       'Goals' again as its own title, one line apart. */}
                   {isPatient && !isMedications && !isCarePlans && !isFamilyHistory && !isInsurance && !isRecordStream && recordPageTitle && (
-                    <h3 className="mb-2 text-lg font-bold">{recordPageTitle}</h3>
+                    <h3 className="mb-2 text-lg font-bold">{patientAccountLabel(recordPageTitle, actingAs)}</h3>
                   )}
                   <Outlet />
                 </CardContent>

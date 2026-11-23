@@ -3,7 +3,7 @@ import { visitWhen, type AppointmentStartOf } from './visitWhen';
 import { observationBodySite, withObservationSite } from './observationBodySite';
 import { conditionKindWords } from "./conditionKind";
 import { isDateNotGiven } from "./placeholderDate";
-import { createdAtOrganization } from "./createdAtOrganization";
+import { createdAtOrganization, createdAtOrganizationReference } from "./createdAtOrganization";
 import { readReportText } from "./reportText";
 import { WITHDRAWN_RESULT_TEXT, withheldText } from "./returnedPublication";
 import { medicationNameOf } from "./medicationName";
@@ -69,11 +69,15 @@ export interface RecordEvent {
     lead?: string;
     /** The rest of the bold line. "Dr. Practitioner One" - "4 results" - "Metformin 1000mg". */
     title: string;
+    /** A recorded medicine name, separate from the fallback title for unnamed orders. */
+    medicineName?: string;
     /** The quieter line under it. "Annual physical" - "All in your usual range". */
     detail?: string;
     /** Which practice this came from. Always carried - see `practiceIsWorthShowing`. */
     organizationName?: string;
     organizationId?: string;
+    /** The reference behind a visit's practice, retained for its name lookup. */
+    organizationReference?: string;
     /** Where the row goes. Undefined means the event has nothing to open yet. */
     to?: string;
     /**
@@ -423,23 +427,28 @@ const encounterReason = (encounter: Encounter): string | undefined =>
  */
 export { visitWhen };
 
-export const visitEvent = (encounter: Encounter, startOf?: AppointmentStartOf): RecordEvent => ({
-    id: `Encounter/${encounter.id}`,
-    kind: "visit",
-    when: visitWhen(encounter, startOf),
-    // EMPTY, NOT "Visit". The ROW already opens the sentence with the kind word, so a fallback
-    // here renders **"Visit - Visit"** - thirteen rows of it on the first record this was walked
-    // against. The module's own test asserted the fallback and so agreed with the bug.
-    title: encounterPractitioner(encounter)?.display?.trim() ?? "",
-    detail: encounterReason(encounter),
-    ...practiceOf(encounter, encounter.serviceProvider),
-    ...clinicianOf(encounterPractitioner(encounter)),
-    about: subjectsOf(
-        (encounter.diagnosis ?? []).map((entry) => entry.condition),
-        (encounter.reasonCode ?? []).map((reason) => reason.text),
-    ),
-    to: encounter.id ? `/dashboard/patient/visit/${encounter.id}` : undefined,
-});
+export const visitEvent = (encounter: Encounter, startOf?: AppointmentStartOf): RecordEvent => {
+    const provider = encounter.serviceProvider;
+    const reference = referenceTypeOf(provider) === "Organization"
+        ? provider?.reference
+        : createdAtOrganizationReference(encounter)?.reference;
+    return {
+        id: `Encounter/${encounter.id}`,
+        kind: "visit",
+        when: visitWhen(encounter, startOf),
+        // The row already says "Visit", so the title can stay empty when the clinician has no display name.
+        title: encounterPractitioner(encounter)?.display?.trim() ?? "",
+        detail: encounterReason(encounter),
+        ...practiceOf(encounter, provider),
+        ...(reference && { organizationReference: reference }),
+        ...clinicianOf(encounterPractitioner(encounter)),
+        about: subjectsOf(
+            (encounter.diagnosis ?? []).map((entry) => entry.condition),
+            (encounter.reasonCode ?? []).map((reason) => reason.text),
+        ),
+        to: encounter.id ? `/dashboard/patient/visit/${encounter.id}` : undefined,
+    };
+};
 
 /**
  * A COURSE OF CARE - an `EpisodeOfCare`, which is a run of treatment for one thing rather than a
@@ -507,27 +516,30 @@ export const resultsEvent = (
  * A prescription. `authoredOn` rather than a period: a prescription is written on a day, and the day
  * it was written is the one a patient is looking for.
  */
-export const prescriptionEvent = (request: MedicationRequest): RecordEvent => ({
-    id: `MedicationRequest/${request.id}`,
-    // An imported order keeps its own kind and the Prescriptions filter includes it (patientRecordFacets); an imported
-    // proposal, plan or option is never a prescription, and its row says what the other system recorded.
-    // An instruction not to take a medicine is never counted as a prescription to take it, and its row says so.
-    kind: !isFromAnotherHealthSystem(request) ? "prescription"
-        : isFormalOrder(request.intent) && request.doNotPerform !== true ? "imported-medication" : "outside-medicine",
-    ...(request.doNotPerform === true
-        ? { lead: isFromAnotherHealthSystem(request) ? "Instruction from another health system not to take this" : "Instruction not to take this" }
-        : isFromAnotherHealthSystem(request) ? { lead: importedRequestWord(request.intent) } : {}),
-    when: request.authoredOn,
-    title: medicationNameOf(request) ?? unnamedRequest(request),
-    detail: [request.dosageInstruction?.[0]?.text?.trim(), addedByWords(request)].filter(Boolean).join(" · ") || undefined,
-    ...(isFromAnotherHealthSystem(request) ? {} : { ...practiceOf(request, request.requester), ...clinicianOf(request.requester) }),
-    about: subjectsOf(
-        request.reasonReference ?? [],
-        (request.reasonCode ?? []).map((reason) => reason.text),
-    ),
-    // An imported request opens on its own page, which names where it came from.
-    to: isFromAnotherHealthSystem(request) && request.id ? `/dashboard/patient/medications/medication-requests/${request.id}` : undefined,
-});
+export const prescriptionEvent = (request: MedicationRequest): RecordEvent => {
+    const imported = isFromAnotherHealthSystem(request);
+    const medicineName = medicationNameOf(request);
+    return {
+        id: `MedicationRequest/${request.id}`,
+        // Imported plans, options and instructions not to take a medicine are not prescriptions.
+        kind: !imported ? "prescription"
+            : isFormalOrder(request.intent) && request.doNotPerform !== true ? "imported-medication" : "outside-medicine",
+        ...(request.doNotPerform === true
+            ? { lead: imported ? "Instruction from another health system not to take this" : "Instruction not to take this" }
+            : imported ? { lead: importedRequestWord(request.intent) } : {}),
+        when: request.authoredOn,
+        title: medicineName ?? unnamedRequest(request),
+        ...(medicineName ? { medicineName } : {}),
+        detail: [request.dosageInstruction?.[0]?.text?.trim(), addedByWords(request)].filter(Boolean).join(" · ") || undefined,
+        ...(imported ? {} : { ...practiceOf(request, request.requester), ...clinicianOf(request.requester) }),
+        about: subjectsOf(
+            request.reasonReference ?? [],
+            (request.reasonCode ?? []).map((reason) => reason.text),
+        ),
+        // An imported request opens on its own page, which names where it came from.
+        to: imported && request.id ? `/dashboard/patient/medications/medication-requests/${request.id}` : undefined,
+    };
+};
 
 /** A practice that brought a record in from another health system is named as who brought it in, never as its author. */
 const addedByWords = (resource: Parameters<typeof createdAtOrganization>[0]): string | undefined => {

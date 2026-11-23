@@ -27,8 +27,8 @@ export function staffSandboxMode(roles: PractitionerRole[]) {
         const fields = (role.extension ?? []).filter(field => field.url === STAFF_SANDBOX_MODE_EXTENSION);
         return fields.length === 1 && fields[0].valueBoolean === true && fields[0].extension === undefined
             && !Object.keys(fields[0]).some(key => key.startsWith('value') && key !== 'valueBoolean');
-    }), reason: contractor ? 'Contractor staff always have Sandbox Mode.' : leadership
-        ? 'Administrators, HR and Platform Managers always have Sandbox Mode.' : undefined };
+    }), reason: contractor ? 'Always on for contractor staff.' : leadership
+        ? 'Always on for administrators, HR and platform managers.' : undefined };
 }
 export const setStaffSandboxMode = (role: PractitionerRole, enabled: boolean): PractitionerRole => ({ ...role,
     extension: [...(role.extension ?? []).filter(field => field.url !== STAFF_SANDBOX_MODE_EXTENSION),

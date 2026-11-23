@@ -24,6 +24,7 @@ import { compareVersions, viewerEpoch } from '../../../utils/writeThroughHold';
 import { useScopeLifetime } from '../../../hooks/useScopeLifetime';
 import { InvoiceDetailDialog } from './InvoiceDetailDialog';
 import { useRereadOnReturn } from '../../../hooks/useRereadOnReturn';
+import InsuranceUsageSection from './InsuranceUsageSection';
 
 // Unpack a Bundle's resources - the server org-scopes the search, so every entry is an in-scope Invoice.
 const unpack = (bundle: { entry?: { resource?: Invoice }[] }): Invoice[] =>
@@ -167,9 +168,15 @@ const BillingOverviewPage = () => {
         <div>
             <div className="flex items-center justify-between">
                 <h1 className="ak-page-title">Overview</h1>
+                {canManage('billing') && (
+                    <button type="button" className="btn btn-blue" onClick={() => navigate('/dashboard/billing/invoices?finished-visit=1')}>
+                        Bill a finished visit
+                    </button>
+                )}
             </div>
 
             <div className="ak-page-body billing-overview">
+            <InsuranceUsageSection />
             {loading ? (
                 <p className="ak-status-line">Loading billing overview…</p>
             ) : error ? (

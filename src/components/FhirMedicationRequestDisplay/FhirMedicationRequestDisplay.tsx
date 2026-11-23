@@ -253,7 +253,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     }
                   />
                   <Row
-                    when={medicationRequest.recorder}
+                    when={(imported ? medicationSourcePerson(medicationRequest.recorder) : medicationRequest.recorder)?.display?.trim()}
                     label="Recorded by"
                     value={
                       <FhirReferenceDisplay
@@ -493,7 +493,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     />
                     <Row
                       when={dispenseRequest?.numberOfRepeatsAllowed}
-                      label="Number of refills authorized"
+                      label="Refills"
                       value={
                         dispenseRequest?.numberOfRepeatsAllowed !== undefined
                           ? dispenseRequest.numberOfRepeatsAllowed.toString()
@@ -503,7 +503,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     />
                     <Row
                       when={dispenseRequest?.validityPeriod}
-                      label="Dates the prescription is valid"
+                      label="Valid from and to"
                       value={
                         <FhirPeriodDisplay
                           period={dispenseRequest?.validityPeriod}
@@ -512,7 +512,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     />
                     <Row
                       when={dispenseRequest?.initialFill?.quantity}
-                      label="Initial fill quantity"
+                      label="First fill quantity"
                       value={
                         <FhirQuantityDisplay
                           quantity={dispenseRequest?.initialFill?.quantity}
@@ -521,7 +521,7 @@ export const FhirMedicationRequestDisplay: React.FC<
                     />
                     <Row
                       when={dispenseRequest?.initialFill?.duration}
-                      label="Initial fill duration"
+                      label="First fill length"
                       value={
                         <FhirQuantityDisplay
                           quantity={dispenseRequest?.initialFill?.duration}

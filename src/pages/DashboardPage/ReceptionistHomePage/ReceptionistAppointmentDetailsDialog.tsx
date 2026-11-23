@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { UIEvent } from "react";
-import { Appointment, Task } from "fhir/r4";
+import type { Appointment, Encounter, Task } from "fhir/r4";
 import { formatPreferredAvailability } from "../../../utils/appointmentAvailabilityPreference";
+import { isFileableDate } from "../../../utils/dateUtils";
 import { bookingReasonOf } from '../../../utils/pastAppointmentBand';
+import { endedBookingWords, hasUnstartedVisitRecord, visitState } from "../../../utils/visitState";
 import { staffMayCancel } from '../../../utils/appointmentCancellation';
+import { DESK_TASK_STATUS_UNCONFIRMED, isDeskTaskStatusUnconfirmed } from "../../../utils/deskDiagnosticTasks";
 import {
   CircleAlert,
   CircleCheck,
@@ -43,15 +46,19 @@ import RecordAuthorizationDialog from "../../../components/RecordAuthorizationDi
 import { ORG_AGREEMENT_ORDER } from "../../../components/OrgAgreements/orgAgreements";
 import {
   AKASHIC_TASK_STATUS_REASON_SYSTEM,
+  formatCustomTaskDueDate,
   getAkashicTaskKind,
   getCustomTaskDueDisplay,
   getCustomTaskDueMode,
+  getTaskAppointmentId,
   isCustomTask,
   PATIENT_UNABLE_TO_COMPLETE_CODE,
 } from "../../../services/TaskService.tsx";
 import { getAppointmentLocationName } from "../../../utils/appointmentLocation.ts";
 import { resolveBookingTimeZone, viewerZoneLabelFor } from "../../../utils/practiceTimezone.ts";
 import { useAuthServiceContext } from "../../../services";
+import { useOptionalStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
+import { hostPractitionerOf } from "../../../utils/booking/busyTimes";
 import { useFhirLocations, useFhirPractitioners } from "../../../hooks";
 import {
   appointmentPatientId,
@@ -66,6 +73,7 @@ import {
   getReceptionistAppointmentStatus,
   getReceptionistAppointmentStatusLabel,
   isCancelledStatusChange,
+  isCheckInStatus,
   noShowUnavailableReason,
   RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS,
 } from "./receptionistAppointmentStatus.ts";
@@ -79,6 +87,7 @@ interface ReceptionistAppointmentDetailsDialogProps {
   open: boolean;
   initialCancel?: boolean;
   appointment?: Appointment;
+  visitStatus?: Encounter['status'];
   /**
  * HANDED DOWN FROM THE BOARD, not resolved again here. done-when 4: a row that names its
  * patient must not open a dialog that does not - and the only way to guarantee that is for both to
@@ -86,6 +95,8 @@ interface ReceptionistAppointmentDetailsDialogProps {
  */
   patientNames: PatientNameResolution;
   tasks: Task[];
+  /** The patient's other tasks, which the board row also counts. */
+  otherTasks?: Task[];
   tasksLoading: boolean;
   taskError?: string;
   onRetryTasks?: () => void;
@@ -107,6 +118,7 @@ interface ReceptionistAppointmentDetailsDialogProps {
   onReloadStatus?: () => void;
   /** What the last saved status change left unfinished on the schedule; the change itself was saved. */
   statusNote?: string[];
+  editNotice?: string;
   highlightStatus?: boolean;
   onOpenChange: (open: boolean) => void;
   onEdit: () => void;
@@ -143,7 +155,7 @@ interface ReceptionistAppointmentDetailsDialogProps {
   };
 }
 
-type TaskDisplayStatus = "complete" | "incomplete" | "unable" | "cancelled";
+type TaskDisplayStatus = "complete" | "incomplete" | "unable" | "cancelled" | "unconfirmed";
 
 type AppointmentHistoryTab = "upcoming" | "past";
 type AppointmentTimelineStatus =
@@ -358,6 +370,7 @@ const isUnableToCompleteTask = (task: Task) =>
   ) || Boolean(task.statusReason?.text?.trim()));
 
 const getTaskDisplayStatus = (task: Task): TaskDisplayStatus => {
+  if (isDeskTaskStatusUnconfirmed(task)) return "unconfirmed";
   if (task.status === "completed") return "complete";
   if (task.status === "cancelled") return "cancelled";
   if (isUnableToCompleteTask(task)) return "unable";
@@ -365,6 +378,7 @@ const getTaskDisplayStatus = (task: Task): TaskDisplayStatus => {
 };
 
 const getTaskStatusLabel = (status: TaskDisplayStatus) => {
+  if (status === "unconfirmed") return DESK_TASK_STATUS_UNCONFIRMED;
   if (status === "complete") return "Complete";
   if (status === "unable") return "Unable to complete";
   if (status === "cancelled") return "Cancelled";
@@ -396,7 +410,7 @@ const getTaskTypeLabel = (task: Task) => {
   return "Task";
 };
 
-const getTaskDueDisplay = (task: Task) => {
+const getVisitTaskDueDisplay = (task: Task) => {
   if (!isCustomTask(task)) {
     return "Due for this appointment";
   }
@@ -415,7 +429,19 @@ const getTaskDueDisplay = (task: Task) => {
     return "Assigned to this specific appointment";
   }
 
-  return getCustomTaskDueDisplay(task);
+  const deadline = task.restriction?.period?.end;
+  return deadline && !isFileableDate(deadline) ? undefined : getCustomTaskDueDisplay(task);
+};
+
+const getOtherTaskDueDisplay = (task: Task, appointments: Appointment[], currentVisitId?: string) => {
+  const linkedId = getTaskAppointmentId(task);
+  const linkedVisit = linkedId && linkedId !== currentVisitId
+    ? appointments.find((visit) => visit.id === linkedId)
+    : undefined;
+  if (linkedVisit?.status === "cancelled" || linkedVisit?.status === "entered-in-error") return undefined;
+
+  const due = [linkedVisit?.start, task.restriction?.period?.end].find(isFileableDate);
+  return due ? `Due by: ${formatCustomTaskDueDate(due)}` : undefined;
 };
 
 const TaskStatusIcon = ({ status }: { status: TaskDisplayStatus }) => {
@@ -428,8 +454,10 @@ export default function ReceptionistAppointmentDetailsDialog({
   open,
   initialCancel = false,
   appointment,
+  visitStatus,
   patientNames,
   tasks,
+  otherTasks = [],
   tasksLoading,
   taskError,
   onRetryTasks,
@@ -446,6 +474,7 @@ export default function ReceptionistAppointmentDetailsDialog({
   statusStale = false,
   onReloadStatus,
   statusNote,
+  editNotice,
   highlightStatus = false,
   onOpenChange,
   onEdit,
@@ -457,11 +486,29 @@ export default function ReceptionistAppointmentDetailsDialog({
   cancelledResave,
 }: ReceptionistAppointmentDetailsDialogProps) {
   // For deciding whether these times need a timezone label - see zoneLabelFor below.
-  const { wpOrganization } = useAuthServiceContext();
+  const { wpOrganization, currentUser } = useAuthServiceContext();
+  const permissions = useOptionalStaffPermissionServiceContext();
   const { locationsList } = useFhirLocations();
   // The practitioner half needs no fetch - the reference resolves against records this page already
   // loads. The PATIENT half is a PROP, not a hook here; see the note on it.
   const { practitionersList } = useFhirPractitioners();
+  // The visit's collaboration invitation is the host's, or staff who manage every schedule act for them, as the server
+  // allows; anyone else is not asked for it.
+  const practitionerOfRole = useMemo(() => {
+    const byRole = new Map<string, string>();
+    for (const { roles } of practitionersList) {
+      for (const role of roles) {
+        const practitionerId = role.practitioner?.reference?.match(/^Practitioner\/(.+)$/)?.[1];
+        if (role.id && practitionerId) byRole.set(role.id, practitionerId);
+      }
+    }
+    return (roleId: string) => byRole.get(roleId);
+  }, [practitionersList]);
+  // A visit without one clear host is refused for everyone, managers included.
+  const host = hostPractitionerOf(appointment, practitionerOfRole);
+  const mayActOnInvitation = Boolean(host) && (
+    (Boolean(permissions?.canManage("schedules")) && permissions?.schedulesScope === "all")
+    || host === currentUser?.fhir?.id);
 
   // Each visit names the viewer's clock at its own instant, including historical visits.
   const zoneLabelFor = (appt: Appointment | undefined): string | null => {
@@ -653,15 +700,68 @@ export default function ReceptionistAppointmentDetailsDialog({
   const hasSlot = Boolean(
     appointment.slot?.some((s) => s.reference?.startsWith("Slot/")),
   );
+  const cancelled = appointment.status === "cancelled";
+  const needsChecking = cancelled && visitState(appointment.status, visitStatus) === "needs-checking";
+  const canCloseVisitRecords = cancelled && hasUnstartedVisitRecord(visitStatus);
   const receptionistStatus = getReceptionistAppointmentStatus(appointment);
   const lastSavedLabel = getReceptionistAppointmentStatusLabel(appointment);
-  const completedTaskCount = tasks.filter((task) => task.status === "completed").length;
+  // The card lists every task the board row counts, so the two counts are one number.
+  const listedTasks = [...tasks, ...otherTasks];
+  const completedTaskCount = listedTasks.filter((task) => task.status === "completed").length;
+  const confirmedTaskCount = listedTasks.filter(task => !isDeskTaskStatusUnconfirmed(task)).length;
+  // One row per task. Only a task of THIS visit is "not due here" because the visit was cancelled.
+  const renderTask = (task: Task, index: number, thisVisit: boolean) => {
+    const displayStatus = getTaskDisplayStatus(task);
+    const taskType = getTaskTypeLabel(task);
+    // A voided task is no longer due; the server says why.
+    const due = displayStatus === "unconfirmed" ? undefined
+      : displayStatus === "cancelled" ? task.statusReason?.text?.trim() || "No longer needed"
+      : thisVisit && cancelled && displayStatus !== "complete" ? "Not due here: this visit was cancelled"
+      : thisVisit ? getVisitTaskDueDisplay(task)
+      : getOtherTaskDueDisplay(task, patientAppointments, appointment.id);
+
+    return (
+      <article key={task.id || `${taskType}-${index}`} className="ahr-receptionist-appointment-task">
+        <div className="ahr-receptionist-appointment-task__icon" aria-hidden="true">
+          {taskType === "Questionnaire" ? <FileText size={17} /> : <ClipboardList size={17} />}
+        </div>
+
+        <div className="ahr-receptionist-appointment-task__content">
+          <div className="ahr-receptionist-appointment-task__top-row">
+            <div>
+              <span className="ahr-receptionist-appointment-task__type">{taskType}</span>
+              <h5>{getTaskTitle(task)}</h5>
+              {customTaskTitle(task) && task.description?.trim() && (
+                <p className="ahr-receptionist-appointment-task__instructions text-sm">
+                  {task.description.trim()}
+                </p>
+              )}
+            </div>
+
+            <span className={`ahr-receptionist-modal-status ahr-receptionist-modal-status--${displayStatus}`}>
+              <TaskStatusIcon status={displayStatus} />
+              {getTaskStatusLabel(displayStatus)}
+            </span>
+          </div>
+
+          {due && <div className="ahr-receptionist-appointment-task__due">{due}</div>}
+
+          {displayStatus === "unable" && (
+            <div className="ahr-receptionist-appointment-task__unable-reason">
+              <strong>Patient explanation</strong>
+              <p>{task.statusReason?.text?.trim() || "No explanation was provided."}</p>
+            </div>
+          )}
+        </div>
+      </article>
+    );
+  };
   const otherAppointmentCount = upcomingAppointments.length + pastAppointments.length;
   const firstName = patient.split(/\s+/)[0] || patient;
   const requestedLabel = requestedStatus
     ? RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS.find((option) => option.value === requestedStatus)?.label ?? requestedStatus
     : undefined;
-  const requestedIsCheckIn = requestedStatus === "arrived-on-time" || requestedStatus === "arrived-late";
+  const requestedIsCheckIn = isCheckInStatus(requestedStatus);
   // The overlay focuses on the one change in flight, or on the one that definitely failed, as drawn.
   const view: "saving" | "failed" | "details" =
     statusUpdating && requestedStatus && !statusUnknown
@@ -670,8 +770,8 @@ export default function ReceptionistAppointmentDetailsDialog({
         ? "failed"
         : "details";
 
-  const statusSelect = (value: string, disabled: boolean, label: string) => appointment.status === "cancelled" ? (
-    <p className="ahr-rx__note">Cancelled</p>
+  const statusSelect = (value: string, disabled: boolean, label: string) => cancelled ? (
+    <p className="ahr-rx__note" role="status">{needsChecking ? "Seen, but " + endedBookingWords(appointment.status) : "Cancelled"}</p>
   ) : (
     <Select
       value={value}
@@ -694,15 +794,16 @@ export default function ReceptionistAppointmentDetailsDialog({
           {RECEPTIONIST_APPOINTMENT_STATUS_OPTIONS.map((option) => {
             // The refusal is shown ON the option rather than by removing it: No Show waits on the clock,
             // the statuses that begin care wait on the agreements.
-            const unavailable =
-              option.value === "noshow"
+            // The status it already has is a fact, not a choice, so it never carries a timing hint.
+            const unavailable = option.value === value ? undefined
+              : option.value === "noshow"
                 ? noShowUnavailableReason(appointment)
                 : arrivalDayUnavailableReason(appointment, option.value, visitTimeZone)
                   ?? careUnavailableReason(appointment, option.value, agreements);
 
             return (
               <SelectItem key={option.value} value={option.value} disabled={Boolean(unavailable)}>
-                {unavailable ? `${option.label} — ${unavailable}` : option.label}
+                {unavailable ? `${option.label} (${unavailable})` : option.label}
               </SelectItem>
             );
           })}
@@ -745,7 +846,7 @@ export default function ReceptionistAppointmentDetailsDialog({
       )
     : null;
 
-  const resaveAction = appointment.status === "cancelled" && cancelledResave ? (
+  const resaveAction = canCloseVisitRecords && cancelledResave ? (
     <button
       type="button"
       className="btn btn-blue-ghost-sm"
@@ -844,7 +945,7 @@ export default function ReceptionistAppointmentDetailsDialog({
     <div className="ak-notice ahr-rx__alert" role="alertdialog" aria-label="Cancel this visit?">
       <div>
         <p className="ahr-rx__alert-title">Cancel this visit?</p>
-        <p className="ahr-rx__alert-text">{firstName} is told by email, and a cancelled visit cannot be changed back. Who asked to cancel?</p>
+        <p className="ahr-rx__alert-text">The patient may receive a cancellation email. This visit cannot be restored after cancellation. Who asked to cancel?</p>
         <div className="flex flex-wrap gap-2 mt-2">
           <button type="button" className="btn btn-red-sm" onClick={() => { setConfirmingCancel(false); onStatusChange("cancelled", "patient"); }}>
             The patient
@@ -890,9 +991,16 @@ export default function ReceptionistAppointmentDetailsDialog({
         <div role="status" className="ahr-rx__note" data-testid="appointment-status-note">
           {statusNote.map((line) => <p key={line}>{line}</p>)}
         </div>
-      ) : appointment.status === "cancelled" ? <CancelledAppointmentNotice /> : (
+      ) : cancelled ? (!needsChecking && <CancelledAppointmentNotice />) : (
         <p className="ahr-rx__note ahr-receptionist-appointment-status-field__hint">
           Your choice saves right away, except Cancelled, which asks first. The board updates once it is saved.
+        </p>
+      )}
+      {needsChecking && (
+        <p className="ahr-rx__note">
+          {visitStatus === "finished"
+            ? "The appointment was cancelled, and care was recorded. Check with the clinician if you need to follow up."
+            : "The appointment was cancelled, and care is still in progress. The clinician can finish the visit."}
         </p>
       )}
     </div>
@@ -917,6 +1025,7 @@ export default function ReceptionistAppointmentDetailsDialog({
         </DialogHeader>
 
         <div className="ahr-rx__body" onScroll={handleDialogBodyScroll}>
+          {editNotice && <p className="ak-notice ak-notice--success" role="status">{editNotice}</p>}
           <dl className="ahr-rx__facts">
             {reasonText && <div>
               <dt>Reason for booking</dt>
@@ -958,7 +1067,8 @@ export default function ReceptionistAppointmentDetailsDialog({
             <div className="ahr-rx__field">
               <span className="ak-label ahr-rx__label">Appointment status</span>
               {statusSelect(requestedStatus ?? receptionistStatus, true, "Appointment status")}
-              <p className="ahr-rx__updating" role="status">Saving…</p>
+              <p className="ahr-rx__updating" role="status">{requestedIsCheckIn ? "Checking in…" : "Saving…"}</p>
+              {requestedIsCheckIn && <p className="ahr-rx__note">Last saved status: {lastSavedLabel}.</p>}
             </div>
           )}
 
@@ -1022,9 +1132,11 @@ export default function ReceptionistAppointmentDetailsDialog({
                   </div>
                 </section>
               )}
-              {appointment.status === "cancelled" && cancelledResave && (
+              {cancelled && cancelledResave && Boolean(canCloseVisitRecords || cancelledResave.saving || cancelledResave.error
+                || cancelledResave.note?.length || cancelledResave.visitRecordLine) && (
                 <section className="ahr-rx__section" aria-labelledby="appointment-resave-heading">
                   <h4 id="appointment-resave-heading" className="ahr-rx__heading">Visit records</h4>
+                  {cancelledResave.saving && !canCloseVisitRecords && <p role="status" className="ahr-rx__note">Saving…</p>}
                   {cancelledResave.error
                     ? alert(
                       "Could not save the visit again",
@@ -1037,8 +1149,8 @@ export default function ReceptionistAppointmentDetailsDialog({
                       <div role="status" className="ahr-rx__note" data-testid="cancelled-resave-note">
                         {cancelledResave.note.map((line) => <p key={line}>{line}</p>)}
                       </div>
-                    ) : !cancelledResave.visitRecordLine && (
-                      <p className="ahr-rx__note">Only needed if this cancelled visit still shows as open somewhere, such as on the board. Close leftover visit records, below, closes it.</p>
+                    ) : canCloseVisitRecords && !cancelledResave.visitRecordLine && (
+                      <p className="ahr-rx__note">A visit record is still open, and care has not started. Close the unused record here.</p>
                     )}
                   {cancelledResave.visitRecordLine && (
                     <p role="alert" className="ahr-rx__note" data-testid="cancelled-resave-visit-record">{cancelledResave.visitRecordLine}</p>
@@ -1075,9 +1187,10 @@ export default function ReceptionistAppointmentDetailsDialog({
 
               <section className="ahr-rx__section" aria-labelledby="appointment-tasks-heading">
                 <h4 id="appointment-tasks-heading" className="ahr-rx__heading">
-                  Assigned tasks
-                  {tasks.length > 0 && (
-                    <span className="ahr-rx__count">{completedTaskCount} of {tasks.length} complete</span>
+                  Patient tasks
+                  {confirmedTaskCount > 0 && (
+                    // The count covers every task listed below, this visit's and the patient's others, as the board does.
+                    <span className="ahr-rx__count">{completedTaskCount} of {confirmedTaskCount}{confirmedTaskCount < listedTasks.length ? " checked tasks" : ""} complete for this patient</span>
                   )}
                 </h4>
 
@@ -1089,58 +1202,30 @@ export default function ReceptionistAppointmentDetailsDialog({
                 ) : taskError ? (
                   alert("Could not load tasks", taskError,
                     onRetryTasks ? { label: "Retry", onClick: onRetryTasks } : undefined)
-                ) : tasks.length === 0 ? (
-                  <p className="ahr-rx__plain">No outstanding tasks for this visit.</p>
                 ) : (
-                  <div className="ahr-receptionist-appointment-task-list">
-                    {tasks.map((task, index) => {
-                      const displayStatus = getTaskDisplayStatus(task);
-                      const taskType = getTaskTypeLabel(task);
-
-                      return (
-                        <article key={task.id || `${taskType}-${index}`} className="ahr-receptionist-appointment-task">
-                          <div className="ahr-receptionist-appointment-task__icon" aria-hidden="true">
-                            {taskType === "Questionnaire" ? <FileText size={17} /> : <ClipboardList size={17} />}
-                          </div>
-
-                          <div className="ahr-receptionist-appointment-task__content">
-                            <div className="ahr-receptionist-appointment-task__top-row">
-                              <div>
-                                <span className="ahr-receptionist-appointment-task__type">{taskType}</span>
-                                <h5>{getTaskTitle(task)}</h5>
-                                {customTaskTitle(task) && task.description?.trim() && (
-                                  <p className="ahr-receptionist-appointment-task__instructions text-sm">
-                                    {task.description.trim()}
-                                  </p>
-                                )}
-                              </div>
-
-                              <span className={`ahr-receptionist-modal-status ahr-receptionist-modal-status--${displayStatus}`}>
-                                <TaskStatusIcon status={displayStatus} />
-                                {getTaskStatusLabel(displayStatus)}
-                              </span>
-                            </div>
-
-                            <div className="ahr-receptionist-appointment-task__due">
-                              {/* A voided task is no longer due; the server says why (cancelling the visit writes "Appointment cancelled"). */}
-                              {displayStatus === "cancelled"
-                                ? task.statusReason?.text?.trim() || "No longer needed"
-                                : appointment.status === "cancelled" && displayStatus !== "complete"
-                                  ? "Not due here: this visit was cancelled"
-                                  : getTaskDueDisplay(task)}
-                            </div>
-
-                            {displayStatus === "unable" && (
-                              <div className="ahr-receptionist-appointment-task__unable-reason">
-                                <strong>Patient explanation</strong>
-                                <p>{task.statusReason?.text?.trim() || "No explanation was provided."}</p>
-                              </div>
-                            )}
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
+                  <>
+                    {confirmedTaskCount < listedTasks.length && (
+                      <p className="ahr-rx__plain">We could not check some tasks.</p>
+                    )}
+                    {otherTasks.length > 0 && <p className="ak-label ahr-rx__label">For this visit</p>}
+                    {tasks.length === 0 ? (
+                      <p className="ahr-rx__plain">
+                        {otherTasks.length > 0 ? "No tasks are assigned to this visit." : "No outstanding tasks for this visit."}
+                      </p>
+                    ) : (
+                      <div className="ahr-receptionist-appointment-task-list">
+                        {tasks.map((task, index) => renderTask(task, index, true))}
+                      </div>
+                    )}
+                    {otherTasks.length > 0 && (
+                      <>
+                        <p className="ak-label ahr-rx__label">Other tasks for this patient</p>
+                        <div className="ahr-receptionist-appointment-task-list">
+                          {otherTasks.map((task, index) => renderTask(task, index, false))}
+                        </div>
+                      </>
+                    )}
+                  </>
                 )}
               </section>
 
@@ -1155,7 +1240,7 @@ export default function ReceptionistAppointmentDetailsDialog({
                 ))}
 
                 {/* The collaboration team hangs off a saved appointment id. */}
-                {appointment.id && (
+                {appointment.id && mayActOnInvitation && (
                   <section className="ahr-rx__section" aria-labelledby="visit-invitation-heading">
                     <VisitInvitationPanel appointmentId={appointment.id} />
                   </section>

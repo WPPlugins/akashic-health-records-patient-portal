@@ -15,6 +15,7 @@ import { Coding, Questionnaire } from 'fhir/r4';
 import { FormProvider, useForm } from 'react-hook-form';
 import QuestionnairePreview from '../../pages/DashboardPage/QuestionnairesPage/QuestionnairePage/QuestionnairePreview/QuestionnairePreview.tsx';
 import { useNavigate } from 'react-router-dom';
+import { standardQuestionLabel } from '../../utils/standardQuestionLabel';
 
 interface LoincSearchProps {
     label: string;
@@ -303,13 +304,23 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                         ) : (
                             results.length > 0 ? (
                                 <ItemGroup style={{ height: '100%' }} isBordered isSeparated isRounded>
-                                    {results.map((item, index) => (
+                                    {results.map((item, index) => {
+                                        const name = item.display || item.text || '';
+                                        const label = type === 'question' ? standardQuestionLabel(name) : name;
+                                        return (
                                         <Item key={index}>
                                             <Flex justify="space-between" align="center">
                                                 <FlexBlock>
                                                     <Truncate numberOfLines={1}>
-                                                        {item.display || item.text}
+                                                        {label}
                                                     </Truncate>
+                                                    {label !== name && (
+                                                        <details>
+                                                            <summary>Code details</summary>
+                                                            <p>{name}</p>
+                                                            <p>LOINC {item.code}</p>
+                                                        </details>
+                                                    )}
                                                     {/* The answers come with the question, so the author sees them before adding it. */}
                                                     {type === 'question' && item.answerList && item.answerList.length > 0 && (
                                                         <Text as="p" variant="muted">
@@ -344,7 +355,8 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                                                 </FlexItem>
                                             </Flex>
                                         </Item>
-                                    ))}
+                                        );
+                                    })}
                                 </ItemGroup>
                             ) : (
                                 <Flex justify="center" align="center" style={{ padding: '16px 0' }}>

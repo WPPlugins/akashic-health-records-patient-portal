@@ -214,7 +214,7 @@ export const BUILT_IN_WORKSPACE_OPTIONS: StaffWorkspaceOption[] = [
         description: 'Platform-level workspace for shared content and platform operations.',
     },
     {
-        name: 'Permission-based',
+        name: 'Staff tools',
         key: 'Generic',
         description: 'Their profile, plus whatever their role allows.',
     },
@@ -250,7 +250,7 @@ export const BUILT_IN_WORKSPACE_OPTIONS: StaffWorkspaceOption[] = [
         description: 'Imaging orders and their results.',
     },
     {
-        name: 'Records',
+        name: 'Records requests',
         key: 'Records',
         description: 'Records requests to and from your practice.',
     },
@@ -1432,14 +1432,14 @@ const WORKSPACE_DISPLAY_LABELS: Record<StaffWorkspace, string> = {
     [STAFF_WORKSPACES.RECEPTIONIST]: 'Receptionist',
     [STAFF_WORKSPACES.ADMIN]: 'Admin',
     [STAFF_WORKSPACES.PLATFORM_MANAGER]: 'Platform Manager',
-    [STAFF_WORKSPACES.GENERIC]: 'Permission-based',
+    [STAFF_WORKSPACES.GENERIC]: 'Staff tools',
     [STAFF_WORKSPACES.HR]: 'HR',
     [STAFF_WORKSPACES.BILLING]: 'Billing',
     [STAFF_WORKSPACES.MARKETING]: 'Marketing',
     [STAFF_WORKSPACES.REFERRALS]: 'Referrals',
     [STAFF_WORKSPACES.LAB_TECH]: 'Lab technician',
     [STAFF_WORKSPACES.IMAGING_TECH]: 'Imaging technician',
-    [STAFF_WORKSPACES.RECORDS]: 'Records',
+    [STAFF_WORKSPACES.RECORDS]: 'Records requests',
 };
 
 // Takes `string` rather than StaffWorkspace because callers pass raw stored/claim values, so the

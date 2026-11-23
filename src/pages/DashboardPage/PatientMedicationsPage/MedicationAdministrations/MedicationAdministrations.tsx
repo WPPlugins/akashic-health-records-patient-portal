@@ -149,7 +149,7 @@ const MedicationAdministrations = () => {
  record made before the server was ever asked. */
                 attempted={attempted}
                 resourceLabel="medicines given"
-                emptyMessage="No medicines given found."
+                emptyMessage="There is no record of any medicines given."
                 onDismissError={clearError}
             />
 

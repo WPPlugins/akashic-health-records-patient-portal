@@ -1,5 +1,6 @@
 import type { Appointment, Encounter, PractitionerRole } from 'fhir/r4';
 import type { ClinicalTier } from '../../../utils/roleTier';
+import { visitFor, visitState } from '../../../utils/visitState';
 
 // Local copy (keeps this module dependency-free - the receptionist's copy lives in a React-coupled hook file).
 const getAppointmentPatientId = (appointment: Appointment): string | undefined =>
@@ -40,11 +41,12 @@ export const deriveStatus = (_appointment?: Appointment, encounter?: Encounter):
   return 'scheduled';
 };
 
-// A room is not readiness: an arrived patient with a room is Roomed until someone marks them ready.
-export const statusToBucket = (status: QueueStatus, tier: ClinicalTier = 'provider', hasRoom = false): BucketKey => {
+// A room is not readiness: an arrived patient with a room is Roomed until someone marks them ready. Where the
+// practice uses rooms, a patient marked ready without one still waits for a room; elsewhere ready is Prepared.
+export const statusToBucket = (status: QueueStatus, tier: ClinicalTier = 'provider', hasRoom = false, rooming = true): BucketKey => {
   if (tier === 'support') {
     if (status === 'arrived') return hasRoom ? 'roomed' : 'to-room';
-    if (status === 'triaged') return 'roomed';
+    if (status === 'triaged') return hasRoom || !rooming ? 'roomed' : 'to-room';
     if (status === 'in-progress' || status === 'onleave') return 'with-provider';
     if (status === 'finished') return 'seen';
     return 'later';
@@ -158,7 +160,7 @@ export const AWAITING_APPROVAL_STATUSES = new Set<Appointment['status']>([
   'waitlist',
 ]);
 
-const encounterAppointmentIds = (encounter: Encounter): string[] =>
+export const encounterAppointmentIds = (encounter: Encounter): string[] =>
   (encounter.appointment ?? [])
     .map((ref) => ref.reference?.split('/')[1])
     .filter((id): id is string => Boolean(id));
@@ -183,80 +185,46 @@ const appointmentReason = (a?: Appointment): string | undefined =>
 const appointmentPatientName = (a?: Appointment): string | undefined =>
   a?.participant?.find((p) => p.actor?.reference?.startsWith('Patient/'))?.actor?.display;
 
-// Prefer a location tagged physicalType room; fall back to the first location. Returns its display label.
-const encounterRoomLabel = (encounter?: Encounter): string | undefined => {
-  const locations = encounter?.location ?? [];
-  const roomEntry = locations.find((l) => (l.physicalType?.coding ?? []).some((c) => c.code === 'ro')) ?? locations[0];
-  return roomEntry?.location?.display;
-};
+// The visit's active room assignment, named or not. A clinic site is not a room.
+const assignedRoom = (encounter?: Encounter) =>
+  (encounter?.location ?? []).find((l) => (l.status ?? 'active') === 'active'
+    && Boolean(l.location?.reference)
+    && (l.physicalType?.coding ?? []).some((c) => c.code === 'ro'));
+
+/** Whether the visit holds a room: the one rule for the pill, the queue column and the Room action. */
+export const encounterHasRoom = (encounter?: Encounter): boolean => Boolean(assignedRoom(encounter));
+
+const encounterRoomLabel = (encounter?: Encounter): string | undefined => assignedRoom(encounter)?.location?.display;
 
 /**
- * Merge today's appointments + active encounters into one queue. An encounter linked to an
- * appointment (or sharing its patient) collapses into a single item (encounter wins for status).
- * Encounters with no matching appointment still appear (e.g. a walk-in started from the chart).
+ * Merge today's appointments + active encounters into one queue. An encounter joins only the booking it
+ * names, for the same patient (encounter wins for status). Encounters that name no booking on the list
+ * stay their own rows (e.g. a walk-in started from the chart). A cancelled, missed or mistaken booking is
+ * not live work: it leaves the queue, and so does every encounter that names it, even one held locally.
  */
 export const buildQueue = ({
-  appointments, encounters,
-}: { appointments: Appointment[]; encounters: Encounter[] }): QueueItem[] => {
-  const encByApptId = new Map<string, Encounter>();
-  const encByPatientId = new Map<string, Encounter>();
-  for (const enc of encounters) {
-    for (const apptId of encounterAppointmentIds(enc)) encByApptId.set(apptId, enc);
-    const pid = encounterPatientId(enc);
-    if (pid && !encByPatientId.has(pid)) encByPatientId.set(pid, enc);
-  }
-
+  appointments, encounters, endedAppointments = [],
+}: { appointments: Appointment[]; encounters: Encounter[]; endedAppointments?: readonly Appointment[] }): QueueItem[] => {
   const usedEncounterIds = new Set<string>();
   const items: QueueItem[] = [];
+  const isEnded = (appointment: Appointment) => visitState(appointment.status) === 'ended';
+  const endedIds = new Set([...appointments, ...endedAppointments].filter(isEnded)
+    .map((appointment) => appointment.id).filter((id): id is string => Boolean(id)));
+  for (const encounter of encounters) {
+    if (encounter.id && encounterAppointmentIds(encounter).some((id) => endedIds.has(id))) usedEncounterIds.add(encounter.id);
+  }
 
   for (const appointment of appointments) {
     const patientId = getAppointmentPatientId(appointment);
-    if (!patientId) continue;
-    /*
-      AN APPOINTMENT NOBODY HAS APPROVED YET CANNOT HAVE BEEN ATTENDED, so it never borrows an
-      encounter from its patient.
-
-      The by-id link is exact and stays. The fallback beneath it exists so a walk-in started from the
-      chart still collapses onto the patient's appointment when nothing links them - but it matches on
-      the PATIENT alone, so it also attached the patient's one open encounter to every OTHER
-      appointment they hold.
-
-      Measured on the board: a review-mode booking for Friday and a request-only one for Saturday both
-      appeared under "In the rooms" as "with provider", carrying the same 11h 48m as the visit actually
-      in progress that morning - three rows, one encounter, two of them for days that had not happened.
-      And because the bucket is decided before the appointment's own status is consulted, they never
-      reached the awaiting-approval branch that would have put them in Needs you.
-
-      A pending, proposed or waitlisted appointment is by definition one the practice has not yet
-      agreed to. Whatever encounter that patient has open belongs to a different visit.
-    */
-    /*
-      AND AN ENCOUNTER THAT NAMES AN APPOINTMENT ALREADY BELONGS TO ONE, so no other appointment
-      may borrow it - whatever either of their statuses is.
-
-      The guard above fences the appointments the practice has not agreed to yet, which was one way
-      to be holding somebody else's encounter. It is not the only one. Measured 2026-09-07: a video
-      visit booked for 7:00 PM, for a patient whose morning visit was still open, appeared as In
-      progress the moment it was booked, carried that visit's 15h 51m, and OPENED ITS CHART -
-      the morning's note, the morning's diagnosis. Both rows were `booked`, so the status guard
-      never applied.
-
-      A booked row is worse than a pending one, because a pending row is something staff look at
-      and a booked row today is one a clinician opens, documents into and finishes: Finish encounter
-      on the second visit would have finished the first.
-
-      The fallback keeps the case it was written for. A walk-in started from the chart has no
-      appointment on its encounter at all, so it still collapses onto the patient's appointment;
-      only an encounter that has already declared where it belongs is withheld.
-    */
-    const mayBorrowPatientEncounter =
-      !appointment.status || !AWAITING_APPROVAL_STATUSES.has(appointment.status);
-    const patientEncounter = mayBorrowPatientEncounter ? encByPatientId.get(patientId) : undefined;
-    const unclaimed = patientEncounter && encounterAppointmentIds(patientEncounter).length === 0
-      ? patientEncounter
-      : undefined;
-    const encounter = (appointment.id && encByApptId.get(appointment.id)) || unclaimed;
-    if (encounter?.id) usedEncounterIds.add(encounter.id);
+    if (!patientId || isEnded(appointment)) continue;
+    // Only the exact link, for this patient. Matching on the patient alone once put one open visit on
+    // every booking that patient held, and a pending booking cannot have been attended at all.
+    const linked = appointment.id && !AWAITING_APPROVAL_STATUSES.has(appointment.status)
+      ? encounters.filter((encounter) => encounterPatientId(encounter) === patientId
+        && encounterAppointmentIds(encounter).includes(appointment.id as string))
+      : [];
+    linked.forEach((encounter) => { if (encounter.id) usedEncounterIds.add(encounter.id); });
+    const encounter = appointment.id ? visitFor(linked, appointment.id) : undefined;
     const status = deriveStatus(appointment, encounter);
     items.push({
       key: appointment.id ?? encounter?.id ?? patientId,
@@ -322,7 +290,7 @@ export function planEncounterDemotion(
 
 export type EncounterActionKind =
   | 'start' | 'resume' | 'set-onleave' | 'bring-back' | 'finish' | 'open-chart' | 'preview' | 'reopen'
-  | 'room' | 'mark-ready' | 'prepare-video';
+  | 'room' | 'mark-ready' | 'prepare-video' | 'view-encounter';
 
 export interface ActionDescriptor {
   kind: EncounterActionKind;
@@ -388,7 +356,7 @@ export const availableActions = (
         ];
       case 'finished':
         return [
-          { kind: 'open-chart', label: 'View encounter', variant: 'outline', primary: true },
+          { kind: 'view-encounter', label: 'View visit', variant: 'outline', primary: true },
         ];
       default:
         return [];
@@ -407,22 +375,22 @@ export const availableActions = (
     case 'in-progress':
       return [
         { kind: 'resume', label: 'Resume documentation', variant: 'primary', primary: true },
-        { kind: 'set-onleave', label: 'Set on-leave', variant: 'amber', primary: false },
-        { kind: 'finish', label: 'Finish encounter', variant: 'outline', primary: false },
+        { kind: 'set-onleave', label: 'Put on hold', variant: 'amber', primary: false },
+        { kind: 'finish', label: 'Finish visit', variant: 'outline', primary: false },
       ];
     case 'onleave':
       return [
         { kind: 'bring-back', label: 'Bring back in', variant: 'go', primary: true },
-        { kind: 'finish', label: 'Finish encounter', variant: 'outline', primary: false },
+        { kind: 'finish', label: 'Finish visit', variant: 'outline', primary: false },
       ];
     case 'triaged':
       return [
-        { kind: 'start', label: 'Start encounter', variant: 'go', primary: true },
+        { kind: 'start', label: 'Start visit', variant: 'go', primary: true },
         { kind: 'open-chart', label: 'Open chart', variant: 'outline', primary: false },
       ];
     case 'arrived':
       return [
-        { kind: 'start', label: 'Start encounter', variant: 'go', primary: true },
+        { kind: 'start', label: 'Start visit', variant: 'go', primary: true },
         { kind: 'open-chart', label: 'Open chart', variant: 'outline', primary: false },
       ];
     case 'scheduled':
@@ -431,8 +399,8 @@ export const availableActions = (
       ];
     case 'finished':
       return [
-        { kind: 'reopen', label: 'Reopen encounter', variant: 'go', primary: true },
-        { kind: 'open-chart', label: 'View encounter', variant: 'outline', primary: false },
+        { kind: 'reopen', label: 'Reopen visit', variant: 'go', primary: true },
+        { kind: 'open-chart', label: 'View visit', variant: 'outline', primary: false },
       ];
     default:
       return [];

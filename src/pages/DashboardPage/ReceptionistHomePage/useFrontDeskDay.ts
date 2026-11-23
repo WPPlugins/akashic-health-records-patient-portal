@@ -5,6 +5,12 @@ import { useFhirServiceContext } from '../../../services/FhirService';
 import { buildQueue, type QueueItem } from '../ClinicianOverviewPage/encounterLifecycle';
 import { applyById, encounterBelongsToDay, DAY_FALLBACK_READ_MS, type DayEvent } from '../../../utils/liveDayEvents';
 import { useLiveDayEvents } from '../../../hooks/useLiveDayEvents';
+import { useListOwner, type ListOwner } from '../../../hooks/useListOwner';
+import { isArchived } from '../../../utils/archivedResource';
+import { isRetryableFailure } from '../../../utils/fetchFailureMessage';
+import { getLocalDayRange } from '../../../utils/localDayRange';
+import { visitFor } from '../../../utils/visitState';
+import { compareVersions, newestById } from '../../../utils/writeThroughHold';
 import {
   appointmentsNeedingEncounters,
   encountersForAppointment,
@@ -18,22 +24,55 @@ import {
 
 /**
  * How often the encounters are re-read. Encounter broadcasts move the board; this read only catches an
- * event the socket missed. A check-in this client performs appears at once through the overlay below.
+ * event the socket missed. Local writes and broadcasts update the known visit immediately.
  */
 export const FRONT_DESK_ENCOUNTER_REFRESH_MS = DAY_FALLBACK_READ_MS;
 
+type VisitRead = { kind: 'read'; encounters: Encounter[] } | { kind: 'failed' | 'refused' };
+
 /**
- * overlay, same reasoning as the clinician board: HealthLake search is roughly 30 seconds
- * stale after a write, so a receptionist who marks a patient arrived would watch the row not move. The
- * client already holds the authoritative answer - `createEncounter`/`updateEncounter` RETURN the written
- * resource - and an entry retires as soon as the server agrees, or unconditionally after this age, so the
- * worst case is that the board is briefly optimistic and never permanently wrong.
+ * Why a visit is hidden, as the rule table in this fix's receipt names it. `archive`: a confirmed archived edition is
+ * the floor. `refused`: a 403 or 404 hid it, and the saved copy names no revision. `unlinked`: a reply or notice moved
+ * it off today's bookings; that edition is the floor. Archive and refused clear only through a by-ID read.
  */
-const OVERLAY_MAX_AGE_MS = 60_000;
+interface RemovedVisit {
+  encounter: Encounter;
+  reason: 'archive' | 'refused' | 'unlinked';
+  /** The edition the board last showed, so a later refusal of its booking is still recognised. */
+  shown?: Encounter;
+}
+
+const needsDirectRead = (entry: RemovedVisit | undefined): boolean => Boolean(entry && entry.reason !== 'unlinked');
+
+interface BoardVisits {
+  owner: ListOwner;
+  encounters: Encounter[];
+  removed: ReadonlyMap<string, RemovedVisit>;
+}
+
+const NO_ENCOUNTERS: Encounter[] = [];
+
+// The rule per visit is written out in the receipt for this fix. A copy saved at a refusal names no revision, so it
+// never holds back a fresh by-ID answer (access may now permit only an earlier edition) or a confirmed archive, which
+// becomes the floor. An active edition on the board, or a confirmed archive, still does.
+const isOlderThanKnownVisit = (board: BoardVisits, incoming: Encounter, directRead = false): boolean => {
+  if (!incoming.id) return false;
+  const known = board.encounters.find(encounter => encounter.id === incoming.id);
+  const entry = board.removed.get(incoming.id);
+  const yields = entry?.reason === 'refused' && (directRead || isArchived(incoming));
+  const withdrawn = yields ? undefined : entry?.encounter;
+  return [known, withdrawn].some(encounter => {
+    if (!encounter) return false;
+    const order = compareVersions(incoming, encounter);
+    // The archived revision can only be superseded by a provably newer revision.
+    return order === -1 || (isArchived(encounter) && order !== 1);
+  });
+};
 
 export interface FrontDeskDay {
   /** The merged appointment+encounter queue the four front-desk queues re-bucket. */
   items: QueueItem[];
+  detailsVisitStatus?: Encounter['status'];
   loadingEncounters: boolean;
   /** A read has come back at least once; later reads refresh a board that is already showing. Nothing
    * to read is not an answer: before the appointments arrive there is always nothing to read. */
@@ -52,13 +91,28 @@ export interface FrontDeskDay {
 export const useFrontDeskDay = (
   appointments: readonly Appointment[],
   now: number,
+  detailsAppointment?: Appointment,
 ): FrontDeskDay => {
-  const { fetchEncounters } = useEncounterServiceContext();
+  const { fetchEncounters, readEncounter } = useEncounterServiceContext();
   const { unpackBundle } = useFhirServiceContext();
 
-  const [encounters, setEncounters] = useState<Encounter[]>([]);
+  const day = getLocalDayRange(new Date(now)).start.getTime();
+  const { owner, live } = useListOwner(day);
+  const visitChecks = useMemo(() => ({
+    pending: new Map<string, { encounter: Encounter }>(),
+    admittedAppointments: new Set<string>(),
+  }), [owner]);
+  const [boardVisits, setBoardVisits] = useState<BoardVisits>();
+  const currentBoard = boardVisits?.owner === owner ? boardVisits : undefined;
+  const encounters = currentBoard?.encounters ?? NO_ENCOUNTERS;
+  const [detailsEncounters, setDetailsEncounters] = useState<Encounter[]>([]);
+  const cancelledDetails = detailsAppointment?.status === 'cancelled' && detailsAppointment.id
+    ? detailsAppointment
+    : undefined;
+  const cancelledDetailsId = cancelledDetails?.id;
   const [loadingEncounters, setLoadingEncounters] = useState(false);
-  const [encountersAnswered, setEncountersAnswered] = useState(false);
+  const [answeredOwner, setAnsweredOwner] = useState<ListOwner>();
+  const encountersAnswered = answeredOwner === owner;
   const [encounterError, setEncounterError] = useState<string | undefined>();
   /**
    * THE TICK CARRIES ITS OWN REASON, and a plain counter could not.
@@ -69,10 +123,15 @@ export const useFrontDeskDay = (
    * mirror image of the defect this exists to fix.
    */
   const [tick, setTick] = useState<{ n: number; initiator: ReadInitiator }>({ n: 0, initiator: 'user' });
-  const [localEncounters, setLocalEncounters] = useState<Array<{ encounter: Encounter; atMs: number }>>([]);
   const runToken = useRef(0);
-  // Loading is for a board with nothing on it yet; once it has answered, a re-read refreshes it in place.
-  const answered = useRef(false);
+  const answered = useRef<ListOwner>();
+
+  const updateBoardVisits = useCallback((update: (previous: BoardVisits) => BoardVisits) => {
+    if (!live(owner)) return;
+    setBoardVisits(previous => live(owner)
+      ? update(previous?.owner === owner ? previous : { owner, encounters: NO_ENCOUNTERS, removed: new Map() })
+      : previous);
+  }, [live, owner]);
 
   const refreshEncounters = useCallback(
     () => setTick((value) => ({ n: value.n + 1, initiator: 'user' })),
@@ -85,38 +144,53 @@ export const useFrontDeskDay = (
   );
 
   const noteLocalEncounter = useCallback((encounter: Encounter) => {
-    if (!encounter?.id) return;
-    setLocalEncounters((previous) => [
-      ...previous.filter((entry) => entry.encounter.id !== encounter.id),
-      { encounter, atMs: Date.now() },
-    ]);
-  }, []);
+    const id = encounter?.id;
+    if (!id || !live(owner)) return;
+    visitChecks.pending.delete(id);
+    updateBoardVisits(previous => {
+      if (isOlderThanKnownVisit(previous, encounter)) return previous;
+      const removed = new Map(previous.removed);
+      if (isArchived(encounter)) {
+        removed.set(id, { encounter, reason: 'archive' });
+        return { ...previous, removed, encounters: applyById(previous.encounters, encounter, false) };
+      }
+      removed.delete(id);
+      return { ...previous, removed, encounters: newestById([encounter, ...previous.encounters]) };
+    });
+  }, [live, owner, visitChecks, updateBoardVisits]);
 
   const boardAppointments = useMemo(
-    () => frontDeskBoardAppointments(appointments, now),
-    // `now` is deliberately not a dependency: it advances every 30 seconds, and re-deriving the board
-    // on each tick would re-fire the per-appointment fan-out twice a minute. The only thing it decides
-    // here is the local-day boundary, which moves once a day and is crossed within one refresh interval.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [appointments],
+    () => frontDeskBoardAppointments(appointments, day),
+    [appointments, day],
   );
 
   // Only the IDS are a dependency. `boardAppointments` is a fresh array on every parent render, and
   // depending on it directly would re-run the fan-out on each one.
   const encounterAppointmentIds = useMemo(
     () =>
-      appointmentsNeedingEncounters(boardAppointments, Date.now())
+      appointmentsNeedingEncounters(boardAppointments, day)
         .map((appointment) => appointment.id)
         .filter((id): id is string => Boolean(id))
         .join(','),
-    [boardAppointments],
+    [boardAppointments, day],
+  );
+
+  const shown = useRef({ encounterAppointmentIds, encounters, removed: currentBoard?.removed });
+  shown.current = { encounterAppointmentIds, encounters, removed: currentBoard?.removed };
+
+  const readVisits = useCallback(
+    (appointment: Appointment, initiator: ReadInitiator): Promise<VisitRead> => fetchEncounters({ appointment, initiator })
+      .then((bundle): VisitRead => ({ kind: 'read', encounters: encountersForAppointment(appointment.id, unpackBundle(bundle) as Encounter[]) }))
+      .catch((error): VisitRead => ({ kind: isRetryableFailure(error) ? 'failed' : 'refused' })),
+    [fetchEncounters, unpackBundle],
   );
 
   useEffect(() => {
     const ids = encounterAppointmentIds ? encounterAppointmentIds.split(',') : [];
     if (ids.length === 0) {
       runToken.current++;
-      setEncounters([]);
+      visitChecks.admittedAppointments.clear();
+      updateBoardVisits(previous => ({ ...previous, encounters: NO_ENCOUNTERS }));
       setEncounterError(undefined);
       setLoadingEncounters(false);
       return;
@@ -124,51 +198,170 @@ export const useFrontDeskDay = (
 
     const token = ++runToken.current;
     const byId = new Map(boardAppointments.map((appointment) => [appointment.id, appointment]));
-    if (!answered.current) setLoadingEncounters(true);
+    if (answered.current !== owner) setLoadingEncounters(true);
     setEncounterError(undefined);
 
-    // Failure-isolated per appointment: one refused lookup leaves that row appointment-only rather than
-    // blanking the whole board. But the failures are COUNTED, so a wholesale failure is said aloud
-    // instead of rendering as a quiet morning.
-    void Promise.all(
-      ids.map((id) => {
-        const appointment = byId.get(id);
-        if (!appointment) return Promise.resolve<Encounter[] | undefined>([]);
-        return fetchEncounters({ appointment, initiator: tick.initiator })
-          .then((bundle) => encountersForAppointment(id, unpackBundle(bundle) as Encounter[]))
-          .catch(() => undefined);
-      }),
-    ).then((results) => {
-      if (token !== runToken.current) return;
-      const failed = results.filter((result) => result === undefined).length;
-      setEncounters(results.flatMap((result) => result ?? []));
+    void Promise.all(ids.map((id) => {
+      const appointment = byId.get(id);
+      return appointment ? readVisits(appointment, tick.initiator) : { kind: 'failed' } satisfies VisitRead;
+    })).then((results) => {
+      if (token !== runToken.current || !live(owner)) return;
+      const failed = results.filter(result => result.kind !== 'read').length;
+      const refused = new Set(ids.filter((_, index) => results[index].kind === 'refused'));
+      const allowed = new Set(ids.filter(id => !refused.has(id)));
+      const answeredIds = new Set(ids.filter((_, index) => results[index].kind === 'read'));
+      visitChecks.admittedAppointments = allowed;
+      const lostAccess = (encounter: Encounter) => encounterBelongsToDay(encounter, refused, [])
+        && !encounterBelongsToDay(encounter, allowed, []);
+      for (const [id, check] of visitChecks.pending) {
+        if (lostAccess(check.encounter)) visitChecks.pending.delete(id);
+      }
+      const found = results.flatMap(result => result.kind === 'read' ? result.encounters : []);
+      const seen = new Set(found.map(encounter => encounter.id));
+      const omitted = shown.current.encounters.filter(encounter => encounter.id && !seen.has(encounter.id)
+        && encounterBelongsToDay(encounter, answeredIds, []));
+      // A search hit can ask us to check a withheld visit again. Only the direct read can restore it.
+      const recheck = found.filter(encounter => encounter.id && needsDirectRead(shown.current.removed?.get(encounter.id))
+        && !isArchived(encounter));
+      // Publish the search now. A direct lookup for an omitted visit only settles that visit.
+      updateBoardVisits(previous => {
+        const kept = previous.encounters.filter(encounter => encounterBelongsToDay(encounter, allowed, []));
+        const removed = new Map(previous.removed);
+        for (const encounter of previous.encounters) {
+          if (encounter.id && lostAccess(encounter)) removed.set(encounter.id, { encounter, reason: 'refused', shown: encounter });
+        }
+        for (const [id, entry] of previous.removed) {
+          if (entry.reason === 'unlinked' && entry.shown && lostAccess(entry.shown)) removed.set(id, { ...entry, reason: 'refused' });
+        }
+        const latest = newestById([...found, ...kept]);
+        const encounters = latest.filter(encounter => {
+          if (isArchived(encounter)) {
+            if (encounter.id && !isOlderThanKnownVisit(previous, encounter)) {
+              removed.set(encounter.id, { encounter, reason: 'archive' });
+            }
+            return false;
+          }
+          const withdrawn = encounter.id ? removed.get(encounter.id) : undefined;
+          return !withdrawn || (withdrawn.reason === 'unlinked' && compareVersions(encounter, withdrawn.encounter) === 1);
+        });
+        return { ...previous, encounters, removed };
+      });
       setEncounterError(
         failed === 0
           ? undefined
           : `Could not read the visit status for ${failed} of ${ids.length} of today's appointments.`,
       );
       setLoadingEncounters(false);
-      setEncountersAnswered(true);
-      answered.current = true;
+      setAnsweredOwner(owner);
+      answered.current = owner;
+
+      for (const known of [...omitted, ...recheck]) {
+        const id = known.id;
+        if (!id || visitChecks.pending.has(id)) continue;
+        const check = { encounter: known };
+        visitChecks.pending.set(id, check);
+        const isCurrent = () => visitChecks.pending.get(id) === check && live(owner);
+        // `reply`: the edition the by-ID read answered with; a refusal or missing visit has none.
+        const hide = (reason: RemovedVisit['reason'], reply?: Encounter) => {
+          updateBoardVisits(previous => {
+            const withdrawn = previous.removed.get(id);
+            const onBoard = previous.encounters.find(visit => visit.id === id);
+            // Only an archive changes a visit already hidden as archive or refused; nothing goes below a newer edition.
+            if (reason !== 'archive' && needsDirectRead(withdrawn)) return previous;
+            if (reply && isOlderThanKnownVisit(previous, reply, true)) return previous;
+            // A refusal or missing response has no revision of its own. Save the edition the board already knows.
+            const encounter = reply ?? onBoard ?? withdrawn?.encounter ?? known;
+            const removed = new Map(previous.removed);
+            removed.set(id, { encounter, reason, shown: onBoard ?? withdrawn?.shown ?? known });
+            return { ...previous, removed, encounters: applyById(previous.encounters, known, false) };
+          });
+        };
+        void readEncounter(id, undefined, tick.initiator).then(current => {
+          if (!isCurrent()) return;
+          if (current.id === id && isArchived(current)) {
+            hide('archive', current);
+          } else if (current.id === id && current.subject?.reference === known.subject?.reference
+            && encounterBelongsToDay(current, visitChecks.admittedAppointments, [])) {
+            updateBoardVisits(previous => {
+              if (isOlderThanKnownVisit(previous, current, true)) return previous;
+              const removed = new Map(previous.removed);
+              if (!removed.has(id) && !previous.encounters.some(visit => visit.id === id)) return previous;
+              removed.delete(id);
+              return { ...previous, removed, encounters: newestById([current, ...previous.encounters]) };
+            });
+          } else {
+            hide('unlinked', current.id === id ? current : undefined);
+          }
+        }, (error: unknown) => {
+          if (!isCurrent()) return;
+          const status = (error as { status?: number } | undefined)?.status;
+          if (status === 404 || status === 410 || !isRetryableFailure(error)) hide('refused');
+        }).finally(() => {
+          if (visitChecks.pending.get(id) === check) visitChecks.pending.delete(id);
+        });
+      }
     });
-  }, [encounterAppointmentIds, boardAppointments, fetchEncounters, unpackBundle, tick]);
+  }, [encounterAppointmentIds, boardAppointments, readVisits, readEncounter, tick, owner, live, visitChecks, updateBoardVisits]);
 
-  const shown = useRef({ encounterAppointmentIds, encounters });
-  shown.current = { encounterAppointmentIds, encounters };
+  useEffect(() => {
+    setDetailsEncounters((previous) => previous.length ? [] : previous);
+  }, [cancelledDetailsId]);
 
-  // A broadcast carries the written encounter, so it is applied as it stands and put on the overlay, where
-  // a search that has not caught up cannot undo it.
+  useEffect(() => {
+    if (!cancelledDetails?.id) return;
+
+    // Keep the visit already shown by Home while the cancelled booking is read again.
+    const detailsId = cancelledDetails.id;
+    const knownVisit = visitFor(shown.current.encounters, detailsId);
+    if (knownVisit) {
+      setDetailsEncounters((previous) => newestById([...previous, knownVisit]));
+    }
+
+    let current = true;
+    void readVisits(cancelledDetails, tick.initiator).then((result) => {
+      if (!current || !live(owner)) return;
+      if (result.kind === 'read') {
+        // A search can return a version older than a live update.
+        setDetailsEncounters((previous) => newestById([...previous, ...result.encounters]));
+      } else if (result.kind === 'refused') setDetailsEncounters(NO_ENCOUNTERS);
+    });
+    return () => { current = false; };
+  }, [cancelledDetails, readVisits, tick, owner, live]);
+
   const applyDayEvent = useCallback((event: DayEvent) => {
-    if (event.kind !== 'encounter') return;
+    if (event.kind !== 'encounter' || !live(owner)) return;
     const encounter = event.resource;
+    if (cancelledDetailsId) {
+      const linked = encountersForAppointment(cancelledDetailsId, [encounter]).length > 0;
+      setDetailsEncounters((previous) => {
+        if (!linked && !previous.some((known) => known.id === encounter.id)) return previous;
+        // Keep a removal without its link so a late search cannot bring it back to the dialog.
+        const update = event.removed ? { ...encounter, appointment: [] } : encounter;
+        return newestById([update, ...previous]);
+      });
+    }
+
     const ids = new Set(shown.current.encounterAppointmentIds ? shown.current.encounterAppointmentIds.split(',') : []);
-    const kept = !event.removed && encounterBelongsToDay(encounter, ids, shown.current.encounters);
-    setEncounters((previous) => applyById(previous, encounter, kept));
-    setLocalEncounters((previous) => {
-      const rest = previous.filter((entry) => entry.encounter.id !== encounter.id);
-      return kept ? [...rest, { encounter, atMs: Date.now() }] : rest;
+    const id = encounter.id;
+    if (!id) return;
+    updateBoardVisits(previous => {
+      const withdrawn = previous.removed.get(id);
+      const known = previous.encounters.find(entry => entry.id === id);
+      const archived = isArchived(encounter);
+      if (isOlderThanKnownVisit(previous, encounter)) return previous;
+      if (needsDirectRead(withdrawn) && !archived) return previous;
+      if (!known && withdrawn && !archived && compareVersions(encounter, withdrawn.encounter) !== 1) return previous;
+      const linked = encounterBelongsToDay(encounter, ids, []);
+      if (!known && !linked && !withdrawn) return previous;
+      const removed = new Map(previous.removed);
+      if (archived) removed.set(id, { encounter, reason: 'archive' });
+      else if (event.removed || !linked) {
+        removed.set(id, { encounter: encounter.meta ? encounter : known ?? encounter, reason: 'unlinked', shown: known ?? withdrawn?.shown });
+      }
+      else removed.delete(id);
+      return { ...previous, removed, encounters: applyById(previous.encounters, encounter, !removed.has(id)) };
     });
-  }, []);
+  }, [cancelledDetailsId, live, owner, updateBoardVisits]);
 
   useLiveDayEvents(applyDayEvent, pollEncounters);
 
@@ -182,19 +375,20 @@ export const useFrontDeskDay = (
   }, [refreshEncounters, pollEncounters]);
 
   const items = useMemo(() => {
-    const live = localEncounters.filter(({ encounter, atMs }) => {
-      if (Date.now() - atMs > OVERLAY_MAX_AGE_MS) return false;
-      const server = encounters.find((candidate) => candidate.id === encounter.id);
-      return !server || server.status !== encounter.status;
-    });
-    const overlaid = new Map(encounters.map((encounter) => [encounter.id, encounter]));
-    for (const { encounter } of live) overlaid.set(encounter.id, encounter);
-
+    const ids = new Set(encounterAppointmentIds ? encounterAppointmentIds.split(',') : []);
     return buildQueue({
       appointments: [...boardAppointments],
-      encounters: [...overlaid.values()],
+      encounters: encounters.filter(encounter => !encounter.appointment?.length || encounterBelongsToDay(encounter, ids, [])),
+      // Cancelled bookings are off the board, even if the selected booking has left today's list.
+      endedAppointments: cancelledDetails ? [...appointments, cancelledDetails] : appointments,
     });
-  }, [boardAppointments, encounters, localEncounters]);
+  }, [boardAppointments, appointments, cancelledDetails, encounters, encounterAppointmentIds]);
 
-  return { items, loadingEncounters, encountersAnswered, encounterError, noteLocalEncounter, refreshEncounters };
+  const detailsId = detailsAppointment?.id;
+  const detailsCandidates = cancelledDetailsId
+    ? newestById([...detailsEncounters, ...encounters]).filter(encounter =>
+      !encounter.id || !needsDirectRead(currentBoard?.removed.get(encounter.id)))
+    : encounters;
+  const detailsVisitStatus = detailsId ? visitFor(detailsCandidates, detailsId)?.status : undefined;
+  return { items, detailsVisitStatus, loadingEncounters, encountersAnswered, encounterError, noteLocalEncounter, refreshEncounters };
 };

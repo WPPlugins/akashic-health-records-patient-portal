@@ -16,6 +16,7 @@ import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
 import { IValueSet } from './ValueSetService.tsx';
 import { useHttpService } from './HttpService.tsx';
+import { useAuthServiceContext } from './AuthService.tsx';
 import { INVITATION_MAIL_HEADER, invitationMailOf, type InvitationMail } from './invitationMail';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { v4 as uuidv4 } from 'uuid';
@@ -113,6 +114,7 @@ export interface CaregiverInviteDeclineResponse {
 
 export const useRelatedPersonService = () => {
     const { get, post, put, delete: del, writeWithHeaders } = useHttpService();
+    const { actingAsRef, actingAsSessionRef } = useAuthServiceContext();
     const { patientState } = usePatientServiceContext();
     const {
         unpackBundle,
@@ -171,6 +173,13 @@ export const useRelatedPersonService = () => {
     }, [patientState, cacheOwner.release]);
 
     const fetchRelatedPersons = useCallback(async (patient: Patient, signal?: AbortSignal): Promise<Bundle<RelatedPerson>> => {
+        const session = actingAsSessionRef.current;
+        const admit = () => {
+            const target = actingAsRef.current;
+            if (actingAsSessionRef.current !== session || (target && target.subjectPatientId !== patient.id)) {
+                throw new DOMException('The patient account changed.', 'AbortError');
+            }
+        };
         const bundle = await fetchAllPagesAsBundle<RelatedPerson>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -178,10 +187,10 @@ export const useRelatedPersonService = () => {
             params.append('patient', patient.id as string);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<RelatedPerson>>(`${API_URL}/RelatedPerson?${params.toString()}`, { signal });
+            return get<Bundle<RelatedPerson>>(`${API_URL}/RelatedPerson?${params.toString()}`, { signal, admit });
         });
         return overlayHeldBundle('RelatedPerson', bundle, (person) => relatedPersonPatientId(person) === patient.id) as Bundle<RelatedPerson>;
-    }, [get, relatedPersonPatientId]);
+    }, [get, relatedPersonPatientId, actingAsRef, actingAsSessionRef]);
 
     // `owned`: a read made for somebody (a reread with a deadline) carries its abort and its admission, so a read
     // its owner has given up on stops, and publishes nothing even if it answers before the next one starts.
@@ -245,8 +254,8 @@ export const useRelatedPersonService = () => {
     // helper's home Patient without ever fetching that Patient's full record client-side. Callers
     // should treat a rejection the same as an empty result (graceful display fallback), not a hard
     // error - see `useRelatedPersonIdentity`.
-    const fetchRelatedPersonIdentity = useCallback(async (id: string): Promise<RelatedPersonIdentity> => {
-        return get<RelatedPersonIdentity>(`${API_URL}/RelatedPerson/${id}/identity`);
+    const fetchRelatedPersonIdentity = useCallback(async (id: string, signal?: AbortSignal): Promise<RelatedPersonIdentity> => {
+        return get<RelatedPersonIdentity>(`${API_URL}/RelatedPerson/${id}/identity`, signal ? { signal } : undefined);
     }, [get]);
 
     // Slice A, Phase 1, Task 11 - the patient-side pending-invitation surface. Lists the CALLER's own

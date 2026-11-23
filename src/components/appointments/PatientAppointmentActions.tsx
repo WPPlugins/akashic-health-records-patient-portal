@@ -7,12 +7,14 @@ import { cancelledByPatient, cancelledByPractice, patientMayCancel } from "../..
 import { useFhirLocations } from "../../hooks";
 import { useMyOrganizations } from "../../hooks/useMyOrganizations.tsx";
 import { appointmentLocationId, directionsUrl } from "../../utils/appointmentDirections.ts";
+import { isVirtualLocation } from "../../utils/roomLocation.ts";
 import { appointmentOwningPracticeId } from "../../utils/appointmentPractice.ts";
 import { appointmentFollowUpLines, appointmentVersion } from "../../utils/appointmentVersion.ts";
 import { settleUnknownWrite, writeOutcomeUnknown } from "../../utils/appointmentWriteOutcome.ts";
 import { isRecordChanged } from "../../utils/recordChanged.ts";
 import { bookingRuleRefusal } from "../../utils/booking/bookingRuleRefusal.ts";
 import { cancelCutoffLine } from "../../utils/booking/cancelCutoff.ts";
+import { isAwaitingPractice } from "../../utils/appointmentAwaitingPractice.ts";
 import { isSaveRetired, useSaveScope } from "../../utils/saveOperation.ts";
 import "./PatientAppointmentActions.css";
 
@@ -75,6 +77,8 @@ export interface PatientAppointmentActionsProps {
   canceller?: "patient" | "practice";
   /** A practice the host already resolved; used for the cancel cutoff only when it owns the appointment. */
   practice?: Organization;
+  /** Whether this helper can cancel a visit for the person they are acting for. */
+  canCancel?: boolean;
 }
 
 export const PatientAppointmentActions = ({
@@ -83,8 +87,9 @@ export const PatientAppointmentActions = ({
   locations,
   canceller = "patient",
   practice,
+  canCancel = true,
 }: PatientAppointmentActionsProps) => {
-  const { locationsList: practiceLocations } = useFhirLocations();
+  const { locationsList: practiceLocations } = useFhirLocations({ autoLoad: locations === undefined });
   // The cutoff is the owning practice's, which can differ from the practice that manages the site. A supplied
   // practice counts only when it is that owner; otherwise the owner is found in the patient's practices list.
   const owningPracticeId = appointmentOwningPracticeId(appointment);
@@ -106,6 +111,10 @@ export const PatientAppointmentActions = ({
   // What a saved cancellation left unfinished on the practice's schedule; the sheet stays to say so.
   const [cancelFollowUps, setCancelFollowUps] = useState<string[]>([]);
   const [cancelUnresolved, setCancelUnresolved] = useState(false);
+  // A request the practice has not agreed to is called a request; results keep the word it had when cancelled.
+  const isRequest = isAwaitingPractice(appointment);
+  const [cancelledRequest, setCancelledRequest] = useState(isRequest);
+  const cancelledItem = cancelledRequest ? "request" : "appointment";
   // The cancel belongs to this appointment and the person signed in; closing, or another of either, retires it.
   const cancelScope = useSaveScope(appointment.id);
 
@@ -129,6 +138,7 @@ export const PatientAppointmentActions = ({
   };
 
   const cancelAppointment = async () => {
+    setCancelledRequest(isRequest);
     setCancelling(true);
     setCancelFailed(false);
     setCancelFollowUps([]);
@@ -179,35 +189,33 @@ export const PatientAppointmentActions = ({
     ? locationsList?.find((candidate) => candidate.id === locationId)
     : undefined;
 
-  // ONE FACT DECIDES IT: the place's own address. A telehealth Location has none ( -
-  // telehealth IS a Location), so it yields no Directions without anyone asking "is this telehealth?",
-  // and the same rule covers a site nobody has finished configuring.
-  const directions = directionsUrl(location);
+  const waiting = canceller === "patient" && (isAwaitingPractice(appointment) || appointment.status === "waitlist");
+  const directions = !waiting && location && !isVirtualLocation(location) ? directionsUrl(location) : undefined;
 
   // ONE PREDICATE DRIVES CANCEL AND THE SENTENCE BELOW IT, deliberately: both are about a visit that
   // has not happened yet and that the patient is not already standing at the desk for. Telling someone
   // to ring about moving a visit they attended last month, or one they have just checked in to, is the
   // same class of wrong as offering them Cancel there.
-  const mayCancel = patientMayCancel(appointment);
-  const cutoffLine = canceller === "patient" ? cancelCutoffLine(appointment.start, owningPractice) : undefined;
+  const mayCancel = canCancel && patientMayCancel(appointment);
+  const cutoffLine = canceller === "patient" ? cancelCutoffLine(appointment.start, owningPractice, Date.now(), isRequest) : undefined;
 
   return (
     <>
       {/* 🚨 A FAILED CANCEL IS SAID OUT LOUD. */}
       {cancelUnresolved && (
         <p role="alert" className="text-sm text-destructive">
-          This appointment can't be cancelled here. Please call the practice to cancel it.
+          This {cancelledItem} can't be cancelled here. Please call the practice to cancel it.
         </p>
       )}
       {cancelFailed === "changed" && (
         <p role="alert" className="text-sm text-destructive">
-          This appointment was changed while you were looking at it, so it was not cancelled. Close this and open it
+          This {cancelledItem} was changed while you were looking at it, so it was not cancelled. Close this and open it
           again to see it as it is now.
         </p>
       )}
       {cancelFailed === "unknown" && (
         <div role="alert" className="text-sm text-destructive">
-          <p>We could not confirm whether your appointment was cancelled. Reload the page to check before you try again.</p>
+          <p>We could not confirm whether your {cancelledItem} was cancelled. Reload the page to check before you try again.</p>
           <button type="button" className="btn btn-blue-ghost-sm" disabled={cancelling} onClick={() => void checkCancelled()}>
             Check again
           </button>
@@ -215,7 +223,7 @@ export const PatientAppointmentActions = ({
       )}
       {cancelFollowUps.length > 0 && (
         <div role="status" className="text-sm">
-          <p>Your appointment is cancelled.</p>
+          <p>Your {cancelledItem} is cancelled.</p>
           {appointmentFollowUpLines(cancelFollowUps).map((line) => <p key={line}>{line}</p>)}
         </div>
       )}
@@ -224,7 +232,7 @@ export const PatientAppointmentActions = ({
       )}
       {cancelFailed === "failed" && (
         <p role="alert" className="text-sm text-destructive">
-          Your appointment was not cancelled. Please try again, or call the practice.
+          Your {cancelledItem} was not cancelled. Please try again, or call the practice.
         </p>
       )}
 
@@ -243,7 +251,7 @@ export const PatientAppointmentActions = ({
             <span className="ahr-cancel-confirm">
               {/* NOT `text-black`. The ink scale is four warm steps and pure black is not one of them;
                   `text-foreground` is --ink, the body-copy step, which is what this question is. */}
-              <span className="ahr-cancel-confirm-q">Cancel this appointment?</span>
+              <span className="ahr-cancel-confirm-q">{isRequest ? "Cancel this request?" : "Cancel this appointment?"}</span>
               {/* THE TWO ANSWERS TRAVEL TOGETHER. They are one either/or, and on a 390px portal the
                   question plus the red button fill the row on their own - so `flex-wrap` broke the
                   pair and left "Keep it" stranded on a line of its own, below and apart from the
@@ -280,7 +288,7 @@ export const PatientAppointmentActions = ({
             <button
               type="button"
               className="btn btn-red-ghost-sm"
-              aria-label="Cancel appointment"
+              aria-label={isRequest ? "Cancel request" : "Cancel appointment"}
               onClick={() => setConfirmingCancel(true)}
             >
               {/* The drawing gives both row actions an icon: a calendar struck through for the one
@@ -318,7 +326,9 @@ export const PatientAppointmentActions = ({
             ? "Cancelling here records the practice as cancelling it."
             : cutoffLine ?? (
               <>
-                Need a different time? Cancel this visit, then book a new one.{" "}
+                {isRequest
+                  ? "Need a different time? Cancel this request, then make a new one."
+                  : "Need a different time? Cancel this visit, then book a new one."}{" "}
                 <button type="button" className="ak-link" onClick={bookAnother}>
                   Book a visit
                 </button>

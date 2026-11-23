@@ -36,12 +36,15 @@ export const practicesWaitingOnYou = (
     .map((organization) => ({
       organization,
       portalUrl: getPatientPortalUrl(organization) || getHostedPatientPortalUrl(organization),
-      tasks: outstanding.filter((task) => taskOrganizationId(task) === organization.id),
-      visits: upcoming.filter((appointment) => owningOrganizationTag(appointment) === organization.id),
+      tasks: alsoInMyPractices(organization) ? [] : outstanding.filter((task) => taskOrganizationId(task) === organization.id),
+      visits: alsoInMyPractices(organization) ? [] : upcoming.filter((appointment) => owningOrganizationTag(appointment) === organization.id),
     }));
 };
 
 const PRACTICE_RELATIONSHIP_SYSTEM = "https://akashichealthrecords.com/fhir/CodeSystem/practice-relationship";
+
+export const alsoInMyPractices = (organization: Organization): boolean =>
+  Boolean(organization.meta?.tag?.some(tag => tag.system === PRACTICE_RELATIONSHIP_SYSTEM && tag.code === "also-in-my-practices"));
 
 export interface PracticeAwaitingAgreements {
   id: string;

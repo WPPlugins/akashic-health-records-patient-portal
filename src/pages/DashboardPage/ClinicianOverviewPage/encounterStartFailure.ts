@@ -15,7 +15,7 @@ import type { OrgAuthorizationStatusValue } from '../../../services/OrgAuthoriza
  * must NOT be widened to make this go away.
  */
 
-export const GENERIC_START_FAILURE_MESSAGE = 'Could not start the encounter. Please try again.';
+export const GENERIC_START_FAILURE_MESSAGE = 'We could not start the visit. Try again.';
 
 // Both remedies are named on purpose. The portal covers patients who use it; the front desk covers the
 // ones who never will, which is the majority of the in-office population this product serves.

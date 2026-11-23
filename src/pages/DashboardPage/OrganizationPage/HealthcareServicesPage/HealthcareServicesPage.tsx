@@ -12,14 +12,36 @@ import {
   useStaffPermissionServiceContext,
 } from "../../../../services";
 import React, { useState } from "react";
+import { Link } from "react-router-dom";
 import { ChevronRight, Pencil, Plus, Stethoscope } from 'lucide-react';
 import { Sheet, SheetContent, SheetTitle } from "../../../../components/ui/sheet";
 import { Skeleton } from "../../../../components/ui/skeleton.tsx";
 import AddServiceModal from "../AddServiceModal";
+import { useClinicianReadiness } from "../ClinicianReadinessPage";
+import type { ServiceOffers } from "../../../../utils/booking/serviceOffers";
 
 const HealthcareServicesPage = () => {
   const { userRole, USER_ROLES } = useAuthServiceContext();
   const { canManage } = useStaffPermissionServiceContext();
+  const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
+  return !isPatient && canManage("organization")
+    ? <ManagedServiceCatalog canManageSchedules={canManage("schedules")} />
+    : <ServiceCatalog isPatient={isPatient} />;
+};
+
+const ManagedServiceCatalog = ({ canManageSchedules }: { canManageSchedules: boolean }) => {
+  const { serviceOffers, loading } = useClinicianReadiness();
+  return <ServiceCatalog isPatient={false} canEdit canManageSchedules={canManageSchedules}
+    serviceOffers={serviceOffers} checkingAvailability={loading} />;
+};
+
+const ServiceCatalog = ({ isPatient, canEdit = false, canManageSchedules = false, serviceOffers, checkingAvailability = false }: {
+  isPatient: boolean;
+  canEdit?: boolean;
+  canManageSchedules?: boolean;
+  serviceOffers?: ServiceOffers;
+  checkingAvailability?: boolean;
+}) => {
   const {
     loading,
     error,
@@ -32,10 +54,6 @@ const HealthcareServicesPage = () => {
     resourceId: string;
     healthcareService?: HealthcareService | null;
   } | null>(null);
-
-  const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(
-    userRole as string,
-  );
 
   useFhirHealthcareServiceBroadcast();
   useFhirHealthcareServiceTargetedBroadcast({
@@ -59,7 +77,7 @@ const HealthcareServicesPage = () => {
   };
 
   const viewHealthcareService = (healthcareService: HealthcareService) => {
-    if (isAuthorizedToEdit()) {
+    if (canEdit) {
       openHealthcareServiceEditor(healthcareService);
       return;
     }
@@ -83,8 +101,6 @@ const HealthcareServicesPage = () => {
     setHealthcareServiceEditor(null);
     void loadHealthcareServices();
   };
-
-  const isAuthorizedToEdit = () => canManage("organization");
 
   const getServiceCategory = (healthcareService: HealthcareService): string => {
     if (
@@ -126,10 +142,11 @@ const HealthcareServicesPage = () => {
         <div className="min-w-0">
           <h1 className="ak-page-title">Services</h1>
           <p className="ak-page-title__sub">
-            The services your practice offers. Select one to change it.
+            {canEdit ? "Add a service here, then include it on a clinician’s schedule." : "Select a service to see its details."}
           </p>
+          {canManageSchedules && <Link className="ak-link" to="/dashboard/schedules">Open Schedules</Link>}
         </div>
-        {!isPatient && isAuthorizedToEdit() && (
+        {canEdit && (
           <button type="button" className="btn btn-blue" onClick={addHealthcareService}>
             <Plus />
             Add
@@ -196,6 +213,12 @@ const HealthcareServicesPage = () => {
                   // A type that only repeats the service name adds nothing under it.
                   const details = [category, serviceType === healthcareService.name ? "" : serviceType, specialties]
                     .filter(Boolean).join(" · ");
+                  const active = healthcareService.active !== false;
+                  const id = healthcareService.id;
+                  const availability = id && serviceOffers?.online.has(id) ? "Available online"
+                    : id && serviceOffers?.staff.has(id) ? "Staff booking only"
+                    : id && serviceOffers?.withoutSchedule.has(id) ? "No bookable schedule"
+                    : checkingAvailability ? "Checking schedule availability" : "Schedule availability unavailable";
 
                   return (
                     <div key={healthcareService.id}>
@@ -219,15 +242,16 @@ const HealthcareServicesPage = () => {
                           <div className="text-start text-sm">
                             <p className="font-semibold flex gap-2">
                               {healthcareService?.name}
-                              <RowStatus tone={healthcareService?.active === true ? "plain" : "ended"}>
-                                {healthcareService?.active === true ? "Active" : "Inactive"}
+                              <RowStatus tone={active ? "plain" : "ended"}>
+                                {active ? "Active" : "Inactive"}
                               </RowStatus>
                             </p>
                             {details && (
                               <p className="text-secondary font-normal">{details}</p>
                             )}
+                            {canEdit && active && <p className="text-secondary font-normal">{availability}</p>}
                           </div>
-                          {isAuthorizedToEdit() && (
+                          {canEdit && (
                             <div>
                               <button
                                 type="button"
@@ -280,7 +304,7 @@ const HealthcareServicesPage = () => {
           }}
         >
           <SheetContent className="sm:max-w-[700px] w-4/4 p-0">
-            <SheetTitle className="sr-only">Healthcare service details</SheetTitle>
+            <SheetTitle className="sr-only">Service details</SheetTitle>
             <FhirHealthcareServiceDisplay
               healthcareService={selectedHealthcareService}
               isOpen={true}

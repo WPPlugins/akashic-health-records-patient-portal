@@ -1,6 +1,7 @@
 import React from 'react';
 import { AllergyIntolerance } from 'fhir/r4';
 import { FhirCodeableConceptDisplay } from '../../utils/fhirCodeableConcept';
+import { mixedAllergyName, originalAllergyWording } from '../../utils/allergyPlaceholder';
 import { FhirCodeDisplay } from '../../utils/fhirCode';
 import { FhirAgeDisplay } from '../../utils/fhirAge';
 import { FhirPeriodDisplay } from '../../utils/fhirPeriod';
@@ -16,6 +17,10 @@ import { ShowFieldHistoryToggle } from '../FieldHistory/ShowFieldHistoryToggle';
 import { RecordEditedMarker } from '../FieldHistory/RecordEditedMarker';
 import { FieldGroup, Section } from '../FieldHistory/FieldLayout';
 import { ArchivedNotice } from '../ArchivedNotice/ArchivedNotice';
+import { codeableStatusLabel } from '../../utils/fhirStatusVocabulary';
+import { ALLERGY_VERIFICATION_WORDS, standardVerificationCode } from '../../utils/allergyVerification';
+
+const CRITICALITY_WORDS: Record<string, string> = { low: "Low", high: "High", "unable-to-assess": "Not known" };
 
 interface FhirAllergyIntoleranceDisplayProps {
     allergyIntolerance: AllergyIntolerance;
@@ -28,7 +33,7 @@ export const FhirAllergyIntoleranceDisplay: React.FC<FhirAllergyIntoleranceDispl
                                                                                                 allergyIntolerance,
                                                                                                 isOpen,
                                                                                                 onClose,
-                                                                                                title = "Allergy/Intolerance Details"
+                                                                                                title = "Allergy details"
                                                                                             }) => {
     const renderOnsetValue = () => {
         if (allergyIntolerance.onsetDateTime) {
@@ -84,13 +89,13 @@ export const FhirAllergyIntoleranceDisplay: React.FC<FhirAllergyIntoleranceDispl
                         <CardContent>
                             <div className="bg-surface">
                                 <FieldGroup>
-                                    {renderField('Substance', <FhirCodeableConceptDisplay code={reaction.substance} />)}
-                                    {renderField('Manifestation', <FhirCodeableConceptDisplay code={reaction.manifestation} multiple={true} />)}
-                                    {renderField('Description', reaction.description)}
-                                    {renderField('Onset Date', formatDateTime(reaction.onset))}
-                                    {renderField('Severity', <FhirCodeDisplay code={reaction.severity} />)}
-                                    {renderField('Exposure Route', <FhirCodeableConceptDisplay code={reaction.exposureRoute} />)}
-                                    {renderField('Notes', <FhirAnnotationDisplay annotation={reaction.note} multiple={true} />)}
+                                    {reaction.substance && renderField("Cause", <FhirCodeableConceptDisplay code={reaction.substance} />)}
+                                    {renderField("What happened", <FhirCodeableConceptDisplay code={reaction.manifestation} multiple={true} />)}
+                                    {reaction.description && renderField("Description", reaction.description)}
+                                    {reaction.onset && renderField("Date", formatDateTime(reaction.onset))}
+                                    {reaction.severity && renderField("Severity", <FhirCodeDisplay code={reaction.severity} />)}
+                                    {reaction.exposureRoute && renderField("How it got into the body", <FhirCodeableConceptDisplay code={reaction.exposureRoute} />)}
+                                    {reaction.note?.length ? renderField("Notes", <FhirAnnotationDisplay annotation={reaction.note} multiple={true} />) : null}
                                 </FieldGroup>
                             </div>
                         </CardContent>
@@ -108,6 +113,12 @@ export const FhirAllergyIntoleranceDisplay: React.FC<FhirAllergyIntoleranceDispl
     // (mirrors the original `if (!isOpen) return null;` that ran before WP's `<Modal>` was ever
     // constructed).
     if (!isOpen) return null;
+    const mixedName = mixedAllergyName(allergyIntolerance);
+    const verificationCode = standardVerificationCode(allergyIntolerance);
+    const verificationWords = verificationCode === "confirmed" ? "Confirmed"
+        : (verificationCode && ALLERGY_VERIFICATION_WORDS[verificationCode]) || <FhirCodeableConceptDisplay code={allergyIntolerance.verificationStatus} />;
+    const hasOnset = Boolean(allergyIntolerance.onsetDateTime || allergyIntolerance.onsetAge || allergyIntolerance.onsetPeriod
+        || allergyIntolerance.onsetRange || allergyIntolerance.onsetString);
 
     return (
         <Dialog
@@ -129,32 +140,38 @@ export const FhirAllergyIntoleranceDisplay: React.FC<FhirAllergyIntoleranceDispl
                         <ArchivedNotice resource={allergyIntolerance} />
 
                         <FieldGroup>
-                            {renderField('Allergy or Intolerance', <FhirCodeableConceptDisplay code={allergyIntolerance.code} />, 'code.coding[0].display')}
-                            {renderField('Clinical Status', <FhirCodeableConceptDisplay code={allergyIntolerance.clinicalStatus} />, 'clinicalStatus.coding[0].code')}
-                            {renderField('Verification Status', <FhirCodeableConceptDisplay code={allergyIntolerance.verificationStatus} />, 'verificationStatus.coding[0].code')}
-                            {renderField('Type', <FhirCodeDisplay code={allergyIntolerance.type} />, 'type')}
-                            {renderField('Category', renderCategoryValue())}
-                            {renderField('Criticality', <FhirCodeDisplay code={allergyIntolerance.criticality} />, 'criticality')}
-                            {renderField('Date Recorded', formatDateTime(allergyIntolerance.recordedDate), 'recordedDate')}
-                            {renderField('Date of Last Occurrence', formatDateTime(allergyIntolerance.lastOccurrence), 'lastOccurrence')}
+                            {renderField("Allergy or intolerance", mixedName ?? <FhirCodeableConceptDisplay code={allergyIntolerance.code} />, "code.coding[0].display")}
+                            {renderField("Status", codeableStatusLabel(allergyIntolerance.clinicalStatus) ?? <FhirCodeableConceptDisplay code={allergyIntolerance.clinicalStatus} />, "clinicalStatus.coding[0].code")}
+                            {renderField("Confirmation", verificationWords, "verificationStatus.coding[0].code")}
+                            {allergyIntolerance.type && renderField("Kind", <FhirCodeDisplay code={allergyIntolerance.type} />, "type")}
+                            {allergyIntolerance.category?.length ? renderField("Category", renderCategoryValue()) : null}
+                            {allergyIntolerance.criticality && renderField("Risk of a serious reaction", CRITICALITY_WORDS[allergyIntolerance.criticality] ?? allergyIntolerance.criticality, "criticality")}
+                            {allergyIntolerance.recordedDate && renderField("Date recorded", formatDateTime(allergyIntolerance.recordedDate), "recordedDate")}
+                            {allergyIntolerance.lastOccurrence && renderField("Last reaction", formatDateTime(allergyIntolerance.lastOccurrence), "lastOccurrence")}
                         </FieldGroup>
+                        {mixedName && <details>
+                            <summary>Original allergy wording</summary>
+                            <ul aria-label="Source wording" className="my-1 list-disc pl-5">
+                                {originalAllergyWording(allergyIntolerance.code).map(wording => <li key={wording}>{wording}</li>)}
+                            </ul>
+                        </details>}
 
-                        <Section title="Onset Information">
+                        {(hasOnset || allergyIntolerance.encounter) && <Section title="When it started">
                             <FieldGroup>
-                                {renderField('When allergy or intolerance was identified', renderOnsetValue())}
-                                {renderField('Encounter', <FhirReferenceDisplay references={allergyIntolerance.encounter} />)}
+                                {hasOnset && renderField("First noticed", renderOnsetValue())}
+                                {allergyIntolerance.encounter && renderField("Visit", <FhirReferenceDisplay references={allergyIntolerance.encounter} />)}
                             </FieldGroup>
-                        </Section>
+                        </Section>}
 
                         <Section title="Reactions">
                             {renderReactions()}
                         </Section>
 
-                        <Section title="Notes">
+                        {allergyIntolerance.note?.length ? <Section title="Notes">
                             <FieldGroup>
-                                {renderField('Additional Notes', <FhirAnnotationDisplay annotation={allergyIntolerance.note} multiple={true} />)}
+                                {renderField("Note", <FhirAnnotationDisplay annotation={allergyIntolerance.note} multiple={true} />)}
                             </FieldGroup>
-                        </Section>
+                        </Section> : null}
                     </FieldHistoryScope>
                 </FieldHistoryProvider>
             </DialogContent>

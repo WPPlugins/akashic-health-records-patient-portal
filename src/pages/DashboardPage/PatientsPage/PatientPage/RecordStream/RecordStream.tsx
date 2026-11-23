@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { FileClock, ListFilter, Search, X } from "lucide-react";
+import { ChevronDown, FileClock, ListFilter, Search, X } from "lucide-react";
 
 import { usePatientRecordStream } from "../../../../../hooks/usePatientRecordStream";
 import { EmptyState } from "../../../../../components/ui/empty-state";
 import { Skeleton } from "../../../../../components/ui/skeleton";
-import { groupEventsByMonth } from "../../../../../utils/patientRecordStream";
+import { groupEventsByMonth, type RecordEvent, type RecordMonth } from "../../../../../utils/patientRecordStream";
 import {
     activeFilterCount,
     appliedChips,
@@ -42,6 +42,37 @@ const READINGS_PATH = PATIENT_RECORD_DESTINATIONS.find((destination) => destinat
  */
 
 type Lens = "now" | "history";
+
+const medicineKey = (event: RecordEvent) =>
+    event.kind === "imported-medication" ? event.medicineName?.toLowerCase() : undefined;
+
+const groupHistoryRows = (months: readonly RecordMonth[]) => {
+    const medicines = new Map<string, RecordEvent[]>();
+    for (const { events } of months) {
+        for (const event of events) {
+            const key = medicineKey(event);
+            if (!key) continue;
+            const orders = medicines.get(key);
+            if (orders) orders.push(event);
+            else medicines.set(key, [event]);
+        }
+    }
+    // A group sits at its newest matching order. The disclosure keeps each order's original date.
+    const earlierOrders = new Set<RecordEvent>();
+    const groups = new Map<RecordEvent, RecordEvent[]>();
+    for (const orders of medicines.values()) {
+        if (orders.length < 2) continue;
+        groups.set(orders[0], orders);
+        for (const earlier of orders.slice(1)) earlierOrders.add(earlier);
+    }
+    return {
+        groups,
+        months: months.map((month) => ({
+            ...month,
+            events: month.events.filter((event) => !earlierOrders.has(event)),
+        })).filter((month) => month.events.length > 0),
+    };
+};
 
 /** Read ONCE per render rather than inside the date rules, which are all tested against a passed-in day. */
 const todayKeyOf = (): string => {
@@ -115,6 +146,7 @@ export const RecordStream = () => {
         [events, filters, query],
     );
     const months = useMemo(() => groupEventsByMonth(shown), [shown]);
+    const history = useMemo(() => groupHistoryRows(months), [months]);
     const practiceView = useMemo(() => viewForPractice(events, practice, (event) => event.organizationId), [events, practice]);
     // A visit or result left open from before the practice, patient or viewer changed is not shown under the new one.
     useRetireOnPracticeChange(() => {
@@ -342,18 +374,40 @@ export const RecordStream = () => {
                             events={shown}
                         />
                     )}
-                    {months.map((month) => (
+                    {history.months.map((month) => (
                         <section key={month.key} aria-label={month.label}>
                             <p className="ahr-rs-month">{month.label}</p>
-                            {month.events.map((event) => (
-                                <RecordEventRow
+                            {month.events.map((event) => {
+                                const orders = history.groups.get(event);
+                                if (!orders) return <RecordEventRow
                                     key={event.id}
                                     event={event}
                                     showPractice={showPractice}
                                     selected={paneMode && event.to === location.pathname}
                                     onOpen={openRow}
-                                />
-                            ))}
+                                />;
+                                return (
+                                    <details key={event.id} className="group">
+                                        <summary className="ak-card ahr-rs-ev cursor-pointer">
+                                            <span className="ahr-rs-body">
+                                                <b className="ahr-rs-title">{event.title}</b>
+                                                <span className="ahr-rs-sub">{orders.length} prescription records</span>
+                                            </span>
+                                            <ChevronDown className="ahr-rs-go group-open:rotate-180" aria-hidden="true" />
+                                        </summary>
+                                        <div className="pl-4">
+                                            {groupEventsByMonth(orders).map((orderMonth) => (
+                                                <div key={orderMonth.key}>
+                                                    <p className="ahr-rs-month">{orderMonth.label}</p>
+                                                    {orderMonth.events.map((order) => (
+                                                        <RecordEventRow key={order.id} event={order} showPractice={showPractice} onOpen={openRow} />
+                                                    ))}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </details>
+                                );
+                            })}
                         </section>
                     ))}
                 </>
@@ -372,7 +426,7 @@ export const RecordStream = () => {
                 ⭐ And its search box stays exactly as built — Spencer, 2026-08-25, ruling against the
                 deck's own browse-by-kind drawing. ⇒ `2026-08-25-my-records-keeps-its-search.md` */}
             <div className="mt-6">
-                <PatientRecordNav variant="index" label="Browse your record" />
+                <PatientRecordNav variant="index" />
             </div>
             </div>
 

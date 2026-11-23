@@ -116,8 +116,21 @@ const ProofingBanner = () => {
         }
     };
 
-    if (status === 'loading' || status === 'verified' || dismissed) {
+    if (status === 'loading' || status === 'verified') {
         return null;
+    }
+
+    // Stop asking ends the prompt, not the way back: the one action stays, quietly, where the dialog says it is.
+    if (dismissed) {
+        return (
+            <p className="ak-field-help" data-testid="proofing-banner-quiet">
+                {status === 'pending' ? 'You have not finished verifying your identity.' : 'You can verify your identity here.'}{' '}
+                <button type="button" className="btn btn-blue-ghost-sm" onClick={() => void handleVerify()} disabled={starting}>
+                    {starting ? 'Redirecting…' : status === 'pending' ? 'Start again' : 'Verify now'}
+                </button>
+                {error && <span className="text-destructive text-xs block">{error}</span>}
+            </p>
+        );
     }
 
     if (status === 'pending') {
@@ -190,13 +203,12 @@ const ProofingBanner = () => {
                                         that is the whole of the consequence. Nothing is withdrawn and
                                         nothing expires, so the copy says neither. */}
                                     <AlertDialogDescription>
-                                        Until you finish verifying who you are, you can help with
-                                        scheduling and forms but cannot see or act on the medical record
-                                        of anyone who has given you full caregiver access. Nothing else
-                                        changes, and nobody loses anything they have already given you.
+                                        Until you finish verifying who you are, full caregiver access that is waiting on
+                                        this check stays view-only. Anything else they allowed, such as messages or
+                                        bills, still works, and nobody loses anything they have already given you.
                                         <br />
                                         <br />
-                                        You can start verification any time from your profile.
+                                        A short link to verify stays on this page, so you can start any time.
                                     </AlertDialogDescription>
                                 </AlertDialogHeader>
                                 <AlertDialogFooter>
@@ -223,8 +235,8 @@ const ProofingBanner = () => {
             <CardContent className="px-2">
                 <CardDescription className="space-y-2">
                     <p>
-                        If you&apos;ve been granted full-proxy caregiver access, verify your
-                        identity to activate it.
+                        If someone has given you full caregiver access, verify your identity to
+                        turn it on. Full access lets you act on their record, so we confirm who you are first.
                     </p>
                     <Button size="sm" onClick={() => void handleVerify()} disabled={starting}>
                         {starting ? 'Redirecting…' : 'Verify now'}

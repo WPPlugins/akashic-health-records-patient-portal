@@ -16,6 +16,7 @@ import { Skeleton } from "../../../../components/ui/skeleton.tsx";
 import { Sheet, SheetContent } from "../../../../components/ui/sheet.tsx";
 import { toast } from "sonner";
 import { describeWriteFailure } from "../../../../utils/fetchFailureMessage";
+import { caregiverRecordSubject } from "../../../../utils/caregiverRecordSubject";
 import { DismissibleAlert } from "../../../../components/ui/dismissible-alert";
 import { useMyProxies } from "../../../../hooks/useMyProxies";
 import { describeProxyCannotAddToRecord, mayAddToRecordAsProxy, proxyStanding } from "../../../../utils/proxyFormAuthority";
@@ -31,6 +32,7 @@ const MedicationStatements = ({
 }) => {
   const navigate = useNavigate();
   const { userRole, USER_ROLES, actingAs } = useAuthServiceContext();
+  const subject = caregiverRecordSubject(actingAs);
   // Below the forms tier a helper cannot add here or attest to none. The tier is known before the press,
   // so the page says so first, as the task page does.
   const { proxies, listAnswered } = useMyProxies();
@@ -116,7 +118,9 @@ const MedicationStatements = ({
 
     try {
       await confirmNoCurrentMedications(patientState);
-      toast.success("Recorded that you are not currently taking medications.");
+      toast.success(subject
+        ? `Saved that ${subject} is not currently taking any medicines.`
+        : "Recorded that you are not currently taking medications.");
     } catch (error) {
       console.error("Failed to record no current medications:", error);
       // THE TWIN OF THE ALLERGIES CONTROL, and it fails the same way for the same reason.
@@ -164,10 +168,10 @@ const MedicationStatements = ({
                 ("reported by patients, clinicians, or related persons").
                 A clinician sees the name of their own Record row, "Medicines taken". */}
             <h2 className="ak-section-title">
-              {isPatientOrProxy ? "Medicines you told us about" : "Medicines taken"}
+              {subject ? `Medicines ${subject} takes` : isPatientOrProxy ? "Medicines you told us about" : "Medicines taken"}
             </h2>
             <p className="text-sm">
-              {isPatientOrProxy
+              {subject ? "Includes medicines bought without a prescription." : isPatientOrProxy
                 ? "Medicines you have told your practices you take, including anything bought without a prescription."
                 : "Medicines the patient takes, as reported by the patient, clinicians, family or caregivers"}
             </p>
@@ -177,7 +181,7 @@ const MedicationStatements = ({
             {isAuthorizedToEdit() && (
               <Button onClick={addMedicationStatement}>
                 <Plus />
-                Add
+                {subject ? `Add a medicine for ${subject}` : "Add"}
               </Button>
             )}
           </div>
@@ -209,16 +213,16 @@ const MedicationStatements = ({
             </p>
             <p>
               {hasConfirmedNoCurrentMedications
-                ? "You indicated that you are not currently taking any medications."
+                ? subject ? `The record says ${subject} takes no medicines right now.` : "You indicated that you are not currently taking any medications."
                 : isAuthorizedToEdit()
-                  ? "Add medications you take, or record that you take none."
+                  ? subject ? `Add medicines ${subject} takes, or record that they take none.` : "Add medications you take, or record that you take none."
                   : "Medications will appear here once they are added."}
             </p>
             {isAuthorizedToEdit() && (
               <div className="flex flex-col sm:flex-row gap-2 justify-center">
                 <Button onClick={addMedicationStatement}>
                   <Plus />
-                  Add Medication
+                  {subject ? `Add a medicine for ${subject}` : "Add Medication"}
                 </Button>
                 {!hasConfirmedNoCurrentMedications && (
                   <Button
@@ -290,12 +294,11 @@ const MedicationStatements = ({
                               </span>
                             </p>
                             <p className="text-sm text-secondary">
-                              {medicationStatement.category?.text &&
-                                medicationStatement.category.text}{" "}
-                              {medicationStatement.dosage?.length &&
-                                "  |  " +
-                                  medicationStatement.dosage?.length +
-                                  " Dosage"}
+                              {[
+                                medicationStatement.category?.text,
+                                medicationStatement.dosage?.[0]?.text?.trim()
+                                  || medicationStatement.dosage?.[0]?.patientInstruction?.trim(),
+                              ].filter(Boolean).join(" · ")}
                             </p>{" "}
                             <p className="text-sm text-secondary"><SourcePractice resource={medicationStatement} /></p>
                           </div>
@@ -337,6 +340,7 @@ const MedicationStatements = ({
             <SheetContent className="sm:max-w-[700px] sm:min-w-[700px] w-4/4">
               <FhirMedicationStatementDisplay
                 medicationStatement={selectedMedicationStatement}
+                viewerIsPatient={userRole === USER_ROLES.PATIENT && !actingAs}
                 isOpen={showDisplayModal}
                 onClose={() => {
                   setShowDisplayModal(false);

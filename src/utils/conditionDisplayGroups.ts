@@ -1,6 +1,6 @@
 import type { Coding, Condition, Reference } from 'fhir/r4';
 import { groupImportedCopies } from './importedCopies';
-import { PERSONAL_RECORD_SOURCE } from './personalRecordSource';
+import { isFromAnotherHealthSystem, PERSONAL_RECORD_SOURCE } from './personalRecordSource';
 
 const EXTERNAL_RECORD = 'https://akashichealthrecords.com/fhir/records-external';
 const sourceOf = (condition: Condition): string | undefined => {
@@ -67,6 +67,35 @@ export const groupConditionRecords = (conditions: readonly Condition[]): Conditi
         return display;
     });
     return groupImportedCopies(displayRecords).map(group => group.map(display => originals.get(display)!));
+};
+
+const importedConceptKey = (condition: Condition): string | undefined => {
+    const subject = condition.subject?.reference;
+    const codings = condition.code?.coding;
+    if (!subject || !isFromAnotherHealthSystem(condition) || !codings?.length) return undefined;
+    if (codings.some(coding => !coding.system?.trim() || !coding.code?.trim())) return undefined;
+    const codes = codings.map(({ system, code, version }) => JSON.stringify([system?.trim(), code?.trim(), version?.trim() ?? '']));
+    return JSON.stringify([subject, [...new Set(codes)].sort()]);
+};
+
+/** One heading can contain separate records of the same imported concept, each with its own facts and actions. */
+export const groupConditionConcepts = (copyGroups: readonly Condition[][]): Condition[][] => {
+    const headings: Condition[][] = [];
+    const byConcept = new Map<string, Condition[]>();
+    for (const records of copyGroups) {
+        if (!records.length) continue;
+        const key = importedConceptKey(records[0]);
+        const sharedKey = key && records.every(record => importedConceptKey(record) === key) ? key : undefined;
+        const heading = sharedKey ? byConcept.get(sharedKey) : undefined;
+        if (heading) {
+            heading.push(...records);
+        } else {
+            const separate = [...records];
+            headings.push(separate);
+            if (sharedKey) byConcept.set(sharedKey, separate);
+        }
+    }
+    return headings;
 };
 
 const fieldKey = (value: unknown): string => {

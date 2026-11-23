@@ -1,5 +1,7 @@
 import type { Appointment, Encounter } from 'fhir/r4';
 import { isArchived } from './archivedResource';
+import { visitState } from './visitState';
+import { compareVersions, newestById } from './writeThroughHold';
 
 export const DAY_EVENT_TYPES = [
     'com.akashichealthrecords.fhir.appointment.created',
@@ -43,6 +45,50 @@ export const applyById = <T extends { id?: string }>(list: readonly T[], item: T
     return list.some((entry) => entry.id === item.id)
         ? list.map((entry) => (entry.id === item.id ? item : entry))
         : [...list, item];
+};
+
+/** The last appointment revision known to this board. A sequence marks a live write still awaiting a read. */
+export interface DayBooking { item: Appointment; removed: boolean; seq?: number }
+
+const ended = (item: Appointment): boolean => visitState(item.status) === 'ended';
+
+/** A booking can only be revived by a revision known to be newer than its cancellation or removal. */
+export const keepsKnownBooking = (known: DayBooking, proposed: Appointment, removed: boolean): boolean => {
+    const version = compareVersions(proposed, known.item);
+    if (version === -1) return true;
+    return version !== 1 && !removed && (known.removed || (ended(known.item) && !ended(proposed)));
+};
+
+/** Reconcile a completed read with newer revisions and writes seen while it was pending. */
+export const withLaterWrites = (
+    read: readonly Appointment[],
+    known: Map<string, DayBooking>,
+    readStartedAt: number,
+    admit: (item: Appointment) => boolean,
+): Appointment[] => {
+    const seen = new Set<string>();
+    const list: Appointment[] = [];
+    for (const item of newestById(read)) {
+        const id = item.id;
+        const previous = id ? known.get(id) : undefined;
+        const removed = isArchived(item);
+        const unconfirmed = previous && (previous.seq ?? 0) > readStartedAt
+            && compareVersions(item, previous.item) === undefined;
+        if (id) seen.add(id);
+        if (previous && (keepsKnownBooking(previous, item, removed) || unconfirmed)) {
+            if (!previous.removed && admit(previous.item)) list.push(previous.item);
+        } else {
+            const belongs = admit(item);
+            if (id && (previous || belongs)) known.set(id, { item, removed });
+            if (!removed && belongs) list.push(item);
+        }
+    }
+    for (const [id, write] of known) {
+        // Omitting a booking does not confirm a cancellation. Keep it available to suppress linked encounters.
+        if (seen.has(id) || write.removed || !admit(write.item)) continue;
+        if (ended(write.item) || (write.seq ?? 0) > readStartedAt) list.push(write.item);
+    }
+    return list;
 };
 
 /** Whether an encounter belongs on a board showing these appointments (or is already on it). */

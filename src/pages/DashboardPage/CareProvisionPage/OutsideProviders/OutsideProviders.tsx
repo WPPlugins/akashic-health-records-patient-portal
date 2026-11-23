@@ -1,3 +1,5 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
+import { patientAccountLabel } from "../../../../utils/patientAccountLabel";
 import { isRecordChanged } from '../../../../utils/recordChanged';
 import { useState } from 'react';
 import { Building2, Edit, MapPin, Phone, Plus, Stethoscope, Trash2, Users } from 'lucide-react';
@@ -11,7 +13,7 @@ import { Skeleton } from '../../../../components/ui/skeleton.tsx';
 import OutsideProviderForm from './OutsideProviderForm.tsx';
 
 const OutsideProviders = () => {
-    const { userRole, USER_ROLES } = useAuthServiceContext();
+    const { userRole, USER_ROLES, actingAs } = useAuthServiceContext();
     const { loading, saving, error, entries, openEditor, saveEntry, removeEntry } = useFhirOutsideProviders();
     const [isFormOpen, setIsFormOpen] = useState<boolean>(false);
     const [editingEntry, setEditingEntry] = useState<OutsideProviderEntry | undefined>();
@@ -52,7 +54,7 @@ const OutsideProviders = () => {
         <div>
             <div className="flex justify-between items-center">
                 <div className="mb-2 lg:mb-0 sm:mb-0">
-                    <h2 className="font-bold text-xl">Outside Providers</h2>
+                    <h2 className="font-bold text-xl">{canEdit ? patientAccountLabel(PATIENT_PAGE_LABELS["outside-providers"], actingAs) : "Outside Providers"}</h2>
                     <p className="text-sm">
                         Doctors, clinics, or pharmacies you use outside Akashic.
                     </p>

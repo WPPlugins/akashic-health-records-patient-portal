@@ -12,12 +12,11 @@ import {
   admitFinish, finishBlockedMessage, isFinishRefusal, recordingTarget, useViewerEpoch, type FinishAdmission,
 } from '../../../services/scribe/recordingDisposition';
 
+const FINISH_NOTE_SOURCE_REQUIRED = "Choose where the note's information came from, then finish the visit again.";
+
 // Why Finish stopped at the note: refused because it changed, unconfirmed, or a plain failure to retry. Known by name,
 // as the other save errors are.
 const noteNotFinishedMessage = (error: unknown): string => {
-  if ((error as { name?: unknown } | null)?.name === 'NoteSourceRequiredError') {
-    return "Choose where the note's information came from, then finish the visit again.";
-  }
   const review = (error as { name?: unknown } | null)?.name === 'NoteNeedsReviewError' ? (error as NoteNeedsReviewError).reason : undefined;
   if (review === 'conflict' || isRecordChanged(error)) {
     return 'The note was changed in another window or by someone else, so your note was not saved and the visit was not finished. Check the saved note, then finish again.';
@@ -83,14 +82,16 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
   const notes = useEncounterNotesContext();
   const { active: open, replaceActive } = useActiveEncounterContext();
   const [busy, setBusy] = useState(false);
+  const [missingSourceFor, setMissingSourceFor] = useState<string>();
+  const viewerEpoch = useViewerEpoch();
+  const activeKey = open ? JSON.stringify([viewerEpoch, open.item.patientId, open.encounter.id]) : undefined;
   // Each action belongs to the visit open when it was pressed (and the person signed in): once another visit is
   // open, nothing more is sent for it, and its answer neither alerts, exits nor replaces the visit now open.
-  const scope = useSaveScope(open?.encounter.id, () => setBusy(false));
+  const scope = useSaveScope(activeKey, () => { setBusy(false); setMissingSourceFor(undefined); });
   // The visit open now, read by a finish that may have been handed on from an earlier render.
   const openRef = useRef(open);
   openRef.current = open;
   // Moves on every opening and on leaving, so an ended opening never matches again when the same visit returns.
-  const viewerEpoch = useViewerEpoch();
   const openingRef = useRef(0);
   useLayoutEffect(() => {
     openingRef.current += 1;
@@ -98,8 +99,9 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
   }, [open?.item.patientId, open?.encounter.id, viewerEpoch]);
 
   const finishHeld = useCallback(async () => {
-    if (!open) return;
+    if (!open || !activeKey) return;
     const operation = scope.start();
+    setMissingSourceFor(undefined);
     setBusy(true);
     // Commit the clinical-note draft FIRST - one FHIR write. If it fails, do NOT finish: the draft stays
     // in memory (nothing lost) so the provider can retry rather than finishing a visit without its note.
@@ -109,8 +111,12 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
       await operation.step(() => notes.commit(open.item.patientId, open.encounter.id as string, operation.transport, true), true);
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
-      console.error('Failed to save clinical note on finish', err);
-      window.alert(noteNotFinishedMessage(err));
+      if ((err as { name?: unknown } | null)?.name === 'NoteSourceRequiredError') {
+        setMissingSourceFor(activeKey);
+      } else {
+        console.error('Failed to save clinical note on finish', err);
+        window.alert(noteNotFinishedMessage(err));
+      }
       setBusy(false);
       return;
     }
@@ -130,7 +136,7 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to finish encounter', err);
-      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'Could not finish the encounter. Please try again.');
+      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'We could not finish the visit. Try again.');
     }
     // Leaves the visit only once it is finished; refused or failed, the workspace stays for another try.
     if (written?.status === 'finished' && operation.belongs()) {
@@ -138,7 +144,7 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
       else toast.success('Visit finished.');
     }
     setBusy(false); onChanged(written); if (written) onExit(open.item.key);
-  }, [open, changeEncounter, notes, onChanged, onExit, scope]);
+  }, [open, activeKey, changeEncounter, notes, onChanged, onExit, scope]);
 
   const finish = useCallback(async (admission?: FinishAdmission) => {
     if (!open) return;
@@ -176,10 +182,26 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to set on-leave', err);
-      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'Could not update the encounter. Please try again.');
+      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'We could not update the visit. Try again.');
     }
     setBusy(false); onChanged(written); if (written) onExit(open.item.key);
   }, [open, changeEncounter, onChanged, onExit, scope]);
+
+  const bringBackIn = useCallback(async () => {
+    if (!open?.encounter.id || open.encounter.status !== 'onleave') return;
+    const id = open.encounter.id;
+    const operation = scope.start();
+    setBusy(true);
+    try {
+      const resumed = await operation.step(() => changeEncounter(id, moveEncounter(['onleave'], 'in-progress'), { transport: operation.transport }), true);
+      replaceActive({ item: { ...open.item, status: 'in-progress', encounter: resumed }, encounter: resumed });
+      onChanged(resumed);
+    } catch (err) {
+      if (isSaveRetired(err) || !operation.belongs()) return;
+      console.error('Failed to bring the encounter back in', err);
+      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'We could not bring the visit back in. Try again.');
+    } finally { if (operation.belongs()) setBusy(false); }
+  }, [open, changeEncounter, replaceActive, onChanged, scope]);
 
   // Reopen the currently-open (finished) encounter IN PLACE - stays in the workspace, which then
   // re-renders as in-progress. History-safe status update; fires a fresh care-view anchor server-side.
@@ -209,9 +231,10 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       console.error('Failed to reopen encounter', err);
-      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'Could not reopen the encounter. Please try again.');
+      window.alert(isRecordChanged(err) ? VISIT_CHANGED_MESSAGE : 'We could not reopen the visit. Try again.');
     } finally { if (operation.belongs()) setBusy(false); }
   }, [open, changeEncounter, replaceActive, onChanged, scope]);
 
-  return { busy, finish, setOnLeave, reopen };
+  const finishNoteNotice = activeKey && missingSourceFor === activeKey ? FINISH_NOTE_SOURCE_REQUIRED : undefined;
+  return { busy, finish, finishNoteNotice, setOnLeave, bringBackIn, reopen };
 };

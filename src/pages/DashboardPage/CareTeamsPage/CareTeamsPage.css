@@ -124,6 +124,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A full creation date and time can be longer than a phone row; it wraps rather than losing its end. */
+#akashic-health-records-patient-portal-root .collab-team-created {
+  white-space: normal;
+}
 #akashic-health-records-patient-portal-root .collab-team-go {
   flex: none;
   width: 14px;

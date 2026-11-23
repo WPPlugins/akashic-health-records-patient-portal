@@ -34,6 +34,8 @@ interface UseNeedsReplyReturn {
   dismiss: (threadId: string, lastCounterpartyMessageId: string) => void;
   isDismissing: (threadId: string) => boolean;
   getLastCounterpartyMessageId: (threadId: string) => string | undefined;
+  /** Whether this viewer dismissed the message, read as the dismissal was written. */
+  isDismissedByMe: (message: Communication | undefined) => boolean;
 }
 
 /**
@@ -76,7 +78,6 @@ export const useNeedsReply = ({
   const {
     getCurrentUserReference,
     saveCommunicationBundle,
-    updateCommunicationInState,
   } = useCommunicationServiceContext();
   const selfRef = getCurrentUserReference() ?? currentUserRef;
 
@@ -149,11 +150,10 @@ export const useNeedsReply = ({
   /**
  * THE WRITE AND THE LOCAL COPY, IN ONE PLACE.
  *
- * `saveCommunicationBundle` PUTs and returns; it does not touch the manager's state. Without the
- * second half the mark is on the server and invisible until a reload - and the rail this defect was
- * raised against lives on another page, which re-renders from that same manager without refetching.
- * `updateCommunicationInState` is the manager's own replace, so the band, the rail and the owed list
- * all re-render off one resource.
+ * `saveCommunicationBundle` PUTs and then replaces the saved edition in the manager's own state, so the
+ * band, the rail and the owed list all re-render off one resource without a reload. It does so only for
+ * the viewer, practice and viewing lifetime that sent it: an answer arriving after a switch of account
+ * changes nothing the next viewer sees.
  *
  * ON FAILURE IT SAYS SO and nothing is marked, rather than clearing the row optimistically: a
  * receptionist told that a message needs no answer, when the server never recorded it, has been handed
@@ -184,7 +184,6 @@ export const useNeedsReply = ({
       saveCommunicationBundle([marked])
         .then((saved: Communication[]) => {
           if (saved.length === 0) throw new Error('That could not be saved.');
-          updateCommunicationInState(saved[0] ?? marked);
         })
         .catch((err: unknown) => {
           toast.error(describeFetchFailure(err, 'Failed to dismiss'), { position: 'top-right' });
@@ -197,7 +196,7 @@ export const useNeedsReply = ({
           });
         });
     },
-    [requests, getSortedMessages, selfRef, saveCommunicationBundle, updateCommunicationInState],
+    [requests, getSortedMessages, selfRef, saveCommunicationBundle],
   );
 
   const isDismissing = useCallback(
@@ -205,5 +204,8 @@ export const useNeedsReply = ({
     [dismissingSet],
   );
 
-  return { needsReply, dismiss, isDismissing, getLastCounterpartyMessageId };
+  // The same self the dismissal is written as, so a surface that asks it reads what Dismiss wrote.
+  const isDismissedByMe = useCallback((message: Communication | undefined) => isDismissedBy(message, selfRef), [selfRef]);
+
+  return { needsReply, dismiss, isDismissing, getLastCounterpartyMessageId, isDismissedByMe };
 };

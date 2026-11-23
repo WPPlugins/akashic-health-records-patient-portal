@@ -61,4 +61,4 @@ export const shouldShowPendingProofingBadge = (
 ): boolean => tier === 'full-proxy' && proofingStatus !== 'verified' && !subjectIsMinor;
 
 export const buildPendingProofingBadgeLabel = (name: string): string =>
-    `Full proxy — pending ${name}'s identity verification`;
+    `Full proxy — waiting for ${name} to verify their identity`;

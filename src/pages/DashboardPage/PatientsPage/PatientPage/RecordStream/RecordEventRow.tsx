@@ -1,8 +1,10 @@
 import { ChevronRight } from "lucide-react";
+import { visitTimeOf } from "../../../../../utils/visitTimeOf";
 import { useNavigate } from "react-router-dom";
 
 import { OrgBadge } from "../../../../../components/ui/org-badge";
 import type { RecordEvent } from "../../../../../utils/patientRecordStream";
+import { withPlainTestNames } from "../../../../../utils/plainTestName";
 
 /**
  * ONE ROW OF THE RECORD STREAM - `.ev` in the approved deck, measured off it rather than eyeballed.
@@ -71,6 +73,8 @@ export const RecordEventRow = ({
 }) => {
     const navigate = useNavigate();
     const day = dayOf(event.when);
+    const visitTime = visitTimeOf(event);
+    const { lead, detail } = withPlainTestNames(event);
     const practice = event.organizationName?.trim();
 
     return (
@@ -94,9 +98,9 @@ export const RecordEventRow = ({
                         🔴 And the separator only exists when there is something on both sides of it: a
                         visit with no clinician recorded is "Visit", never "Visit · Visit" and never a
                         dangling "Visit ·". */}
-                    {[event.lead ?? KIND_WORD[event.kind], event.title].filter(Boolean).join(" · ")}
+                    {[lead ?? KIND_WORD[event.kind], visitTime, event.title].filter(Boolean).join(" · ")}
                 </b>
-                {event.detail && <span className="ahr-rs-sub">{event.detail}</span>}
+                {detail && <span className="ahr-rs-sub">{detail}</span>}
                 {showPractice && practice && (
                     <span className="ahr-rs-org">
                         <OrgBadge name={practice} />

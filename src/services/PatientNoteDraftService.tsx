@@ -41,7 +41,9 @@ export const PatientNoteDraftProvider = ({ children }: { children: ReactNode }) 
     const { get, put, delete: del } = useHttpService();
     const getPatientNoteDraft = useCallback(async (patientId: string, transport?: PatientNoteDraftTransport): Promise<StoredPatientNoteDraft | null> => {
         try {
-            const result = await get<unknown>(`${API_URL}/patient-note-draft?patient=${encodeURIComponent(patientId)}`, transport);
+            const result = await get<unknown>(`${API_URL}/patient-note-draft?patient=${encodeURIComponent(patientId)}`, {
+                ...transport, quietErrorStatus: 404,
+            });
             transport?.admit();
             if (!tokenOf(result) || !record(result) || result.patientId !== patientId || typeof result.authorPractitionerId !== 'string'
                 || !draftOf(result.draft) || typeof result.createdAtMs !== 'number' || !Number.isFinite(result.createdAtMs)

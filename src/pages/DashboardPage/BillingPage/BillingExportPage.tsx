@@ -246,7 +246,7 @@ const BillingExportPage = () => {
                     </div>
 
                     <div className="space-y-1">
-                        <Label htmlFor="billing-export-encounter-type">Encounter type (optional)</Label>
+                        <Label htmlFor="billing-export-encounter-type">Visit type (optional)</Label>
                         <Select value={encounterType} onValueChange={setEncounterType}>
                             <SelectTrigger id="billing-export-encounter-type" className="w-full">
                                 <SelectValue />

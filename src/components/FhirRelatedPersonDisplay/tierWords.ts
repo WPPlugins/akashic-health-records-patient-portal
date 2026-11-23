@@ -8,7 +8,7 @@ export const INVITE_TIER_DESCRIPTIONS: Record<AuthorityTier, string> = {
     'assist-only': 'View-only — can see information but cannot act on your behalf.',
     'scheduling-forms':
         'Book and cancel appointments, complete questionnaires, upload intake documents and enter coverage. No clinical or profile changes. Can also message the practice for you.',
-    'full-proxy': 'Can act on your behalf.',
+    'full-proxy': 'Can act on your behalf, once they verify their identity.',
 };
 
 // Change what someone can do: the short form, beside a grant that already exists.

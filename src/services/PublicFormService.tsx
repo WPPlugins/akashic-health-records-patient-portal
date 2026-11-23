@@ -3,11 +3,12 @@ import { environment } from '../environments/environment';
 import { useHttpService } from './HttpService.tsx';
 import { PublicFormItem } from '../utils/publicFormSnapshot.ts';
 
-// `public-form/register` is an AUTHENTICATED route in the fhir-base API stack (alongside
-// Task/Patient), so it's served on fhirBaseApi - NOT environment.apiUrl (the public/unauth stack
+// `public-form/register` is an AUTHENTICATED route. It and /domains and /deactivate are served by the
+// intake stack (INTAKE_API_URL); the published-form reads below stay on fhirBaseApi - NOT environment.apiUrl (the public/unauth stack
 // that serves the anonymous get/token/submission routes). Calling it on apiUrl yields a SigV4/IAM
 // "Invalid key=value pair in Authorization header" 403 because that route doesn't exist there.
 const API_URL = environment.fhirBaseApi;
+const INTAKE_API_URL = environment.fhirIntakeApi;
 
 interface PublicFormRegisterResponse {
     formHandle: string;
@@ -76,7 +77,7 @@ export const usePublicFormService = () => {
         authorizedDomains: string[],
         formSnapshot: { title: string; items: PublicFormItem[] }
     ): Promise<{ formHandle: string; mintSecret: string }> => {
-        return post<PublicFormRegisterResponse>(`${API_URL}/public-form/register`, {
+        return post<PublicFormRegisterResponse>(`${INTAKE_API_URL}/public-form/register`, {
             questionnaireId,
             authorizedDomains,
             formSnapshot,
@@ -85,7 +86,7 @@ export const usePublicFormService = () => {
 
     // Unpublish: flip the AWS registration inactive (the public handlers gate on `active`).
     const deactivatePublicForm = useCallback(async (formHandle: string, transport?: PublicFormTransport): Promise<void> => {
-        await post(`${API_URL}/public-form/deactivate`, { formHandle }, transport ?? {});
+        await post(`${INTAKE_API_URL}/public-form/deactivate`, { formHandle }, transport ?? {});
     }, [post]);
 
     /**
@@ -112,7 +113,7 @@ export const usePublicFormService = () => {
         authorizedDomains: string[],
     ): Promise<{ formHandle: string; authorizedDomains: string[] }> => {
         return post<{ formHandle: string; authorizedDomains: string[] }>(
-            `${API_URL}/public-form/domains`,
+            `${INTAKE_API_URL}/public-form/domains`,
             { formHandle, authorizedDomains },
         );
     }, [post]);
@@ -134,7 +135,8 @@ export const usePublicFormService = () => {
  */
     const listPublicForms = useCallback(async (transport?: PublicFormTransport): Promise<PublishedPublicForm[]> => {
         const { forms } = await get<{ forms: PublishedPublicForm[] }>(`${API_URL}/public-forms`, transport ?? {});
-        return forms ?? [];
+        if (!Array.isArray(forms)) throw new Error('The published form list could not be read.');
+        return forms;
     }, [get]);
     // What visitors are shown now; reading it records no visit.
     const getPublishedSnapshot = useCallback(async (formHandle: string): Promise<{ title: string; items: PublicFormItem[] }> => {

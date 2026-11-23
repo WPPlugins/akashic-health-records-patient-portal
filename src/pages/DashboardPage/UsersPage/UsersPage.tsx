@@ -143,6 +143,11 @@ const UsersPage = () => {
   const [inviting, setInviting] = useState(false);
   const [clinicianSetup, setClinicianSetup] = useState(false);
   const [inviteMode, setInviteMode] = useState<"invite" | "self">("invite");
+  const [selfTitle, setSelfTitle] = useState("Make myself the first clinician");
+  const onInviteModeChange = useCallback((mode: "invite" | "self", selfLabel: string) => {
+    setInviteMode(mode);
+    setSelfTitle(selfLabel);
+  }, []);
   const inviteDirty = useDirtyGuard();
   const [confirmDiscardInvite, setConfirmDiscardInvite] = useState(false);
   const [leavingTo, setLeavingTo] = useState<string | null>(null);
@@ -352,10 +357,10 @@ const UsersPage = () => {
         return specialty;
       }
 
-      return "1 role";
+      return isPatient ? "1 role" : "1 staff assignment";
     }
 
-    return `${filteredRoles.length} roles`;
+    return `${filteredRoles.length} ${isPatient ? "roles" : "staff assignments"}`;
   };
 
   // The directory is already one practice's, so the line names where the person works rather than the
@@ -571,11 +576,11 @@ const UsersPage = () => {
             <SheetContent className="ak-panel gap-0 sm:max-w-none">
               <OverlayFooterHost>
               <SheetHeader className="ak-overlay__header">
-                <SheetTitle>{clinicianSetup ? "Set up clinician appointments" : inviteMode === "self" ? "Make myself the first clinician" : "Invite a clinician"}</SheetTitle>
+                <SheetTitle>{clinicianSetup ? "Set up clinician appointments" : inviteMode === "self" ? selfTitle : "Invite a clinician"}</SheetTitle>
                 {clinicianSetup && <SheetDescription className="ak-overlay__description">Seat assigned</SheetDescription>}
               </SheetHeader>
               <div className="ak-overlay__body flex-1">
-                {inviting && <FirstClinicianPanel startWithInvitation showReadiness={false} onInvitationsChange={reloadInvitations} onSetupChange={setClinicianSetup} onModeChange={setInviteMode} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} onDirtyChange={inviteDirty.report} />}
+                {inviting && <FirstClinicianPanel startWithInvitation showReadiness={false} onInvitationsChange={reloadInvitations} onSetupChange={setClinicianSetup} onModeChange={onInviteModeChange} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} onDirtyChange={inviteDirty.report} />}
               </div>
               <OverlayFooter />
               </OverlayFooterHost>
@@ -928,52 +933,48 @@ const UsersPage = () => {
                           </div>
                         </div>
                       </div>
-                      <StaffSandboxModeSetting compact roles={practitionerWithRoles.roles} practitionerId={practitionerWithRoles.practitioner.id ?? ''} />
-                      {/* THE ROW'S STATE, IN WORDS AT THE RIGHT, never an icon or a pill. Amber only for
-                          a real gap; a provider deliberately kept staff-book-only is not broken, so it
-                          reads plain. Deactivated outranks everything, because nothing else applies. */}
-                      {(() => {
-                        const words: string[] = [];
-                        let tone: RowStatusTone = 'plain';
-                        if (!isActive) return <RowStatus tone="danger">{NOT_HELD_WORDS[notHeldReason(practitionerWithRoles.roles) ?? "deactivated"]}</RowStatus>;
-                        // Who cannot sign in comes first: nothing else on the row works for them until it does.
-                        const signIn = signInWords(
-                          roleStanding[practitionerWithRoles.practitioner.id as string],
-                          heldPractitionerRoles(practitionerWithRoles.roles),
-                        );
-                        if (signIn) {
-                          words.push(signIn.text);
-                          if (signIn.tone !== 'plain') tone = signIn.tone;
-                        }
-                        if (lacksClinicianSeat) {
-                          words.push('No clinician seat');
-                          tone = 'attention';
-                        } else if (seatChecking) {
-                          words.push(seatStanding === null ? 'Checking booking' : 'Booking not checked');
-                        } else if (schedulesLoaded && readiness.isProvider && readiness.basis !== 'confirmed') {
-                          words.push(readiness.basis === 'checking' ? 'Checking booking' : 'Booking not checked');
-                        } else if (schedulesLoaded && readiness.isProvider && !readiness.staffBookable) {
-                          words.push('Can’t take appointments');
-                          tone = 'attention';
-                        }
-                        if (profileStatus === 'attention') {
-                          words.push('Profile incomplete');
-                          tone = 'attention';
-                        }
-                        if (!lacksClinicianSeat && !seatChecking && schedulesLoaded && readiness.isProvider && readiness.staffBookable && readiness.basis === 'confirmed') {
-                          words.push(readiness.patientSelfBookable ? 'Patients can book' : 'Staff-booking only');
-                          if (tone === 'plain' && readiness.patientSelfBookable) tone = 'done';
-                        }
-                        if (profileStatus === 'pending') words.push('Personal profile not set up');
-                        if (words.length === 0) return null;
-                        const text = words.join(' · ');
-                        // On a phone a short state keeps the name line, as the frame shows; a long one drops below.
-                        return (
-                          <span id={`staff-row-${practitionerWithRoles.practitioner.id}-status`} className={text.length <= 24 ? 'staff-directory-status staff-directory-status--short' : 'staff-directory-status'}>
-                            <RowStatus tone={tone}>{text}</RowStatus>
-                          </span>
-                        );
-                      })()}
+                      <div className="staff-directory-facts">
+                        <StaffSandboxModeSetting compact roles={practitionerWithRoles.roles} practitionerId={practitionerWithRoles.practitioner.id ?? ''} />
+                        {(() => {
+                          const statusId = `staff-row-${practitionerWithRoles.practitioner.id}-status`;
+                          if (!isActive) return (
+                            <span id={statusId} className="staff-directory-status">
+                              <RowStatus tone="danger">{NOT_HELD_WORDS[notHeldReason(practitionerWithRoles.roles) ?? "deactivated"]}</RowStatus>
+                            </span>
+                          );
+                          const facts: Array<{ text: string; tone?: RowStatusTone }> = [];
+                          const signIn = signInWords(
+                            roleStanding[practitionerWithRoles.practitioner.id as string],
+                            heldPractitionerRoles(practitionerWithRoles.roles),
+                          );
+                          if (signIn) facts.push(signIn);
+                          if (profileStatus === 'attention') facts.push({ text: 'Profile incomplete', tone: 'attention' });
+                          if (profileStatus === 'pending') facts.push({ text: 'Personal profile not set up' });
+
+                          if (lacksClinicianSeat) {
+                            facts.push({ text: 'No clinician seat', tone: 'attention' });
+                          } else if (seatChecking) {
+                            facts.push({ text: seatStanding === null ? 'Checking booking' : 'Booking not checked' });
+                          } else if (schedulesLoaded && readiness.isProvider) {
+                            if (readiness.basis !== 'confirmed') {
+                              facts.push({ text: readiness.basis === 'checking' ? 'Checking booking' : 'Booking not checked' });
+                            } else if (!readiness.staffBookable) {
+                              facts.push({ text: 'Can’t take appointments', tone: 'attention' });
+                            } else if (readiness.patientSelfBookable) {
+                              const profileMissing = profileStatus === 'attention' || profileStatus === 'pending';
+                              facts.push({ text: profileMissing ? 'Patients can still book' : 'Patients can book', tone: 'done' });
+                            } else {
+                              facts.push({ text: 'Only staff can book' });
+                            }
+                          }
+                          if (facts.length === 0) return null;
+                          return (
+                            <span id={statusId} className="staff-directory-status">
+                              {facts.map(({ text, tone }) => <RowStatus key={text} tone={tone}>{text}</RowStatus>)}
+                            </span>
+                          );
+                        })()}
+                      </div>
                       {lacksClinicianSeat && canGiveClinicianSeat && rowIsActionable && organizationSetupComplete && !isPatient && (
                         <span className="staff-directory-seat">
                           <GiveClinicianSeatButton

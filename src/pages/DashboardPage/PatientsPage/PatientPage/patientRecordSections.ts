@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
 import { MY_PROFILE_PATH, patientHomeDestinations, type PatientDestination, type SidebarMenuItem } from "../../patientNav.tsx";
 
 /**
@@ -45,13 +46,14 @@ export type PatientRecordSection = {
  * are first. Alphabetical would open on "Care plans" and bury "Test results" in the middle.
  */
 export const PATIENT_RECORD_SECTIONS: PatientRecordSection[] = [
-  // Visits as their own section: both rows open the patient's Visits page,
-  // the same page the Visits heading on My Visits & Results opens.
+  // Visits as their own section, opening the same page as the Visits heading on My Visits & Results.
+  // Courses of care are listed on that page, so a second row would open the same page under another name.
   {
     id: "visits",
-    label: "Visits",
-    owns: ["encounters", "episodes-of-care"],
-    keywords: ["visit", "appointment", "check-up", "checkup", "course of care", "treatment", "therapy"],
+    label: PATIENT_PAGE_LABELS["encounters"],
+    owns: ["encounters"],
+    alsoClaims: ["episodes-of-care"],
+    keywords: ["visit", "appointment", "check-up", "checkup", "course of care", "courses of care", "treatment", "therapy"],
   },
   // RETIRED 2026-08-26 Spencer: *"fold in the two leftovers then retire those two."*
   //
@@ -62,7 +64,7 @@ export const PATIENT_RECORD_SECTIONS: PatientRecordSection[] = [
   // every destination, which is what stops one going missing silently.
   {
     id: "results",
-    label: "Test results",
+    label: PATIENT_PAGE_LABELS["clinical-results"],
     owns: [
       "clinical-results",
       "personal-readings",
@@ -74,7 +76,7 @@ export const PATIENT_RECORD_SECTIONS: PatientRecordSection[] = [
   },
   {
     id: "medicines",
-    label: "Medicines",
+    label: PATIENT_PAGE_LABELS["medicines"],
     owns: [
       "medication-statements",
       "medication-requests",
@@ -109,19 +111,19 @@ export const PATIENT_RECORD_SECTIONS: PatientRecordSection[] = [
     // unreachable - and clinical notes are the patient's to read BY DEFAULT, so losing one is not a
     // tidying-up. It gets an honest label instead of somebody else's.
     id: "notes",
-    label: "Notes from your visits",
+    label: PATIENT_PAGE_LABELS["clinical-impressions"],
     owns: ["clinical-impressions"],
     keywords: ["note", "notes", "wrote", "assessment", "impression", "summary", "what the doctor said"],
   },
   {
     id: "procedures",
-    label: "Procedures & surgery",
+    label: PATIENT_PAGE_LABELS["procedures"],
     owns: ["procedures"],
     keywords: ["operation", "surgery", "biopsy", "treatment"],
   },
   {
     id: "family-history",
-    label: "Family health history",
+    label: PATIENT_PAGE_LABELS["family-history"],
     owns: ["family-history"],
     keywords: ["family", "inherited", "hereditary", "relatives"],
   },
@@ -156,7 +158,7 @@ export const PATIENT_RECORD_SECTIONS: PatientRecordSection[] = [
   // with two routes in and two different names. The literal is the correct one; this entry was the leftover.
   {
     id: "access",
-    label: "My record activity",
+    label: PATIENT_PAGE_LABELS["my-history"],
     owns: ["my-history"],
     // "seen" and "viewed" stay in the keywords deliberately. The label moved because it did not cover
     // changes or visits; the words a patient TYPES when looking for it did not move with it.
@@ -164,17 +166,10 @@ export const PATIENT_RECORD_SECTIONS: PatientRecordSection[] = [
   },
 ];
 
-/**
- * The patient's own account details. DECLARED rather than derived, and that is a deliberate
- * exception worth knowing about: **`profile` is not in the patient sidebar at all** - the route
- * `/dashboard/patient/profile` exists and nothing in the nav points at it, which is why the design
- * spec calls out "where the profile went". Safe to declare because it is the patient's OWN record and
- * is not one of the destinations the adolescent filter can remove; anything the filter touches must
- * stay derived.
- */
+/** A shortcut from the record to the account profile. */
 export const PROFILE_SECTION = {
   id: "details",
-  label: "My details",
+  label: PATIENT_PAGE_LABELS.profile,
   // The page the drawer opens, not the chart's copy of it at `/dashboard/patient/profile`.
   to: MY_PROFILE_PATH,
   keywords: ["profile", "address", "phone", "name", "date of birth", "contact"],

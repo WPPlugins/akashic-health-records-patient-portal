@@ -2,6 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { RECORD_ACTIONS } from '../../../utils/recordActions';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
 import type { Encounter, Patient, Practitioner } from 'fhir/r4';
+import { toast } from 'sonner';
+import PlaceDiagnosticOrderDialog, { type PlaceDiagnosticOrderDialogProps } from '../CareProvisionPage/DiagnosticOrders/PlaceDiagnosticOrderDialog';
+import PlaceReferralDialog from '../CareProvisionPage/Referrals/PlaceReferralDialog';
+import { orderEncounterIdForPatient } from '../../../hooks/useOrderEncounterId';
 import { AddProposedItem } from './AddProposedItem';
 import { useFileRecordItem } from './useFileRecordItem';
 import { useAuthServiceContext } from '../../../services/AuthService';
@@ -21,6 +25,8 @@ import { useVisitNoteWriteAccess, withVisitNoteTransport } from './visitNoteWrit
 import { useOwnEntryAnswer } from '../../../hooks/useOwnEntryAnswer';
 import { OWN_ENTRY_PRODUCERS } from '../../../utils/conditionContentClass';
 import { OwnEntryQuestion } from '../../../components/ui/own-entry-question';
+import { PrescriptionAllergySummary, PrescriptionAllergyWarning, prescriptionRxCui, usePrescriptionAllergyPreview } from '../../../components/PrescriptionAllergy/PrescriptionAllergyPanel';
+import { useMedicationRequestServiceContext } from '../../../services/MedicationRequestService';
 
 const SOURCE_PRODUCERS = {
     allergy: OWN_ENTRY_PRODUCERS.AllergyIntolerance,
@@ -61,12 +67,56 @@ interface Props {
 
 const kindLabelOf = (kind: string) => RECORD_ACTIONS.find((action) => action.kind === kind)?.label ?? 'Item';
 
-export const FileProposedItem: React.FC<Props> = ({
+export const FileProposedItem: React.FC<Props> = (props) => {
+    const { proposal, patient, encounter, onFiled, onClose } = props;
+    if (proposal.kind !== 'labOrder' && proposal.kind !== 'referral') return <FileCataloguedItem {...props} />;
+    const encounterId = orderEncounterIdForPatient(patient?.id, encounter);
+    if (!patient?.id || !encounterId) {
+        return (
+            <div role="alert" className="text-sm text-destructive">
+                Open this patient’s active visit to place an order here.
+                <button type="button" className="btn btn-blue-ghost-sm" onClick={onClose}>Close</button>
+            </div>
+        );
+    }
+    const dialog = {
+        open: true,
+        onOpenChange: (open: boolean) => { if (!open) onClose(); },
+        patientId: patient.id,
+        patientName: formatFhirHumanName(patient.name, { emptyText: '' }),
+        encounterId,
+    };
+    if (proposal.kind === 'referral') {
+        return <PlaceReferralDialog {...dialog} onPlaced={() => {
+            onFiled(proposal.id, {});
+            toast.success('Referral placed.');
+        }} />;
+    }
+    const code = proposal.prefilled.code as { display?: string; system?: string; code?: string } | undefined;
+    const { orderKind, testSearch } = proposal.prefilled;
+    const initialTest: PlaceDiagnosticOrderDialogProps['initialTest'] = code?.display && (orderKind === 'laboratory' || orderKind === 'imaging') ? {
+        text: code.display,
+        kind: orderKind,
+        coding: code.code && code.system ? { display: code.display, code: code.code, system: code.system } : undefined,
+    } : undefined;
+    return <PlaceDiagnosticOrderDialog {...dialog} initialTest={initialTest}
+        initialTestSearch={typeof testSearch === 'string' ? testSearch : undefined} onPlaced={(orders) => {
+        if (!orders.length) return;
+        onFiled(proposal.id, {});
+        toast.success(orders.length === 1 ? 'Order placed.' : 'Orders placed.');
+    }} />;
+};
+
+const FileCataloguedItem: React.FC<Props> = ({
     proposal, patient, encounter, onFiled, onClose,
 }) => {
     const fileRecordItem = useFileRecordItem();
     const signedIn = useAuthServiceContext();
     const { currentUser } = signedIn;
+    const prescription = proposal.kind === 'medication';
+    const [rxcui, setRxCui] = useState<string>();
+    const { checkPrescriptionAllergies } = useMedicationRequestServiceContext();
+    const allergyPreview = usePrescriptionAllergyPreview(prescription ? patient?.id : undefined, rxcui, checkPrescriptionAllergies);
     const producers = SOURCE_PRODUCERS[proposal.kind as keyof typeof SOURCE_PRODUCERS];
     const ownEntry = useOwnEntryAnswer(JSON.stringify([proposal.id, patient?.id, proposal.prefilled]), undefined, true,
         producers ?? NO_SOURCE_PRODUCERS);
@@ -144,7 +194,7 @@ export const FileProposedItem: React.FC<Props> = ({
             onFiled(proposal.id, {});
             onClose();
         } else if (result) {
-            setError('The earlier save was not accepted, so nothing from it was saved.');
+            setError('Your last save did not go through. Nothing from it was saved.');
         }
     };
     const patientName = patient ? formatFhirHumanName(patient.name) : '';
@@ -163,6 +213,7 @@ export const FileProposedItem: React.FC<Props> = ({
             return;
         }
         if (unconfirmed || filing.current) return;
+        if (prescription && !allergyPreview.confirmSave(prescriptionRxCui(values.medicationCodeableConcept))) return;
         // One filing at a time: a second press while this one prepares or sends files nothing more.
         filing.current = true;
         const operation = scope.start();
@@ -246,6 +297,7 @@ export const FileProposedItem: React.FC<Props> = ({
             open
             onClose={onClose}
             onSave={save}
+            onMedicineChange={prescription ? setRxCui : undefined}
             saving={saving}
             held={paused || unconfirmed || (isReading && Boolean(reading.earlier))}
             locked={paused || Boolean(unlinked)}
@@ -260,6 +312,10 @@ export const FileProposedItem: React.FC<Props> = ({
             */
             error={error}
             notice={<>
+                {prescription && <>
+                    <PrescriptionAllergySummary patientId={patient?.id} />
+                    <PrescriptionAllergyWarning preview={allergyPreview} />
+                </>}
                 {producers && ownEntry.asks && <OwnEntryQuestion name="proposed-item-source" value={ownEntry.source}
                     onChange={ownEntry.setSource} editing={false}
                     disabled={saving || paused || unconfirmed || Boolean(unlinked) || (isReading && Boolean(reading.earlier))} />}

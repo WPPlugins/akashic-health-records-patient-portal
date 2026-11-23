@@ -23,6 +23,10 @@ import type { Reference, Schedule } from 'fhir/r4';
 export const getScheduleLocationReferences = (schedule?: Schedule): Reference[] =>
     (schedule?.actor ?? []).filter((ref) => ref.reference?.startsWith('Location/'));
 
+/** A block with its own hours no longer inherits its locations from the role. */
+export const scheduleHasOwnHours = (schedule?: Schedule): boolean =>
+    (schedule?.extension ?? []).some((ext) => /\/schedule-(available-time|not-available)$/.test(ext.url));
+
 /** Their bare ids, for the accessors that compare against a location id. */
 export const getScheduleLocationIds = (schedule?: Schedule): string[] =>
     getScheduleLocationReferences(schedule)
@@ -92,9 +96,7 @@ export const seedScheduleLocationId = (
     if (ids.length > 0) return '';
 
     // Hours on the Schedule mean it was saved after the move, so no Location is "All locations".
-    const ownsHours = (schedule?.extension ?? []).some((ext) =>
-        /\/schedule-(available-time|not-available)$/.test(ext.url));
-    if (ownsHours) return '';
+    if (scheduleHasOwnHours(schedule)) return '';
 
     return roleLocationId ?? '';
 };

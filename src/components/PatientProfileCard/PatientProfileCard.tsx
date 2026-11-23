@@ -1,18 +1,19 @@
 import { useRef, useState } from "react";
-import { Patient, Reference, Address, PatientContact } from "fhir/r4";
+import { Patient, Address, PatientContact, type CodeableConcept } from "fhir/r4";
 import { CheckCircle2 } from "lucide-react";
 import ProfilePhoto from "../ProfilePhoto/ProfilePhoto";
 import { formatFhirHumanName } from "../../utils/fhirHumanName";
 import { interpreterNeededLabel } from "../../utils/interpreterNeeded";
+import { isDemographicProjection } from "../../utils/patientProjection";
 import { PROFILE_HISTORY, profileAddressHistory } from "../../utils/fieldHistory/profileHistoryFields";
 import { FHIRAddressDisplay } from "../../utils/fhirAddress";
 import {
   FHIRContactPointDisplay,
   getFirstContactPointBySystem,
 } from "../../utils/fhirContactPoint";
-import { FhirCodeableConceptDisplay } from "../../utils/fhirCodeableConcept";
+import { FhirCodeableConceptDisplay, formatFhirCodeableConcept } from "../../utils/fhirCodeableConcept";
 import { formatDate, calculateAge, patientAgeLabel } from "../../utils/dateUtils";
-import { formatPhoneNumber } from "../../utils/phoneNumber";
+import { formatPhoneNumber, withEditedPhoneValue, writtenPhoneValue } from "../../utils/phoneNumber";
 import { usePatientServiceContext } from "../../services";
 import { getCognitoUsername, getLoginEmail, patientHasLogin } from "../../utils/cognitoIdentity";
 import { EditableField, type EditableFieldOption } from "../FieldHistory/EditableField";
@@ -37,7 +38,7 @@ import {
   getSmsVerification,
   isSmsDeliveryConsented,
 } from "../../config/communicationPreferences";
-import { extractOrganizationIds } from "../../utils/patientOrganizations";
+import { extractOrganizationIds, MANAGING_PRACTICE_LABEL, NO_MANAGING_PRACTICE } from "../../utils/patientOrganizations";
 import { useAuthServiceContext } from "../../services/AuthService.tsx";
 import { StaffSmsVerificationDialog } from "./StaffSmsVerificationDialog";
 import RecoverLoginEmailDialog from "../../pages/DashboardPage/PatientsPage/PatientPage/RecoverLoginEmailDialog.tsx";
@@ -53,12 +54,20 @@ import {
   type AbsenceReason,
   type PatientAbsenceField,
 } from "../../utils/patientFieldAbsence";
+import { LANGUAGE_OPTIONS as PATIENT_LANGUAGE_OPTIONS } from "../FhirPatientDisplay/demographics";
 import { findContainedPhysician } from "../FhirPatientDisplay/primaryPhysician";
 import { saveOverCurrent } from "../../utils/saveOverCurrent";
 import { SaveRetiredError, useSaveScope, type SaveOperation } from "../../utils/saveOperation";
 import { olderThan } from "../../utils/versionOrder";
 import type { ReloadOwner } from "../FieldHistory/EditableField";
 import { CONSENT_INSTRUMENT_DEFINITIONS } from "../../config/consentInstruments";
+import type { RegistrationReceipt } from "../../services/registrationReceipt";
+import {
+  firstUsablePatientContact,
+  patientContactDetailsFallback,
+  patientContactEmailFallback,
+  patientPortalAccountStatus,
+} from "../../utils/patientContactCopy";
 import "./PatientProfileCard.css";
 
 const DASH = "—";
@@ -88,6 +97,7 @@ const ABSENCE_OPTIONS = (
 
 interface PatientProfileCardProps {
   patient: Patient;
+  registration?: RegistrationReceipt;
   className?: string;
   // When false, the photo/name/subline identity header is omitted (the workspace modal renders its own
   // sticky header). Defaults to true so the standalone quick-view still shows it.
@@ -95,6 +105,7 @@ interface PatientProfileCardProps {
   // When true, most fields become click-to-edit (guardrail-1 full fetch->merge->PUT on save). The workspace
   // turns this on; the read-only quick-view leaves it off.
   editable?: boolean;
+  allowLanguageEdit?: boolean;
   onPatientUpdated?: (patient: Patient) => void;
 }
 
@@ -109,24 +120,6 @@ interface PatientProfileCardProps {
  * `FieldHistoryProvider`/`FieldHistoryScope` so each field's label can drill
  * into its change history.
  */
-
-const referenceText = (
-  reference?: Reference | Reference[] | null,
-): string => {
-  const first = Array.isArray(reference) ? reference[0] : reference;
-  return first?.display ?? first?.reference ?? "";
-};
-
-const getPreferredLanguage = (patient: Patient) => {
-  const communications = patient.communication ?? [];
-  if (communications.length === 0) {
-    return undefined;
-  }
-  const preferred =
-    communications.find((communication) => communication.preferred) ??
-    communications[0];
-  return preferred?.language;
-};
 
 export { interpreterNeededLabel };
 
@@ -176,15 +169,15 @@ const capitalize = (value?: string): string | undefined =>
 export const getPatientSubline = (patient: Patient): string => {
   const age = patient.birthDate ? calculateAge(patient.birthDate) : null;
   const gender = capitalize(patient.gender);
-  const phone = getFirstContactPointBySystem(patient.telecom, "phone");
-  const email = getFirstContactPointBySystem(patient.telecom, "email");
+  const phone = firstUsablePatientContact(patient, "phone");
+  const email = firstUsablePatientContact(patient, "email");
 
-  const contact = phone?.value
-    ? formatPhoneNumber(phone.value)
+  const contact = phone
+    ? formatPhoneNumber(phone)
     // A PART, never a fallback for the whole line - the same rule `patientRowSummary` follows, so the
     // two joiners cannot disagree about a patient nobody can reach. Absent only when an email exists
     // and is about to be printed below.
-    : (email?.value ? undefined : "No contact info");
+    : (email ? undefined : patientContactDetailsFallback(patient));
 
   return [patientAgeLabel(age) ?? undefined, gender, contact]
     .filter(Boolean)
@@ -200,9 +193,9 @@ export const getPatientBandLine = (patient: Patient): string => {
   const born = patient.birthDate && /^\d{4}-\d{2}-\d{2}$/.test(patient.birthDate)
     ? new Date(`${patient.birthDate}T12:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
     : undefined;
-  const phone = getFirstContactPointBySystem(patient.telecom, "phone");
-  const email = getFirstContactPointBySystem(patient.telecom, "email");
-  const contact = phone?.value ? formatPhoneNumber(phone.value) : (email?.value ? undefined : "No contact info");
+  const phone = firstUsablePatientContact(patient, "phone");
+  const email = firstUsablePatientContact(patient, "email");
+  const contact = phone ? formatPhoneNumber(phone) : (email ? undefined : patientContactDetailsFallback(patient));
   return [age === null ? undefined : String(age), sex, born, contact].filter(Boolean).join(" · ");
 };
 
@@ -211,10 +204,10 @@ export const MARITAL_STATUS_SYSTEM =
 export const MARITAL_STATUS_OPTIONS: EditableFieldOption[] = [
   { value: "S", label: "Never married" },
   { value: "M", label: "Married" },
+  { value: "T", label: "Domestic partner" },
+  { value: "L", label: "Legally separated" },
   { value: "D", label: "Divorced" },
   { value: "W", label: "Widowed" },
-  { value: "L", label: "Legally separated" },
-  { value: "T", label: "Domestic partner" },
   { value: "U", label: "Unmarried" },
 ];
 /**
@@ -259,6 +252,20 @@ const LANGUAGE_OPTIONS: EditableFieldOption[] = [
   { value: "ru", label: "Russian" },
 ];
 
+const preferredLanguageOf = (patient: Patient): CodeableConcept | undefined =>
+  patient.communication?.find(({ preferred }) => preferred)?.language;
+
+const matchesLanguageOption = (language: CodeableConcept | undefined, value: string): boolean =>
+  language?.coding?.some(({ system, code }) => system === LANGUAGE_SYSTEM && code?.toLowerCase() === value) ?? false;
+
+const languageEditValue = (language: CodeableConcept | undefined): string =>
+  LANGUAGE_OPTIONS.find(({ value }) => matchesLanguageOption(language, value))?.value ?? "";
+
+const spokenLanguageName = (language: CodeableConcept): string =>
+  formatFhirCodeableConcept(language) || (PATIENT_LANGUAGE_OPTIONS.find(({ system, code }) =>
+    system === LANGUAGE_SYSTEM && matchesLanguageOption(language, code.toLowerCase()),
+  )?.display ?? "");
+
 // Set/replace/remove a single telecom point (phone or email) on a full Patient draft.
 const setTelecomValue = (
   draft: Patient,
@@ -269,7 +276,9 @@ const setTelecomValue = (
   const index = telecom.findIndex((point) => point.system === system);
   const trimmed = value.trim();
   if (trimmed) {
-    if (index >= 0) telecom[index] = { ...telecom[index], value: trimmed };
+    if (index >= 0) telecom[index] = system === "phone"
+      ? withEditedPhoneValue(telecom[index], trimmed)
+      : { ...telecom[index], value: trimmed };
     else telecom.push({ system, value: trimmed });
   } else if (index >= 0) {
     telecom.splice(index, 1);
@@ -373,9 +382,11 @@ const EDIT_HINT = "Patient will receive notice of change";
 
 const PatientProfileCard = ({
   patient,
+  registration,
   className,
   showHeader = true,
   editable = false,
+  allowLanguageEdit = true,
   onPatientUpdated,
 }: PatientProfileCardProps) => {
   const { fetchPatient, updatePatient } = usePatientServiceContext();
@@ -542,26 +553,15 @@ const PatientProfileCard = ({
   };
 
   const phoneValue =
-    getFirstContactPointBySystem(patient.telecom, "phone")?.value ?? "";
+    writtenPhoneValue(getFirstContactPointBySystem(patient.telecom, "phone")) ?? "";
   const emailValue =
     getFirstContactPointBySystem(patient.telecom, "email")?.value ?? "";
-  // Sign-in email, server-stamped at account creation - distinct from the telecom "Email" above, which is a
-  // contact point staff can edit. Read-only; changing the login is a separate patient-only flow. For an
-  // affiliation-only caller the server strips meta.tag, so this is undefined and the field is omitted
-  // entirely - it appears only where the full resource reaches this card, i.e. a patient this org has a care relationship with.
   const loginUsername = getCognitoUsername(patient);
-  // A username that is the account UUID is a login with no address to show: "Has a login", recovery kept.
   const loginEmail = getLoginEmail(patient);
-  /**
- * - "HAS A LOGIN" IS NOT "WE KNOW THE ADDRESS", and this card treated them as one.
- *
- * A patient activated through `Patient/activate.ts` carries only the PATIENT_LOGIN_ACTIVATED marker,
- * never the username tag - so `loginEmail` is undefined for someone who plainly HAS a login. The chart
- * then said "No login", kept offering to create one, and the server refused the second attempt with a
- * message about a child.
- */
   const hasLogin = patientHasLogin(patient);
   const hasActivationReference = useHasActivationReference(patient.id ?? '');
+  const currentRegistration = hasActivationReference && registration?.binding === 'none' ? undefined : registration;
+  const portalAccountStatus = patientPortalAccountStatus(patient, currentRegistration);
   const maritalCode = patient.maritalStatus?.coding?.[0]?.code ?? "";
 
   const dateOfBirth = patient.birthDate
@@ -570,10 +570,21 @@ const PatientProfileCard = ({
       : formatDate(patient.birthDate)
     : DASH;
 
-  const preferredLanguage = getPreferredLanguage(patient);
+  const preferredLanguage = preferredLanguageOf(patient);
+  const canEditLanguage = editable && allowLanguageEdit && !isDemographicProjection(patient);
+  const spokenLanguages = (patient.communication ?? [])
+    .map(({ language, preferred }) => ({ name: spokenLanguageName(language), preferred }))
+    .filter(({ name }) => name)
+    .sort((left, right) => Number(Boolean(right.preferred)) - Number(Boolean(left.preferred)));
+  const onlyPreferredLanguage = spokenLanguages.length === 1 && spokenLanguages[0].preferred;
+  const languageSummary = spokenLanguages
+    .map(({ name, preferred }) => preferred && !onlyPreferredLanguage ? `${name} (preferred)` : name)
+    .join(", ");
   const interpreterNeeded = interpreterNeededLabel(patient);
   const generalPractitioner = generalPractitionerLabel(patient);
-  const managingOrganization = referenceText(patient.managingOrganization);
+  const managingPractice = patient.managingOrganization;
+  const managingPracticeName = managingPractice?.display?.trim()
+    || (managingPractice?.reference || managingPractice?.identifier ? "No practice name recorded" : NO_MANAGING_PRACTICE);
   const emergencyContactSource = patient.contact?.[0];
   const emergencyContactName = formatFhirHumanName(
     emergencyContactSource?.name,
@@ -667,12 +678,9 @@ const PatientProfileCard = ({
   // staff imply otherwise. Read-only here - R5 keeps switching it on the patient's own act.
   const smsDeliveryConsented = isSmsDeliveryConsented(patient);
 
-  // Off or never set both mean the server sends no reminder at all, on any channel. A demographics-only
-  // read (marked SUBSETTED by the server) omits the preference, so there it is unknown rather than off.
+  // Off or never set both mean the server sends no reminder at all, on any channel. Every connected practice reads the
+  // preference, including one without consent yet.
   const appointmentRemindersOn = getCommPreference(patient, "appointmentReminders")?.enabled === true;
-  const preferencesWithheld = (patient.meta?.tag ?? []).some(
-    (tag) => tag.system === "http://terminology.hl7.org/CodeSystem/v3-ObservationValue" && tag.code === "SUBSETTED",
-  );
 
   return (
     <FieldHistoryProvider>
@@ -687,7 +695,7 @@ const PatientProfileCard = ({
 
           {showHeader && (
             <div className="ahr-patient-profile-card__identity">
-              <ProfilePhoto photo={patient.photo?.[0]} size="medium" type="patient" />
+              <ProfilePhoto photo={patient.photo?.[0]} size="medium" type="patient" carrier={patient.id ? `Patient/${patient.id}` : undefined} />
               <div className="ahr-patient-profile-card__identity-text">
                 <div className="ahr-patient-profile-card__name">{name}</div>
                 {subline && (
@@ -724,7 +732,7 @@ const PatientProfileCard = ({
                 }
               />
               <EditableField
-                label="Email"
+                label="Contact email"
                 path={PROFILE_HISTORY.email}
                 variant="stacked"
                 editable={editable}
@@ -742,75 +750,37 @@ const PatientProfileCard = ({
                   <FHIRContactPointDisplay
                     contact={patient.telecom}
                     system="email"
-                    // With no contact email, mail goes to the login email, so say that rather than show a dash.
-                    emptyText={absenceLabelFor(patient, "email") ?? (loginEmail ? "Same as login email" : DASH)}
+                    emptyText={patientContactEmailFallback(patient, {
+                      confirmedSignInEmail: Boolean(loginEmail) && portalAccountStatus === 'Has an account',
+                      canEdit: editable,
+                    })}
                   />
                 }
               />
-              {!hasLogin && (
-                /**
- * - A PATIENT REGISTERED WITHOUT AN EMAIL HAS NO LOGIN, AND THIS IS WHERE A
- * RECEPTIONIST FINDS OUT AND FIXES IT.
- *
- * It sits in the slot the Login Email field occupies when there IS one, deliberately:
- * a receptionist asking *"can this patient get into the portal?"* looks in one place and
- * gets an answer either way.
- *
- * **Not an unsent invite, not a perpetual "pending".** A pending state nobody can
- * resolve is worse than an honest absence - so it says there is no login, and offers the
- * one action that changes that.
- */
-                <div className="ahr-patient-profile-card__field--full">
-                  <Field
-                    label="Login Email"
-                    variant="stacked"
-                    value={<span className="text-muted-foreground">No login</span>}
-                  />
-                  {editable && patient.id && (
-                    <div className="mt-2">
-                      <button
-                        type="button"
-                        className="btn btn-blue-ghost"
-                        onClick={() => setGiveLoginOpen(true)}
-                      >
-                        Give this patient a login
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+              <div className="ahr-patient-profile-card__field--full">
+                <Field
+                  label="Patient portal account"
+                  variant="stacked"
+                  value={portalAccountStatus}
+                />
+                {!hasLogin && editable && patient.id && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      className="btn btn-blue-ghost"
+                      onClick={() => setGiveLoginOpen(true)}
+                    >
+                      Give this patient a login
+                    </button>
+                  </div>
+                )}
+              </div>
               {hasLogin && editable && patient.id && hasActivationReference && (
                 <button type="button" className="btn btn-blue-ghost" onClick={() => setGiveLoginOpen(true)}>Check login setup</button>
               )}
-              {hasLogin && !loginUsername && (
-                /**
- * - THE PATIENT HAS A LOGIN AND WE DO NOT KNOW THE ADDRESS.
- *
- * This is the child-activation path: `Patient/activate.ts` stamps only the
- * PATIENT_LOGIN_ACTIVATED marker, so the record genuinely carries no address to show.
- *
- * It does NOT offer to create one, and that is the fix. The server refuses a second
- * login on exactly this test, so the button could only ever produce an error - and the
- * error it produced spoke about a child, to a receptionist looking at an adult.
- *
- * It says the account exists and stops there. Spencer ruled the desk may know that
- * much; the ADDRESS is a separate disclosure and is not invented to fill the field.
- */
-                <div className="ahr-patient-profile-card__field--full">
-                  <Field
-                    label="Login Email"
-                    variant="stacked"
-                    value={<span className="text-muted-foreground">Has a login</span>}
-                  />
-                </div>
-              )}
               {loginUsername && (
-                <div className="ahr-patient-profile-card__field--full">
-                  <Field
-                    label="Login Email"
-                    variant="stacked"
-                    value={loginEmail ?? <span className="text-muted-foreground">Has a login</span>}
-                  />
+                <div className="ahr-patient-profile-card__field--full empty:hidden">
+                  {loginEmail && <Field label="Sign-in email on file" variant="stacked" value={loginEmail} />}
                   {/* Card 145 — deliberately HERE, beside the field it changes, rather than as a
                       top-level action. The receptionist workspace already stacks card 187's
                       RecordAuthorizationDialog directly above this card in the same Profile tab, so a
@@ -873,13 +843,7 @@ const PatientProfileCard = ({
                   )}
                 </div>
               )}
-              {patient.id && preferencesWithheld && (
-                <div className="ahr-patient-profile-card__field--full">
-                  <div className="text-sm font-medium text-foreground">Appointment reminders</div>
-                  <p className="mt-1 text-sm text-muted-foreground">You can see this after the patient&apos;s agreements are recorded.</p>
-                </div>
-              )}
-              {patient.id && !preferencesWithheld && !appointmentRemindersOn && (
+              {patient.id && !appointmentRemindersOn && (
                 <div className="ahr-patient-profile-card__field--full">
                   <div className="text-sm font-medium text-foreground">Appointment reminders</div>
                   <p className="mt-1 text-sm text-amber-ink">
@@ -1034,53 +998,51 @@ const PatientProfileCard = ({
                 value={gender ?? absenceLabelFor(patient, "gender") ?? DASH}
               />
               <EditableField
-                label="Preferred language"
+                key={canEditLanguage ? "language-editable" : "language-read-only"}
+                label={onlyPreferredLanguage ? "Preferred language" : "Languages spoken"}
                 path={PROFILE_HISTORY.preferredLanguage}
                 variant="stacked"
-                editable={editable}
+                editable={canEditLanguage}
                 editorType="select"
-                editValue={preferredLanguage?.coding?.[0]?.code ?? ""}
+                editValue={languageEditValue(preferredLanguage)}
                 options={LANGUAGE_OPTIONS}
                 placeholder="Select language"
-                editHint={EDIT_HINT}
+                editHint={preferredLanguage ? EDIT_HINT : `Choose a preferred language. ${EDIT_HINT}`}
                 snapshot={patient}
                 onReload={reloadPatient}
-                onSave={(value, opening) =>
-                  savePatientField("language", opening, (draft) => {
-                    if (!value) {
-                      draft.communication = undefined;
-                      return;
+                onSave={async (value, opening) => {
+                  const option = LANGUAGE_OPTIONS.find((option) => option.value === value);
+                  const baseline = (opening as Patient | undefined) ?? patient;
+                  if (!option || value === languageEditValue(preferredLanguageOf(baseline))) return;
+                  await savePatientField("language", opening, (draft) => {
+                    const languages = draft.communication ?? [];
+                    const chosen = languages.find(({ language }) => matchesLanguageOption(language, value));
+                    for (const entry of languages) {
+                      if (entry === chosen) entry.preferred = true;
+                      else if (entry.preferred) entry.preferred = false;
                     }
-                    const option = LANGUAGE_OPTIONS.find((o) => o.value === value);
+                    if (chosen) return;
+
                     draft.communication = [
+                      ...languages,
                       {
                         language: {
                           coding: [
                             {
                               system: LANGUAGE_SYSTEM,
                               code: value,
-                              display: option?.label,
+                              display: option.label,
                             },
                           ],
-                          text: option?.label,
+                          text: option.label,
                         },
                         preferred: true,
                       },
                     ];
-                  })
-                }
+                  });
+                }}
                 absence={absenceCaptureFor("language")}
-                value={
-                  absenceLabelFor(patient, "language") ??
-                  (preferredLanguage?.coding?.length ? (
-                    <FhirCodeableConceptDisplay
-                      code={preferredLanguage}
-                      emptyText={DASH}
-                    />
-                  ) : (
-                    DASH
-                  ))
-                }
+                value={absenceLabelFor(patient, "language") ?? (languageSummary || DASH)}
               />
               <InterpreterNeededField value={interpreterNeeded} />
             </div>
@@ -1097,9 +1059,9 @@ const PatientProfileCard = ({
                 value={generalPractitioner || DASH}
               />
               <Field
-                label="Managing organization"
+                label={MANAGING_PRACTICE_LABEL}
                 variant="stacked"
-                value={managingOrganization || DASH}
+                value={managingPracticeName}
               />
               <EditableField<EmergencyContactDraft>
                 label="Emergency contact"

@@ -582,7 +582,7 @@ const ReferralsPage = () => {
           {mayClaim && (
             <Button className="btn btn-blue-ghost" onClick={() => open("claim", true)}>
               <Ticket className="h-4 w-4" aria-hidden="true" />
-              Enter a claim code
+              Add referral with a code
             </Button>
           )}
           {mayLog && (
@@ -592,6 +592,7 @@ const ReferralsPage = () => {
             </Button>
           )}
         </div>
+        {mayClaim && <p className="ak-field-help">Use the code from the practice that sent the referral.</p>}
       </div>
 
       {error && (

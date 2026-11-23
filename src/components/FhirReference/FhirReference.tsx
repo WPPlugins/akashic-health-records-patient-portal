@@ -9,6 +9,7 @@ import { Flex, FlexItem, FlexBlock } from '../ui/flex';
 import { SHEET_BODY_TYPES } from '../../utils/sheetBodyDisplays';
 import { Sheet, SheetContent } from '../ui/sheet';
 import { Controller, useFormContext } from 'react-hook-form';
+import { distinctOptionName } from '../../utils/distinctOptionName';
 import {
     AdverseEvent,
     AllergyIntolerance,
@@ -154,6 +155,7 @@ import {
 import { formatFhirHumanName } from '../../utils/fhirHumanName.tsx';
 import { getNestedError } from '../../utils/formUtils.ts';
 import { resourceLabel } from '../../utils/history/resourceLabel.ts';
+import type { VisitDiagnosisCreation } from '../../utils/encounterDiagnosisLink';
 
 interface FhirReferenceProps {
     label: string;
@@ -163,8 +165,11 @@ interface FhirReferenceProps {
     placeholder?: string;
     disabled?: boolean;
     required?: boolean;
+    clearLabel?: string;
     multiple?: boolean;
     enableInlineActions?: boolean;
+    getSelectedLabel?: (reference: Reference) => string | undefined;
+    visitDiagnosis?: VisitDiagnosisCreation;
 }
 
 const FhirReference = ({
@@ -175,11 +180,14 @@ const FhirReference = ({
                            placeholder = 'Select a reference',
                            disabled = false,
                            required = false,
+                           clearLabel,
                            multiple = false,
-                           enableInlineActions = true
+                           enableInlineActions = true,
+                           getSelectedLabel,
+                           visitDiagnosis,
                        }: FhirReferenceProps) => {
     const { control, formState: { errors } } = useFormContext();
-    const { currentUser, userRole, USER_ROLES } = useAuthServiceContext();
+    const { userRole, USER_ROLES } = useAuthServiceContext();
 
     /**
      * A REFERENCE FIELD THAT WILL REFUSE A SAVE NOW SAYS SO BEFORE THE PRESS.
@@ -193,6 +201,7 @@ const FhirReference = ({
      * Keyed off the same `required` that does the enforcing, so nothing optional gains one.
      */
     const markedLabel = required && label ? `${label} *` : label;
+    const emptyOption = { key: '', name: required ? '' : clearLabel ?? '' };
     const { createReferenceObject, extractReferenceId } = useFhirServiceContext();
     const { getPractitionerRoleDisplay } = usePractitionerRoleServiceContext();
     const { getLocationDisplay } = useLocationServiceContext();
@@ -231,6 +240,8 @@ const FhirReference = ({
     const [selectedItem, setSelectedItem] = useState<Resource | undefined>();
     const [showModal, setShowModal] = useState(false);
     const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
+
+    const getOptionName = (resource: FhirResource): string => distinctOptionName(resource, referenceList, getDisplayName);
 
     const getDisplayName = (resource: FhirResource): string => {
         if (!resource) return '';
@@ -418,13 +429,16 @@ const FhirReference = ({
                                 let customSelectValue: CustomSelectOption | undefined;
 
                                 if (field.value) {
-                                    const referenceId = extractReferenceId(field.value);
-                                    const resource = findResourceById(referenceId);
-
-                                    if (resource) {
+                                    const extractedId = extractReferenceId(field.value);
+                                    const referenceId = typeof extractedId === 'string' ? extractedId : undefined;
+                                    const resource = referenceId ? findResourceById(referenceId) : undefined;
+                                    const suppliedLabel = getSelectedLabel?.(field.value);
+                                    if (suppliedLabel) {
+                                        customSelectValue = { key: referenceId || '', name: suppliedLabel };
+                                    } else if (resource) {
                                         customSelectValue = {
                                             key: resource.id as string,
-                                            name: getDisplayName(resource)
+                                            name: getOptionName(resource)
                                         };
                                     } else if (field.value.display) {
                                         customSelectValue = {
@@ -433,26 +447,29 @@ const FhirReference = ({
                                         };
                                     }
                                 } else {
-                                    customSelectValue = {
-                                        key: '',
-                                        name: ''
-                                    };
+                                    customSelectValue = emptyOption;
                                 }
 
                                 return (
                                     <Flex>
                                         <FlexBlock>
-                                            <CustomSelectControl
+                                            <div ref={element => field.ref(element?.querySelector('button[role="combobox"]') ?? null)}>
+                                                <CustomSelectControl
                                                                  label={markedLabel}
                                                                  value={customSelectValue}
                                                                  options={[
-                                                                     { key: '', name: '' },
+                                                                     emptyOption,
                                                                      ...referenceList.map(resource => ({
                                                                          key: resource.id as string,
-                                                                         name: getDisplayName(resource)
+                                                                         name: getSelectedLabel?.({ reference: `${resource.resourceType}/${resource.id}` })
+                                                                             ?? getOptionName(resource)
                                                                      }))
                                                                  ]}
                                                                  onChange={(newValue: { selectedItem: CustomSelectOption }) => {
+                                                                     if (newValue.selectedItem === emptyOption && emptyOption.name) {
+                                                                         field.onChange(null);
+                                                                         return;
+                                                                     }
                                                                      const resource = findResourceById(newValue.selectedItem.key);
 
                                                                      if (resource) {
@@ -463,6 +480,7 @@ const FhirReference = ({
                                                                  }}
                                                                  placeholder={placeholder}
                                                                  disabled={disabled}/>
+                                            </div>
                                         </FlexBlock>
                                         {enableInlineActions && (
                                             <>
@@ -526,6 +544,7 @@ const FhirReference = ({
             {/* ConditionModal */}
             {showCreateModal && referenceType === 'Condition' && (
                 <ConditionModal isOpen={showCreateModal && referenceType === 'Condition'}
+                                visitDiagnosis={visitDiagnosis}
                                 onClose={() => setShowCreateModal(false)}/>
             )}
 

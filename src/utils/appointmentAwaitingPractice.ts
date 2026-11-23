@@ -45,4 +45,4 @@ export const AWAITING_PRACTICE_LABEL = 'Waiting for the practice to confirm';
  * the one screen that did carry the state was colouring it as though the practice had agreed.
  */
 export const AWAITING_PRACTICE_SENTENCE =
-    'Waiting for the practice to confirm. Your time is held until they do, and they will let you know.';
+    'Waiting for the practice to review your request. They will let you know.';

@@ -21,6 +21,7 @@ import type { RecordEvent } from "../../../../../utils/patientRecordStream";
 import { resultTrend } from "../../../../../utils/staffResultTrend";
 import ResultTrendChart from "./ResultTrendChart";
 import { chartPathOf, headlineOf, stampOf, whenLineOf } from "./staffRecordWords";
+import { useVisitNoteAuthors } from "./useVisitNoteAuthors";
 import { useSubjectBirthDate } from "../../../../../services/PatientService";
 import type { Observation } from "fhir/r4";
 import { getCodeableConceptDisplay } from "../../../../../utils/fhirCodeableConcept";
@@ -237,6 +238,7 @@ const VisitBody = ({ event, patientId, onSelect }: { event: RecordEvent; patient
             : undefined,
         [encounter, clinicalImpressionsList, observationsList, conditionsList, documentReferencesList, diagnosticReportsList, appointmentsList],
     );
+    const noteAuthors = useVisitNoteAuthors(detail?.notes, patientId);
     // A refused part is not shared with this reader; only a failed one is worth another try.
     const parts: [unknown, boolean | undefined, string][] = [
         [notesError, impressions.refused, "notes"],
@@ -260,15 +262,18 @@ const VisitBody = ({ event, patientId, onSelect }: { event: RecordEvent; patient
 
     return (
         <>
-            {detail.notes.map((note) => (
-                <div key={note.id}>
-                    <Heading>{note.author ? `What ${note.author} wrote` : "What the clinician wrote"}</Heading>
-                    <div className="chart-record-note-block" data-testid="staff-record-visit-note">
-                        {note.text}
-                        {stampOf(note.writtenAt) && <span className="chart-record-stamp">Written {stampOf(note.writtenAt)}</span>}
+            {detail.notes.map((note) => {
+                const author = note.author || (note.authorReference && noteAuthors?.get(note.authorReference));
+                return (
+                    <div key={note.id}>
+                        <Heading>{author ? `What ${author} wrote` : "What the clinician wrote"}</Heading>
+                        <div className="chart-record-note-block" data-testid="staff-record-visit-note">
+                            {note.text}
+                            {stampOf(note.writtenAt) && <span className="chart-record-stamp">Written {stampOf(note.writtenAt)}</span>}
+                        </div>
                     </div>
-                </div>
-            ))}
+                );
+            })}
             {[
                 { title: 'Vitals linked to this visit', readings: detail.vitals },
                 { title: 'Other readings linked to this visit', readings: detail.readings },
@@ -392,7 +397,7 @@ export const StaffRecordDetail = ({ event, title, tone, patientId, onOpen, onSel
 
             {patientId && (
                 <div className="chart-record-internal">
-                    <Heading>Internal notes</Heading>
+                    <Heading>Internal notes, all dates</Heading>
                     <PatientNotes key={patientId} patientId={patientId} variant="record" />
                 </div>
             )}
@@ -400,7 +405,7 @@ export const StaffRecordDetail = ({ event, title, tone, patientId, onOpen, onSel
             <div className="chart-record-actions">
                 {visitId && (
                     <button type="button" className="chart-record-action" onClick={() => onOpenVisit?.(visitId)}>
-                        View encounter
+                        Open visit
                     </button>
                 )}
                 {event.kind === "results" && (

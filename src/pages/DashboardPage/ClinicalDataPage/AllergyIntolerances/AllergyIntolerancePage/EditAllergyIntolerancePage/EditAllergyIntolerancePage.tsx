@@ -299,7 +299,7 @@ export const EditAllergyIntolerancePage: React.FC = () => {
                                 type="submit"
                             >
                                 <Check />
-                                Save
+                                {submitting ? 'Saving…' : 'Save'}
                             </button>
 
                             {!isNew && !archivedRecord && (

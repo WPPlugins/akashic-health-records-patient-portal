@@ -1,8 +1,8 @@
 import './PatientBookAppointment.css';
-import { prepareBooking } from "../../../../../utils/booking/prepareBooking";
 import {
   useCallback,
   useEffect,
+  useId,
   useState,
   useMemo,
   useRef,
@@ -21,10 +21,7 @@ import {
 } from "fhir/r4";
 import {
   getScheduleSlotIncrement,
-  slotStartTimes,
-  windowEndOnDay,
 } from "../../../../../config/scheduleSlotIncrement";
-import { getServiceFutureAppointmentLimit } from "../../../../../config/serviceFutureAppointmentLimit";
 import { SUGGESTION_CONFIDENCE_FLOOR } from "../../../../../config/suggestionFloor";
 import type { ServiceClarifyingQuestion } from "../../../../../services/BookingMatchService";
 import { useForm, FormProvider, type Resolver } from "react-hook-form";
@@ -51,13 +48,19 @@ import {
 import { useServiceCatalogueBasis } from "../../../../../hooks/useServiceCatalogueBasis";
 import { useAwayBookingCatalog } from "../../../../../hooks/useAwayBookingCatalog";
 import { usePracticeClinicians } from "../../../../../hooks/usePracticeClinicians";
+import { useFreshBookingRules, useReviewRules } from "../../../../../hooks/useFreshBookingRules";
 import { useKeyedRead } from "../../../../../hooks/useKeyedRead";
 import { formatFhirHumanName } from "../../../../../utils/fhirHumanName.tsx";
 import {
   getCampaignCtaAttribution,
   clearCampaignCtaAttribution,
 } from "../../../../../utils/campaignCtaAttribution";
-import PatientTimeWindowRequest from "./PatientTimeWindowRequest";
+import PatientTimeWindowRequest, {
+  EMPTY_TIME_WINDOW_DRAFT,
+  TIME_WINDOW_OPENING,
+  TIME_WINDOW_REQUESTED,
+  type TimeWindowDraft,
+} from "./PatientTimeWindowRequest";
 import SelfBookingAuthorization, {
   SelfBookingAuthorizationRefusal,
   selfBookingAuthorizationSatisfied,
@@ -78,9 +81,7 @@ import {
 } from "../../../../../components/ui/select";
 import {
   ArrowBigLeftDash,
-  CalendarDays,
   Check,
-  Clock4,
   Phone,
 } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -91,8 +92,9 @@ import { toast } from "sonner";
 import { getScheduleBookingFlags } from "../../../../../services/ScheduleService.tsx";
 import { getScheduleLocationReferences } from "../../../../../utils/scheduleLocations";
 import { scheduleSiteFor } from '../../../../../utils/booking/physicalSite';
-import { offerableLocationOptions, videoVisitFirst } from "../../../../../utils/scheduleTelehealth";
-import { resolveServiceTelehealthEligible } from "../../../../../config/serviceTelehealthEligible";
+import { getAppointmentLocationDisplay, getAppointmentLocationName } from "../../../../../utils/appointmentLocation";
+import { appointmentLocationId } from "../../../../../utils/appointmentDirections";
+import { blockTakesVideo as blockTakesVideoFor, offerableLocationOptions, videoVisitFirst } from "../../../../../utils/scheduleTelehealth";
 import { resolveOrgAppointmentPolicy } from "../../../../../config/appointmentPolicy";
 import { resolveAppointmentDurationMinutes } from "../../../../../config/appointmentDuration";
 import { getOrganizationPolicyFlags } from "../../../../../services/OrganizationService";
@@ -102,7 +104,6 @@ import {
   type BookableSuggestion,
   recommendedSuggestionId,
 } from "../../../../../utils/booking/matchServiceSuggestions";
-import { dateHasBookableWindow } from "../../../../../utils/booking/bookingDateAvailability";
 import {
   qualifiesForRecommendation,
   mapPractitionerRankings,
@@ -179,7 +180,8 @@ import {
   type AvailabilityWindow,
   type BookingBlock,
   type TaggedAvailabilityWindow,
-  type UnionAvailability,
+  type StartBounds,
+  windowStarts,
 } from "../../../../../utils/bookingAvailabilityUnion";
 
 // Shape of the calendar events getScheduleAvailabilityEvents returns (Date-based). We convert these into
@@ -238,8 +240,8 @@ const appointmentSchema = z.object({
   practitionerId: z.string().min(1, "Please select a practitioner"),
   appointmentType: z.string().min(1, "Please select an appointment type"),
   date: z.string().min(1, "Please select a date"),
-  startTime: z.string().min(1, "Please select a time slot"),
-  endTime: z.string().min(1, "Please select a time slot"),
+  startTime: z.string().min(1, "Please choose a time"),
+  endTime: z.string().min(1, "Please choose a time"),
   description: z.string().optional(),
   comment: z.string().optional(),
   reasonForVisit: z
@@ -294,7 +296,7 @@ function formatDateOnly(date: Date | null) {
 }
 
 // Local-time ISO string ("YYYY-MM-DDTHH:mm:ss.SSS", NO trailing Z) for a Date. The whole availability
-// pipeline is LOCAL-time: isTimeSlotAvailable and the union resolver both build the slot instant with
+// pipeline is LOCAL-time: windowStarts and the busy check both build the slot instant with
 // `new Date(`${dateStr}T${HH:mm}:00`)` (local). Serializing the Date-based schedule windows with
 // toISOString() would emit UTC and offset against that local slot instant - so we serialize the local
 // components instead, and `new Date(localIso)` reproduces the exact same local instant.
@@ -314,36 +316,6 @@ function toLocalIso(date: Date): string {
     "." +
     String(date.getMilliseconds()).padStart(3, "0")
   );
-}
-
-// Helper function to check if a time slot is within availability events
-function isTimeSlotAvailable(
-  slotTime: string,
-  dateStr: string,
-  availabilityEvents: AvailabilityWindow[],
-  durationMinutes: number = 30,
-  earliest: Date = new Date(),
-  latest?: Date,
-): boolean {
-  if (!dateStr || availabilityEvents.length === 0) return false;
-
-  const slotDateTime = new Date(`${dateStr}T${slotTime}:00`);
-  const slotEndDateTime = new Date(slotDateTime.getTime() + durationMinutes * 60000);
-
-  return availabilityEvents.some((event) => {
-    // Windows are local-ISO strings (see toLocalIso); parse them back to the same local instant the slot
-    // is built in, so this comparison stays timezone-consistent (never mix a UTC basis in here).
-    const eventStart = new Date(event.start);
-    const eventEnd = new Date(event.end);
-
-    // The whole appointment [start, start+duration) must fit inside a single availability window.
-    return (
-      slotDateTime >= eventStart &&
-      slotEndDateTime <= eventEnd &&
-      slotDateTime >= earliest &&
-      (!latest || slotDateTime <= latest)
-    );
-  });
 }
 
 // Helper function to check if a time slot is booked
@@ -388,6 +360,7 @@ const PatientBookAppointment = ({
   embedded = false,
   bookingOrganization,
 }: PatientBookAppointmentProps) => {
+  const reasonForVisitId = useId();
   const { USER_ROLES, wpOrganization, userRole } = useAuthServiceContext();
   const viewerIsPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
   const { patientState } = usePatientServiceContext();
@@ -397,6 +370,7 @@ const PatientBookAppointment = ({
     ? bookingOrganization
     : undefined;
   const bookingOrg: Organization | undefined = awayOrganization ?? wpOrganization.current ?? undefined;
+  const practiceVideoEnabled = resolveOrgAppointmentPolicy(bookingOrg).telehealthEnabled;
   const orgOverride = awayOrganization?.id;
   const away = useAwayBookingCatalog(awayOrganization, patientState ?? undefined);
   const refreshAwayClinicians = away?.refreshClinicians;
@@ -421,6 +395,11 @@ const PatientBookAppointment = ({
   // "All locations" (an empty PractitionerRole.location), which otherwise contributes no options.
   const { locationsList: sharedLocationsList } = useFhirLocations({ autoLoad: !awayOrganization });
   const locationsList = away ? away.locations : sharedLocationsList;
+  const virtualLocationId = onlyVirtual(locationsList)[0]?.id;
+  const locationLabel = useCallback(
+    (reference: Reference | undefined) => getAppointmentLocationDisplay(reference, locationsList),
+    [locationsList],
+  );
   // Only services a whole current catalogue verifies are offered: the away practice's own basis, or the portal's.
   // A practice whose services cannot be verified offers none and says so; it is never read as offering nothing.
   const primaryServicesBasis = useServiceCatalogueBasis();
@@ -440,9 +419,6 @@ const PatientBookAppointment = ({
   const { fetchEncounters } = useEncounterServiceContext();
   const {
     createAppointment,
-    fetchAppointments,
-    setAppointmentsList,
-    getActiveFutureAppointmentForPractitioner: activeFutureFromCache,
   } = useAppointmentServiceContext();
   // The booking's operation outlives this dialog: a lost answer is checked here, not booked again.
   const booking = useBookingOperation({
@@ -450,19 +426,22 @@ const PatientBookAppointment = ({
     practice: bookingOrg?.id,
     patient: patientState?.id,
   });
+  // A time-window request's operation is held here too, so a request still being confirmed is shown whatever mode
+  // the practice now uses.
+  const windowBooking = useBookingOperation({
+    opening: TIME_WINDOW_OPENING,
+    practice: bookingOrg?.id,
+    patient: patientState?.id,
+  });
+  windowBooking.onBooked((appointment) => onSuccess?.(TIME_WINDOW_REQUESTED, appointment));
+  // Held while a request is being sent or its receipt is on screen, so a change of mode cannot replace either.
+  const [windowHeld, setWindowHeld] = useState(false);
   booking.onBooked((appointment) => {
     const pending = appointment.status === "proposed" || appointment.status === "pending";
     onSuccess?.(pending
-      ? "Your appointment has been submitted and is pending confirmation by the practice."
+      ? "Your request was sent. The practice will review it."
       : "Appointment booked.", appointment);
   });
-  const awayAppointments = away?.appointments;
-  const refreshAwayAppointments = away?.refreshAppointments;
-  const getActiveFutureAppointmentForPractitioner = useCallback(
-    (practitionerId: string, roleIds?: string[], appointments?: Appointment[], limit?: number, codingKey?: string) =>
-      activeFutureFromCache(practitionerId, roleIds, appointments ?? awayAppointments, limit, codingKey),
-    [activeFutureFromCache, awayAppointments],
-  );
   // Reason-for-visit -> suggested service ("Find my service") and -> ranked practitioners.
   // Both fail open to [] on any error, so they can only ever degrade to the existing manual pickers
   // below, never block booking.
@@ -534,15 +513,14 @@ const PatientBookAppointment = ({
   const [formDataForSubmission, setFormDataForSubmission] =
     useState<AppointmentFormData | null>(null);
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
-  const [checkingSelfBookingGuard, setCheckingSelfBookingGuard] =
-    useState(false);
-  const selfBookingGuardRequestRef = useRef(0);
   // The union resolver (Task 1) for the currently selected practitioner: maps a picked (date, HH:mm) slot
   // back to the location-scoped block that owns it. Held in a ref because booking/loadSlots read it
   // imperatively and it must not trigger a re-render; rebuilt whenever a practitioner is (re)selected.
   const resolveBlockForSlotRef = useRef<
-    UnionAvailability["resolveBlockForSlot"] | null
+    ((dateStr: string, time: string) => BookingBlock | undefined) | null
   >(null);
+  // The visit length and booking bounds the resolver offers a time against, read when it resolves.
+  const startBoundsRef = useRef<() => StartBounds>(() => ({ durationMinutes: 30, earliest: new Date() }));
   // The clinical-authorization step rendered in review Step 2 below. handleCreateAppointment awaits
   // recordAnswer() first thing inside its try block, before anything is created - and that call
   // REJECTS unless the patient has actually answered, so a failure aborts the booking instead of
@@ -584,63 +562,10 @@ const PatientBookAppointment = ({
   // below - a location toggle then re-maps without re-invoking Bedrock. Empty = the fail-open default.
   const [practitionerRankings, setPractitionerRankings] = useState<ApiPractitionerRanking[]>([]);
 
-  /*
-   * DECLARED HERE BECAUSE THE MEMO BELOW READS IT, and a component body runs top to bottom.
-   *
-   * Both of these used to sit about a thousand lines further down, after
-   * `activePractitionerAppointment`. Reading a `const` above its own declaration in the same scope
-   * is a temporal dead zone, so choosing a service killed the whole booking screen with
-   * `Cannot access '_t' before initialization` - the minified name - and took the error boundary
-   * with it.
-   *
-   * IT HID BEHIND AN EARLY RETURN. `activePractitionerAppointment` returns before touching this
-   * when no practitioner is resolved, which is every render until a service is picked. Picking one
-   * resolves a practitioner, the guard stops stopping it, and the read happens for the first time -
-   * so the crash landed on the step AFTER the change that caused it, on all three entry points that
-   * mount this screen.
-   */
   const serviceById = useMemo(
     () => new Map((healthcareServicesList ?? []).map((s) => [s.id, s])),
     [healthcareServicesList],
   );
-
-  /**
-   * THE PRACTICE'S CAP FOR THE SERVICE BEING BOOKED, and its coding.
-   *
-   * Ruled 2026-09-06: no cap by default, an optional per-service limit. Both are undefined until a
-   * service is chosen, which is correct rather than incidental - there is no per-service rule to apply
-   * before the patient has picked one, and refusing then is the defect this replaced.
-   *
-   * A MIRROR OF THE SERVER'S RULE, and it decides only whether the picker offers a booking the server
-   * would refuse. The server counts the same thing again before it writes.
-   */
-  const chosenServiceCap = useMemo(() => {
-    const service = selectedServiceFilter ? serviceById.get(selectedServiceFilter) : undefined;
-    const coding = service?.type?.[0]?.coding?.[0];
-
-    return {
-      limit: getServiceFutureAppointmentLimit(service),
-      codingKey: coding?.code ? `${coding.system ?? ''}|${coding.code}` : undefined,
-    };
-  }, [selectedServiceFilter, serviceById]);
-
-  const activePractitionerAppointment = useMemo(() => {
-    if (!practitioner?.id) {
-      return undefined;
-    }
-
-    return getActiveFutureAppointmentForPractitioner(
-      practitioner.id,
-      practitionerRole?.id ? [practitionerRole.id] : [],
-      undefined,
-      chosenServiceCap.limit,
-      chosenServiceCap.codingKey,
-    );
-  }, [
-    getActiveFutureAppointmentForPractitioner,
-    practitioner?.id,
-    practitionerRole?.id,
-  ]);
 
   // const visibleRangeRef = useRef<{ start: Date; end: Date } | null>(null);
 
@@ -710,7 +635,7 @@ const PatientBookAppointment = ({
  * new-patient exam was offered 30-minute slots AND had a 30-minute appointment written - the offer and
  * the write were wrong from one cause, which is also why one line fixes both.
  *
- * The last slot of the day comes out right for free: `isTimeSlotAvailable` bounds a slot by whether the
+ * The last slot of the day comes out right for free: `windowStarts` bounds a slot by whether the
  * duration fits before close, so a 45-minute service stops being offered at 4:30 PM against a 5 PM
  * close once the number is correct.
  */
@@ -788,81 +713,36 @@ const PatientBookAppointment = ({
     setValue("serviceType", [], { shouldValidate: true });
   }, [setValue]);
 
-  // HOW MANY OTHER PRACTITIONERS THE PATIENT COULD STILL BOOK IS AN ARGUMENT, NOT A CLOSURE.
-  // The candidate list is derived several hundred lines below this, so closing over it here would put
-  // a const in this dependency array before its own declaration has run - a temporal dead zone error
-  // on every render, not a subtle one. Both call sites are below that list and pass it in.
-  const buildSelfBookingGuardMessage = useCallback(
-    (appointment: Appointment | undefined, otherPractitionersAvailable: number): string => {
-      const appointmentStart = appointment?.start
-        ? new Date(appointment.start)
+  const showSelfBookingGuardMessage = useCallback(
+    (start: string | undefined, otherPractitionersAvailable: number): string => {
+      const appointmentStart = start ? new Date(start) : undefined;
+      const existingStartLabel = appointmentStart && !Number.isNaN(appointmentStart.getTime())
+        ? appointmentStart.toLocaleString(undefined, {
+            weekday: "long",
+            year: "numeric",
+            month: "long",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          })
         : undefined;
-      const appointmentDate =
-        appointmentStart && !Number.isNaN(appointmentStart.getTime())
-          ? appointmentStart.toLocaleString(undefined, {
-              weekday: "long",
-              year: "numeric",
-              month: "long",
-              day: "numeric",
-              hour: "numeric",
-              minute: "2-digit",
-            })
-          : undefined;
-
-      return selfBookingGuardText({
+      const message = selfBookingGuardText({
         practitionerName: selectedPractitionerName,
-        existingStartLabel: appointmentDate,
+        existingStartLabel,
+        serviceName: serviceById.get(selectedServiceFilter)?.name,
         organizationName,
         organizationPhone,
         otherPractitionersAvailable,
       });
-    },
-    [organizationName, organizationPhone, selectedPractitionerName],
-  );
-
-  const showSelfBookingGuardMessage = useCallback(
-    (appointment: Appointment | undefined, otherPractitionersAvailable: number) => {
-      toast.error(buildSelfBookingGuardMessage(appointment, otherPractitionersAvailable), {
-        position: "top-right",
-        duration: 8000,
-      });
-    },
-    [buildSelfBookingGuardMessage],
-  );
-
-  const refreshSelfBookingConflict = useCallback(
-    async (
-      practitionerId: string | undefined = practitioner?.id,
-      practitionerRoleIds: string[] = practitionerRole?.id
-        ? [practitionerRole.id]
-        : [],
-    ): Promise<Appointment | undefined> => {
-      if (!patientState || !practitionerId) {
-        return undefined;
-      }
-
-      const latestAppointments = refreshAwayAppointments
-        ? await refreshAwayAppointments()
-        : filterAndUnpackBundle(await fetchAppointments(patientState), "Appointment") as Appointment[];
-      if (!refreshAwayAppointments) setAppointmentsList(latestAppointments);
-
-      return getActiveFutureAppointmentForPractitioner(
-        practitionerId,
-        practitionerRoleIds,
-        latestAppointments,
-        chosenServiceCap.limit,
-        chosenServiceCap.codingKey,
-      );
+      toast.error(message, { position: "top-right", duration: 8000 });
+      return message;
     },
     [
-      fetchAppointments,
-      filterAndUnpackBundle,
-      getActiveFutureAppointmentForPractitioner,
-      patientState,
-      practitioner?.id,
-      practitionerRole?.id,
-      setAppointmentsList,
-      refreshAwayAppointments,
+      organizationName,
+      organizationPhone,
+      selectedPractitionerName,
+      serviceById,
+      selectedServiceFilter,
     ],
   );
 
@@ -897,6 +777,36 @@ const PatientBookAppointment = ({
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [orgOverride, refreshAwayClinicians, viewerIsPatient, refreshHomeClinicians, loadPractitioners]);
+  const recheckBookingRules = useFreshBookingRules(viewerIsPatient && !orgOverride);
+  // The review step is the last look before sending, so the practice's booking mode is checked again each time it is shown.
+  const reviewing = reviewStep === 2 && Boolean(formDataForSubmission);
+  // Confirm waits for a current answer, so a mode change shows in the review before anything is sent. A practice
+  // that could not be read keeps Confirm off until a check gets through.
+  const { state: reviewRules, checkAgain: checkRulesForReview } = useReviewRules(reviewing, recheckBookingRules);
+  const rulesCheckedForReview = reviewRules === "current";
+  // A mode change while the form is open keeps what the patient entered, carries the reason across, and says so.
+  const [timeWindowDraft, setTimeWindowDraft] = useState<TimeWindowDraft>(EMPTY_TIME_WINDOW_DRAFT);
+  const bookingModeShown = isTimeWindowRequest ? "time-window" : heldForReview ? "request" : "book";
+  const lastModeShown = useRef(bookingModeShown);
+  const [bookingModeChanged, setBookingModeChanged] = useState(false);
+  useEffect(() => {
+    if (lastModeShown.current === bookingModeShown) return;
+    lastModeShown.current = bookingModeShown;
+    const typed = (watchReasonForVisit ?? "").trim();
+    const drafted = timeWindowDraft.reason.trim();
+    if (bookingModeShown === "time-window" && typed && !drafted) setTimeWindowDraft((now) => ({ ...now, reason: typed }));
+    if (bookingModeShown !== "time-window" && drafted && !typed) setValue("reasonForVisit", drafted, { shouldDirty: true });
+    if (typed || drafted || timeWindowDraft.days.length || timeWindowDraft.times.length || reviewing) setBookingModeChanged(true);
+    // Only a change of mode acts here; the entries are read as they stand at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookingModeShown]);
+  // A booking or request already made is its own answer; the notice speaks only to a form still being filled in.
+  const bookingModeNotice = bookingModeChanged && !bookingConfirmation && !windowHeld ? (
+    <div role="status" className="ak-notice flex-wrap" data-testid="booking-mode-changed">
+      The practice has changed how it takes appointments. The form below now follows the new way and keeps what you
+      entered. Check it before you send.
+    </div>
+  ) : null;
   useFhirAppointments({ autoLoad: !awayOrganization });
   const schedulesLoading = away ? away.loading : sharedSchedulesLoading;
   const practitionersLoading = away ? away.loading : viewerIsPatient ? home.loading : sharedPractitionersLoading;
@@ -1062,9 +972,10 @@ const PatientBookAppointment = ({
           practitionerId,
         })
       : [];
-    // Defensive: always union at least the picked block, even if the match set somehow came back empty.
     const blockSchedules =
-      matchingBlockSchedules.length > 0 ? matchingBlockSchedules : [schedule];
+      matchingBlockSchedules.length > 0
+        ? matchingBlockSchedules
+        : matchSchedules([schedule], { service: selectedServiceFilter }, scheduleMatchContext);
 
     const perBlock = blockSchedules
       .map((blockSchedule) => {
@@ -1081,15 +992,15 @@ const PatientBookAppointment = ({
         // fallback of their own, so an actor ref with no `display` would otherwise blank the site label
         // everywhere even though the booking's `reference` is still correct.
         const blockLocationRefs = getScheduleLocationRefs(blockSchedule, blockRole);
-        const chosenLocationRef =
-          selectedLocationFilter && selectedLocationFilter !== ANY_LOCATION
-            ? (blockLocationRefs.find(
-                (l) => l.reference?.split("/").pop() === selectedLocationFilter,
-              ) ?? blockLocationRefs[0])
-            : blockLocationRefs[0];
+        const chosenLocationRef = resolveBookingLocationRef(
+          blockLocationRefs,
+          selectedLocationFilter && selectedLocationFilter !== ANY_LOCATION ? selectedLocationFilter : undefined,
+          barredVideoFor(blockSchedule),
+        );
         const block: BookingBlock = {
           scheduleId: blockSchedule.id as string,
           practitionerRoleId: blockRole.id,
+          slotIncrement: getScheduleSlotIncrement(blockSchedule),
           locationRef: chosenLocationRef
             ? {
                 reference: chosenLocationRef.reference,
@@ -1119,48 +1030,8 @@ const PatientBookAppointment = ({
 
     const union = buildUnionAvailability(perBlock);
     setAvailabilityEvents(union.events);
-    resolveBlockForSlotRef.current = union.resolveBlockForSlot;
+    resolveBlockForSlotRef.current = (dateStr, start) => union.resolveBlockForSlot(dateStr, start, startBoundsRef.current());
 
-    // The self-booking guard must check EVERY location's role, not just the representative one, so an
-    // existing appointment booked at another site is still caught. (findActiveFutureAppointmentForPractitioner
-    // matches on Practitioner OR any of these role refs; the Practitioner id alone already catches
-    // self-bookings, but passing all roles keeps the role-only match path complete too.)
-    const matchingRoleIds = Array.from(
-      new Set(
-        blockSchedules
-          .map((blockSchedule) => getScheduleRole(blockSchedule)?.id)
-          .filter((id): id is string => Boolean(id)),
-      ),
-    );
-
-    const guardRequestId = selfBookingGuardRequestRef.current + 1;
-    selfBookingGuardRequestRef.current = guardRequestId;
-    setCheckingSelfBookingGuard(true);
-
-    void refreshSelfBookingConflict(
-      selectedPractitioner.id,
-      matchingRoleIds.length > 0
-        ? matchingRoleIds
-        : selectedPractitionerRole.id
-          ? [selectedPractitionerRole.id]
-          : [],
-    )
-      .catch((error) => {
-        if (selfBookingGuardRequestRef.current !== guardRequestId) {
-          return;
-        }
-
-        console.error("Failed to verify existing appointments:", error);
-        toast.error(
-          "We could not check your other appointments yet. We will check again before you book.",
-          { position: "top-right" },
-        );
-      })
-      .finally(() => {
-        if (selfBookingGuardRequestRef.current === guardRequestId) {
-          setCheckingSelfBookingGuard(false);
-        }
-      });
   };
 
   // WebSocket subscriptions
@@ -1292,11 +1163,11 @@ const PatientBookAppointment = ({
     if (selectedLocationFilter !== ANY_LOCATION) return false;
     const distinctSites = new Set<string>();
     for (const event of availabilityEvents) {
-      const site = event.block.locationRef?.display;
+      const site = locationLabel(event.block.locationRef);
       if (site) distinctSites.add(site);
     }
     return distinctSites.size > 1;
-  }, [selectedLocationFilter, availabilityEvents]);
+  }, [selectedLocationFilter, availabilityEvents, locationLabel]);
 
   // Review step (Step 3, §3.3.1): reconfirm the resolved site + service for the picked slot -
   // belt-and-suspenders for the picker labels above, and the only correct source under "Any location"
@@ -1309,7 +1180,8 @@ const PatientBookAppointment = ({
       watchDate && watchStartTime
         ? resolveBlockForSlotRef.current?.(watchDate, watchStartTime)
         : undefined,
-    [watchDate, watchStartTime],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [watchDate, watchStartTime, appointmentDurationMinutes],
   );
 
   // Distinct future dates the practitioner is available (from the schedule's availability windows), for the
@@ -1324,6 +1196,7 @@ const PatientBookAppointment = ({
       latest: new Date(nowMs + bookingWindowDays * 86400000),
     };
   }, [minimumNoticeHours, bookingWindowDays]);
+  startBoundsRef.current = () => ({ durationMinutes: appointmentDurationMinutes, ...onlineBookingBounds() });
 
   const availableDates = useMemo(() => {
     if (availabilityEvents.length === 0) return [];
@@ -1339,25 +1212,12 @@ const PatientBookAppointment = ({
       day.setHours(0, 0, 0, 0);
       if (day < todayStart || day > latest) continue;
       const value = formatDateOnly(day);
-      // - A DAY WHOSE HOURS ARE OVER IS NOT AN AVAILABLE DATE.
-      //
-      // Observed at ~22:30: this list offered today as its FIRST selectable date, while the staff
-      // picker had already ruled the same day out. The test above is the only one that used to run, and
-      // it asks whether the date is in the PAST - nothing here ever consulted the clock WITHIN today, so
-      // a 9-to-5 day stayed on offer all evening. A patient picked it and every time came back empty.
-      //
-      // THIS IS THE MOST HARMFUL OF THE THREE SURFACES, which is why it is the one that changed
-      // behaviour rather than wording: the patient-facing list was the most permissive, so it is the one
-      // that invites an appointment nobody can honour.
-      //
-      // It calls the SAME rule the staff picker calls, deliberately. Two date pickers deriving
-      // "bookable" separately is the whole of this card, and `reassignFeasibility` already keeps that rule
-      // identical on purpose.
-      if (!dateHasBookableWindow(value, availabilityEvents, { now, durationMinutes: appointmentDurationMinutes })) {
-        continue;
-      }
+      // A date, and a site on it, is offered only when this window gives a start the Time list will show: on the
+      // block's grid, fitting the visit, after the notice and before the booking window closes. A day whose hours
+      // are over, or a last day whose starts all fall past the cutoff, offers nothing.
+      if (windowStarts(event, value, { durationMinutes: appointmentDurationMinutes, earliest: now, latest }).length === 0) continue;
       if (!dayByDate.has(value)) dayByDate.set(value, day);
-      const site = event.block.locationRef?.display;
+      const site = locationLabel(event.block.locationRef);
       if (site) {
         if (!sitesByDate.has(value)) sitesByDate.set(value, new Set());
         sitesByDate.get(value)!.add(site);
@@ -1385,7 +1245,7 @@ const PatientBookAppointment = ({
     }
     dates.sort((a, b) => a.value.localeCompare(b.value));
     return dates;
-  }, [availabilityEvents, isMultiSiteAnyLocation, onlineBookingBounds, appointmentDurationMinutes]);
+  }, [availabilityEvents, isMultiSiteAnyLocation, onlineBookingBounds, appointmentDurationMinutes, locationLabel, schedulesList]);
 
   // Bookable start times for the selected date, for the Time select: the 30-minute grid filtered to slots
   // that fit an availability window (duration-aware) and are not already busy - the same rule the old pill
@@ -1416,7 +1276,7 @@ const PatientBookAppointment = ({
       const sitesForDate = new Set<string>();
       for (const event of availabilityEvents) {
         if (formatDateOnly(new Date(event.start)) !== dateStr) continue;
-        const site = event.block.locationRef?.display;
+        const site = locationLabel(event.block.locationRef);
         if (site) sitesForDate.add(site);
       }
       dateSpansMultipleSites = sitesForDate.size > 1;
@@ -1448,40 +1308,15 @@ const PatientBookAppointment = ({
     for (const event of availabilityEvents) {
       if (formatDateOnly(new Date(event.start)) !== dateStr) continue;
 
-      const block = schedulesList.find((schedule) => schedule.id === event.block?.scheduleId);
-      const increment = getScheduleSlotIncrement(block);
-
-      // Local-ISO strings by construction (see toLocalIso), so the wall-clock time is the substring -
-      // parsing to a Date and back would reintroduce the timezone question this format exists to settle.
-      const from = String(event.start).slice(11, 16);
-      // Through windowEndOnDay so an all-day window, which closes at the NEXT midnight, is not
-      // reduced to the same 00:00 it opened at and read as an inside-out range.
-      const to = windowEndOnDay(
-        dateStr,
-        String(event.end).slice(0, 10),
-        String(event.end).slice(11, 16),
-      );
-
-      for (const slot of slotStartTimes(from, to, increment)) {
-        // Two windows on one day can overlap - the same start time offered by two blocks is one
-        // choice to a patient, not two identical rows.
+      for (const slot of windowStarts(event, dateStr, { durationMinutes: appointmentDurationMinutes, earliest, latest })) {
+        // Two windows on one day can overlap - the same time offered by two blocks is one choice
+        // to a patient, not two identical rows, and is booked on the first block that offers it.
         if (seen.has(slot)) continue;
         if (isTimeSlotBooked(slot, getBusyRangesForDate, appointmentDurationMinutes)) continue;
-        if (
-          !isTimeSlotAvailable(
-            slot,
-            dateStr,
-            availabilityEvents,
-            appointmentDurationMinutes,
-            earliest,
-            latest,
-          )
-        )
-          continue;
         seen.add(slot);
         let label = formatInstantForViewer(pickedTimeInstant(dateStr, slot));
         if (dateSpansMultipleSites) {
-          const site = resolveBlockForSlotRef.current?.(dateStr, slot)?.locationRef?.display;
+          const site = locationLabel(event.block.locationRef);
           if (site) label += ` · ${site}`;
         }
         options.push({ value: slot, label });
@@ -1499,6 +1334,7 @@ const PatientBookAppointment = ({
     availabilityEvents,
     appointmentDurationMinutes,
     isMultiSiteAnyLocation,
+    locationLabel,
     schedulesList,
     onlineBookingBounds,
   ]);
@@ -1509,7 +1345,7 @@ const PatientBookAppointment = ({
   const pickedTimeIsOffered = pickStanding === "actionable";
   // The read and pick as the page stands now, for a Confirm already past its awaits. A new object on every change of
   // read, standing or pick, so a Confirm holding the old one is retired even when the same day and time come back.
-  const busyEpoch = `${busyKey ?? ""}|${busyAttempt}`;
+  const busyEpoch = `${busyKey ?? ""}|${busyAttempt}|${virtualLocationId ?? ""}|${practiceVideoEnabled}`;
   const sendStandingRef = useRef<SendStanding>({ epoch: busyEpoch, standing: pickStanding, picked: watchStartTime });
   sendStandingRef.current = nextSendStanding(sendStandingRef.current, { epoch: busyEpoch, standing: pickStanding, picked: watchStartTime });
   // The one way a pick is let go: the time, its end and the flow's time answer, keeping the date it was on.
@@ -1616,6 +1452,12 @@ const PatientBookAppointment = ({
   // new-patient-exam gate INSIDE the match - not just to the practitioner list, as before, but to every
   // derived option list (service, location, practitioner, and the card-040 ranker candidates) - so a
   // location or service that leads to zero bookable practitioners is never offered in the first place.
+  const blockTakesVideo = useCallback((schedule: Schedule, serviceId?: string): boolean =>
+    blockTakesVideoFor(schedule, virtualLocationId, getScheduleRole(schedule), serviceId, serviceId ? serviceById.get(serviceId) : undefined, practiceVideoEnabled),
+  [virtualLocationId, serviceById, getScheduleRole, practiceVideoEnabled]);
+  const barredVideoFor = (schedule: Schedule): string | undefined =>
+    blockTakesVideo(schedule, selectedServiceFilter) ? undefined : virtualLocationId;
+
   const scheduleMatchContext = useMemo<MatchContext>(() => ({
     anyLocation: ANY_LOCATION,
     examGate: {
@@ -1626,7 +1468,7 @@ const PatientBookAppointment = ({
     // the "all locations" wildcard must not cover the virtual location, or every org-wide block would
     // offer video without anyone opting in. Undefined when the org has no virtual Location, which makes
     // the whole thing inert.
-    virtualLocationId: onlyVirtual(locationsList)[0]?.id,
+    virtualLocationId,
     accessors: {
       selfBookableServices: getScheduleSelfBookableServices,
       roleId: (s) => getScheduleRole(s)?.id,
@@ -1640,11 +1482,12 @@ const PatientBookAppointment = ({
       // Its Practitioner actor, else its role's practitioner: a schedule naming only the role is still that clinician's.
       practitionerId: (s) => schedulePractitionerId(s, getScheduleRole(s)),
       allowsNewPatientGeneralExam: (s) => Boolean(getScheduleBookingFlags(s).allowNewPatientGeneralExam),
+      offersVideo: blockTakesVideo,
     },
   }), [
     restrictToNewPatientExam, isConsultationService, getScheduleSelfBookableServices,
     getScheduleRole, getScheduleLocationRefs, extractReferenceType, getScheduleBookingFlags,
-    locationsList,
+    virtualLocationId, blockTakesVideo,
   ]);
 
   const schedulesMatching = useCallback(
@@ -1684,6 +1527,7 @@ const PatientBookAppointment = ({
       for (const locRef of roleLocations) {
         const locId = locRef.reference?.split("/").pop();
         if (!locId || seen.has(locId)) continue;
+        if (locId === virtualLocationId && !blockTakesVideo(schedule, serviceId)) continue;
         seen.add(locId);
         options.push({ id: locId, display: locRef.display || locId });
       }
@@ -1705,22 +1549,18 @@ const PatientBookAppointment = ({
     // receptionist picker - this is the drift the shared module exists to prevent.
     const selectedService = serviceId ? serviceById.get(serviceId) : undefined;
     const serviceAllowsVideo =
-      selectedService !== undefined &&
-      matches.some((schedule) =>
-        resolveServiceTelehealthEligible(selectedService, getScheduleRole(schedule)),
-      );
+      selectedService !== undefined && matches.some((schedule) => blockTakesVideo(schedule, serviceId));
 
     // Offered video reads as "Video visit", first, as the deck draws it - not as the virtual Location's own
     // name among the buildings, which is how a patient offered video concluded there was none.
-    const virtualLocationId = onlyVirtual(locationsList)[0]?.id;
     const offerable = offerableLocationOptions(
       options,
       virtualLocationId,
-      resolveOrgAppointmentPolicy(bookingOrg).telehealthEnabled,
+      practiceVideoEnabled,
       serviceAllowsVideo,
     );
     return videoVisitFirst(offerable, virtualLocationId);
-  }, [schedulesMatching, getScheduleRole, getScheduleLocationRefs, currentPractitionerId, locationsList, bookingOrg, serviceById]);
+  }, [schedulesMatching, getScheduleRole, getScheduleLocationRefs, currentPractitionerId, locationsList, virtualLocationId, practiceVideoEnabled, serviceById, blockTakesVideo]);
 
   // "What type of care?" axis = the distinct self-bookable services offered across schedules matching the
   // OTHER two active selections (design §4) - narrowed by location/practitioner when either is already
@@ -1867,38 +1707,10 @@ const PatientBookAppointment = ({
     getScheduleRole,
   ]);
 
-  /**
- * HOW MANY OTHER PRACTITIONERS OFFERING THIS VISIT THE PATIENT COULD STILL BOOK WITH.
- *
- * The refusal used to offer a telephone number and nothing else, in both of the two states it could
- * not tell apart: a colleague is free and the patient is one click away, or nobody is and the phone
- * really is the answer. It gave the second answer in both cases, which reads as a dead end in the
- * case that is not one.
- *
- * COUNTED FROM THE LIST THE PICKER ITSELF RENDERS, deliberately, so the sentence cannot promise a
- * choice the screen does not offer. Same guard, same patient appointments, so a colleague counted
- * here is a colleague who would actually be accepted.
- */
-  const unblockedOtherPractitionerCount = useMemo(() => {
-    const seen = new Set<string>();
-
-    for (const schedule of practitionerOptions) {
-      const candidateId = schedulePractitionerId(schedule, getScheduleRole(schedule));
-
-      if (!candidateId || candidateId === practitioner?.id || seen.has(candidateId)) continue;
-      if (getActiveFutureAppointmentForPractitioner(candidateId, [], undefined, chosenServiceCap.limit, chosenServiceCap.codingKey)) continue;
-
-      seen.add(candidateId);
-    }
-
-    return seen.size;
-  }, [
-    practitionerOptions,
-    extractReferenceType,
-    getScheduleRole,
-    practitioner?.id,
-    getActiveFutureAppointmentForPractitioner,
-  ]);
+  const otherPractitionerCount = useMemo(() => new Set(practitionerOptions.flatMap((schedule) => {
+    const id = schedulePractitionerId(schedule, getScheduleRole(schedule));
+    return id && id !== practitioner?.id ? [id] : [];
+  })).size, [practitionerOptions, getScheduleRole, practitioner?.id]);
 
   // The guided flow's step machine (bookingFlowSteps.ts) - the single source of truth for which of the
   // seven questions is on screen, which are answered/locked-with-a-reason, and which haven't been reached
@@ -1949,8 +1761,6 @@ const PatientBookAppointment = ({
   }, [flowState.steps.service, serviceFilterOptions, selectedServiceFilter, flowAnswers.service]);
 
   const clearSelectedPractitioner = useCallback(() => {
-    selfBookingGuardRequestRef.current += 1;
-    setCheckingSelfBookingGuard(false);
     setSelectedPractitioner(null);
     setSelectedSchedule(null);
     setPractitionerRole(null);
@@ -2003,6 +1813,7 @@ const PatientBookAppointment = ({
     if (idx <= STEP_ORDER.indexOf('service')) {
       setShowAllServices(false);
       setSelectedServiceFilter('');
+      setStepOneRefusal(undefined);
     }
     if (idx <= STEP_ORDER.indexOf('location')) {
       setSelectedLocationFilter('');
@@ -2039,7 +1850,7 @@ const PatientBookAppointment = ({
   // edited, with no reset logic to keep in step.
   const anyLocationResolvedSite =
     selectedLocationFilter === ANY_LOCATION
-      ? reviewResolvedBlock?.locationRef?.display
+      ? locationLabel(reviewResolvedBlock?.locationRef)
       : undefined;
 
   // Display-only, like the derivation above, and read from the Location the patient actually chose.
@@ -2191,6 +2002,15 @@ const PatientBookAppointment = ({
       clearSelectedPractitioner();
     }
   }, [clearSelectedPractitioner, schedulesMatching, selectedSchedule]);
+
+  // Rebuild the chosen practitioner's times when the service, site, or practice video policy changes.
+  useEffect(() => {
+    if (!practiceVideoEnabled && virtualLocationId && selectedLocationFilter === virtualLocationId) {
+      handleEditStep("location");
+      return;
+    }
+    if (selectedSchedule?.id) handleScheduleChange(selectedSchedule.id, { silent: true });
+  }, [selectedServiceFilter, selectedLocationFilter, virtualLocationId, practiceVideoEnabled]);
 
   // Pre-answer the Location question when the reason names one of the sites that offer the chosen
   // service. Routed through handleLocationFilterChange, so a pre-answer behaves exactly like picking the
@@ -2367,20 +2187,6 @@ const PatientBookAppointment = ({
     selectedLocationFilter,
   ]);
 
-  const guardRefusedRoleIds = useMemo(() => {
-    const refused = new Set<string>();
-
-    for (const schedule of practitionerOptions) {
-      const roleId = getScheduleRole(schedule)?.id;
-      const candidateId = schedulePractitionerId(schedule, getScheduleRole(schedule));
-
-      if (!roleId || !candidateId) continue;
-      if (getActiveFutureAppointmentForPractitioner(candidateId, [], undefined, chosenServiceCap.limit, chosenServiceCap.codingKey)) refused.add(roleId);
-    }
-
-    return refused;
-  }, [practitionerOptions, extractReferenceType, getScheduleRole, getActiveFutureAppointmentForPractitioner]);
-
   // Map raw rankings -> display recommendations (, Step 3). PURE + location-dependent: recomputes
   // on a location toggle WITHOUT a refetch, so crossLocation stays accurate as the patient changes the
   // filter. Display/specialty/location always come from bookablePractitioners, never the API.
@@ -2391,16 +2197,15 @@ const PatientBookAppointment = ({
           selectedLocationFilter && selectedLocationFilter !== ANY_LOCATION
             ? selectedLocationFilter
             : undefined,
-        unbookableRoleIds: guardRefusedRoleIds,
       }),
-    [practitionerRankings, bookablePractitioners, selectedLocationFilter, guardRefusedRoleIds],
+    [practitionerRankings, bookablePractitioners, selectedLocationFilter],
   );
 
   // Selecting a recommendation (, Step 4) - reuse the EXACT manual-Select path. If the pick is at
   // a different site than the one currently filtered, flip the location filter first so the funnel
   // re-narrows to it; then resolve the Schedule that owns this role (preferring its own site/service
   // block) and drive handleScheduleChange with it, identically to picking it from the manual dropdown
-  // (sets practitionerId, resets date/time, rebuilds availability, runs the self-booking guard). A plain
+  // (sets practitionerId, resets date/time, rebuilds availability). A plain
   // function (like the other handlers here) so it always closes over the current, non-memoized
   // handleScheduleChange rather than a stale one.
   const handleRecommendationSelect = (rec: PractitionerRecommendation) => {
@@ -2505,6 +2310,22 @@ const PatientBookAppointment = ({
     }
     return null;
   }, [watchDate, watchStartTime, availableTimeOptions, zoneLabelForVisit]);
+  const locationCity = (id: string | undefined) => {
+    const site = locationsList.find((location) => location.id === id);
+    if (!site || isVirtualLocation(site) || !site.address?.city?.trim()) return undefined;
+    return [site.address.city.trim(), site.address.state?.trim()].filter(Boolean).join(", ");
+  };
+  const activeSites = onlySites(locationsList).filter((site) => site.status !== "inactive");
+  // Under "Any location" the city is named only when the one place offered is an office; a service that
+  // also offers video waits for the chosen time to say where.
+  const selectedSiteId = selectedLocationFilter && selectedLocationFilter !== ANY_LOCATION
+    ? selectedLocationFilter
+    : locationSiteOptions.length === 1 && activeSites.some((site) => site.id === locationSiteOptions[0]?.id)
+      ? locationSiteOptions[0]?.id
+      : undefined;
+  const timeListCity = watchStartTime
+    ? locationCity(reviewResolvedBlock?.locationRef?.reference?.split("/")[1])
+    : locationCity(selectedSiteId);
 
   // Appointment Type = how the patient came in (v2-0276 modality). Patient self-bookings default to
   // routine; "what is performed" lives on the separate Visit service (serviceType) axis.
@@ -2515,8 +2336,10 @@ const PatientBookAppointment = ({
   ];
 
   // Create proper FHIR appointment payload
+  // `block` is the one Confirm admitted for the Slot, so both writes name the same site.
   const createAppointmentPayload = (
     data: AppointmentFormData,
+    block: BookingBlock | undefined,
   ): Appointment => {
     // The label was picked on the patient's clock, the one the list is drawn in (see pickedTimeInstant).
     const start = pickedTimeInstant(data.date, data.startTime).toISOString();
@@ -2526,14 +2349,9 @@ const PatientBookAppointment = ({
       data.endTime,
     ).toISOString();
 
-    // Resolve the location-scoped block that actually owns the picked slot (Task 3's union resolver).
-    // Under "Any location" a practitioner can have multiple blocks (one per site); the picked slot may
-    // belong to any of them, so the role/location/service recorded on the Appointment must reflect THAT
-    // block, not the representative practitionerRole/selectedSchedule state used to drive the form. The
-    // resolver is pure and cheap to call again in handleCreateAppointment for the Slot. Falls through to
-    // undefined (and the pre-existing representative-based derivations below) when only one block exists
-    // for this practitioner, or resolveBlockForSlotRef hasn't been populated - no behavior change there.
-    const block = resolveBlockForSlotRef.current?.(data.date, data.startTime);
+    // Under "Any location" the picked slot may belong to any of the practitioner's site blocks, so the role,
+    // location and service on the Appointment come from the block Confirm held the Slot on. Without one
+    // (a single block), the representative schedule below is used.
     const blockSchedule = block
       ? schedulesList.find((s) => s.id === block.scheduleId)
       : undefined;
@@ -2590,46 +2408,43 @@ const PatientBookAppointment = ({
       });
     }
 
-    // Record the Location (the picked slot's own site - from the resolved block - else the patient's
-    // explicitly chosen site, else the role's primary location) so the appointment is queryable by site
-    // and staff can see where it actually is. Under "Any location" a picked slot can belong to any of the
-    // practitioner's location-scoped blocks; block?.locationRef is that specific block's site and takes
-    // priority so the booking never lands on a different, merely-representative site. It is undefined for
-    // an "All locations" block (no site on the role/schedule itself) - the existing
-    // selectedLocationFilter-derived chain below still resolves the chosen org site for that case, and for
-    // the pre-Task-3/no-resolver path (resolveBlockForSlotRef unpopulated, or only one block exists) this
-    // falls through unchanged. When a specific location was explicitly chosen (not ANY_LOCATION), the
-    // resolved block's site equals it, so there is no behavior change in that path either.
+    // Use the picked block's bookable location first, then the selected site or role location for an all-sites block.
     const chosenOrgLocation = selectedLocationFilter
       ? locationsList.find((loc) => loc.id === selectedLocationFilter)
       : undefined;
-    // The block's ref was fixed when the practitioner was chosen, which can be before the Location answer;
-    // the answer as it stands now decides among the block's own actors (video or the site).
-    const answeredBlockLocation = blockSchedule
+    const locationSchedule = blockSchedule ?? selectedSchedule;
+    const barredVideo = locationSchedule ? barredVideoFor(locationSchedule) : undefined;
+    const answeredBlockLocation = locationSchedule
       ? withLocationDisplay(
           resolveBookingLocationRef(
-            getScheduleLocationRefs(blockSchedule, getScheduleRole(blockSchedule)),
+            getScheduleLocationRefs(locationSchedule, getScheduleRole(locationSchedule)),
             selectedLocationFilter && selectedLocationFilter !== ANY_LOCATION ? selectedLocationFilter : undefined,
+            barredVideo,
           ),
           locationsList,
         )
       : undefined;
-    const appointmentLocation =
-      answeredBlockLocation ??
-      block?.locationRef ??
-      (selectedLocationFilter
+    const fallbackLocations: (Reference | undefined)[] = [
+      block?.locationRef,
+      selectedLocationFilter
         ? practitionerRole?.location?.find(
             (location) =>
               location.reference?.split("/").pop() === selectedLocationFilter,
           )
-        : undefined) ??
-      (chosenOrgLocation?.id
+        : undefined,
+      chosenOrgLocation?.id
         ? {
             reference: `Location/${chosenOrgLocation.id}`,
             display: chosenOrgLocation.name || chosenOrgLocation.id,
           }
-        : undefined) ??
-      practitionerRole?.location?.[0];
+        : undefined,
+      practitionerRole?.location?.[0],
+    ];
+    const appointmentLocation = answeredBlockLocation ?? resolveBookingLocationRef(
+      fallbackLocations.filter((location): location is Reference => location !== undefined),
+      undefined,
+      barredVideo,
+    );
     if (appointmentLocation?.reference) {
       participants.push({
         actor: appointmentLocation,
@@ -2673,25 +2488,14 @@ const PatientBookAppointment = ({
       payload.serviceCategory = data.serviceCategory as CodeableConcept[];
     }
 
-    // Add service type if available, in precedence order (, fixed per review): (1) an
-    // explicit form value always wins; (2) otherwise, when a single service was chosen for this booking
-    // (block.serviceRef), use THAT service's own coded type from the loaded catalog - NOT
-    // blockSchedule.serviceType, which is the block's denormalized union of every service the schedule
-    // offers and would mislabel the appointment with services the patient didn't book; (3) only when no
-    // single service was chosen (e.g. "Any service") fall back to the block's schedule-level Visit
-    // service as a last resort, so the appointment still carries a coded serviceType rather than none.
-    // A block with no service of its own falls back to the service the patient picked, so a namesake cannot make it ambiguous.
-    const chosenServiceId = block?.serviceRef?.id
-      ?? (healthcareServicesList.some((s) => s.id === selectedServiceFilter) ? selectedServiceFilter : undefined);
-    const chosenServiceType = chosenServiceId
-      ? healthcareServicesList.find((s) => s.id === chosenServiceId)?.type
-      : undefined;
-    const resolvedServiceType =
-      data.serviceType && data.serviceType.length > 0
-        ? (data.serviceType as CodeableConcept[])
-        : chosenServiceType && chosenServiceType.length > 0
-          ? chosenServiceType
-          : blockSchedule?.serviceType;
+    // Prefer the selected service's coding to the schedule's list of services.
+    const chosenServiceId = block?.serviceRef?.id ?? (serviceById.has(selectedServiceFilter) ? selectedServiceFilter : undefined);
+    const selectedServiceType = chosenServiceId ? serviceById.get(chosenServiceId)?.type : undefined;
+    const resolvedServiceType = data.serviceType?.length
+      ? data.serviceType as CodeableConcept[]
+      : selectedServiceType?.length
+        ? selectedServiceType
+        : blockSchedule?.serviceType;
     if (resolvedServiceType && resolvedServiceType.length > 0) {
       payload.serviceType = resolvedServiceType;
     }
@@ -2772,29 +2576,12 @@ const PatientBookAppointment = ({
     return chosenServiceId ? withSelectedServiceRef(payload, chosenServiceId) : payload;
   };
 
-  // Validate and move to review. A stale local conflict is refreshed before blocking.
+  // Review uses the offered time. The booking API checks the limit when Confirm sends.
   const handleReview = async () => {
     if (!pickedTimeIsOffered) {
       toast.error("That time is no longer available. Please pick another time.", { position: "top-right" });
       return;
     }
-    if (activePractitionerAppointment) {
-      try {
-        const latestConflict = await refreshSelfBookingConflict();
-        if (latestConflict) {
-          showSelfBookingGuardMessage(latestConflict, unblockedOtherPractitionerCount);
-          return;
-        }
-      } catch (error) {
-        console.error("Failed to verify existing appointments:", error);
-        toast.error(
-          "We could not check your other appointments. Try again.",
-          { position: "top-right" },
-        );
-        return;
-      }
-    }
-
     const isValid = await trigger();
     if (isValid) {
       // Store form data for later submission
@@ -2827,12 +2614,6 @@ const PatientBookAppointment = ({
       return;
     }
 
-    if (activePractitionerAppointment) {
-      showSelfBookingGuardMessage(activePractitionerAppointment, unblockedOtherPractitionerCount);
-      setReviewStep(1);
-      return;
-    }
-
     // WITHOUT THE PRACTICE'S CLOCK ITS HOURS CANNOT BE PLACED, so this refuses rather than guessing -
     // the quiet-hours precedent. A patient cannot fix a practice's
     // settings, so the refusal names the practice as the next step rather than a screen they cannot reach.
@@ -2842,7 +2623,7 @@ const PatientBookAppointment = ({
     );
     if (!practiceZone) {
       const noClock =
-        "We could not work out what time this appointment would be, because this practice has not set a time zone for that location. Please contact the practice to book.";
+        "This location is not set up for online booking yet. Call the practice to book.";
       toast.error(noClock, { position: "top-right" });
       setConfirmRefusal(noClock);
       setReviewStep(2);
@@ -2851,14 +2632,11 @@ const PatientBookAppointment = ({
 
     setSubmitting(true);
     setSubmitProgress(selfBookingAuthorizationGate === "not-required"
-      ? "Checking your bookings…" : "Saving your agreements and checking your bookings…");
+      ? "Preparing your appointment…" : "Saving your agreements…");
     // Cleared at the START of each attempt rather than on success. A reason that outlives the attempt
     // it described is its own defect: the patient fixes the problem, confirms again, and is left reading
     // the old sentence while the booking succeeds behind it.
     setConfirmRefusal(undefined);
-    // setSuccessState(undefined);
-    // toast.error(undefined);
-
     let begun: BookingOperationEntry | undefined;
     try {
       // Take the patient's clinical-authorization answer BEFORE anything is created. This resolves
@@ -2866,12 +2644,8 @@ const PatientBookAppointment = ({
       // they DECLINED ( - without the authorization there is no lawful way to reach the record,
       // so there is no service to perform), when they have not answered, when the question could not be
       // shown to them, or when recording their agreement failed. See SelfBookingAuthorization.tsx.
-      let latestConflict: Appointment | undefined;
       try {
-        latestConflict = await prepareBooking(
-          () => selfBookingAuthorizationRef.current?.recordAnswer(),
-          refreshSelfBookingConflict,
-        );
+        await selfBookingAuthorizationRef.current?.recordAnswer();
       } catch (authorizationError) {
         if (authorizationError instanceof SelfBookingAuthorizationRefusal) {
           // Deliberately NOT rethrown into the generic handler below: this is not a failed
@@ -2884,15 +2658,6 @@ const PatientBookAppointment = ({
           return;
         }
         throw authorizationError;
-      }
-
-      // Both prerequisites finished before any Slot write. The API still checks conflicts atomically.
-
-      if (latestConflict) {
-        showSelfBookingGuardMessage(latestConflict, unblockedOtherPractitionerCount);
-        setFormDataForSubmission(null);
-        setReviewStep(1);
-        return;
       }
 
       // Create slot data. A preferred-slot request HOLDS the slot from creation (the server reserves
@@ -2917,12 +2682,12 @@ const PatientBookAppointment = ({
         overbooked: false,
       };
 
-      // Hold the Slot against the resolved block's own schedule - the picked slot may belong to any of
-      // the practitioner's location-scoped blocks under "Any location" (, Finding B write side),
-      // not just the representative selectedSchedule. Resolving again here (createAppointmentPayload
-      // resolves it separately below) is cheap - the resolver is pure. Falls back to selectedSchedule when
-      // no block resolves (specific-location booking, single-block practitioner, or the resolver hasn't
-      // been populated) - no regression there.
+      // Kept before the Slot or the booking is sent; an earlier booking still unknown is checked instead.
+      const operation = await booking.begin();
+      begun = operation;
+
+      // Resolved after the last wait, on the clock as it is now, so a time that fell inside the notice cutoff
+      // while Confirm waited is refused below. The Slot and the Appointment both use this one block.
       const submissionBlock = resolveBlockForSlotRef.current?.(
         formDataForSubmission.date,
         formDataForSubmission.startTime,
@@ -2932,16 +2697,17 @@ const PatientBookAppointment = ({
           ? schedulesList.find((s) => s.id === submissionBlock.scheduleId)
           : undefined) ?? selectedSchedule;
 
-      // Kept before the Slot or the booking is sent; an earlier booking still unknown is checked instead.
-      const operation = await booking.begin();
-      begun = operation;
-
       // The first write, after the last wait. The read this Confirm started from must still be current and still
       // offer its pick; a refusal here leaves the begun operation unsent, and the finally closes it.
       const now = sendStandingRef.current;
-      if (now !== startedFrom || now.standing !== "actionable" || now.picked !== formDataForSubmission.startTime) {
+      // A time no block's own grid still offers would be held on a schedule that never offered it.
+      const slotStillOffered = (!resolveBlockForSlotRef.current || submissionBlock !== undefined) && matchSchedules([slotSchedule], {
+        service: selectedServiceFilter,
+        location: selectedLocationFilter,
+      }, scheduleMatchContext).length > 0;
+      if (!slotStillOffered || now !== startedFrom || now.standing !== "actionable" || now.picked !== formDataForSubmission.startTime) {
         toast.error("The available times changed while you were confirming. Check the time and confirm again.", { position: "top-right" });
-        if (now.standing !== "actionable" || now.picked !== formDataForSubmission.startTime) {
+        if (!slotStillOffered || now.standing !== "actionable" || now.picked !== formDataForSubmission.startTime) {
           setFormDataForSubmission(null);
           setReviewStep(1);
         }
@@ -2957,7 +2723,7 @@ const PatientBookAppointment = ({
 
       try {
         // Create appointment payload with slot reference
-        const appointmentPayload = createAppointmentPayload(formDataForSubmission);
+        const appointmentPayload = createAppointmentPayload(formDataForSubmission, submissionBlock);
         appointmentPayload.slot = [
           {
             reference: `Slot/${newSlot.id}`,
@@ -2998,17 +2764,13 @@ const PatientBookAppointment = ({
           createdAppointment.status === "proposed" ||
           createdAppointment.status === "pending";
         const successMessage = needsConfirmation
-          ? "Your appointment has been submitted and is pending confirmation by the practice."
+          ? "Your request was sent. The practice will review it."
           : "Appointment booked.";
 
         // Call success callback
         if (onSuccess) {
           onSuccess(successMessage, createdAppointment);
         }
-
-        toast.success(successMessage, {
-          position: "top-right",
-        });
 
         /*
  * EVERY BOOKING LANDS ON THE CONFIRMATION, INCLUDING THE ONE MADE IN A DIALOG.
@@ -3025,19 +2787,17 @@ const PatientBookAppointment = ({
  *
  * The snapshot is taken BEFORE the clear, which wipes every field it reads.
  */
-        // The place this Appointment was booked with; the slot's block ref can predate the Location answer.
-        const bookedLocationLabel = appointmentPayload.participant?.find(
-          (participant) => participant.actor?.reference?.startsWith("Location/"),
-        )?.actor?.display;
+        const locationName = getAppointmentLocationName(
+          appointmentPayload,
+          locationLabel(reviewResolvedBlock?.locationRef) || bookingOrg?.name || "this practice",
+          locationsList,
+        );
+        const city = locationCity(appointmentLocationId(appointmentPayload));
         setBookingConfirmation({
           practitionerName: selectedPractitioner?.name,
           dateLabel: formatDateForDisplay(watchDate),
           timeLabel: formatTimeForDisplay(watchStartTime),
-          locationLabel:
-            bookedLocationLabel
-            || reviewResolvedBlock?.locationRef?.display
-            || bookingOrg?.name
-            || "this practice",
+          locationLabel: city && !locationName.includes(city) ? `${locationName} · ${city}` : locationName,
           serviceLabel: reviewServiceLabel(
             reviewResolvedBlock?.serviceRef?.display,
             serviceFilterOptions.find((opt) => opt.id === selectedServiceFilter)?.display,
@@ -3079,15 +2839,7 @@ const PatientBookAppointment = ({
         );
 
         if (guard?.code === "ACTIVE_APPOINTMENT_EXISTS") {
-          // THE SERVER ALREADY TOLD US WHEN, and this site used to call with no argument at all -
-          // so the patient was told "you already have an appointment" and not which one.
-          // `buildSelfBookingGuardMessage` has always rendered the date when given one; the data was
-          // being thrown away one layer up, with the rest of the OperationOutcome.
-          const held = guard.existingAppointmentStart
-            ? ({ resourceType: "Appointment", start: guard.existingAppointmentStart } as Appointment)
-            : undefined;
-          showSelfBookingGuardMessage(held, unblockedOtherPractitionerCount);
-          setStepOneRefusal(buildSelfBookingGuardMessage(held, unblockedOtherPractitionerCount));
+          setStepOneRefusal(showSelfBookingGuardMessage(guard.existingAppointmentStart, otherPractitionerCount));
           setFormDataForSubmission(null);
           setReviewStep(1);
           return;
@@ -3170,8 +2922,6 @@ const PatientBookAppointment = ({
 
   // Handle clear all
   const handleClearAll = () => {
-    selfBookingGuardRequestRef.current += 1;
-    setCheckingSelfBookingGuard(false);
     reset();
     setSelectedPractitioner(null);
     setSelectedSchedule(null);
@@ -3229,9 +2979,12 @@ const PatientBookAppointment = ({
   // denominator was also misleading: it counted only VISIBLE steps, and every step after the current one
   // is hidden, so it was always answered/(answered+1) - reading 50% after one of seven questions.
 
-  if (isTimeWindowRequest) {
+  // A booking still being confirmed is shown before any change of mode can replace the form it came from.
+  if (windowBooking.recovery) {
     return (
-      <PatientTimeWindowRequest onSuccess={onSuccess} onClose={onClose} bookingOrganization={awayOrganization} />
+      <div className="py-2" data-booking-state="checking">
+        <CheckingYourBooking control={windowBooking} onDone={onClose} bookedMessage={TIME_WINDOW_REQUESTED} />
+      </div>
     );
   }
 
@@ -3243,8 +2996,28 @@ const PatientBookAppointment = ({
     );
   }
 
+  // A request being sent or already sent stays on screen until Done, and a booking being sent or made is not
+  // replaced by one.
+  if ((isTimeWindowRequest && !submitting && !bookingConfirmation) || windowHeld) {
+    return (
+      <>
+        {bookingModeNotice}
+        <PatientTimeWindowRequest
+          draft={timeWindowDraft}
+          onDraftChange={setTimeWindowDraft}
+          operation={windowBooking}
+          onHeld={setWindowHeld}
+          onSuccess={onSuccess}
+          onClose={onClose}
+          bookingOrganization={awayOrganization}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="py-2">
+      {bookingModeNotice}
       <div className="self-booking-head">
       {/* A practice that confirms bookings takes requests, and the outcome says so, so the title does too. */}
       <p className="ahr-overlay-title pb-1 px-2">
@@ -3275,7 +3048,7 @@ const PatientBookAppointment = ({
           ⚠️ THE ASSISTANT SPEAKS THIS SENTENCE TOO, in `assistantAnswer.ts`. They are meant to be the
           SAME words, so a patient meets one sentence in this product rather than two versions of it -
           change one and you have to change the other. */}
-      <p className="ahr-field-help px-2 pb-2">
+      <p className="ahr-field-help self-booking-emergency px-2 pb-2">
         If emergency, call 911 or go to nearest emergency room.
       </p>
       </div>
@@ -3303,7 +3076,7 @@ const PatientBookAppointment = ({
         <div
           ref={stepBodyRef}
           tabIndex={-1}
-          aria-label={STEP_NAMES[reviewStep as 1 | 2 | 3]}
+          aria-label={reviewStep === 3 && bookingConfirmation?.pendingPracticeConfirmation ? 'Request sent' : STEP_NAMES[reviewStep as 1 | 2 | 3]}
           className="self-booking-body thin-scrollbar p-2"
         >
           {/* Step 1: Selection */}
@@ -3314,9 +3087,9 @@ const PatientBookAppointment = ({
                 <div className="self-booking-note">
                   <p>
                     This is an appointment{" "}
-                    <span className="font-semibold">request</span>. Choose your
-                    preferred provider and time — the practice will confirm the
-                    actual appointment and may adjust the time.
+                    <span className="font-semibold">request</span>. Choose the
+                    provider and time you prefer. The practice will review it
+                    and may offer a different time.
                   </p>
                 </div>
               )}
@@ -3337,9 +3110,9 @@ const PatientBookAppointment = ({
               {viewerIsPatient && isReviewBooking && !offersNothingOnline && (
                 <div className="self-booking-note">
                   <p>
-                    Pick your preferred time below — the practice will review and
-                    confirm your appointment, and you will get an email once it is
-                    confirmed. Your time is held while they do.
+                    Pick the time you prefer. We hold it while the practice
+                    reviews your request. You will get an email once it is
+                    confirmed.
                   </p>
                 </div>
               )}
@@ -3412,11 +3185,13 @@ const PatientBookAppointment = ({
                   step never collapses out from under the patient mid-keystroke. */}
               {flowState.steps.reason.kind === "current" && (
                 <div className="w-full">
-                  <label className="self-booking-q">
-                    Reason for booking?{" "}
-                    <span className="text-destructive">*</span>
+                  <label htmlFor={reasonForVisitId} className="self-booking-q">
+                    Reason for booking{" "}
+                    <span aria-hidden="true" className="text-destructive">*</span>
                   </label>
                   <textarea
+                    id={reasonForVisitId}
+                    aria-required="true"
                     value={watch("reasonForVisit")}
                     onChange={(e) =>
                       setValue("reasonForVisit", e.target.value, {
@@ -3807,8 +3582,6 @@ const PatientBookAppointment = ({
                   be hidden/current/answered via flowAnswers — never auto-locked to a single option. */}
               {watchPractitionerId &&
                 watchAppointmentType &&
-                !checkingSelfBookingGuard &&
-                !activePractitionerAppointment &&
                 (() => {
                   const todayStart = new Date();
                   todayStart.setHours(0, 0, 0, 0);
@@ -3938,25 +3711,6 @@ const PatientBookAppointment = ({
                 })()}
               </div>
 
-              {checkingSelfBookingGuard && (
-                <div className="flex items-start gap-3 rounded-[2px] border border-border bg-sunken p-4 text-sm text-ink mt-2">
-                  <Clock4 className="mt-0.5 h-4 w-4 shrink-0" />
-                  <p>Checking your existing appointments...</p>
-                </div>
-              )}
-
-              {!checkingSelfBookingGuard && activePractitionerAppointment && (
-                <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 mt-2">
-                  <CalendarDays className="mt-0.5 h-4 w-4 shrink-0" />
-                  <p>
-                    {buildSelfBookingGuardMessage(
-                      activePractitionerAppointment,
-                      unblockedOtherPractitionerCount,
-                    )}
-                  </p>
-                </div>
-              )}
-
               {/* Time — a select of the chosen date's open start times. Gated on the step machine
                   (Task 9), same reasoning as the Date block above: the old gate (`watchDate &&
                   !watchStartTime`) also meant editing Time via an AnsweredLine could never re-open the
@@ -3966,13 +3720,11 @@ const PatientBookAppointment = ({
                   also resets the `startTime`/`endTime` RHF fields themselves (see its definition), so the
                   reopened Select's own `value` prop no longer matches the prior pick either — re-selecting
                   the SAME time is a real change again, not a silent Radix no-op. */}
-              {flowState.steps.time.kind === "current" &&
-                !checkingSelfBookingGuard &&
-                !activePractitionerAppointment && (
+              {flowState.steps.time.kind === "current" && (
                   <div className="grid grid-cols-[92px_1fr] items-center gap-x-3 py-2.5 !-mt-1">
                     {/* TIME takes the DATE row's shape - see that block. Only these two steps do:
                         every other step asks a real QUESTION ("What type of care do you need?",
-                        "Reason for booking?"), and a question does not survive being squeezed into a
+                        "Reason for booking"), and a question does not survive being squeezed into a
                         92px label column - it belongs stacked above its control. "Date" and "Time" are
                         bare nouns, which is exactly what a label column is for. */}
                     {/* A <span> for the reason the date label is one: this mount sizes every <p>
@@ -3991,9 +3743,7 @@ const PatientBookAppointment = ({
                         className="text-sm text-muted-foreground mb-2"
                         data-testid="viewer-timezone-notice"
                       >
-                        Times are shown in your timezone (
-                        {viewerZoneNotice.viewerZoneLabel}), which is different from the
-                        practice&rsquo;s.
+                        Times are in your time zone ({viewerZoneNotice.viewerZoneLabel}).
                       </p>
                     )}
                     {loading ? (
@@ -4038,7 +3788,11 @@ const PatientBookAppointment = ({
                           }));
                         }}
                       >
-                        <SelectTrigger aria-labelledby="book-time-label" className="w-full rounded px-2">
+                        <SelectTrigger
+                          aria-labelledby="book-time-label"
+                          aria-describedby={minimumNoticeHours > 0 ? "book-time-notice" : undefined}
+                          className="w-full rounded px-2"
+                        >
                           <SelectValue placeholder="Select a time" />
                         </SelectTrigger>
                         <SelectContent className="bg-white text-sm">
@@ -4051,6 +3805,12 @@ const PatientBookAppointment = ({
                           </SelectGroup>
                         </SelectContent>
                       </Select>
+                    )}
+                    {timeListCity && <p className="mt-2 text-sm text-muted-foreground">Office location: {timeListCity}.</p>}
+                    {minimumNoticeHours > 0 && (
+                      <p id="book-time-notice" className="mt-2 text-sm text-muted-foreground">
+                        This practice asks you to book at least {minimumNoticeHours} {minimumNoticeHours === 1 ? "hour" : "hours"} ahead.
+                      </p>
                     )}
                     </div>
                     {/* Same as the date step: the placeholder already says "Select a time", so the
@@ -4070,6 +3830,7 @@ const PatientBookAppointment = ({
                   <AnsweredLine
                     key={key}
                     {...item}
+                    {...(key === "location" && !answeredLocationIsRemote && timeListCity ? { subtitle: timeListCity } : {})}
                     value={key === "service"
                       ? reviewServiceLabel(
                         reviewResolvedBlock?.serviceRef?.display,
@@ -4120,7 +3881,7 @@ const PatientBookAppointment = ({
               {reviewZoneMissing && (
                 <div className="self-booking-zone-missing" role="alert" data-testid="self-booking-zone-missing">
                   <p className="self-booking-zone-missing__title">This booking cannot be completed</p>
-                  <p>This location&rsquo;s time zone is missing. Contact the practice to book.</p>
+                  <p>This location is not set up for online booking yet. Call the practice to book.</p>
                 </div>
               )}
             </div>
@@ -4144,7 +3905,7 @@ const PatientBookAppointment = ({
                   </h3>
                   <p className="self-booking-done-sub">
                     {bookingConfirmation.pendingPracticeConfirmation
-                      ? `${bookingConfirmation.locationLabel} will confirm the time with you. Until then, it shows on your appointments as waiting for the practice to confirm.`
+                      ? "The practice will review it and may offer a different time. Until then, it shows on your appointments as waiting for the practice to confirm."
                       : "It is on your appointments now. You do not need to do anything else."}
                   </p>
                 </div>
@@ -4208,8 +3969,6 @@ const PatientBookAppointment = ({
                   data-state={
                     offersNothingOnline ||
                     !isValid ||
-                    checkingSelfBookingGuard ||
-                    activePractitionerAppointment ||
                     (requireNewPatientExamGate && derivedPatientType === "loading")
                       ? "disabled"
                       : "enabled"
@@ -4220,8 +3979,6 @@ const PatientBookAppointment = ({
                     loading ||
                     !pickedTimeIsOffered ||
                     submitting ||
-                    checkingSelfBookingGuard ||
-                    Boolean(activePractitionerAppointment) ||
                     (requireNewPatientExamGate && derivedPatientType === "loading")
                   }
                   onClick={handleReview}
@@ -4269,8 +4026,8 @@ const PatientBookAppointment = ({
                     submitting ||
                     !formDataForSubmission ||
                     !pickedTimeIsOffered ||
-                    checkingSelfBookingGuard ||
-                    Boolean(activePractitionerAppointment) ||
+                    // The practice's current booking mode is read before anything is sent under it.
+                    !rulesCheckedForReview ||
                     // Without the location's clock there is no such time to book.
                     reviewZoneMissing ||
                     // The patient has been shown the authorization and has not answered it, or it
@@ -4292,6 +4049,17 @@ const PatientBookAppointment = ({
                 <p className="ak-status-line" role="status">
                   {submitProgress}
                 </p>
+              )}
+              {!submitting && formDataForSubmission && reviewRules === "checking" && (
+                <p className="ak-status-line" role="status">{"Checking how this practice takes bookings\u2026"}</p>
+              )}
+              {!submitting && formDataForSubmission && reviewRules === "unavailable" && (
+                <div className="ak-status-line flex flex-wrap items-center gap-2" role="alert" data-testid="booking-rules-unavailable">
+                  <span>We could not check how this practice takes bookings, so this cannot be sent yet.</span>
+                  <button type="button" className="btn btn-blue-ghost" onClick={checkRulesForReview}>
+                    Check again
+                  </button>
+                </div>
               )}
               {selfBookingAuthorizationGate === "unanswered" && (
                 <p className="self-booking-whynot" data-testid="self-booking-whynot">

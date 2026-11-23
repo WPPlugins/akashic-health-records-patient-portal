@@ -116,7 +116,7 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
 
     const confirmNoAllergies = async () => {
         if (!patientState) {
-            toast.error('Patient context is not available yet.');
+            toast.error('We could not tell whose record this is. Reload the page and try again.');
             return;
         }
 
@@ -143,7 +143,7 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
              * access this resource with an explicit deny in an identity-based policy"* - which is
              * exactly what this path was handed and would otherwise have relayed.
              */
-            toast.error(describeWriteFailure(error, 'Unable to record no known allergies'));
+            toast.error(describeWriteFailure(error, 'We could not save No Known Allergies'));
         } finally {
             setConfirmingNoKnownAllergies(false);
         }
@@ -201,8 +201,8 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
                 {!error && !loading && incomplete && (
                     <DismissibleAlert status="warning">
                         {allergyIntolerancesList.length === 0
-                            ? 'Allergies could not be read in full, so what this record holds is not known.'
-                            : 'Allergies could not be read in full, so this list may be incomplete.'}
+                            ? 'We could not load all of the allergies, so we cannot tell if any are recorded. Reload to check again.'
+                            : 'We could not load all of the allergies, so some may be missing.'}
                     </DismissibleAlert>
                 )}
                 {!error && !loading && !incomplete && allergyIntolerancesList.length === 0 && (

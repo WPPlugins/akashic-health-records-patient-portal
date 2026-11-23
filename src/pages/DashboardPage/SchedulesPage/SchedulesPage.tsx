@@ -698,7 +698,7 @@ const SchedulesPage = () => {
 
     // Every sentence this page says about absence comes from here, so "never assert a practice-wide
     // absence to a narrowed reader" is one checkable rule rather than three ternaries to keep in step.
-    const scopeCopy = schedulesScopeCopy(onlyOwnSchedules, maySeeSchedules);
+    const scopeCopy = schedulesScopeCopy(onlyOwnSchedules, maySeeSchedules, canManageSchedules && !manageTarget);
     // A practice-wide empty day names itself; a narrowed reader or one filtered to a person keeps the
     // scope copy, which must never claim the practice has nobody.
     const emptyDay = range === 'day' && visibleRange && scopeCopy.noEvents === PRACTICE_WIDE_EMPTY_SENTENCE
@@ -746,6 +746,9 @@ const SchedulesPage = () => {
                         error &mdash; your role does not include them.
                     </span>
                 </div>
+            )}
+            {maySeeSchedules && !canManageSchedules && (
+                <p className="ak-field-help">Ask your practice administrator to change your working hours or block time off.</p>
             )}
 
             {/* One picker, withdrawn at manage-your-own-only: every choice in it would be the reader

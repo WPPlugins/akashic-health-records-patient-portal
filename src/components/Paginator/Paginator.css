@@ -16,3 +16,13 @@
   column-gap: 48px;
   margin-top: 16px;
 }
+
+#akashic-health-records-patient-portal-root .ahr-paginator__nav--numbered {
+  column-gap: 16px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-paginator__page-number {
+  color: var(--ink-muted);
+  font-size: var(--ak-font-12);
+  white-space: nowrap;
+}

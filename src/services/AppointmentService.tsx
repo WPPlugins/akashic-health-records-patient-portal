@@ -15,7 +15,8 @@ import { fetchAllBundlePages } from '../utils/fetchAllBundlePages';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
-import { holdWrite, markSearchStarted, overlayHeld, overlayHeldBundle, sameViewerSince, startSearch, startWrite, writtenSince } from '../utils/writeThroughHold';
+import { compareVersions, holdWrite, markSearchStarted, overlayHeld, overlayHeldBundle, sameViewerSince, startSearch, startWrite, writtenSince } from '../utils/writeThroughHold';
+import { isAsOfIncomplete, isServedAtCutoff } from '../utils/searchTruncation';
 import { appointmentInQuery } from '../utils/appointmentHoldScope';
 import { usePatientServiceContext } from './PatientService.tsx';
 import { useFollowAppointmentChanges } from './useFollowAppointmentChanges';
@@ -140,6 +141,7 @@ export const useAppointmentService = () => {
     // The patient whose last appointment read failed, so every reader can tell failed from empty.
     const [appointmentsFailedFor, setAppointmentsFailedFor] = useState<string | undefined>();
     const [lastUpserted, setLastUpserted] = useState<string | null | undefined>(null);
+    const [confirmedCancellationId, setConfirmedCancellationId] = useState<string>();
     const [unsaved, setUnsaved] = useState<boolean>(false);
 
     const [appointmentsBundle, setAppointmentsBundle] = useState<Bundle<Appointment> | null>(null);
@@ -155,6 +157,7 @@ export const useAppointmentService = () => {
     // as a cache hit, with no request and nothing on screen to say the list was not theirs.
     const cacheOwner = useCacheOwner('Appointment', () => {
         setLastUpserted(null);
+        setConfirmedCancellationId(undefined);
         appointmentsBundleRef.current = null;
         setAppointmentsBundle(null);
         setAppointmentsList([]);
@@ -166,6 +169,7 @@ export const useAppointmentService = () => {
         if (!patientState) {
             setAppointmentsBundle(null);
             setAppointmentsList([]);
+            setConfirmedCancellationId(undefined);
             lastFetchTimeRef.current = 0;
             cacheOwner.release();
         }
@@ -396,6 +400,7 @@ export const useAppointmentService = () => {
         setAppointmentsList(unpackBundle(bundle));
 
         setLastUpserted(null);
+        setConfirmedCancellationId(undefined);
         setShouldReload(false);
         lastFetchTimeRef.current = now;
         // Stamped with the data, never before it: on a throw the owner still names the list in state.
@@ -528,6 +533,7 @@ export const useAppointmentService = () => {
     // this request. A refusal is a RecordChangedError and nothing was saved. What the server saved but could not
     // finish is handed to `onFollowUp`, which every caller must say something about.
     const updateAppointment = useCallback(async (appointment: Appointment, options: AppointmentUpdateOptions): Promise<Appointment> => {
+        const startedIn = startWrite();
         let written: Awaited<ReturnType<typeof writeWithHeaders<Appointment>>>;
         try {
             written = await writeWithHeaders<Appointment>('PUT', `${API_URL}/Appointment/${appointment.id}`, appointment, {
@@ -543,9 +549,34 @@ export const useAppointmentService = () => {
         }
         const followUps = parseAppointmentFollowUps(written.header(APPOINTMENT_FOLLOW_UP_HEADER));
         if (followUps.length > 0) options.onFollowUp(followUps);
-        markAppointmentsStale(written.data?.id ?? appointment.id);
-        return written.data;
-    }, [writeWithHeaders, markAppointmentsStale]);
+        const saved = written.data;
+        const currentBundle = appointmentsBundleRef.current;
+        const patientId = patientState?.id;
+        // The saved cancellation can update an existing row while the full list refreshes.
+        if (saved?.status === 'cancelled' && saved.id && saved.id === appointment.id && patientId
+            && sameViewerSince(startedIn) && cacheOwner.isFor(patientId) && appointmentInQuery(saved, { patientId })
+            && currentBundle?.entry && !isServedAtCutoff(currentBundle) && !isAsOfIncomplete(currentBundle)) {
+            const withCancellation = (current: Appointment) => {
+                if (current.id !== saved.id) return current;
+                const order = compareVersions(saved, current);
+                return order === 1 || (order === undefined && current.meta?.versionId === options.basedOn)
+                    ? saved : current;
+            };
+            const entry = currentBundle.entry.map(each => {
+                const resource = each.resource && withCancellation(each.resource);
+                return resource === each.resource ? each : { ...each, resource };
+            });
+            if (entry.some((each, index) => each !== currentBundle.entry?.[index])) {
+                const updatedBundle = { ...currentBundle, entry };
+                appointmentsBundleRef.current = updatedBundle;
+                setAppointmentsBundle(updatedBundle);
+                setAppointmentsList(current => current.map(withCancellation));
+                setConfirmedCancellationId(saved.id);
+            }
+        }
+        markAppointmentsStale(saved?.id ?? appointment.id);
+        return saved;
+    }, [writeWithHeaders, markAppointmentsStale, patientState?.id, cacheOwner.isFor]);
 
     // Visits the server changed on its own, as a consent withdrawal cancels them. Each is read by id,
     // which does not wait on the search index, and held as a write of ours would be.
@@ -892,6 +923,7 @@ export const useAppointmentService = () => {
         appointmentsFailedFor,
         appointmentsBundle,
         appointmentsList,
+        confirmedCancellationId,
         setAppointmentsList,
         shouldReload,
         setShouldReload,

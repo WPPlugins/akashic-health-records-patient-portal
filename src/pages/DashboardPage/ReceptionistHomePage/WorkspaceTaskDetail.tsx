@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Task } from "fhir/r4";
 import {
   formatCustomTaskDueDate,
@@ -7,9 +8,13 @@ import {
   getCustomTaskDueMode,
   isCustomTask,
   resolveTaskAppointment,
+  taskLinksAppointment,
   useTaskServiceContext,
 } from "../../../services";
 import { useFhirAppointments } from "../../../hooks";
+import { useFhirTaskTargetedBroadcast } from "../../../hooks/useFhirTaskTargetedBroadcast";
+import { useOptionalAuthServiceContext } from "../../../services/AuthService";
+import { isDiagnosticOrderTask, isFrontDeskWorkspace, unconfirmDeskTaskStatus } from "../../../utils/deskDiagnosticTasks";
 import { formatDateForDisplay } from "../../../lib/utils.ts";
 import { getAppointmentPractitionerName } from "./WorkspaceAppointmentDetail.tsx";
 
@@ -17,9 +22,17 @@ import { getAppointmentPractitionerName } from "./WorkspaceAppointmentDetail.tsx
 // nests an overlay inside the workspace Dialog - that nesting is what broke the old viewTask -> Sheet path. Mirrors
 // CustomTaskDetails' readout layout but handles every task kind and stays purely presentational. Assign/edit/
 // complete stay on the full Tasks page (routed) for now; this is the PHI-limited glance-and-go view.
-export default function WorkspaceTaskDetail({ task }: { task: Task }) {
+export default function WorkspaceTaskDetail({ task: selected }: { task: Task }) {
   const { getTaskStatusDisplay } = useTaskServiceContext();
   const { appointmentsList } = useFhirAppointments();
+  const deskDiagnostic = isFrontDeskWorkspace(useOptionalAuthServiceContext()) && isDiagnosticOrderTask(selected);
+  const [fresh, setFresh] = useState<Task>();
+  const task = fresh?.id === selected.id && fresh ? fresh
+    : deskDiagnostic ? unconfirmDeskTaskStatus(selected) : selected;
+  useFhirTaskTargetedBroadcast({
+    task: selected, isOpen: deskDiagnostic, onUpdate: setFresh,
+    onDelete: () => setFresh(unconfirmDeskTaskStatus(selected)),
+  });
 
   const custom = isCustomTask(task);
   const kind = getAkashicTaskKind(task);
@@ -50,7 +63,8 @@ export default function WorkspaceTaskDetail({ task }: { task: Task }) {
   // "Soonest upcoming appointment" about a visit the patient had already arrived for, which is the rule
   // that picked it rather than what it is now.
   const appointmentModeLabel = getAppointmentDueLabel(dueMode, resolvedAppointment);
-  const appointmentPractitioner = resolvedAppointment
+  // Named only for a visit the task links; a due-time match can be a cancelled visit or one of two.
+  const appointmentPractitioner = resolvedAppointment && taskLinksAppointment(task, resolvedAppointment)
     ? getAppointmentPractitionerName(resolvedAppointment.participant)
     : undefined;
   const structuredAppointmentDue =

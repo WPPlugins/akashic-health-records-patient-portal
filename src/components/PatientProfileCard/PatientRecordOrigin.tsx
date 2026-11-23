@@ -51,12 +51,17 @@ interface Props {
  * gateways. The identity of the reader belongs to the screen that already knows it.
  */
     viewerReferences?: readonly (string | undefined)[];
+    /** Set when a caregiver is reading the record, with the patient's name when there is one. */
+    caregiverReading?: boolean;
+    subjectName?: string;
 }
 
 const PatientRecordOrigin: React.FC<Props> = ({
     patientId,
     audience = 'staff',
     viewerReferences = [],
+    caregiverReading = false,
+    subjectName,
 }) => {
     const { get } = useHttpService();
     const [text, setText] = useState<string | null>(null);
@@ -106,7 +111,7 @@ const PatientRecordOrigin: React.FC<Props> = ({
         }, patientId, viewerReferences, undefined, () => cancelled)
             .then((change) => {
                 if (cancelled) return;
-                setChangeText(describeLatestChangeByOthers(change) ?? null);
+                setChangeText(describeLatestChangeByOthers(change, caregiverReading ? { patientId, name: subjectName } : undefined) ?? null);
             })
             .catch(() => { if (!cancelled) setChangeText(null); });
 
@@ -114,7 +119,7 @@ const PatientRecordOrigin: React.FC<Props> = ({
         // `viewerKey` rather than the array: a new array every render would re-run this on every
         // render, and the only thing that matters is whether the references themselves changed.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [get, patientId, audience, viewerKey]);
+    }, [get, patientId, audience, viewerKey, caregiverReading, subjectName]);
 
     useEffect(() => {
         if (audience === 'self') return;

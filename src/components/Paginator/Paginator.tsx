@@ -6,6 +6,7 @@ import { Bundle } from 'fhir/r4';
 import { PaginatorConfig, usePaginatorServiceContext } from '../../services';
 import { AppSpinner } from '../index.ts';
 import { Button } from '../ui/button';
+import { useRereadOnReturn } from '../../hooks/useRereadOnReturn';
 import './Paginator.css';
 
 interface PaginatorProps<T> {
@@ -16,6 +17,9 @@ interface PaginatorProps<T> {
     emptyMessage?: string;
     /** What an empty result says while a search is typed, so a miss never reads as an empty list. */
     noMatchMessage?: string;
+    emptySearchPageMessage?: string;
+    loadingMessage?: string;
+    showPageNumber?: boolean;
     /**
  * WHAT A REFUSED LIST SAYS, NAMING WHAT WAS REFUSED.
  *
@@ -36,12 +40,26 @@ export const Paginator = <T,>({
                                   emptyMessage = "No items found.",
                                   deniedMessage,
                                   noMatchMessage,
+                                  emptySearchPageMessage,
+                                  loadingMessage,
+                                  showPageNumber = false,
                                   className,
                                   context
                               }: PaginatorProps<T>) => {
     const { state, actions } = usePaginatorServiceContext();
-    const { items, loading, displaySearchQuery, canGoNext, canGoPrev, readFailure } = state;
-    const { search, paginate, initializeFromUrl, refresh } = actions;
+    const stateKey = context ?? state.context;
+    const current = !config.refreshOnReturn || state.context === stateKey;
+    const loading = state.loading || !current;
+    const { items, bundle, pages, searchQuery, displaySearchQuery, canGoNext, canGoPrev, readFailure, refreshing, refreshFailed } = state;
+    const { search, paginate, initializeFromUrl, retry, refreshCurrentPage } = actions;
+    const reread = () => { void refreshCurrentPage(stateKey); };
+    const emptySearchPage = Boolean(!readFailure && emptySearchPageMessage && searchQuery.trim() && (canGoNext || canGoPrev));
+    const showNavigation = (items.length > 0 || emptySearchPage) && (canGoPrev || canGoNext);
+    const showCurrentPage = showPageNumber && bundle !== null && !readFailure;
+    const emptyResultMessage = emptySearchPage
+        ? canGoNext ? emptySearchPageMessage : "No more matches."
+        : noMatchMessage && displaySearchQuery.trim() ? noMatchMessage : emptyMessage;
+    useRereadOnReturn(reread, Boolean(config.refreshOnReturn && current));
 
     useEffect(() => {
         initializeFromUrl(fetchFunction, config, context);
@@ -50,9 +68,20 @@ export const Paginator = <T,>({
     return (
         <div className={className}>
             <SearchControl className="ahr-paginator__search"
-                           value={displaySearchQuery}
+                           value={config.privateSearchScope && !current ? '' : displaySearchQuery}
                            onChange={search}
+                           autoComplete={config.privateSearchScope ? 'off' : undefined}
                            placeholder={searchPlaceholder}/>
+
+            {!loading && refreshing && <p className="ak-status-line" role="status">Refreshing list…</p>}
+            {!loading && refreshFailed && (
+                <div className="space-y-2">
+                    <DismissibleAlert status="warning">
+                        Could not refresh this list. Showing the last results.
+                    </DismissibleAlert>
+                    <Button type="button" variant="outline" onClick={reread}>Retry refresh</Button>
+                </div>
+            )}
 
             {/* THREE REASONS A LIST IS EMPTY, AND ONLY ONE OF THEM IS "THERE IS NOTHING".
                 Asked in order of how specific the answer is: a refusal is about this reader, a
@@ -75,7 +104,7 @@ export const Paginator = <T,>({
                     <DismissibleAlert status="error">
                         Could not load this list. Try again.
                     </DismissibleAlert>
-                    <Button type="button" variant="outline" onClick={() => { void refresh(); }}>
+                    <Button type="button" variant="outline" onClick={() => { void retry(); }}>
                         Try again
                     </Button>
                 </div>
@@ -99,34 +128,35 @@ export const Paginator = <T,>({
             )}
             {!loading && items.length === 0 && !readFailure && (
                 <p className="ahr-paginator__empty" role="status">
-                    {noMatchMessage && displaySearchQuery.trim() ? noMatchMessage : emptyMessage}
+                    {emptyResultMessage}
                 </p>
             )}
 
             {loading ? (
-                <AppSpinner/>
+                <AppSpinner message={loadingMessage}/>
             ) : (
                 <>
                     {children(items, loading)}
 
-                    {items.length > 0 && (canGoPrev || canGoNext) && (
-                        <div className="ahr-paginator__nav">
-                            <button type="button"
+                    {(showNavigation || showCurrentPage) && (
+                        <div className={showCurrentPage ? "ahr-paginator__nav ahr-paginator__nav--numbered" : "ahr-paginator__nav"}>
+                            {showNavigation && <button type="button"
                                     className="btn btn-blue-ghost-sm"
                                     title="Previous"
                                     aria-label="Previous"
                                     onClick={() => paginate('prev')}
                                     disabled={!canGoPrev || loading}>
                                 <ChevronLeft />
-                            </button>
-                            <button type="button"
+                            </button>}
+                            {showCurrentPage && <span className="ahr-paginator__page-number" aria-current="page">Page {pages.length}</span>}
+                            {showNavigation && <button type="button"
                                     className="btn btn-blue-ghost-sm"
                                     title="Next"
                                     aria-label="Next"
                                     onClick={() => paginate('next')}
                                     disabled={!canGoNext || loading}>
                                 <ChevronRight />
-                            </button>
+                            </button>}
                         </div>
                     )}
                 </>

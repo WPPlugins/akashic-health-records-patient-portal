@@ -208,7 +208,7 @@ export default function ReceptionistPatientSearchDialog({
                     onMouseEnter={() => setActive(index)}
                     onClick={() => choose(patient)}
                   >
-                    <PatientMark name={name} photo={patient.photo?.[0]} />
+                    <PatientMark name={name} photo={patient.photo?.[0]} patientId={patient.id} />
                     <span className="ahr-psearch__name">{name}</span>
                     <span className="ahr-psearch__sub">{patientSearchResultLine(patient)}</span>
                   </li>

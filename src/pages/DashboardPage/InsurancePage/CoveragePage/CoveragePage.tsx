@@ -28,6 +28,10 @@ import {
 } from '../coverageStatusChoice';
 import { patientCacheGuard } from '../../../../utils/cacheOwner';
 import { relayServerFailure } from '../../../../utils/fetchFailureMessage';
+import { isStediPayerId, matchingSavedStediPayers, normalizeStediPayerId, STEDI_PAYER_NETWORK, withoutStediIdentifier } from '../../../../utils/stediPayerId';
+import { hasMixedPayerType, isNoPayerType } from '../../../../utils/coverageKind';
+import { STEDI_TEST_PAYER } from '../../../../utils/stediTestFixture';
+import { isClaimMdPayerId, readClaimMdPayerId, writeClaimMdPayerId } from '../../../../utils/claimMdPayerId';
 
 const EMPTY_FORM: CoverageFormData = {
     status: 'active',
@@ -37,6 +41,7 @@ const EMPTY_FORM: CoverageFormData = {
     periodStart: '',
     periodEnd: '',
     payorName: '',
+    stediPayerId: '',
     groupNumber: '',
     planName: '',
     order: '1',
@@ -53,9 +58,12 @@ interface CoveragePageProps {
     overlay?: boolean;
     // Replaces the exit after a save, so a host that stays mounted can refresh its list.
     onSaved?: (coverageId?: string) => void;
+    editStediPayer?: boolean;
+    editClaimMdPayer?: boolean;
+    suggestTestPayer?: boolean;
 }
 
-const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onSaved }: CoveragePageProps = {}) => {
+const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onSaved, editStediPayer = false, editClaimMdPayer = false, suggestTestPayer = false }: CoveragePageProps = {}) => {
     const { coverageId: routeCoverageId } = useParams<{ coverageId: string }>();
     const coverageId = propCoverageId ?? routeCoverageId;
     const navigate = useNavigate();
@@ -111,6 +119,7 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | undefined>();
     const [duplicateOrderWarning, setDuplicateOrderWarning] = useState(false);
+    const [claimMdPayerEdit, setClaimMdPayerEdit] = useState<string>();
 
     useEffect(() => {
         if (isNew || !coverageId || !patientState) return;
@@ -149,6 +158,28 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
     const set = (field: keyof CoverageFormData) => (value: string) =>
         setFormData(prev => ({ ...prev, [field]: value }));
 
+    const coverageTypeConflict = hasMixedPayerType(formData.storedType);
+    const matchingPayers = matchingSavedStediPayers(formData.savedPayors, normalizeStediPayerId(formData.stediPayerId));
+    const matchedPayer = matchingPayers.length === 1 ? matchingPayers[0] : undefined;
+    const isNoPayer = isNoPayerType(formData.type?.code);
+    const priorPayors = formData.savedPayors;
+    const savedClaimMdId = readClaimMdPayerId({ payor: priorPayors, type: formData.storedType });
+    const claimMdPayerId = (claimMdPayerEdit ?? savedClaimMdId).trim();
+    const sameInsurer = Boolean(priorPayors?.length)
+        && formData.payorName.trim() === (priorPayors?.[0]?.display?.trim() ?? '')
+        && (!editStediPayer || !matchedPayer || matchedPayer === priorPayors?.[0]);
+    const preservePayors = !editStediPayer && !isNoPayer && sameInsurer;
+
+    const setStediPayerId = (value: string) => {
+        setFormData(previous => {
+            const matches = matchingSavedStediPayers(previous.savedPayors, normalizeStediPayerId(value));
+            return {
+                ...previous, stediPayerId: value,
+                ...(matches.length === 1 && { payorName: matches[0].display?.trim() ?? '' }),
+            };
+        });
+    };
+
     const handleSubmit = async () => {
         if (!patientState) {
             setError('Patient information is not loaded.');
@@ -160,11 +191,47 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
             return;
         }
 
-        if (!isNoPayer && !formData.payorName.trim()) {
+        if (coverageTypeConflict && !formData.typeSelected) {
+            setError('Choose the correct coverage type before saving.');
+            return;
+        }
+        const payerId = editStediPayer ? normalizeStediPayerId(formData.stediPayerId) : '';
+        if (editStediPayer && !isNoPayer && matchingPayers.length > 1) {
+            setError('This payer ID belongs to more than one saved insurer. Clear the saved IDs and enter the verified pair.');
+            return;
+        }
+        if (editStediPayer && !isNoPayer && matchedPayer && formData.payorName.trim() !== (matchedPayer.display?.trim() ?? '')) {
+            setError('Use the insurer that matches the saved payer ID, or clear the ID before changing insurers.');
+            return;
+        }
+        if (!isNoPayer && !formData.payorName.trim() && !(editStediPayer && matchedPayer) && !preservePayors) {
             setError('Please enter the insurance company.');
             return;
         }
+        if (editStediPayer && !isNoPayer && formData.stediPayerConflict && !payerId) {
+            setError('This plan has conflicting saved payer IDs. Enter one, or clear them, before saving.');
+            return;
+        }
+        if (!isNoPayer && payerId && !isStediPayerId(payerId)) {
+            setError('Enter the five-letter Stedi payer ID.');
+            return;
+        }
+        if (editClaimMdPayer && !isNoPayer && claimMdPayerId) {
+            if (!isClaimMdPayerId(claimMdPayerId)) {
+                setError('Enter a Claim.MD payer ID with 1 to 15 letters or numbers.');
+                return;
+            }
+            if (claimMdPayerId === savedClaimMdId && !sameInsurer) {
+                setError('Use the insurance company that matches this Claim.MD payer ID, or change the ID.');
+                return;
+            }
+        }
 
+        const resolvePayerTypeVersion = coverageTypeConflict && !isNoPayer ? formData.storedTypeVersion : undefined;
+        if (coverageTypeConflict && !isNoPayer && !resolvePayerTypeVersion) {
+            setError('Reload the coverage before resolving its type.');
+            return;
+        }
         const statusChoice = formData.status as CoverageStatusChoice;
         const conflict = isNoPayer ? undefined : statusDateConflict(statusChoice, formData.periodEnd);
         if (conflict) {
@@ -176,7 +243,14 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
         setError(undefined);
 
         try {
-            const fhirCoverage = transformToFhirCoverage({ ...formData, status: fhirStatusFor(statusChoice) }, patientState);
+            const fhirCoverage = transformToFhirCoverage({
+                ...formData, status: fhirStatusFor(statusChoice),
+                ...(!editStediPayer && { stediPayerId: '', stediPayerConflict: false }),
+            }, patientState);
+            if (preservePayors && priorPayors) fhirCoverage.payor = priorPayors;
+            if (editClaimMdPayer && !isNoPayer && claimMdPayerEdit !== undefined) {
+                fhirCoverage.payor = writeClaimMdPayerId(fhirCoverage.payor, claimMdPayerId);
+            }
             let result;
             if (isNew) {
                 // COVERAGE HAS EXACTLY TWO ANSWERS, SO RECORDING A PLAN RETIRES "NONE RIGHT NOW".
@@ -195,7 +269,7 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
                 }
                 result = await createCoverage(fhirCoverage);
             } else {
-                result = await updateCoverage({ ...fhirCoverage, id: coverageId });
+                result = await updateCoverage({ ...fhirCoverage, id: coverageId }, resolvePayerTypeVersion);
             }
             setLastUpserted(result.id);
             setShouldReload(true);
@@ -209,14 +283,12 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
         }
     };
 
-    const isNoPayer = formData.type?.code === 'UNINSURED' || formData.type?.code === 'SELF';
-
     if (loading) return <AppSpinner />;
 
     const typeOptions = [
         { label: 'Select type', value: '' },
         ...COVERAGE_TYPE_OPTIONS
-            .filter(o => isNoPayer || (o.code !== 'UNINSURED' && o.code !== 'SELF'))
+            .filter(o => isNoPayer || coverageTypeConflict || !isNoPayerType(o.code))
             .map(o => ({ label: o.display, value: o.code })),
     ];
 
@@ -274,17 +346,22 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
                 <CardContent>
                     <SelectControl
                         label="Coverage Type"
-                        value={formData.type?.code ?? ''}
+                        value={coverageTypeConflict && !formData.typeSelected ? '' : formData.type?.code ?? ''}
                         options={typeOptions}
                         onChange={code => {
                             const opt = COVERAGE_TYPE_OPTIONS.find(o => o.code === code);
+                            if (isNoPayerType(opt?.code)) setClaimMdPayerEdit(undefined);
                             setFormData(prev => ({
                                 ...prev,
                                 type: opt ?? null,
-                                ...((opt?.code === 'SELF' || opt?.code === 'UNINSURED') && { payorName: '' }),
+                                typeSelected: Boolean(opt),
+                                ...(isNoPayerType(opt?.code) && { payorName: '', stediPayerId: '', stediPayerConflict: false, savedPayors: [] }),
                             }));
                         }}
                     />
+                    {coverageTypeConflict && !formData.typeSelected && (
+                        <p role="status" className="mt-2">This record has both insurance and self-pay or uninsured codes. Choose the correct coverage type before saving.</p>
+                    )}
 
                     <Spacer margin={spacerMargin} />
 
@@ -300,12 +377,53 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
                         human's insurer became a different resource at every practice they attend.
                         ⭐ A plain field is what the paper form asks and what the card in their hand says. */}
                     {!isNoPayer && (
-                        <InputControl
-                            label={<>Insurance Company <span className="required-asterisk">*</span></>}
-                            help="As it appears on the insurance card."
-                            value={formData.payorName}
-                            onChange={value => setFormData(prev => ({ ...prev, payorName: value ?? '' }))}
-                        />
+                        <>
+                            <InputControl
+                                label={<>Insurance Company <span className="required-asterisk">*</span></>}
+                                help="As it appears on the insurance card."
+                                value={formData.payorName}
+                                onChange={value => set('payorName')(value ?? '')}
+                            />
+                            {editStediPayer && <>
+                            <Spacer margin={spacerMargin} />
+                            <InputControl
+                                label="Stedi payer ID (optional)"
+                                help={<>Find the five-letter ID in the <a className="underline" href={STEDI_PAYER_NETWORK} target="_blank" rel="noopener noreferrer">Stedi Payer Network</a>.</>}
+                                value={formData.stediPayerId}
+                                onChange={value => setStediPayerId(value ?? '')}
+                                autoCapitalize="characters"
+                                spellCheck={false}
+                            />
+                            {suggestTestPayer && <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setFormData(previous => ({
+                                ...previous,
+                                stediPayerId: STEDI_TEST_PAYER,
+                                payorName: matchingSavedStediPayers(previous.savedPayors, STEDI_TEST_PAYER)[0]?.display?.trim() || 'Humana',
+                            }))}>Use Humana test payer</button>}
+                            {(formData.stediPayerConflict || matchedPayer) && (
+                                <div role="status" className="mt-2">
+                                    {formData.stediPayerConflict && (
+                                        <p>Enter a saved payer ID to show its insurer. Verify the insurer name and ID if you enter a new pair.</p>
+                                    )}
+                                    <button type="button" className="btn btn-blue-ghost" onClick={() => setFormData(prev => ({
+                                        ...prev, stediPayerId: '', stediPayerConflict: false,
+                                        savedPayors: prev.savedPayors?.map(withoutStediIdentifier),
+                                    }))}>
+                                        Clear saved Stedi payer IDs
+                                    </button>
+                                </div>
+                            )}
+                            </>}
+                            {editClaimMdPayer && <>
+                                <Spacer margin={spacerMargin} />
+                                <InputControl
+                                    label="Claim.MD payer ID (optional)"
+                                    help="Enter the payer ID listed in Claim.MD."
+                                    value={claimMdPayerEdit ?? savedClaimMdId}
+                                    onChange={value => setClaimMdPayerEdit(value ?? '')}
+                                    spellCheck={false}
+                                />
+                            </>}
+                        </>
                     )}
                 </CardContent>
             </Card>

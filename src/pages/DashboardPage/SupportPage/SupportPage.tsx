@@ -1,4 +1,6 @@
 import { AlertCircle, LifeBuoy, Loader2 } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { requestSupportTicket } from "../../../components/SetupHelpWidget/supportTicketRequest.ts";
 import { Card, CardContent } from "../../../components/ui/card.tsx";
 import { Alert, AlertDescription } from "../../../components/ui/alert.tsx";
 import { Badge } from "../../../components/ui/badge.tsx";
@@ -10,6 +12,9 @@ import {
     TICKET_HOLDER_LABELS,
 } from "../../../hooks/useSupportTickets";
 import { formatDateTime } from "../../../utils/dateUtils";
+import { isPatientExperience } from "../../../utils/mountContext.ts";
+import { useAuthServiceContext } from "../../../services";
+import { SupportRecipientLine } from "../../../components/SetupHelpWidget/SupportRecipientLine";
 
 /**
  * THE PRACTICE'S OWN SUPPORT SCREEN - where a ticket raised from the assistant's escalation form
@@ -31,6 +36,21 @@ import { formatDateTime } from "../../../utils/dateUtils";
 
 export const SupportPage = () => {
     const { tickets, loading, error } = useSupportTickets();
+    const { currentUser, currentOrganization } = useAuthServiceContext();
+    const viewer = currentUser?.fhir?.resourceType === "Practitioner" ? currentUser.fhir.id : undefined;
+    const organizationId = currentOrganization?.id;
+    const actionId = useId();
+    const attempts = useRef(0);
+    const [assistantUnavailable, setAssistantUnavailable] = useState(false);
+
+    const openTicket = () => {
+        if (!viewer || !organizationId) return;
+        setAssistantUnavailable(false);
+        const accepted = requestSupportTicket({ viewer, organizationId, opening: `${actionId}-${++attempts.current}` }, (outcome) => {
+            setAssistantUnavailable(outcome === "refused");
+        });
+        if (!accepted) setAssistantUnavailable(true);
+    };
 
     return (
         <div>
@@ -39,13 +59,19 @@ export const SupportPage = () => {
                     <LifeBuoy className="h-5 w-5" aria-hidden="true" />
                     Support
                 </h1>
-                {/* NAMES WHO ACTUALLY RECEIVES THESE, AT CREATION. A ticket raised here goes first to
-                    the contractor managing this practice's platform, never straight to Akashic - but
-                    escalation can move it there afterward, which is why each row also names who holds
-                    it now, the same correction `speakerLabel` makes on the thread itself. */}
-                <p className="ak-page-title__sub">
-                    Tickets this practice has raised with your contractor, and what happened next.
-                </p>
+                {viewer && organizationId && !isPatientExperience() && (
+                    <div className="mt-3">
+                        <SupportRecipientLine className="ak-page-title__sub mb-2" />
+                        <button type="button" className="btn btn-blue" onClick={openTicket}>
+                            Submit a Support Ticket
+                        </button>
+                        {assistantUnavailable && (
+                            <p role="status" className="mt-2 text-sm text-secondary">
+                                The assistant couldn’t open. Try again when it’s available.
+                            </p>
+                        )}
+                    </div>
+                )}
             </div>
 
             <div className="ak-page-body">
@@ -71,7 +97,7 @@ export const SupportPage = () => {
                             <EmptyState
                                 icon={LifeBuoy}
                                 title="No support tickets yet"
-                                description="A ticket raised from the help widget shows up on this screen."
+                                description="Tickets submitted for this practice will appear here."
                             />
                         ) : (
                             tickets.map((ticket) => (

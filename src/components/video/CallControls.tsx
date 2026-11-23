@@ -219,10 +219,9 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
             {endForAll && isInitiator && confirmingEnd && (
                 <div className="ak-notice ak-notice--error ak-notice--sm mt-2 flex-col">
                     <p className="m-0">
-                        End this conference for everyone? Nobody can rejoin it, and the team stops being
-                        offered it.
+                        End the conference for everyone? The call ends for everyone in it, and nobody can rejoin.
                     </p>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                         <button type="button" className="btn btn-red" disabled={ending}
                             data-testid="end-conference-confirm"
                             onClick={() => {

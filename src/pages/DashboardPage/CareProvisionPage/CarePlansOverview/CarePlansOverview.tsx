@@ -1,3 +1,4 @@
+import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronRight, ClipboardList } from "lucide-react";
 import { useEffect, useMemo } from "react";
@@ -6,6 +7,8 @@ import {
   useFhirAppointments, useFhirCarePlans, useFhirCareTeams, useFhirGoals, useFhirObservations, useFhirTasks,
 } from "../../../../hooks";
 import { usePracticeToday } from "../../../../hooks/usePracticeToday";
+import { useAuthServiceContext } from "../../../../services/AuthService";
+import { caregiverRecordSubject } from "../../../../utils/caregiverRecordSubject";
 import { useFhirReferenceNames } from "../../../../hooks/useFhirReferenceNames";
 import { planDueCounts, planDueLine, planSteps } from "../../../../utils/carePlanSteps";
 import { EmptyState } from "../../../../components/ui/empty-state";
@@ -65,6 +68,8 @@ const TeamRow = ({ member, names }: { member: TeamMember; names: ReturnType<type
 };
 
 const CarePlansOverview = () => {
+  const { actingAs } = useAuthServiceContext();
+  const subject = caregiverRecordSubject(actingAs);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const plans = useFhirCarePlans();
@@ -89,7 +94,7 @@ const CarePlansOverview = () => {
   const failure = plans.error || goals.error;
   // A 403 cannot be retried into a list, so it is named rather than offered again.
   const refused = Boolean((plans.error && plans.refused) || (goals.error && goals.refused));
-  const wholeRecord = buildPlanCards(plans.carePlansList, goals.goalsList, observations.observationsList);
+  const wholeRecord = buildPlanCards(plans.carePlansList, goals.goalsList, observations.observationsList, subject);
   const allCards = [...wholeRecord.active, ...wholeRecord.finished];
   // The record's practice context: its own plans under a named practice; the empty state speaks for the whole record.
   const practiceView = useRecordPracticeView(allCards, planCardPractice);
@@ -153,7 +158,7 @@ const CarePlansOverview = () => {
     return (
       <EmptyState
         icon={ClipboardList}
-        title={refused ? "Care plans are not available to you" : "We could not load your plans"}
+        title={refused ? "Care plans are not available to you" : subject ? `We could not load care plans for ${subject}` : "We could not load your plans"}
         description={refused ? failure : relayServerFailure(failure, "Please try again in a moment.")}
       />
     );
@@ -162,9 +167,9 @@ const CarePlansOverview = () => {
   return (
     <div className="ak-cp">
       <div className="ak-cp__col">
-        <h1 className="ahr-view-title">Care plans</h1>
+        <h1 className="ahr-view-title">{PATIENT_PAGE_LABELS["care-plans"]}</h1>
         <div className="ak-section-head ak-cp__h3">
-          <h2 className="ak-section-title">Your plans</h2>
+          <h2 className="ak-section-title">{subject ? `Plans for ${subject}` : "Your plans"}</h2>
           <span className="ak-section-head__count">{plansSummary(active)}</span>
         </div>
 
@@ -193,7 +198,8 @@ const CarePlansOverview = () => {
               size="compact"
               className="ak-cp__none"
               title="No care plans yet"
-              description="When you and a clinician agree on a care plan, they share it here with its goals and care team. You cannot add one yourself."
+              description={subject ? `A care plan appears here when a clinician shares it for ${subject}.`
+                : "When you and a clinician agree on a care plan, they share it here with its goals and care team. You cannot add one yourself."}
             />
           </div>
         )}
@@ -210,14 +216,15 @@ const CarePlansOverview = () => {
         <h2 className="ak-section-title ak-cp__h3">
           {/* The qualifier that used to sit here - "across every practice" - said in the heading what
               every row below it already says, since each one names the practice it comes from. */}
-          Your clinical care team
+          {subject ? `Clinical care team for ${subject}` : "Your clinical care team"}
         </h2>
         <div className="ak-card ak-card--panel ak-cp__team">
           {/* Loading is not the same as nobody, and the fetch polls - saying "no care team yet"
               while it is still arriving is a claim about the patient's practice that is untrue. */}
           {teams.error ? (
             <p className="ak-notice ak-notice--error" role="alert">
-              Your clinical care team could not be loaded just now. Please try again.
+              {subject ? `We couldn’t load the clinical care team for ${subject}. Please try again.`
+                : "Your clinical care team could not be loaded just now. Please try again."}
             </p>
           ) : team.length === 0 && loading ? (
             <div className="ak-cp__who">
@@ -232,13 +239,14 @@ const CarePlansOverview = () => {
               icon={ClipboardList}
               className="ak-cp__none"
               title="No clinical care team yet"
-              description="Your practice will add the people involved in your care here."
+              description={subject ? `The practice will list the people who care for ${subject} here.` : "Your practice will add the people involved in your care here."}
             />
           )}
         </div>
       </div>
 
       <CarePlanDialog
+        subject={subject}
         planId={outOfView ? undefined : openId}
         cards={practiceView.shown}
         loading={loading}

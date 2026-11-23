@@ -30,7 +30,7 @@ export interface PairedObservation {
 }
 
 export const BLOOD_PRESSURE: PairedObservation = {
-    panel: { system: LOINC, code: '85354-9', display: 'Blood pressure panel' },
+    panel: { system: LOINC, code: '85354-9', display: 'Blood pressure' },
     halves: [
         { label: 'Systolic', system: LOINC, code: '8480-6', display: 'Systolic blood pressure' },
         { label: 'Diastolic', system: LOINC, code: '8462-4', display: 'Diastolic blood pressure' },

@@ -14,7 +14,7 @@ import {
   formatFhirCodeableConcept,
   getCodeableConceptDisplay,
 } from "../../../../utils/fhirCodeableConcept.tsx";
-import { formatDate, toLocalDateTimeInput } from "../../../../utils/dateUtils.ts";
+import { formatDate, formatDateTime, formatPeriod, toLocalDateTimeInput } from "../../../../utils/dateUtils.ts";
 import {
   useFhirObservationBroadcast,
   useFhirObservations,
@@ -99,8 +99,8 @@ import { olderThan } from "../../../../utils/versionOrder";
 import { describeEncounterForPicker } from '../../../../utils/encounterPickerLabel';
 import { keepStoredCode, keepStoredInstant, keepStoredQuantity, readingTakenAt, readingWhenWords, unitChoice } from '../../../../utils/observationEdit';
 import {
-  bloodPressureFormStart, bloodPressureReading, clearsStoredValue, componentLabel, componentReadings, componentsForSave, componentValueText, componentsWithoutUnit,
-  enteredNumber, hasComponentValue, isBloodPressurePanel, MEASUREMENT_CHANGE_REFUSED, numberOverOtherValue, patientPairEdit, quantityText, resultValueText,
+  bloodPressureFormStart, bloodPressureReading, clearsStoredValue, componentLabel, componentsForSave, componentValueText, componentsWithoutUnit,
+  enteredNumber, hasComponentValue, isBloodPressurePanel, MEASUREMENT_CHANGE_REFUSED, numberOverOtherValue, patientPairEdit, plainReadingName, quantityText, resultValueText, smokingComponentDisplay,
 } from '../../../../utils/observationPanelValue';
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { isFromAnotherHealthSystem } from '../../../../utils/personalRecordSource';
@@ -119,6 +119,12 @@ import { shownUnit } from "../../../../utils/plainUnit";
 import { DATE_NOT_GIVEN, datedFirst, isDateNotGiven, newestFirst } from "../../../../utils/placeholderDate";
 
 // Observation profile options
+// Picker values: the All choice and each kind never share one, whatever a kind is called.
+const ALL_READING_KINDS = "all";
+const readingKindValue = (kind: string): string => "kind:" + kind;
+// Short names health systems use for a standard category, so the pair is named once.
+const CATEGORY_ALIASES: Record<string, string> = { lab: "laboratory" };
+
 const OBSERVATION_PROFILES = [
   { value: "none", label: "No type selected" },
   { value: "us-core-average-blood-pressure", label: "Average Blood Pressure" },
@@ -257,7 +263,27 @@ const Observations = () => {
   // A day link lists the readings it names that are still on that day; any that moved or went are counted, not shown.
   const onDay = (each: Observation) => dayKeyOf(readingTakenAt(each)) === day && (!dayIds?.length || Boolean(each.id && dayIds.includes(each.id)));
   const dayMissing = day && dayIds?.length ? dayIds.length - observationsList.filter(onDay).length : 0;
-  useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedObservation(null); });
+  // A health system can send thousands of readings, so the list shows them in steps, newest first.
+  const READINGS_STEP = 50;
+  const [readingLimit, setReadingLimit] = useState(READINGS_STEP);
+  // One kind of reading at a time, so a single reading is not buried under hundreds of another kind.
+  const [readingKind, setReadingKind] = useState(ALL_READING_KINDS);
+  useEffect(() => { setReadingLimit(READINGS_STEP); setReadingKind(ALL_READING_KINDS); }, [day, patientState?.id]);
+  // A coded name can carry its code list's type in brackets, "Cigarette pack-years (observable entity)".
+  // Only a coding's display is cleaned; text someone typed is shown as written.
+  const CODE_TAGS = new RegExp(" [(](observable entity|finding|disorder|procedure|qualifier value|regime/therapy|situation|substance|body structure)[)]", "g");
+  const codedWords = (concept?: Observation["code"]): string | undefined =>
+    concept?.text || concept?.coding?.find((coding) => coding.display)?.display?.replace(CODE_TAGS, "") || undefined;
+  const partWords = (component: NonNullable<Observation["component"]>[number]): string => {
+    const smoking = smokingComponentDisplay(component);
+    if (smoking?.measurement !== undefined) return smoking.measurement;
+    const name = smoking?.label ?? codedWords(component.code) ?? "A recorded detail";
+    const value = component.valueCodeableConcept ? codedWords(component.valueCodeableConcept) ?? "recorded" : componentValueText(component);
+    if (value !== undefined) return name + " " + value;
+    const reason = codedWords(component.dataAbsentReason);
+    return reason ? name + " unavailable (" + reason + ")" : name + " not recorded";
+  };
+  useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedObservation(null); setReadingLimit(READINGS_STEP); });
   const [openSheet, setOpenSheet] = useState(false);
   // The usual unit of the test last picked from the search, kept with its code so another code shows the full list.
   const [usualUnit, setUsualUnit] = useState<{ code: string; unit: string } | undefined>();
@@ -1104,35 +1130,26 @@ const Observations = () => {
     }
   };
 
-  const getObservationValue = (observation: Observation): string => {
-    // A blood pressure is its two halves, whatever else the stored panel carries.
-    const pressure = bloodPressureReading(observation);
-    if (pressure) return pressure;
+  // What the reading's own stored value says, or undefined when it holds none this list can word.
+  // The list words a reading's parts only when this has nothing to show, so a stored field it cannot word never doubles them.
+  const ownValueText = (observation: Observation): string | undefined => {
     // Comparison signs and zeros are part of a result: "<0.1", "0 - 5", "0/10".
-    if (observation.valueQuantity) {
-      return resultValueText(observation.valueQuantity) ?? "";
-    } else if (observation.valueCodeableConcept) {
-      return formatFhirCodeableConcept(observation.valueCodeableConcept);
-    } else if (observation.valueString) {
-      return observation.valueString;
-    } else if (observation.valueBoolean !== undefined) {
-      return observation.valueBoolean ? "Yes" : "No";
-    } else if (observation.valueInteger !== undefined) {
-      return observation.valueInteger.toString();
-    } else if (observation.valueRange) {
+    if (observation.valueQuantity) return resultValueText(observation.valueQuantity) || undefined;
+    if (observation.valueCodeableConcept) return codedWords(observation.valueCodeableConcept) ?? (formatFhirCodeableConcept(observation.valueCodeableConcept) || undefined);
+    if (observation.valueString) return observation.valueString;
+    if (observation.valueBoolean !== undefined) return observation.valueBoolean ? "Yes" : "No";
+    if (observation.valueInteger !== undefined) return observation.valueInteger.toString();
+    if (observation.valueRange) {
       const unit = shownUnit(observation.valueRange.low) || shownUnit(observation.valueRange.high);
-      return `${quantityText(observation.valueRange.low, false) ?? ""} - ${quantityText(observation.valueRange.high, false) ?? ""} ${unit}`.trim();
-    } else if (observation.valueRatio) {
-      // The shared ratio words, so the list and the detail read alike: "5 mg / 1 mL", or "1:10" without units.
-      return componentValueText({ code: observation.code, valueRatio: observation.valueRatio }) ?? "";
-    } else if (observation.valueTime) {
-      return observation.valueTime;
-    } else if (observation.valueDateTime) {
-      return formatDate(observation.valueDateTime);
-    } else if (observation.component && observation.component.length > 0) {
-      return componentReadings(observation) ?? `${observation.component.length} components`;
+      return `${quantityText(observation.valueRange.low, false) ?? ""} - ${quantityText(observation.valueRange.high, false) ?? ""} ${unit}`.trim() || undefined;
     }
-    return "";
+    // The shared ratio words, so the list and the detail read alike: "5 mg / 1 mL", or "1:10" without units.
+    if (observation.valueRatio) return componentValueText({ code: observation.code, valueRatio: observation.valueRatio }) || undefined;
+    if (observation.valueTime) return observation.valueTime;
+    if (observation.valueDateTime) return formatDateTime(observation.valueDateTime);
+    if (observation.valuePeriod) return formatPeriod(observation.valuePeriod.start, observation.valuePeriod.end) || undefined;
+    if (observation.valueSampledData) return "This list cannot show the individual measurements.";
+    return undefined;
   };
 
   const getCategoryDisplay = (observation: Observation): string => {
@@ -1141,10 +1158,22 @@ const Observations = () => {
     // observations that only carry coding[].display (e.g. patient self-entered
     // readings) still show a category heading like "Vital Signs" / "Laboratory".
     // The coding's own name comes first: some health systems put the category's whole definition in its text.
-    return observation.category
-      .map((cat) => getCodeableConceptDisplay(cat) || formatFhirCodeableConcept(cat))
-      .filter(Boolean)
-      .join(", ");
+    // A category sent twice, under the same code, the same name, or a known short name ("Lab" beside
+    // "Laboratory"), is named once. Different categories stay, even when one name starts the other.
+    const seenCodes = new Set<string>();
+    const seenNames = new Set<string>();
+    const names: string[] = [];
+    for (const cat of observation.category) {
+      const name = getCodeableConceptDisplay(cat) || formatFhirCodeableConcept(cat);
+      if (!name) continue;
+      const codes = (cat.coding ?? []).filter((coding) => coding.code).map((coding) => `${coding.system ?? ""}|${coding.code}`);
+      const key = CATEGORY_ALIASES[name.trim().toLowerCase()] ?? name.trim().toLowerCase();
+      const repeat = seenNames.has(key) || codes.some((code) => seenCodes.has(code));
+      codes.forEach((code) => seenCodes.add(code));
+      seenNames.add(key);
+      if (!repeat) names.push(name);
+    }
+    return names.join(", ");
   };
 
   // Who recorded this reading, derived from Observation.performer - a patient/proxy
@@ -1399,7 +1428,7 @@ const Observations = () => {
       setOpenSheet(false);
       if (observationId) navigate("..", { relative: "path" });
     } else if (result) {
-      setSaveError("The earlier save was not accepted, so nothing from it was saved.");
+      setSaveError("Your last save did not go through. Nothing from it was saved.");
     }
   };
 
@@ -1414,14 +1443,22 @@ const Observations = () => {
     />
   );
 
+  // The kind is the reading name without its body site, so left and right readings list together.
+  const readingKindOf = (observation: Observation): string =>
+    codedWords(observation?.code) || getCodeableConceptDisplay(observation?.code) || "Reading";
+  const everyReading = datedFirst(newestFirst(day ? practiceView.shown.filter(onDay) : practiceView.shown), (each) => isDateNotGiven(each, readingTakenAt(each), patientState?.birthDate));
+  const readingKinds = [...everyReading.reduce((kinds, each) => kinds.set(readingKindOf(each), (kinds.get(readingKindOf(each)) ?? 0) + 1), new Map<string, number>())]
+    .sort(([a], [b]) => a.localeCompare(b));
+  const shownKind = readingKinds.some(([kind]) => readingKindValue(kind) === readingKind) ? readingKind : ALL_READING_KINDS;
+  const orderedReadings = shownKind === ALL_READING_KINDS ? everyReading
+    : everyReading.filter((each) => readingKindValue(readingKindOf(each)) === shownKind);
+
   return (
     <>
       <div className="p-2 space-y-3">
         <div className="flex justify-between items-center gap-2">
           <div className="mb-2 lg:mb-0 sm:mb-0">
-            <h2 className="font-bold text-xl">
-              {isSimple ? "Readings & measurements" : "Results and readings"}
-            </h2>
+            {!isSimple && <h2 className="font-bold text-xl">Results and readings</h2>}
             <p className="text-sm">
               {isSimple
                 ? "Readings and measurements in your record, whoever recorded them"
@@ -1464,7 +1501,7 @@ const Observations = () => {
               <SheetHeader className="ak-overlay__header">
                 <SheetTitle className="ak-overlay__title flex gap-3">
                   <Stethoscope /> 
-                  {isEditMode ? "Edit result" : "Add a result"}
+                  {isSimple ? (isEditMode ? "Edit reading" : "Add a reading") : isEditMode ? "Edit result" : "Add a result"}
                 </SheetTitle>
               </SheetHeader>
 
@@ -2955,9 +2992,32 @@ const Observations = () => {
                   <Button type="button" variant="outline" onClick={() => setSearchParams({})}>Show all readings</Button>
                 </div>
               )}
-              {datedFirst(newestFirst(day ? practiceView.shown.filter(onDay) : practiceView.shown), (each) => isDateNotGiven(each, readingTakenAt(each), patientState?.birthDate)).map((observation: Observation) => {
+              {readingKinds.length > 1 && (
+                <div className="col-span-12 flex flex-wrap items-center gap-2">
+                  <Label htmlFor="reading-kind">Show</Label>
+                  <Select value={shownKind} onValueChange={(kind) => { setReadingKind(kind); setReadingLimit(READINGS_STEP); }}>
+                    <SelectTrigger id="reading-kind" className="w-auto min-w-[14rem]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ALL_READING_KINDS}>All readings ({everyReading.length})</SelectItem>
+                      {readingKinds.map(([kind, count]) => (
+                        <SelectItem key={kind} value={readingKindValue(kind)}>{kind} ({count})</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              {orderedReadings.slice(0, readingLimit).map((observation: Observation) => {
                 const { text: statusText } = getStatusDisplay(observation);
-                const observationValue = getObservationValue(observation);
+                // A blood pressure is its two halves; otherwise the stored value, and the parts beside it.
+                // Parts become the value only when the stored value has nothing this list can show.
+                const pressure = bloodPressureReading(observation, partWords);
+                const own = pressure ? undefined : ownValueText(observation);
+                const hasParts = (observation.component ?? []).length > 0;
+                const partsWords = (observation.component ?? []).map(partWords).join(", ");
+                const mainValue = pressure ?? own ?? (hasParts ? partsWords : "");
+                const showParts = hasParts && !pressure && own !== undefined;
                 const category = getCategoryDisplay(observation);
                 const recordedBy = getRecordedBy(observation);
                 const reportedSource = selfReportedSourceOf(observation);
@@ -2984,25 +3044,17 @@ const Observations = () => {
                     </div>
                     <div className="space-y-1 pb-2 border-b">
                       <p className="text-sm font-bold">
-                        {withObservationSite(
-                          observation?.code?.text ||
+                        {withObservationSite(plainReadingName(observation,
+                          codedWords(observation?.code) ||
                             getCodeableConceptDisplay(observation?.code) ||
-                            "Observation",
+                            "Reading"),
                           observation,
                         )}
                       </p>
-                      {observation?.component &&
-                        observation.component.length > 0 && (
-                          <p className="text-secondary text-xs">
-                            {observation.component
-                              .map((comp) => getCodeableConceptDisplay(comp.code))
-                              .filter(Boolean)
-                              .join(" & ")}
-                          </p>
-                        )}
+                      {showParts && (<p className="text-secondary text-xs">{partsWords}</p>)}
                       {/* The value is what a clinician looks for, so it sits under the name, before the source lines. */}
                       <p className="text-sm font-semibold text-ink-strong flex gap-1 items-center">
-                        <Heart size={15} aria-hidden="true" /> {observationValue || "Not provided"}
+                        <Heart size={15} aria-hidden="true" /> {mainValue || "Not provided"}
                       </p>
                       <div className="flex gap-4 items-center text-secondary">
                         <span className="text-xs flex gap-1 items-center">
@@ -3049,6 +3101,13 @@ const Observations = () => {
                   </Card>
                 );
               })}
+              {orderedReadings.length > readingLimit && (
+                <div className="col-span-12 flex justify-center">
+                  <Button type="button" variant="outline" onClick={() => setReadingLimit((limit) => limit + READINGS_STEP)}>
+                    Show more readings ({orderedReadings.length - readingLimit} more)
+                  </Button>
+                </div>
+              )}
             </div>
           )
         )}

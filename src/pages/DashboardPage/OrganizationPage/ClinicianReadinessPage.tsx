@@ -8,7 +8,8 @@ import { useStaffBookabilityContext } from "../../../hooks/useStaffBookabilityCo
 import { usePhotoUrl } from "../../../hooks/usePhotoUrl";
 import { useStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
 import type { PractitionerWithRoles } from "../../../services/PractitionerService";
-import { resolveScope } from "../../../utils/booking/bookabilityScopes";
+import { resolveScope, type Combination } from "../../../utils/booking/bookabilityScopes";
+import { summarizeServiceOffers } from "../../../utils/booking/serviceOffers";
 import { resolveProviderSetupChain, type ChainLink, type ChainLinkId } from "../../../utils/booking/providerSetupChain";
 import { blockerCopy } from "../../../utils/booking/bookabilityCopy";
 import { isPatientOnly, type BookabilityBlocker } from "../../../utils/booking/bookabilityReasons";
@@ -110,7 +111,10 @@ const isWhole = (bundle: Pick<Bundle, "link">) => !isSearchTruncated(bundle) && 
 export const useClinicianReadiness = () => {
   const seatStanding = useSeatStanding();
   const { practitionersList, practitionersBundle, loading: practitionersLoading, error: practitionersError, loadPractitioners } = useFhirPractitioners();
-  const { schedulesList, schedulesBundle, loading: schedulesLoading, error: schedulesError, loadSchedules } = useFhirSchedules();
+  const {
+    schedulesList, schedulesBundle, loading: schedulesLoading, error: schedulesError,
+    restricted: schedulesRestricted, loadSchedules,
+  } = useFhirSchedules();
   const { healthcareServicesList, healthcareServicesBundle, loading: servicesLoading, error: servicesError, loadHealthcareServices } = useFhirHealthcareServices();
   const { wpOrganization, currentOrganization } = useAuthServiceContext();
   const { locationsList, locationsBundle, loading: locationsLoading, error: locationsError, loadLocations } = useFhirLocations();
@@ -131,7 +135,8 @@ export const useClinicianReadiness = () => {
     locationCount: onlySites(locationsList).length,
   });
 
-  const readiness = useMemo<ClinicianReadiness[]>(() => {
+  const resolved = useMemo(() => {
+    if (schedulesRestricted) return { readiness: [], serviceOffers: undefined };
     const locationById = new Map<string, Location>(locationsList.filter((l) => l.id).map((l) => [l.id as string, l]));
     const serviceById = new Map(healthcareServicesList.filter((s) => s.id).map((s) => [s.id as string, s]));
     const locationNameById = new Map([...locationById].map(([id, l]) => [id, l.name ?? id]));
@@ -145,7 +150,8 @@ export const useClinicianReadiness = () => {
     // so it is in person exactly when there is a site to be in.
     const isInPerson = (c: { locationId?: string }) => (c.locationId === undefined ? siteCount > 0 : c.locationId !== virtualId);
 
-    return seatHolders.map((entry) => {
+    const serviceCombinations: Combination[] = [];
+    const readiness = seatHolders.map((entry): ClinicianReadiness => {
       const id = entry.practitioner.id ?? "";
       const name = practitionerNameById.get(id) || "Unnamed clinician";
       const role = seatRole(entry, seatStanding);
@@ -153,6 +159,7 @@ export const useClinicianReadiness = () => {
         { kind: "practitioner", practitionerId: id },
         { schedules: schedulesList, ctx, practitionerNameById, locationNameById },
       );
+      serviceCombinations.push(...combinations);
       const inPersonReady = combinations.some((c) => c.staffBookable && isInPerson(c));
       const virtualCombos = virtualId ? combinations.filter((c) => c.locationId === virtualId) : [];
       const telehealthReady = virtualCombos.some((c) => c.staffBookable);
@@ -208,7 +215,8 @@ export const useClinicianReadiness = () => {
         hoursEnd: hoursEndingSoon(schedulesList, id, (schedule) => todayWhereScheduleRuns(schedule, locationsList, practiceZone)),
       };
     });
-  }, [seatHolders, seatStanding, schedulesList, ctx, healthcareServicesList, catalogue, locationsList, wpOrganization]);
+    return { readiness, serviceOffers: summarizeServiceOffers(healthcareServicesList, serviceCombinations) };
+  }, [seatHolders, seatStanding, schedulesList, schedulesRestricted, ctx, healthcareServicesList, catalogue, locationsList, wpOrganization]);
 
   // The telehealth verdict reads the practice's policy from currentOrganization. Until that is this
   // practice's organization, an absent policy would read as video switched off, so it is still checking.
@@ -218,6 +226,7 @@ export const useClinicianReadiness = () => {
   // A failure counts only while its list is still missing: these lists are shared, and another
   // reader's retry may already have loaded what this one failed to.
   const error = Boolean(
+    schedulesRestricted ||
     seatStanding?.standing === 'unknown' ||
     (practitionersError && !practitionersBundle) ||
       (schedulesError && !schedulesBundle) ||
@@ -233,9 +242,9 @@ export const useClinicianReadiness = () => {
     (organizationPending || !seatStanding || practitionersLoading || schedulesLoading || servicesLoading || locationsLoading ||
       !practitionersBundle || !schedulesBundle || !healthcareServicesBundle || !locationsBundle);
   const evidence = useMemo(() => ({
-    practitionersBundle, schedulesBundle, healthcareServicesBundle, locationsBundle,
+    practitionersBundle, schedulesBundle: schedulesRestricted ? undefined : schedulesBundle, healthcareServicesBundle, locationsBundle,
     seatStanding, currentOrganization, organization: wpOrganization?.current,
-  }), [practitionersBundle, schedulesBundle, healthcareServicesBundle, locationsBundle,
+  }), [practitionersBundle, schedulesBundle, schedulesRestricted, healthcareServicesBundle, locationsBundle,
     seatStanding, currentOrganization, wpOrganization?.current]);
   // Every list again, forced: the failed one is not named, and a partial answer would be a guess.
   const retry = () => {
@@ -244,7 +253,11 @@ export const useClinicianReadiness = () => {
     void loadHealthcareServices?.(true);
     void loadLocations?.(true);
   };
-  return { readiness, loading, error, retry, evidence };
+  return {
+    readiness: resolved.readiness,
+    serviceOffers: !loading && !error ? resolved.serviceOffers : undefined,
+    loading, error, retry, evidence, schedulesRestricted,
+  };
 };
 
 // admin-v2 "Clinician appointment readiness status" (2026-09-18 ruling). A loading or failed read
@@ -253,15 +266,20 @@ export const useClinicianReadiness = () => {
 const ClinicianReadinessPage = ({ onOpenBookingRules }: { onOpenBookingRules?: () => void } = {}) => {
   const navigate = useNavigate();
   const { canView, canManage, schedulesScope } = useStaffPermissionServiceContext();
-  const { readiness, loading, error, retry } = useClinicianReadiness();
+  const { readiness, loading, error, retry, schedulesRestricted } = useClinicianReadiness();
 
   if (loading) {
+    const progress = "Checking services and working hours. This can take a moment.";
     return (
       <div className="flex min-h-36 items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Spinner />
-        Checking clinician readiness
+        <Spinner label={progress} />
+        <span aria-hidden="true">{progress}</span>
       </div>
     );
+  }
+
+  if (schedulesRestricted) {
+    return <DismissibleAlert status="info">Clinician readiness needs access to all practice schedules.</DismissibleAlert>;
   }
 
   if (error) {

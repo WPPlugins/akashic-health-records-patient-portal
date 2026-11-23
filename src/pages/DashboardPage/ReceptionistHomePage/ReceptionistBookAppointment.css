@@ -313,6 +313,12 @@
   background: var(--paper);
 }
 
+#akashic-health-records-patient-portal-root button.ahr-receptionist-patient-search__result[aria-selected="true"] {
+  background: var(--accent);
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
 #akashic-health-records-patient-portal-root .ahr-receptionist-patient-search__name {
   display: block;
   font-size: 13.5px;
@@ -439,6 +445,23 @@
 
 #akashic-health-records-patient-portal-root .ahr-bk-task-action {
   min-width: 220px;
+}
+
+/* On a phone the task menu takes its own full line under the heading, so its prompt is never cut off. */
+@media (max-width: 640px) {
+  #akashic-health-records-patient-portal-root .ahr-bk-card__title:has(> .ahr-bk-task-action) {
+    flex-wrap: wrap;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-bk-task-action {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  #akashic-health-records-patient-portal-root .ahr-bk-task-action [data-slot="select-value"] {
+    white-space: normal;
+    -webkit-line-clamp: 2;
+  }
 }
 
 /* The host theme strips quote marks; the patient's own words are shown as a quotation. */

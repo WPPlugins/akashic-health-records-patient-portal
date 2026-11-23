@@ -7,10 +7,17 @@ const KIND_WORDS: Record<string, string> = {
     'health-concern': 'Health concern',
 };
 
-export const conditionKindWords = (condition: Condition): string | undefined => {
+export const conditionCategoryWords = (code: string | undefined): string | undefined =>
+    code && Object.prototype.hasOwnProperty.call(KIND_WORDS, code) ? KIND_WORDS[code] : undefined;
+
+export const conditionKindWords = (
+    condition: Pick<Condition, 'category'>,
+    wordsForCode = conditionCategoryWords,
+): string | undefined => {
     for (const category of condition.category ?? []) {
         for (const coding of category.coding ?? []) {
-            if (coding.code && KIND_WORDS[coding.code]) return KIND_WORDS[coding.code];
+            const words = wordsForCode(coding.code);
+            if (words) return words;
         }
     }
     return undefined;

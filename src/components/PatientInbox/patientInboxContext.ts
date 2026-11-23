@@ -12,6 +12,8 @@ export interface PatientInboxValue {
   teamsError: string | null;
   teamSummaries: Map<string, TeamMessageSummary>;
   inboxUnread: number;
+  inboxUnreadStatus: "loading" | "unavailable" | "ready";
+  oldestUnreadActivityAt?: number;
   reloadTeams: () => Promise<void>;
   setOpenTeamId: (teamId: string | null) => void;
   /** A team as a lifecycle action just answered it: shown at once, ahead of any list read started before it. */
@@ -28,6 +30,7 @@ const NO_INBOX: PatientInboxValue = {
   teamsError: null,
   teamSummaries: new Map(),
   inboxUnread: 0,
+  inboxUnreadStatus: "loading",
   reloadTeams: async () => undefined,
   setOpenTeamId: () => undefined,
   noteTeam: () => undefined,

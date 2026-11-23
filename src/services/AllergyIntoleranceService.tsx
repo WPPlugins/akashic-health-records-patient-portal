@@ -31,7 +31,8 @@ import { useHttpService } from './HttpService.tsx';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
-import { formatFhirCodeableConcept, getCodeableConceptDisplay } from '../utils/fhirCodeableConcept.tsx';
+import { formatFhirCodeableConcept } from '../utils/fhirCodeableConcept.tsx';
+import { mixedAllergyName } from '../utils/allergyPlaceholder';
 import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedResource';
 import { codeableStatusLabel } from '../utils/fhirStatusVocabulary.ts';
 import { ALLERGY_VERIFICATION_WORDS, allergyVerificationCode } from '../utils/allergyVerification.ts';
@@ -40,6 +41,22 @@ import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
 
 const API_URL = environment.fhirClinicalApi;
+
+export const getAllergyIntoleranceDisplay = (allergy: AllergyIntolerance): string => {
+    if (!allergy) return 'Unknown Allergy/Intolerance';
+    const name = mixedAllergyName(allergy) ?? (formatFhirCodeableConcept(allergy.code) || 'Unknown Substance');
+    const clinicalStatus = codeableStatusLabel(allergy.clinicalStatus);
+    const verificationStatus = allergyVerificationCode(allergy);
+    const verificationLabel = verificationStatus
+        ? ALLERGY_VERIFICATION_WORDS[verificationStatus] ?? codeableStatusLabel(allergy.verificationStatus)
+        : undefined;
+    const status = [clinicalStatus, verificationLabel].filter(Boolean).map(value => ` · ${value}`).join('');
+    const criticality = allergy.criticality === 'high' ? ' HIGH CRITICALITY' : '';
+    const reactionCount = allergy.reaction?.length ?? 0;
+    const reactions = reactionCount > 0 ? ` · ${reactionCount} reaction${reactionCount === 1 ? '' : 's'}` : '';
+    const category = allergy.category?.length ? ` (${allergy.category.join(', ')})` : '';
+    return name + status + criticality + reactions + category;
+};
 
 /** What is known of one allergy: its newest version, whether it is active, removed (archived) or deleted, when a write
  * or broadcast (rather than a search) last taught it, and - while active - that newest copy itself, so a lagging read
@@ -617,37 +634,6 @@ export const useAllergyIntoleranceService = () => {
 
         return formData;
     }, [transformFromCodeableConcept, extractReferenceType, transformFromFhirAge, formatDateTimeForInput]);
-
-    const getAllergyIntoleranceDisplay = (allergyIntolerance: AllergyIntolerance): string => {
-        if (!allergyIntolerance) {
-            return 'Unknown Allergy/Intolerance';
-        }
-
-        // - was ` [${...}]`. It also used `formatFhirCodeableConcept`, which falls back to the
-        // raw CODE when the terminology supplies no display, so an allergy could read `[resolved]`.
-        // `codeableStatusLabel` omits rather than leaking a code `utils/fhirStatusVocabulary.ts`.
-        // A coded record with no text still names itself through its coding, as conditions do.
-        const allergyName = formatFhirCodeableConcept(allergyIntolerance.code)
-            || getCodeableConceptDisplay(allergyIntolerance.code)
-            || 'Unknown Substance';
-        const clinicalStatus = codeableStatusLabel(allergyIntolerance.clinicalStatus);
-        const statusSuffix = clinicalStatus ? ` · ${clinicalStatus}` : '';
-        // A ruled-out or unconfirmed allergy says so; confirmed is the unremarkable case and stays unsaid.
-        const verificationStatus = allergyVerificationCode(allergyIntolerance);
-        const verificationLabel = verificationStatus
-            ? ALLERGY_VERIFICATION_WORDS[verificationStatus] ?? codeableStatusLabel(allergyIntolerance.verificationStatus)
-            : undefined;
-        const verificationSuffix = verificationLabel ? ` · ${verificationLabel}` : '';
-        const criticalitySuffix = allergyIntolerance.criticality === 'high' ? ' HIGH CRITICALITY' : '';
-        const reactionCount = allergyIntolerance.reaction?.length || 0;
-        const reactionSuffix = reactionCount > 0 ? ` · ${reactionCount} reaction${reactionCount !== 1 ? 's' : ''}` : '';
-
-        const categorySuffix = allergyIntolerance.category && allergyIntolerance.category.length > 0
-            ? ` (${allergyIntolerance.category.join(', ')})`
-            : '';
-
-        return `${allergyName}${statusSuffix}${verificationSuffix}${criticalitySuffix}${reactionSuffix}${categorySuffix}`;
-    };
 
     const getAllergyIntoleranceSeverityInfo = (allergyIntolerance: AllergyIntolerance): { hasCritical: boolean, hasHigh: boolean, text: string } => {
         if (!allergyIntolerance || !allergyIntolerance.reaction) {

@@ -1,41 +1,47 @@
-import { useState, useCallback, createContext, useContext, ReactNode, type SetStateAction } from 'react';
+import { useState, useCallback, createContext, useContext, useRef, ReactNode, type SetStateAction } from 'react';
 import type { Bundle, Invoice, PaymentReconciliation } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { buildInvoiceResource, type InvoiceDraft } from '../utils/invoiceTransform';
 import { fetchAllBundlePages } from '../utils/fetchAllBundlePages';
 import { searchPageSize } from '../utils/pageSizeOverride';
-import { IncompleteLedgerError } from '../utils/paymentModel';
-import { markSearchStarted, overlayHeld, overlayHeldPage, refersToPatient, sameViewerSince, startSearch } from '../utils/writeThroughHold';
+import { IncompleteLedgerError, type StaffPaymentMethod } from '../utils/paymentModel';
+import {
+    markSearchStarted, overlayHeld, overlayHeldPage, refersToPatient, sameViewerSince, startSearch,
+    viewerEpoch, WRITE_THROUGH_HOLD_MS,
+} from '../utils/writeThroughHold';
 import { useCacheOwner } from '../utils/cacheOwner';
 import { isBillOf, owningPracticeOf } from '../utils/billOwner';
+import { invoicePatientCandidatesPath, type InvoicePatientCandidate, type InvoicePatientLookup } from '../utils/invoicePatientSearch';
 
 const API_URL = environment.fhirBaseApi;
 // Staff-recorded payments are served by the org-authorization API, not the base one.
 const PAYMENT_API_URL = environment.orgAuthorizationApi;
 
-export interface InvoicePatientCandidate {
-    id: string;
-    name?: string;
-    birthDate?: string;
-}
-
-export type InvoicePatientLookup = { id: string } | { name?: string; birthDate?: string };
+export type { InvoicePatientCandidate, InvoicePatientLookup } from '../utils/invoicePatientSearch';
+export type VisitInvoiceCreate = { appointmentId?: string; key: string };
+type RecentInvoiceCreation = { date: number; expiresAt: number; indexedStatuses: Set<Invoice['status']> };
 
 /** Only `confirmed` means the payment's record exists; any other answer leaves it unconfirmed. */
 export interface RecordedPayment {
     outcome: 'confirmed';
     paid: boolean;
-    invoiceStatus?: string;
+    invoiceStatus?: Invoice['status'];
     remainingCents: number;
+    payment?: PaymentReconciliation;
+    invoice?: Invoice;
 }
 
 export const useInvoiceService = () => {
-    const { get, post, put } = useHttpService();
+    const { get, post, put, writeWithHeaders } = useHttpService();
 
     const [invoiceList, setInvoiceListState] = useState<Invoice[]>([]);
+    const recentCreates = useRef(new Map<string, RecentInvoiceCreation>());
     // The list a screen published belongs to the viewer who published it; readers by id use it only while current.
-    const cacheOwner = useCacheOwner('Invoice', () => setInvoiceListState([]));
+    const cacheOwner = useCacheOwner('Invoice', () => {
+        recentCreates.current.clear();
+        setInvoiceListState([]);
+    });
     const setInvoiceList = useCallback((list: SetStateAction<Invoice[]>) => {
         setInvoiceListState(list);
         cacheOwner.claim('viewer');
@@ -44,7 +50,8 @@ export const useInvoiceService = () => {
     // Org-wide, Paginator-shaped. Server org-scopes the search from the trusted auth-context org
     // (via _tag), so the client must not send an org/issuer param.
     const fetchInvoices = useCallback(
-        async (pageSize: number, pageParam?: string, query?: string, status?: string, dateSearch?: string[]): Promise<Bundle<Invoice>> => {
+        async (pageSize: number, pageParam?: string, query?: string, status?: string, dateSearch?: string[],
+            recentPracticeId?: string, request?: OwnedRequest): Promise<Bundle<Invoice>> => {
             const started = startSearch();
             const params = new URLSearchParams();
             params.set('_count', String(pageSize));
@@ -52,7 +59,7 @@ export const useInvoiceService = () => {
             // so HealthLake orders every page and the Overview's first ten the same way.
             params.set('_sort', '-date');
             if (pageParam) params.set('page', pageParam);
-            if (query) params.set('identifier', query);
+            if (query) params.set('q', query);
             // Server-side status filter (datastore indexes Invoice by `status`). Callers that pass none -
             // e.g. the patient portal and the unfiltered "All" list - send the same request as before.
             if (status) params.set('status', status);
@@ -63,7 +70,32 @@ export const useInvoiceService = () => {
             // and renders one page at a time. Wrapping it in a paginator would make "next page" fetch
             // every page, which is the opposite of what the screen asks for. The bound is not "the
             // result cannot exceed one page"; it is "one page is the caller's unit of work".
-            return overlayHeldPage('Invoice', markSearchStarted(await get<Bundle<Invoice>>(`${API_URL}/Invoice?${params.toString()}`), started)) as Bundle<Invoice>;
+            const url = `${API_URL}/Invoice?${params.toString()}`;
+            const options = query ? { ...request, cache: 'no-store' as const } : request;
+            const answer = options ? await get<Bundle<Invoice>>(url, options) : await get<Bundle<Invoice>>(url);
+            request?.admit?.();
+            const page = markSearchStarted(answer, started);
+            if (!sameViewerSince(started)) return overlayHeldPage('Invoice', page) as Bundle<Invoice>;
+            const now = Date.now();
+            for (const [id, receipt] of recentCreates.current) {
+                if (receipt.expiresAt <= now) recentCreates.current.delete(id);
+            }
+            // Use the raw index status. A draft found here can still be missing from the Sent index.
+            for (const { resource } of page.entry ?? []) {
+                if (resource?.id && resource.status) recentCreates.current.get(resource.id)?.indexedStatuses.add(resource.status);
+            }
+            if (!recentPracticeId || pageParam || query || dateSearch?.length) return overlayHeldPage('Invoice', page) as Bundle<Invoice>;
+            const statuses = status?.split(',');
+            const fullPage = (page.entry?.length ?? 0) >= pageSize || page.link?.some(link => link.relation === 'next');
+            const lastDate = fullPage
+                ? Date.parse(page.entry?.at(-1)?.resource?.date ?? '') : -Infinity;
+            return overlayHeldPage('Invoice', page, now, invoice => {
+                const creation = invoice.id ? recentCreates.current.get(invoice.id) : undefined;
+                if (!creation || [...creation.indexedStatuses].some(indexed => !statuses || statuses.includes(indexed))) return false;
+                // Both editions must sort ahead of the boundary. Ties belong to the server's cursor.
+                return creation.date > lastDate && Date.parse(invoice.date ?? '') > lastDate
+                    && owningPracticeOf(invoice) === recentPracticeId && (!statuses || statuses.includes(invoice.status));
+            }) as Bundle<Invoice>;
         },
         [get],
     );
@@ -127,20 +159,31 @@ export const useInvoiceService = () => {
 
     // taxRatePercent defaults to 0 (no tax) - existing callers that don't pass it keep building
     // untaxed invoices exactly as before.
-    const createInvoice = useCallback(async (draft: InvoiceDraft, taxRatePercent?: number): Promise<Invoice> => {
-        return post<Invoice>(`${API_URL}/Invoice`, buildInvoiceResource(draft, taxRatePercent));
-    }, [post]);
+    const createInvoice = useCallback(async (draft: InvoiceDraft, taxRatePercent?: number, visit?: VisitInvoiceCreate): Promise<Invoice> => {
+        const viewer = viewerEpoch();
+        const query = visit ? new URLSearchParams({ visitCreateKey: visit.key }) : undefined;
+        if (query && visit?.appointmentId) query.set('finishedVisitId', visit.appointmentId);
+        const { data: created, status } = await writeWithHeaders<Invoice>('POST', `${API_URL}/Invoice${query ? `?${query}` : ''}`,
+            buildInvoiceResource(draft, taxRatePercent));
+        const date = Date.parse(created?.date ?? '');
+        if (status === 201 && created?.resourceType === 'Invoice' && created.id && viewerEpoch() === viewer && Number.isFinite(date)) {
+            recentCreates.current.set(created.id, { date, expiresAt: Date.now() + WRITE_THROUGH_HOLD_MS, indexedStatuses: new Set() });
+        }
+        return created;
+    }, [writeWithHeaders]);
 
     // Who a new invoice is for, on the same gate as creating one: this practice's patients by id, name or
     // date of birth, returning only those three fields. The chart search stays closed to billing staff.
-    const findInvoicePatients = useCallback(async (lookup: InvoicePatientLookup): Promise<InvoicePatientCandidate[]> => {
+    const findInvoicePatients = useCallback(async (lookup: InvoicePatientLookup, organizationId?: string): Promise<InvoicePatientCandidate[]> => {
         const params = new URLSearchParams();
         if ('id' in lookup) params.append('id', lookup.id);
         else {
             if (lookup.name) params.append('name', lookup.name);
             if (lookup.birthDate) params.append('birthDate', lookup.birthDate);
         }
-        const body = await get<{ candidates?: InvoicePatientCandidate[] }>(`${API_URL}/invoice-patient-candidates?${params.toString()}`);
+        const url = `${API_URL}${invoicePatientCandidatesPath}?${params.toString()}`;
+        const body = await get<{ candidates?: InvoicePatientCandidate[] }>(url, organizationId
+            ? { organizationId, cache: 'no-store' } : undefined);
         return body?.candidates ?? [];
     }, [get]);
 
@@ -250,8 +293,8 @@ export const useInvoiceService = () => {
     // A payment taken outside Stripe, recorded by staff. paymentKey is one per attempt so a retried
     // request cannot record the same payment twice.
     const recordPayment = useCallback(
-        async (invoiceId: string, amountCents: number, paymentKey: string): Promise<RecordedPayment> => {
-            return post<RecordedPayment>(`${PAYMENT_API_URL}/invoice-payment/${invoiceId}`, { amountCents, paymentKey });
+        async (invoiceId: string, amountCents: number, paymentKey: string, method?: StaffPaymentMethod): Promise<RecordedPayment> => {
+            return post<RecordedPayment>(`${PAYMENT_API_URL}/invoice-payment/${invoiceId}`, { amountCents, paymentKey, method });
         },
         [post],
     );

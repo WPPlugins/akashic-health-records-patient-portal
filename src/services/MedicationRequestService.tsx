@@ -15,7 +15,8 @@ import {
 } from 'fhir/r4';
 import { environment } from '../environments/environment.ts';
 import { useFhirServiceContext } from './FhirService.tsx';
-import { useHttpService } from './HttpService.tsx';
+import { useHttpService, type ResponseWithHeaders } from './HttpService.tsx';
+import { toast } from 'sonner';
 import { formatFhirHumanName } from '../utils/fhirHumanName.tsx';
 import { useEncounterServiceContext } from './EncounterService.tsx';
 import { usePatientServiceContext } from './PatientService.tsx';
@@ -25,11 +26,29 @@ import { statusLabel } from '../utils/fhirStatusVocabulary';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
+import { hasPrescriptionWarning, PrescriptionAdvisoryDetails, prescriptionAdvisory } from '../components/PrescriptionAllergy/PrescriptionClassWarnings';
 
 const API_URL = environment.fhirClinicalApi;
 
+type PrescriptionWriteAnswer = MedicationRequest | {
+    prescription: MedicationRequest;
+    allergyAdvisory: unknown;
+};
+
+const prescriptionFromAnswer = (answer: PrescriptionWriteAnswer) => 'prescription' in answer ? answer.prescription : answer;
+
+function savedPrescription(result: ResponseWithHeaders<PrescriptionWriteAnswer>): MedicationRequest {
+    const advisory = prescriptionAdvisory('allergyAdvisory' in result.data ? result.data.allergyAdvisory : undefined);
+    if (hasPrescriptionWarning(advisory)) {
+        toast.warning('Prescription allergy warning', { description: <PrescriptionAdvisoryDetails advisory={advisory} /> });
+    } else if (result.header('X-Prescription-Allergy-Notice') === 'incomplete') {
+        toast.warning('The automatic allergy check was incomplete. Review the recorded allergies.');
+    }
+    return prescriptionFromAnswer(result.data);
+}
+
 export const useMedicationRequestService = () => {
-    const { get, post, put, delete: del } = useHttpService();
+    const { get, put, delete: del, writeWithHeaders } = useHttpService();
     const { patientState } = usePatientServiceContext();
     const {
         transformToCodeableConcept,
@@ -159,18 +178,24 @@ export const useMedicationRequestService = () => {
     }, [get]);
 
     // `source`: the clinician's own-entry answer; with it the server builds the record and records where it came from.
+    const checkPrescriptionAllergies = useCallback(async (patientId: string, rxcui: string, signal: AbortSignal) => {
+        const params = new URLSearchParams({ patient: `Patient/${patientId}`, prescriptionAllergyRxCui: rxcui });
+        const answer = await get<{ code?: string }>(`${API_URL}/AllergyIntolerance?${params}`, { signal, quietErrorStatus: 400 });
+        return prescriptionAdvisory(answer?.code === 'PRESCRIPTION_ALLERGY_ADVISORY' ? answer : { incomplete: true });
+    }, [get]);
+
     const createMedicationRequest = useCallback(async (medicationRequest: MedicationRequest, transport?: SaveTransport, source?: EntrySource): Promise<MedicationRequest> => {
-        let params = new URLSearchParams();
-
-        params.append('subject', extractReferenceId(medicationRequest.subject) as string);
-
-        return post<MedicationRequest>(`${API_URL}/MedicationRequest?${params.toString()}`,
-            source ? ownEntryBody('nativeEntry', medicationRequest, source) : medicationRequest, { ...transport });
-    }, [post, extractReferenceId]);
+        const params = new URLSearchParams({ subject: extractReferenceId(medicationRequest.subject) as string, allergyReview: '3' });
+        const body = source ? ownEntryBody('nativeEntry', medicationRequest, source) : medicationRequest;
+        return savedPrescription(await writeWithHeaders<PrescriptionWriteAnswer>('POST', `${API_URL}/MedicationRequest?${params}`,
+            body, transport, prescriptionFromAnswer));
+    }, [writeWithHeaders, extractReferenceId]);
 
     const updateMedicationRequest = useCallback(async (medicationRequest: MedicationRequest, source?: EntrySource): Promise<MedicationRequest> => {
-        return put<MedicationRequest>(`${API_URL}/MedicationRequest/${medicationRequest.id}`, source ? ownEntryBody('nativeEdit', medicationRequest, source) : medicationRequest);
-    }, [put]);
+        const body = source ? ownEntryBody('nativeEdit', medicationRequest, source) : medicationRequest;
+        return savedPrescription(await writeWithHeaders<PrescriptionWriteAnswer>('PUT', `${API_URL}/MedicationRequest/${medicationRequest.id}?allergyReview=3`,
+            body, undefined, prescriptionFromAnswer));
+    }, [writeWithHeaders]);
 
     const deleteMedicationRequest = useCallback(async (medicationRequest: MedicationRequest): Promise<MedicationRequest> => {
         return del<MedicationRequest>(`${API_URL}/MedicationRequest/${medicationRequest.id}`);
@@ -428,6 +453,7 @@ export const useMedicationRequestService = () => {
         fetchMedicationRequestHistory,
         createMedicationRequest,
         updateMedicationRequest,
+        checkPrescriptionAllergies,
         deleteMedicationRequest,
         archiveMedicationRequest,
 

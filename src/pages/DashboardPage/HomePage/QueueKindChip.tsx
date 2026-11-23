@@ -10,7 +10,6 @@ export const QUEUE_KIND_CHIP: Record<QueueKind, { label: string }> = {
   form: { label: "Task" },
   message: { label: "Message" },
   payment: { label: "Payment" },
-  appointment: { label: "Appointment" },
 };
 
 export const QueueKindChip = ({ kind }: { kind: QueueKind }) => {

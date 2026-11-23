@@ -153,7 +153,7 @@ export const FhirMedicationDispenseDisplay: React.FC<FhirMedicationDispenseDispl
                         </DialogHeader>
 
                         <FieldGroup>
-                            {renderField('Medication to be taken', renderMedicationValue(), medicationDispense.medicationCodeableConcept ? 'medicationCodeableConcept.coding[0].display' : undefined)}
+                            {renderField('Medication', renderMedicationValue(), medicationDispense.medicationCodeableConcept ? 'medicationCodeableConcept.coding[0].display' : undefined)}
                             {renderField('Status', <FhirCodeDisplay code={medicationDispense.status} />, 'status')}
                             {renderField('Reason it was not supplied', renderStatusReasonValue(), medicationDispense.statusReasonCodeableConcept ? 'statusReasonCodeableConcept.coding[0].display' : undefined)}
                             {renderField('Supply category', <FhirCodeableConceptDisplay code={medicationDispense.category} />, 'category.coding[0].display')}

@@ -1,13 +1,16 @@
 import { useAuthServiceContext, usePatientServiceContext } from '../../../services';
 import { useFhirAppointments } from '../../../hooks/useFhirAppointments';
+import { useAppointmentClinicians } from '../../../hooks/useAppointmentClinicians';
 import { useMyOrganizations } from '../../../hooks/useMyOrganizations';
 import { useMyProxies } from '../../../hooks/useMyProxies';
 import PatientAppointmentActions from '../../../components/appointments/PatientAppointmentActions';
 import { categorizePatientAppointments } from '../../../utils/patientAppointmentCategorization';
-import { appointmentOwningPracticeId } from '../../../utils/appointmentPractice';
+import { appointmentOwningPracticeId, appointmentPractice } from '../../../utils/appointmentPractice';
+import { resolveAppointmentPractitionerLabel } from '../../../utils/appointmentParticipants';
 import { appointmentDetailDate } from '../../../utils/appointmentWhen';
 import { formatInstantForViewer } from '../../../utils/practiceTimezone';
 import { mayBookAsProxy, proxyStanding } from '../../../utils/proxyFormAuthority';
+import { useVisitLookup } from '../../../hooks/useVisitRecords';
 
 // The personal portal reads appointments across practices without mounting practice forms, bills or messages.
 export const HomeAppointments = () => {
@@ -37,30 +40,36 @@ const HelperAppointments = ({ helperId, patientId, name }: { helperId: string; p
 };
 
 const Appointments = ({ patientId, name, mayCancel }: { patientId: string; name?: string; mayCancel: boolean }) => {
-    const { appointmentsList, loading, answered, listIsThisPatients, error, refreshFailed, incomplete, loadAppointments } = useFhirAppointments();
+    const { appointmentsList, loading, answered, listIsThisPatients, error, refreshFailed, incomplete, loadAppointments, showingConfirmedCancellation } = useFhirAppointments();
     const { organizations } = useMyOrganizations();
     // The shared cache also receives broadcasts. A different subject never belongs in this home section.
     const owned = listIsThisPatients ? appointmentsList.filter(appointment => {
         const patients = (appointment.participant ?? []).map(p => p.actor?.reference).filter(ref => ref?.startsWith('Patient/'));
         return patients.length > 0 && patients.every(ref => ref === `Patient/${patientId}`);
     }) : [];
-    const upcoming = categorizePatientAppointments(owned).upcoming;
+    // A visit already finished leaves the upcoming list, even before its booking is closed.
+    const visitOf = useVisitLookup(owned);
+    const upcoming = categorizePatientAppointments(owned, undefined, visitOf).upcoming;
+    const { practitioners, legacyClinicians } = useAppointmentClinicians(upcoming, []);
     const failed = Boolean(error || refreshFailed);
     return <section className="ak-card ak-card--panel space-y-3" aria-label={name ? `Appointments for ${name}` : 'Your appointments'}>
         <h2 className="ak-card__title">{name ? `Appointments for ${name}` : 'Your appointments'}</h2>
         {failed && <p role="alert">We could not check your appointments.</p>}
         {incomplete && <p role="status">Some appointments may be missing.</p>}
         {(failed || incomplete) && <button type="button" className="btn btn-blue-ghost" onClick={() => void loadAppointments()}>Check appointments</button>}
-        {!failed && (loading || !answered || !listIsThisPatients) ? <p role="status">Checking appointments…</p> : <>
+        {!failed && (!answered || !listIsThisPatients || (loading && !showingConfirmedCancellation)) ? <p role="status">Checking appointments…</p> : <>
             {!failed && !incomplete && upcoming.length === 0 && <p>No upcoming appointments to show.</p>}
             <ul className="space-y-3">
                 {upcoming.map(appointment => {
                     const practice = organizations.find(org => org.id === appointmentOwningPracticeId(appointment));
+                    const practiceName = appointmentPractice(appointment, { practitioners, legacyClinicians, organizations, locations: [], zoneOf: () => null })
+                        .organization?.name?.trim();
+                    const clinicianName = resolveAppointmentPractitionerLabel(appointment, practitioners, '');
                     const at = appointment.start ? new Date(appointment.start) : undefined;
                     return <li key={appointment.id} className="border-t border-line pt-3 space-y-2">
                         <p className="font-medium">{at && !Number.isNaN(at.getTime())
                             ? `${appointmentDetailDate(appointment.start)} · ${formatInstantForViewer(at)}` : 'Time to be confirmed'}</p>
-                        {practice?.name && <p>{practice.name}</p>}
+                        {practiceName && <p>{practiceName}{clinicianName && ` · ${clinicianName}`}</p>}
                         {(appointment.serviceType?.[0]?.text || appointment.description) && <p>{appointment.serviceType?.[0]?.text || appointment.description}</p>}
                         {mayCancel && <PatientAppointmentActions appointment={appointment} practice={practice} onClose={() => void loadAppointments()} />}
                     </li>;

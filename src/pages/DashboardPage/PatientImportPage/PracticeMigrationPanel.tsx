@@ -52,7 +52,7 @@ const useReadFence = () => {
 type StartProblem = 'not-ready' | 'types-changed' | 'failed';
 
 /** One EHR source of the practice, read when it is chosen and again for each new viewer. */
-export const EhrSourcePanel: React.FC<{ vendor: MigrationVendor; onReviewRoster: (batchId: string) => void }> = ({ vendor, onReviewRoster }) => {
+export const EhrSourcePanel: React.FC<{ vendor: MigrationVendor; onReviewRoster: (batchId: string, opId: string) => void }> = ({ vendor, onReviewRoster }) => {
     const { listSources, startMigration } = usePracticeMigrationService();
     const { canManage } = useStaffPermissionServiceContext();
     const mayManage = canManage('records');
@@ -195,7 +195,7 @@ export const EhrSourcePanel: React.FC<{ vendor: MigrationVendor; onReviewRoster:
 };
 
 /** One import as the server holds it, read on opening and on a press. Stopping is a write, and only after a confirm. */
-export const MigrationStatusView: React.FC<{ opId: string; mayManage: boolean; onReviewRoster: (batchId: string) => void }> = ({ opId, mayManage, onReviewRoster }) => {
+export const MigrationStatusView: React.FC<{ opId: string; mayManage: boolean; onReviewRoster: (batchId: string, opId: string) => void }> = ({ opId, mayManage, onReviewRoster }) => {
     const { getMigrationStatus, cancelMigration } = usePracticeMigrationService();
     const begin = useReadFence();
     const [status, setStatus] = useState<MigrationStatus | null>(null);
@@ -204,6 +204,7 @@ export const MigrationStatusView: React.FC<{ opId: string; mayManage: boolean; o
     // The import the open confirm is for; a stop is sent only for that one.
     const [confirmFor, setConfirmFor] = useState<string | null>(null);
     const [refused, setRefused] = useState<CancelRefusal | null>(null);
+    const [accessRefresh, setAccessRefresh] = useState(0);
     // A status is shown only for the import it was read for.
     const shown = status?.opId === opId ? status : null;
 
@@ -242,7 +243,9 @@ export const MigrationStatusView: React.FC<{ opId: string; mayManage: boolean; o
         });
     }, [begin, cancelMigration, confirmFor, opId]);
 
-    const rosterBatch = shown?.state === 'roster-review' ? shown.roster?.batchId : undefined;
+    // Parked for an operator: its step is no longer under way, and nothing on this page can move it on.
+    const stalled = shown?.lastError?.code === 'STALLED';
+    const rosterBatch = shown?.state === 'roster-review' && !stalled && !shown.roster?.reviewed ? shown.roster?.batchId : undefined;
     return (
         <div className="mt-6">
             <h3 className="text-base font-semibold text-ink-strong">This import</h3>
@@ -251,12 +254,14 @@ export const MigrationStatusView: React.FC<{ opId: string; mayManage: boolean; o
             {busy && <AppSpinner message={'Checking this import' + MORE} />}
             {!busy && shown && (
                 <>
-                    <div className="mt-2 text-lg font-semibold text-ink-strong">{migrationStateLabel(shown)}</div>
+                    <div className="mt-2 text-lg font-semibold text-ink-strong">{stalled ? 'Needs Akashic support' : migrationStateLabel(shown)}</div>
                     <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
                         {migrationCountLines(shown).map((line) => <li key={line}>{line}</li>)}
                     </ul>
                     {shown.lastError && (
-                        <div className="mt-2 text-sm text-muted-foreground">The last step ran into a problem. Check again later, or contact Akashic support if it stays.</div>
+                        <div className="mt-2 text-sm text-muted-foreground">{stalled
+                            ? 'This import stopped before it finished. Contact Akashic support to finish it.'
+                            : 'The last step ran into a problem. Check again later, or contact Akashic support if it stays.'}</div>
                     )}
                     {rosterBatch && (
                         <div className="mt-3 text-sm text-ink">Your EHR sent its patient list. Check it before any records are brought in.</div>
@@ -265,10 +270,10 @@ export const MigrationStatusView: React.FC<{ opId: string; mayManage: boolean; o
             )}
             <div className="mt-4 flex flex-wrap gap-2">
                 {!busy && rosterBatch && mayManage && (
-                    <button type="button" className="btn btn-blue-sm" onClick={() => onReviewRoster(rosterBatch)}>Review the patient list</button>
+                    <button type="button" className="btn btn-blue-sm" onClick={() => onReviewRoster(rosterBatch, opId)}>Review the patient list</button>
                 )}
-                <button type="button" className="btn btn-blue-ghost-sm" disabled={busy} onClick={check}>Check again</button>
-                {!busy && shown && mayManage && canStopMigration(shown) && (
+                <button type="button" className="btn btn-blue-ghost-sm" disabled={busy} onClick={() => { check(); setAccessRefresh(count => count + 1); }}>Check again</button>
+                {!busy && shown && mayManage && !stalled && canStopMigration(shown) && (
                     <button type="button" className="btn btn-red-ghost-sm" onClick={() => setConfirmFor(shown.opId)}>Stop this import</button>
                 )}
             </div>
@@ -287,7 +292,7 @@ export const MigrationStatusView: React.FC<{ opId: string; mayManage: boolean; o
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
-            <MigrationPatientsView opId={opId} mayManage={mayManage} />
+            <MigrationPatientsView opId={opId} mayManage={mayManage} accessRefresh={accessRefresh} />
             {shown && (shown.counts.unsupported > 0 || shown.counts.foreign > 0 || (shown.counts.excluded ?? 0) > 0) && <KeptLinesView opId={opId} />}
         </div>
     );
@@ -300,34 +305,64 @@ const HAS_RECORDS: ReadonlySet<MigrationPatient['state']> = new Set(['retained',
  * One import's source patients, a page at a time, read on a press. A page that cannot be read is said; the first one
  * is never shown as an empty list, and a later one keeps the patients already read.
  */
-export const MigrationPatientsView: React.FC<{ opId: string; mayManage: boolean }> = ({ opId, mayManage }) => {
+export const MigrationPatientsView: React.FC<{ opId: string; mayManage: boolean; accessRefresh?: number }> = ({ opId, mayManage, accessRefresh }) => {
     const { listMigrationPatients } = usePracticeMigrationService();
     const begin = useReadFence();
     const [list, setList] = useState<{ opId: string; items: MigrationPatient[]; after?: string } | null>(null);
-    const [failed, setFailed] = useState<'first' | 'more' | null>(null);
+    const [failed, setFailed] = useState<'first' | 'more' | 'refresh' | null>(null);
     const [busy, setBusy] = useState(false);
     const [openKey, setOpenKey] = useState<string | null>(null);
+    const [checkedAccess, setCheckedAccess] = useState<Map<string, boolean>>(new Map());
+    const requested = useRef(false);
+    const pagesLoaded = useRef(0);
+    const lastRefresh = useRef(accessRefresh);
     const shown = list?.opId === opId ? list : null;
 
-    const forget = useCallback(() => { setList(null); setFailed(null); setBusy(false); setOpenKey(null); }, []);
+    const forget = useCallback(() => {
+        requested.current = false;
+        pagesLoaded.current = 0;
+        setList(null); setFailed(null); setBusy(false); setOpenKey(null); setCheckedAccess(new Map());
+    }, []);
     useEffect(() => { begin(); forget(); }, [opId, begin, forget]);
     useEffect(() => onViewerChange(forget), [forget]);
 
-    const read = useCallback((from?: { items: MigrationPatient[]; after: string }) => {
+    const read = useCallback(async (from?: { items: MigrationPatient[]; after: string }) => {
         const op = begin();
+        requested.current = true;
         setBusy(true);
         setFailed(null);
-        listMigrationPatients(opId, from?.after, op.transport).then((page) => {
+        const limit = from ? pagesLoaded.current + 1 : Math.max(1, pagesLoaded.current);
+        const items = [...(from?.items ?? [])];
+        let after = from?.after;
+        let loaded = from ? pagesLoaded.current : 0;
+        try {
+            do {
+                const page = await listMigrationPatients(opId, after, op.transport);
+                if (!op.current()) return;
+                items.push(...page.items);
+                after = page.after;
+                loaded += 1;
+            } while (after && loaded < limit);
+            setList({ opId, items, after });
+            pagesLoaded.current = loaded;
+        } catch {
             if (!op.current()) return;
-            setList({ opId, items: [...(from?.items ?? []), ...page.items], ...(page.after ? { after: page.after } : {}) });
-            setBusy(false);
-        }, () => {
-            if (!op.current()) return;
-            setFailed(from ? 'more' : 'first');
-            if (!from) setList(null);
-            setBusy(false);
-        });
+            setFailed(from ? 'more' : pagesLoaded.current ? 'refresh' : 'first');
+        } finally {
+            if (op.current()) setBusy(false);
+        }
     }, [begin, listMigrationPatients, opId]);
+    useEffect(() => {
+        if (lastRefresh.current === accessRefresh) return;
+        lastRefresh.current = accessRefresh;
+        if (requested.current) {
+            setCheckedAccess(new Map());
+            void read();
+        }
+    }, [accessRefresh, read]);
+    const showAccess = useCallback((patientKey: string, allowed: boolean) => {
+        setCheckedAccess(current => new Map(current).set(patientKey, allowed));
+    }, []);
     const more = shown?.after ? () => read({ items: shown.items, after: shown.after as string }) : undefined;
 
     return (
@@ -339,38 +374,49 @@ export const MigrationPatientsView: React.FC<{ opId: string; mayManage: boolean 
             {failed === 'more' && (
                 <div role="alert" className="mt-2 text-sm font-medium text-destructive">We could not read more patients.</div>
             )}
+            {failed === 'refresh' && (
+                <div role="alert" className="mt-2 text-sm font-medium text-destructive">We could not refresh the patients in this import.</div>
+            )}
             {/* Empty only when nothing more follows: the server may answer an empty page that still has a cursor. */}
-            {shown && shown.items.length === 0 && !shown.after && <div className="mt-2 text-sm text-muted-foreground">No patients in this import yet.</div>}
+            {shown && shown.items.length === 0 && !shown.after && failed !== 'refresh' && (
+                <div className="mt-2 text-sm text-muted-foreground">No patients in this import yet.</div>
+            )}
             {shown && shown.items.length > 0 && (
                 <ul className="ak-card-list mt-3">
-                    {shown.items.map((patient) => (
-                        <li key={patient.key} className="ak-card" data-testid={'migration-patient-' + patient.key}>
-                            <div className="font-medium text-ink-strong">EHR patient {sourcePatientId(patient)}</div>
-                            <div className="mt-1 text-sm text-ink">{PATIENT_STATE_LABELS[patient.state]}</div>
-                            {patientCountLines(patient).length > 0 && (
-                                <ul className="mt-1 space-y-1 text-sm text-muted-foreground">
-                                    {patientCountLines(patient).map((line) => <li key={line}>{line}</li>)}
-                                </ul>
-                            )}
-                            {patient.failure && <div className="mt-1 text-sm text-muted-foreground">This patient could not be brought in.</div>}
-                            {HAS_RECORDS.has(patient.state) && (
-                                <button type="button" className="btn btn-blue-ghost-sm mt-2" onClick={() => setOpenKey(openKey === patient.key ? null : patient.key)}>
-                                    {openKey === patient.key ? 'Hide records' : 'Review records'}
-                                </button>
-                            )}
-                            {openKey === patient.key && <MigratedPatientCandidates opId={opId} patientKey={patient.key} mayDecide={mayManage} />}
-                        </li>
-                    ))}
+                    {shown.items.map((patient) => {
+                        const access = checkedAccess.get(patient.key);
+                        const state = access !== undefined && HAS_RECORDS.has(patient.state) && patient.state !== 'filed'
+                            ? (access ? 'reviewing' : 'held-access') : patient.state;
+                        return (
+                            <li key={patient.key} className="ak-card" data-testid={'migration-patient-' + patient.key}>
+                                <div className="font-medium text-ink-strong">EHR patient {sourcePatientId(patient)}</div>
+                                <div className="mt-1 text-sm text-ink">{PATIENT_STATE_LABELS[state]}</div>
+                                {patientCountLines(patient).length > 0 && (
+                                    <ul className="mt-1 space-y-1 text-sm text-muted-foreground">
+                                        {patientCountLines(patient).map((line) => <li key={line}>{line}</li>)}
+                                    </ul>
+                                )}
+                                {patient.failure && <div className="mt-1 text-sm text-muted-foreground">This patient could not be brought in.</div>}
+                                {HAS_RECORDS.has(patient.state) && (
+                                    <button type="button" className="btn btn-blue-ghost-sm mt-2" onClick={() => setOpenKey(openKey === patient.key ? null : patient.key)}>
+                                        {openKey === patient.key ? 'Hide records' : 'Review records'}
+                                    </button>
+                                )}
+                                {openKey === patient.key && <MigratedPatientCandidates opId={opId} patientKey={patient.key} mayDecide={mayManage}
+                                    accessRefresh={accessRefresh} onAccessChecked={showAccess} />}
+                            </li>
+                        );
+                    })}
                 </ul>
             )}
             {busy && <AppSpinner message={'Reading the patients' + MORE} />}
             <div className="mt-4 flex flex-wrap gap-2">
-                {!shown && !busy && (
+                {(!shown || failed === 'refresh') && !busy && (
                     <button type="button" className="btn btn-blue-ghost-sm" onClick={() => read()}>
-                        {failed === 'first' ? 'Try again' : 'Show the patients'}
+                        {failed ? 'Try again' : 'Show the patients'}
                     </button>
                 )}
-                {more && !busy && (
+                {more && !busy && failed !== 'refresh' && (
                     <button type="button" className="btn btn-blue-ghost-sm" onClick={more}>
                         {failed === 'more' ? 'Try again' : 'Show more patients'}
                     </button>

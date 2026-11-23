@@ -7,6 +7,9 @@ export const TeamMessagePreview = ({ summary, now }: { summary?: TeamMessageSumm
   if (summary?.unreadable) {
     return <span className="text-sm text-destructive">Messages could not be loaded</span>;
   }
+  if (summary?.refused) {
+    return <span className="text-sm text-muted-foreground">You don&rsquo;t have access to this team&rsquo;s messages</span>;
+  }
   if (!summary || summary.timestamp === 0) return null;
   return (
     <div className="flex items-center gap-2 min-w-0">

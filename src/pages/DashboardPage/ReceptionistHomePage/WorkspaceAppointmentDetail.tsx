@@ -10,6 +10,8 @@ import { appointmentSubjectLine } from '../../../utils/appointmentSubject';
 import { cancellationExplanation } from '../../../utils/appointmentCancellation';
 import { bookingReasonOf } from '../../../utils/pastAppointmentBand';
 import StaffRecordAppointmentActions from '../../../components/appointments/StaffRecordAppointmentActions';
+import { usePortalClinicians } from '../../../hooks/usePracticeClinicians';
+import { appointmentPractitionerTitle } from '../../../utils/appointmentParticipants';
 
 // Shared appointment display helpers (mirrors the ones inside PatientAppointments, kept local so the workspace
 // doesn't depend on that patient-portal component). Exported so the list reuses them.
@@ -25,11 +27,6 @@ export const getAppointmentPractitionerName = (
   return practitioner?.actor?.display || "Unknown Practitioner";
 };
 
-export const getAppointmentSpecialty = (appointment: Appointment): string =>
-  appointment.specialty?.[0]?.text ||
-  appointment.serviceCategory?.[0]?.text ||
-  "Practitioner";
-
 // WHAT THE VISIT IS FOR, from the one shared helper - see utils/appointmentSubject. The fallback here
 // used to name a check-up nobody had booked, on any appointment that carried no type at all.
 export const getAppointmentVisitType = (appointment: Appointment): string =>
@@ -43,6 +40,7 @@ export default function WorkspaceAppointmentDetail({
   onNavigate?: () => void;
 }) {
   const { wpOrganization } = useAuthServiceContext();
+  const title = appointmentPractitionerTitle(appointment, usePortalClinicians(), wpOrganization.current?.id);
   const start = appointment.start as string;
   const isBooked = appointment.status === "booked";
   const isCancelled = appointment.status === "cancelled";
@@ -76,8 +74,8 @@ export default function WorkspaceAppointmentDetail({
         <div>
           <div className="font-medium">Practitioner</div>
           <div className="text-secondary">
-            {getAppointmentPractitionerName(appointment.participant)} ·{" "}
-            {getAppointmentSpecialty(appointment)}
+            {getAppointmentPractitionerName(appointment.participant)}
+            {title ? " \u00b7 " + title : ""}
           </div>
         </div>
         <div>

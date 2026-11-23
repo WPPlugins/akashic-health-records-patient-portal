@@ -1,6 +1,32 @@
 import type { Invoice, PaymentReconciliation } from 'fhir/r4';
 import { invoiceTotalCents } from './invoiceTransform';
 
+export const STAFF_PAYMENT_METHODS = {
+    cash: 'Cash',
+    check: 'Check',
+    'card-terminal': 'Card terminal',
+    other: 'Other',
+} as const;
+export type StaffPaymentMethod = keyof typeof STAFF_PAYMENT_METHODS;
+
+const STAFF_METHOD_URL = 'https://akashichealthrecords.com/fhir/extensions/staff-payment-method';
+const STRIPE_PAYMENT_SYSTEM = 'https://akashichealthrecords.com/fhir/identifiers/stripe-payment';
+
+export const stripeCheckoutSessions = (payments: PaymentReconciliation[]): string[] => [...new Set(
+    payments.flatMap(({ identifier }) => (identifier ?? []).flatMap(({ system, value }) =>
+        system === STRIPE_PAYMENT_SYSTEM && value && /^cs_[A-Za-z0-9_]+$/.test(value) ? [value] : [])),
+)].sort();
+
+export const isStaffPaymentMethod = (value: unknown): value is StaffPaymentMethod =>
+    typeof value === 'string' && Object.prototype.hasOwnProperty.call(STAFF_PAYMENT_METHODS, value);
+
+export const paymentMethodLabel = (payment: PaymentReconciliation): string => {
+    const method = payment.extension?.find(({ url }) => url === STAFF_METHOD_URL)?.valueCode;
+    if (isStaffPaymentMethod(method)) return STAFF_PAYMENT_METHODS[method];
+    if (payment.identifier?.some(({ system }) => system === STRIPE_PAYMENT_SYSTEM)) return 'Online card';
+    return 'Not recorded';
+};
+
 /** A payment ledger that could not be read in full: its payments are a subset, so nothing is worked out from them. */
 export class IncompleteLedgerError extends Error {
     constructor() {
@@ -34,6 +60,7 @@ export const isPartiallyPaid = (invoice: Invoice, recs: PaymentReconciliation[])
 export interface PaymentHistoryEntry {
     dateISO: string;
     amountCents: number;
+    method: string;
 }
 
 /** Maps the ledger to a display-ready history, most-recent-first. Prefers `created`, falls back to `paymentDate`. */
@@ -42,5 +69,6 @@ export const paymentHistory = (recs: PaymentReconciliation[]): PaymentHistoryEnt
         .map((rec) => ({
             dateISO: rec.created ?? rec.paymentDate ?? '',
             amountCents: Math.round((rec.paymentAmount?.value ?? 0) * 100),
+            method: paymentMethodLabel(rec),
         }))
         .sort((a, b) => (a.dateISO < b.dateISO ? 1 : a.dateISO > b.dateISO ? -1 : 0));

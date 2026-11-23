@@ -14,6 +14,8 @@ import {
 import { Input } from '../../../components/ui/input';
 import { parsePartialPayAmount } from '../../../utils/paymentFlow';
 import { formatMoney } from '../../../utils/money';
+import type { StaffPaymentMethod } from '../../../utils/paymentModel';
+import StaffPaymentMethodField from './StaffPaymentMethodField';
 
 export type RecordPaymentModalProps = {
     open: boolean;
@@ -24,7 +26,7 @@ export type RecordPaymentModalProps = {
     allowPartialPay: boolean;
     submitting?: boolean;
     error?: string;
-    onConfirm: (amountCents: number) => void;
+    onConfirm: (amountCents: number, method?: StaffPaymentMethod) => void;
 };
 
 const RecordPaymentModal = ({
@@ -39,6 +41,11 @@ const RecordPaymentModal = ({
 }: RecordPaymentModalProps) => {
     const [amountText, setAmountText] = useState('');
     const [touched, setTouched] = useState(false);
+    const [method, setMethod] = useState<StaffPaymentMethod>();
+
+    useEffect(() => {
+        if (open) setMethod(undefined);
+    }, [open]);
 
     useEffect(() => {
         if (open) {
@@ -98,6 +105,7 @@ const RecordPaymentModal = ({
                     </div>
                 )}
 
+                {!locked && <StaffPaymentMethodField value={method} disabled={submitting} onChange={setMethod} />}
                 {error && <div className="ak-notice ak-notice--error">{error}</div>}
 
                 <AlertDialogFooter>
@@ -109,7 +117,7 @@ const RecordPaymentModal = ({
                         className="btn btn-green"
                         disabled={!validation.ok || submitting}
                         onClick={() => {
-                            if (validation.ok) onConfirm(validation.cents);
+                            if (validation.ok) onConfirm(validation.cents, method);
                         }}
                     >
                         {submitting ? 'Recording…' : 'Record payment'}

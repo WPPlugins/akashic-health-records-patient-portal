@@ -25,6 +25,7 @@ import { isRecordChanged } from '../../../../../utils/recordChanged';
 import ArchiveConfirmModal from '../../../../../components/ArchiveConfirmModal/ArchiveConfirmModal';
 import { describeFetchFailure, describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../../../../../utils/cacheOwner';
+import { draftWithSavedDiagnosis, type CoordinateDiagnosisLink } from '../../../../../utils/encounterDiagnosisLink';
 
 const EditEncounterPage: React.FC = () => {
     const { encounterId, appointmentId } = useParams<{ id: string; encounterId: string; appointmentId: string; }>();
@@ -159,6 +160,35 @@ const EditEncounterPage: React.FC = () => {
     // A read or answer lands only for the visit the page is on when it arrives.
     const shownId = useRef(encounterId);
     shownId.current = encounterId;
+
+    // An inline Condition also writes its Encounter link. Hold its broadcast until the link acknowledges,
+    // then adopt only that write over the exact edition the parent was opened on.
+    const coordinateDiagnosisLink: (row: number, ...args: Parameters<CoordinateDiagnosisLink>) => Promise<void> =
+        async (row, condition, link) => {
+            const opened = baseline.opening;
+            if (!opened?.id || baseline.stale || condition.encounter?.reference !== 'Encounter/' + opened.id) {
+                await link();
+                return;
+            }
+            const token = baseline.beginSave();
+            try {
+                const { before, saved } = await link();
+                if (shownId.current !== opened.id) return;
+                const reference = 'Condition/' + condition.id;
+                if (before?.id === opened.id && opened.meta?.versionId && before.meta?.versionId === opened.meta.versionId
+                    && saved.id === opened.id && saved.meta?.versionId
+                    && saved.diagnosis?.some(entry => entry.condition?.reference === reference)) {
+                    baseline.endSave(token, saved, (draft, savedForm) => draftWithSavedDiagnosis(draft, savedForm, row, reference));
+                    setSuccess('Diagnosis added to this visit.');
+                } else {
+                    baseline.endSave(token);
+                    if (saved.id === opened.id) baseline.arrive(saved);
+                }
+            } catch (error) {
+                baseline.endSave(token);
+                throw error;
+            }
+        };
 
     useFhirEncounterTargetedBroadcast({
         encounter,
@@ -513,6 +543,7 @@ const EditEncounterPage: React.FC = () => {
                                     </PrintableRegion>
                                 ) : (
                                     <FhirEncounter encounter={encounter}
+                                                   coordinateDiagnosisLink={coordinateDiagnosisLink}
                                                    isNew={isNew}
                                                    elevated={true}
                                                    disabled={submitting}/>

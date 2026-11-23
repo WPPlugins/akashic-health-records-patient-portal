@@ -121,7 +121,7 @@ export interface RecordsHistoryEntry {
     at: string;
 }
 
-export type RecordsRequestAction = 'claim' | 'release-claim' | 'start' | 'update-details' | 'send-request' | 'cancel';
+export type RecordsRequestAction = 'claim' | 'release-claim' | 'start' | 'update-details' | 'send-request' | 'cancel' | 'finish-review';
 
 export interface RecordsDetailsChange {
     counterpart?: RecordsParty;
@@ -449,8 +449,17 @@ export const useRecordsService = (scopeOf?: () => RecordsCallScope | undefined) 
         [post],
     );
 
+    const declineRemainingCandidates = useCallback(
+        async (requestId: string, importId: string, turn: { attempt: number; expectedVersion: number; operationId: string; cursor?: string }, scope?: RecordsCallScope) =>
+            post<{ processed: number; cursor?: string }>(
+                `${API_URL}/records/requests/${encodeURIComponent(requestId)}/imports/${encodeURIComponent(importId)}/candidates/decline-rest`,
+                { ...turn, action: 'decline-rest', confirmed: true }, scoped(scope),
+            ),
+        [post],
+    );
+
     return {
         listRequests, getRequest, getHistory, createRequest, writeRequest,
-        listIntakes, settleEvidence, originalLink, listImports, startImport, getImport, decideCandidate, lookUpPatients, readMatchedPatient,
+        listIntakes, settleEvidence, originalLink, listImports, startImport, getImport, decideCandidate, declineRemainingCandidates, lookUpPatients, readMatchedPatient,
     };
 };

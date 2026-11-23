@@ -6,6 +6,14 @@ interface TeamOnRoster {
     members: ReadonlyArray<{ memberRef: string; state: string }>;
 }
 
+// The caregiver can see the patient's team listing. A public thread requires the caregiver's own active row.
+export const mayRequestTeamThread = (
+    team: { members?: TeamOnRoster['members'] } | undefined,
+    actingAsRelatedPersonId?: string,
+): boolean => !actingAsRelatedPersonId || (team?.members?.some(
+    (member) => member.state === 'active' && member.memberRef === `RelatedPerson/${actingAsRelatedPersonId}`,
+) ?? false);
+
 const mayMessage = (link: MyProxy): boolean =>
     link.careTier ? effectiveAllowMessaging(link.careTier, link.allowMessaging === true) : link.allowMessaging === true;
 

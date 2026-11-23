@@ -5,7 +5,7 @@ import type { PatientTaskCount } from '../../../utils/patientTaskCount';
 import type { PatientNameResolution } from '../../../utils/appointmentParticipants';
 import { useOrgAuthorizationStatusByPatient } from '../ReceptionistHomePage/useOrgAuthorizationStatusByPatient';
 import type { BucketKey, QueueItem } from './encounterLifecycle';
-import { groupQueueByBucket, queueBucketsFor, QueueBucketRows, type QueueBucket } from './EncounterQueue';
+import { groupQueueByBucket, PAST_START_BUCKET, queueBucketsFor, QueueBucketRows, type QueueBucket } from './EncounterQueue';
 import './QueueCountCards.css';
 
 interface Props {
@@ -21,6 +21,7 @@ interface Props {
   currentKey?: BucketKey;
   /** Whether this practice rooms patients. */
   rooming?: boolean;
+  now?: number;
 }
 
 interface SheetBodyProps extends Omit<Props, 'items' | 'tier' | 'currentKey'> {
@@ -58,12 +59,12 @@ const BucketSheetBody: React.FC<SheetBodyProps> = ({
  * as broken.
  */
 export const QueueCountCards: React.FC<Props> = ({
-  items, tier, selectedKey, onSelect, taskCountByRowKey, patientNames, currentKey, rooming: roomsInUse = true, virtualLocationId,
+  items, tier, selectedKey, onSelect, taskCountByRowKey, patientNames, currentKey, rooming: roomsInUse = true, virtualLocationId, now,
 }) => {
   const buckets = queueBucketsFor(tier, roomsInUse);
-  const byBucket = useMemo(() => groupQueueByBucket(items, buckets, tier), [items, buckets, tier]);
-  const [openKey, setOpenKey] = useState<BucketKey | undefined>();
-  const openBucket = buckets.find((bucket) => bucket.key === openKey);
+  const byBucket = useMemo(() => groupQueueByBucket(items, buckets, tier, now, roomsInUse), [items, buckets, tier, now, roomsInUse]);
+  const [openKey, setOpenKey] = useState<QueueBucket['key'] | undefined>();
+  const openBucket = openKey === 'past-start' ? PAST_START_BUCKET : buckets.find((bucket) => bucket.key === openKey);
 
   return (
     <>
@@ -84,6 +85,12 @@ export const QueueCountCards: React.FC<Props> = ({
           </li>
         ))}
       </ul>
+      {byBucket['past-start'].length > 0 && (
+        <button type="button" className="btn btn-blue-ghost-sm" aria-haspopup="dialog"
+          aria-expanded={openKey === 'past-start'} onClick={() => setOpenKey('past-start')}>
+          {PAST_START_BUCKET.title} ({byBucket['past-start'].length})
+        </button>
+      )}
       <Sheet open={Boolean(openBucket)} onOpenChange={(open) => { if (!open) setOpenKey(undefined); }}>
         <SheetContent side="right" className="ak-clinday__sheet" aria-describedby={undefined}>
           {openBucket && (

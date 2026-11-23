@@ -115,11 +115,13 @@ const NO_OPTIONS: OptionLists = { races: [], detailedRaces: [], ethnicities: [],
 /** Languages, race, ethnicity and tribal affiliation, edited inside the You section's form. */
 export const DemographicsEditor = ({
   value,
+  languagesLabel,
   onChange,
   disabled,
   afterLanguages,
 }: {
   value: Demographics;
+  languagesLabel: string;
   onChange: (next: Demographics) => void;
   disabled: boolean;
   /** A control of the caller's that the form places straight after Languages. */
@@ -192,7 +194,7 @@ export const DemographicsEditor = ({
           We could not load the race, ethnicity and tribe lists just now.
         </p>
       )}
-      {picker("languages", "Languages you speak", LANGUAGE_OPTIONS, "Select language")}
+      {picker("languages", languagesLabel, LANGUAGE_OPTIONS, "Select language")}
       {afterLanguages}
       {picker("races", "Race", options.races, "Select race", (next) => (next.length ? {} : { detailedRaces: [] }))}
       {value.races.length > 0 && picker("detailedRaces", "More detail, if you want to give it", options.detailedRaces, "Select detail")}

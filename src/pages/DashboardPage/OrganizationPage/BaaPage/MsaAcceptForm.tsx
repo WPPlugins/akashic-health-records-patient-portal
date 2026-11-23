@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { useDirtyReport } from '../../../../hooks/useDirtyReport';
 import { CheckboxControl } from '../../../../components/ui/checkbox-control';
 import { TextControl } from '../../../../components/ui/text-control';
@@ -51,6 +51,7 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
     const defaultSigner = currentUser?.fhir?.name?.[0] ? formatFhirHumanName(currentUser.fhir.name[0]) : '';
     const [signerName, setSignerName] = useState(held?.request.signerName ?? defaultSigner);
     const [signerTitle, setSignerTitle] = useState(held?.request.signerTitle ?? '');
+    const acceptHintId = useId();
     const [checkedRead, setCheckedRead] = useState(false);
     const [checkedBind, setCheckedBind] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -89,10 +90,18 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
     const facts = useMemo(() => ({ ...preview.facts, signerName, signerTitle, signDate: preview.signDate }),
         [preview, signerName, signerTitle]);
     const blocks = useMemo(() => resolveMsaBlocks(preview.blocks, facts), [preview.blocks, facts]);
-    const missing = [!signerName.trim() && 'Who is accepting', !signerTitle.trim() && 'Your title or role'].filter(Boolean) as string[];
+    const nameMissing = !signerName.trim();
+    const titleMissing = !signerTitle.trim();
+    const attestationsMissing = !checkedRead || !checkedBind;
+    const acceptDisabled = blocked || busy || !factsLoaded || nameMissing || titleMissing || attestationsMissing;
+    const acceptHint = nameMissing && titleMissing ? 'Enter your name and title or role to accept the agreement.'
+        : titleMissing ? 'Enter your title or role to accept the agreement.'
+        : nameMissing ? 'Enter your name to accept the agreement.'
+        : attestationsMissing ? 'Check both boxes to accept the agreement.' : undefined;
+    const showAcceptHint = Boolean(acceptHint) && !blocked && !busy && factsLoaded;
 
     const handleAccept = async () => {
-        if (!organizationId || !actorId || blocked || busy || !factsLoaded || missing.length > 0 || !checkedRead || !checkedBind) return;
+        if (!organizationId || !actorId || acceptDisabled) return;
         const { operation, admit, belongs, transport } = start();
         const practice = organizationId;
         const body = heldRef.current?.request ?? {
@@ -165,9 +174,9 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
 
     const actions = (
         <Flex justify="end">
-            {missing.length > 0 && (
+            {showAcceptHint && (
                 <FlexItem>
-                    <p className="ak-field-help baa-sign__missing">To accept, fill in: {missing.join(', ')}.</p>
+                    <p id={acceptHintId} className="ak-field-help baa-sign__missing">{acceptHint}</p>
                 </FlexItem>
             )}
             <FlexItem>
@@ -175,7 +184,8 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
                     type="button"
                     className={'btn btn-green' + (busy ? ' btn-busy' : '')}
                     onClick={handleAccept}
-                    disabled={blocked || busy || !factsLoaded || missing.length > 0 || !checkedRead || !checkedBind}
+                    disabled={acceptDisabled}
+                    aria-describedby={showAcceptHint ? acceptHintId : undefined}
                 >
                     Accept agreement
                 </button>
@@ -192,7 +202,7 @@ const MsaAcceptFormOpening = ({ preview: currentPreview, onAccepted, onRefresh, 
             )}
             <div className="grid gap-4 sm:grid-cols-2">
                 <TextControl label="Who is accepting" value={signerName} onChange={setSignerName} disabled={busy || Boolean(held)} />
-                <TextControl label="Your title or role" value={signerTitle} onChange={setSignerTitle} disabled={busy || Boolean(held)} />
+                <TextControl label="Your title or role (required)" aria-required="true" value={signerTitle} onChange={setSignerTitle} disabled={busy || Boolean(held)} />
             </div>
             <div className="flex flex-col gap-2">
                 <p className="block text-sm font-medium">{preview.title}</p>

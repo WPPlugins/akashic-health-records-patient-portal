@@ -4,6 +4,7 @@ import { useBillingContext } from '../../services/BillingContext.tsx';
 import { useAuthServiceContext } from '../../services';
 import { resolveSubscriptionWarning } from './subscriptionWarningCopy';
 import { useSponsoredBilling } from './useSponsoredBilling';
+import InsuranceFundingWarning from './InsuranceFundingWarning';
 
 /**
  * The failing-card banner, at the top of every staff view.
@@ -66,4 +67,6 @@ export const SubscriptionWarningBanner: React.FC = () => {
     );
 };
 
-export default SubscriptionWarningBanner;
+export default function PracticeBillingWarnings() {
+    return <><SubscriptionWarningBanner /><InsuranceFundingWarning /></>;
+}

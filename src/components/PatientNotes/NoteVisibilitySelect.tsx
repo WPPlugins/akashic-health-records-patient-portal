@@ -29,7 +29,7 @@ interface NoteVisibilitySelectProps {
 
 const MODE_OPTIONS: Array<{ value: NoteVisibilityValue['mode']; label: string }> = [
     { value: 'me-only', label: 'Me only' },
-    { value: 'all-staff', label: 'All staff' },
+    { value: 'all-staff', label: 'All staff, including front desk' },
     { value: 'roles', label: 'Specific role categories' },
 ];
 

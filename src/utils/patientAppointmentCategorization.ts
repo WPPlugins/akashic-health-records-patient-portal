@@ -1,4 +1,5 @@
-import { Appointment } from "fhir/r4";
+import { Appointment, Encounter } from "fhir/r4";
+import { visitState } from "./visitState";
 import { wasDeclinedByPractice } from "./appointmentCancellation";
 import { isAwaitingPractice } from "./appointmentAwaitingPractice";
 
@@ -90,8 +91,15 @@ const stillWorthTelling = (appointment: Appointment, now: Date): boolean => {
  * Exported because a video visit is the one kind you join DURING, so "it is happening now" is the most
  * useful thing a patient surface can say about it - and the surfaces that show it are the only door in.
  */
-export const isAppointmentHappeningNow = (appointment: Appointment, now: Date = new Date()): boolean => {
-  if (HIDDEN_STATUSES.has(appointment.status) || appointment.status === 'fulfilled') return false;
+/** The status of the visit record linked to a booking, when the caller has read it. */
+export type VisitOf = (appointment: Appointment) => Encounter['status'] | undefined;
+
+// A finished visit is over, even while the booking still waits to be closed.
+const visitFinished = (appointment: Appointment, visitOf?: VisitOf): boolean =>
+  Boolean(visitOf) && visitState(appointment.status, visitOf?.(appointment)) === 'completed';
+
+export const isAppointmentHappeningNow = (appointment: Appointment, now: Date = new Date(), visitOf?: VisitOf): boolean => {
+  if (HIDDEN_STATUSES.has(appointment.status) || appointment.status === 'fulfilled' || visitFinished(appointment, visitOf)) return false;
   const startMs = new Date(appointment.start as string).getTime();
   if (Number.isNaN(startMs)) return false;
   return startMs <= now.getTime() && now.getTime() < endOf(appointment);
@@ -113,6 +121,7 @@ export const categorizePatientAppointments = (
   // and closes with the wall clock cannot be asserted against `new Date()`. Every caller passes
   // nothing and gets the old behaviour.
   now: Date = new Date(),
+  visitOf?: VisitOf,
 ): CategorizedAppointments => {
   const upcoming: Appointment[] = [];
   const past: Appointment[] = [];
@@ -166,7 +175,7 @@ export const categorizePatientAppointments = (
     }
 
     const stillRunning = now.getTime() < endOf(appointment);
-    if (appointment.status !== "fulfilled" && stillRunning) {
+    if (appointment.status !== "fulfilled" && !visitFinished(appointment, visitOf) && stillRunning) {
       upcoming.push(appointment);
     } else {
       past.push(appointment);

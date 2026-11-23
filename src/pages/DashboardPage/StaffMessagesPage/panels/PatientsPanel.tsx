@@ -1,5 +1,5 @@
 import { useChatSendRecovery } from '../../../../hooks/useChatSendRecovery';
-import { scannedPhotoSrc } from '../../../../utils/fhirPhoto';
+import { getFhirPhotoUrl, scannedPhotoSrc } from '../../../../utils/fhirPhoto';
 import React, { useState, useEffect, useContext } from 'react';
 import {
   Attachment,
@@ -30,7 +30,7 @@ import {
   useNeedsReply,
   useInboxThreads,
 } from '../../../../hooks';
-import { isStaffSide } from '../../ReceptionistHomePage/frontDeskRail';
+import { isStaffSide, latestMessageIn, threadOwedToMe } from '../../ReceptionistHomePage/frontDeskRail';
 import { CommunicationRequestModal } from '../../../../modals';
 import { Card, CardContent, CardTitle } from '../../../../components/ui/card';
 import { Button } from '../../../../components/ui/button';
@@ -41,7 +41,7 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from '../../../../components/ui/input-group';
-import { Loader2, MessageSquareText, SearchIcon, TriangleAlert, X } from 'lucide-react';
+import { Loader2, MessageSquareText, SearchIcon, TriangleAlert, User, Users, X } from 'lucide-react';
 import { EmptyState } from '../../../../components/ui/empty-state';
 import FrontDeskClaimStrip from '../../../../components/messages/FrontDeskClaimStrip';
 import { DeskPassStrip, PassedToYouStrip } from '../../../../components/messages/DeskPassStrip';
@@ -56,7 +56,7 @@ import MatchReferralToPatientDialog from '../../ReferralsPage/MatchReferralToPat
 import { isSaveRetired, useSaveScope, type SaveOperation } from '../../../../utils/saveOperation';
 import type { ReferralRequestScope } from '../../../../utils/referralRequestScope';
 import { MessagesLoadFailure } from './MessagesLoadFailure';
-import { awaitsDeskReply, claimAfterReply, type ThreadClaimState } from '../../../../utils/messaging/threadClaim';
+import { claimAfterReply, type ThreadClaimState } from '../../../../utils/messaging/threadClaim';
 import { getReferralSubject } from '../../../../utils/messaging/referralThread';
 import {
   isPoolThreadRequest,
@@ -69,6 +69,7 @@ import {
 } from '../../../../utils/messaging/poolThread';
 import {
   isEncounterRoomThreadRequest,
+  ROOM_THREAD_DESCRIPTION,
   ROOM_THREAD_LABEL,
 } from '../../../../utils/messaging/roomThread';
 import { useWebSocketServiceContext } from '../../../../services/WebSocketService';
@@ -82,6 +83,7 @@ import { threadLastActivity, threadPreview } from "../../../../utils/threadSumma
 import { formatRelativeTime } from "../../../../utils/formatRelativeTime";
 import { describeBlockedAction, isRefusedRead } from "../../../../utils/fetchFailureMessage";
 import { InboxAvatar } from "../../MessagesPage/InboxRow";
+import { usePhotoUrl } from "../../../../hooks/usePhotoUrl";
 import { SearchControl } from "../../../../components/ui/search-control";
 import { DeskDirectoryRow, DeskInboxRow } from "./DeskInboxRow";
 import { useColleagueInboxRows } from "./useColleagueInboxRows";
@@ -94,6 +96,13 @@ import { namedSend, type SendOperation } from "../../../../utils/messaging/sendO
 import { rankThreadListing, rowsNoticeFor } from "../../../../utils/messaging/threadListingNotice";
 import { ThreadListingNotice } from "../../../../components/messages/ThreadListingNotice";
 import type { SaveTransport } from '../../../../utils/saveOperation';
+
+// The patient's photo, opened through their record so an older one still shows at every connected practice.
+const PatientDirectoryAvatar = ({ name, patient }: { name: string; patient: Patient }) => {
+  const photo = patient.photo?.[0];
+  const { url, loading } = usePhotoUrl(photo, "patient", patient.id ? `Patient/${patient.id}` : undefined);
+  return <InboxAvatar label={name} imageUrl={photo && !loading && url !== getFhirPhotoUrl(null, "patient") ? url : undefined} />;
+};
 
 interface PatientsPanelProps {
   initialOpenRequestId?: string;
@@ -187,7 +196,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
 
   const isReceptionist = userRole === USER_ROLES.RECEPTIONIST;
 
-  const { needsReply, dismiss, isDismissing, getLastCounterpartyMessageId } = useNeedsReply({
+  const { needsReply, dismiss, isDismissing, getLastCounterpartyMessageId, isDismissedByMe } = useNeedsReply({
     requests: patientCommunicationRequests,
     getMessagesForRequest,
     getUnreadCountForRequest,
@@ -224,6 +233,8 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
   // The open pool conversation's claim could not be read: ownership is unknown, not unclaimed.
   const [poolClaimUnavailable, setPoolClaimUnavailable] = useState(false);
   const [poolClaimRetrying, setPoolClaimRetrying] = useState(false);
+  // Counts claim answers, so a re-read sent before one cannot land after it and put the old claim back.
+  const claimAnswers = React.useRef(0);
   // Working in the conversation keeps MY claim on it alive; the server lets an unrenewed claim lapse.
   // A renewal lands only on the conversation it was for.
   const keepClaimAlive = useClaimKeepAlive({
@@ -231,6 +242,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     viewerAccountId: currentUser?.fhir?.id,
     renew: claimFrontDeskThread,
     onChanged: React.useCallback((claim: ThreadClaimState) => {
+      claimAnswers.current += 1;
       setPoolClaim((prev) => (prev?.threadId === claim.threadId ? claim : prev));
     }, []),
   });
@@ -396,9 +408,10 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       // Idempotent - the same pool id comes back, and the claim on it is the SERVER's answer, expiry
       // included. Never re-derived here.
       const ticket = openTicket.current;
+      const answers = claimAnswers.current;
       void openFrontDeskThread(patientId, organizationId, getThreadPoolKey(openRequest))
         .then((thread) => {
-          if (ticket === openTicket.current) setPoolClaim(thread.claim);
+          if (ticket === openTicket.current && answers === claimAnswers.current) setPoolClaim(thread.claim);
         })
         .catch(() => {
           // A failed refresh LEAVES THE LAST KNOWN CLAIM STANDING rather than blanking the strip.
@@ -678,8 +691,12 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       addCommunicationToState(await createCommunication(namedSend(transformedCommunication, send), send));
 
       // Whoever answers an unclaimed desk conversation is handling it; the server says whether they are.
+      // Asked only once the reply is accepted, so a refused send never claims a patient nobody answered.
       const handled = inDemoVisit ? undefined : await claimAfterReply(poolClaimUnavailable ? undefined : poolClaim, claimFrontDeskThread);
-      if (handled) setPoolClaim((prev) => (prev?.threadId === handled.threadId ? handled : prev));
+      if (handled) {
+        claimAnswers.current += 1;
+        setPoolClaim((prev) => (prev?.threadId === handled.threadId ? handled : prev));
+      }
     } catch (sendError: unknown) {
       console.error("Error sending message:", sendError);
       // The conversation marks the message failed and keeps the words only if it hears about it.
@@ -964,6 +981,29 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     }
 
     const rowsNotice = rowsNoticeFor(listingRank);
+    // A patient with a direct and a shared conversation has two rows under one name.
+    const rowsPerCounterparty = new Map<string, number>();
+    for (const request of filteredInboxRequests) {
+      const ref = getCounterpartyReference(request);
+      if (ref) rowsPerCounterparty.set(ref, (rowsPerCounterparty.get(ref) ?? 0) + 1);
+    }
+
+    const now = Date.now();
+    const rows = filteredInboxRequests.map((request) => {
+      const rowName = getCounterpartyName(request);
+      const counterpartyRef = getCounterpartyReference(request);
+      const rowReferral = getReferralSubject(request);
+      const isRoom = isEncounterRoomThreadRequest(request);
+      const messages = getMessagesForRequest(request);
+      const openedAt = Date.parse(request.authoredOn ?? '') || Date.parse(request.meta?.lastUpdated ?? '') || 0;
+      // An empty room still represents a visit. Its opening time and description come from the room shell.
+      const lastActivity = rowReferral ? openedAt : threadLastActivity(messages) || (isRoom ? openedAt : 0);
+      const preview = rowReferral
+        ? rowReferral.summary
+        : threadPreview(messages, undefined, { unnamedAuthor: unnamedAuthorOf(rowName, counterpartyRef) })
+          || (isRoom ? ROOM_THREAD_DESCRIPTION : "");
+      return { request, rowName, counterpartyRef, rowReferral, isRoom, lastActivity, preview };
+    }).sort((a, b) => b.lastActivity - a.lastActivity);
 
     return (
       <div className="space-y-1">
@@ -974,37 +1014,9 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
             data-testid="patients-inbox-notice"
           />
         )}
-        {filteredInboxRequests.map((communicationRequest: CommunicationRequest) => {
+        {rows.map(({ request: communicationRequest, rowName, counterpartyRef, rowReferral, isRoom, lastActivity, preview }) => {
           const unreadCount = getUnreadCountForRequest(communicationRequest.id as string);
-          const rowName = getCounterpartyName(communicationRequest);
-          const counterpartyRef = getCounterpartyReference(communicationRequest);
-          // WHAT THIS CONVERSATION SAYS - the row already answers "which conversation"; this is what
-          // answers "which one needs me FIRST". Read from the shared derivation rather than spelled out
-          // here: two versions of "the last thing said" drift a sentence at a time.
-          /*
- * - A REFERRAL ITEM HAS NO MESSAGES, so both of the derivations above answer
- * "nothing here": an empty preview, and a time of `0` that renders as `--`.
- *
- * Neither is right for a work item, and `--` is the worse of the two - the referral DID
- * arrive at a moment, and a queue whose rows will not say when they landed cannot be worked
- * oldest-first. The arrival time is the shell's `authoredOn`, which the server stamped from
- * the item's `createdAt`.
- * And the empty-preview rule is KEPT for conversations: a patient thread with no messages
- * genuinely has nothing to preview, which is the whole point of `threadLastActivity` returning
- * 0 rather than the epoch.
- */
-          const rowReferral = getReferralSubject(communicationRequest);
-          // The preview never names whom the row withholds: the same reference, not a matching name.
-          const preview = rowReferral
-            ? rowReferral.summary
-            : threadPreview(getMessagesForRequest(communicationRequest), undefined, {
-                unnamedAuthor: unnamedAuthorOf(rowName, counterpartyRef),
-              });
-          const lastActivity = rowReferral
-            ? new Date(communicationRequest.authoredOn ?? 0).getTime()
-            : threadLastActivity(getMessagesForRequest(communicationRequest));
-          // One reading per render pass, so every row is measured against the same instant.
-          const now = Date.now();
+          const sharesItsName = counterpartyRef && (rowsPerCounterparty.get(counterpartyRef) ?? 0) > 1;
 
           return (
             <div
@@ -1044,13 +1056,22 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
                   {rowReferral ? (
                     <p className="ahr-mm-role">Referral to triage</p>
                   ) : isPoolThreadRequest(communicationRequest) ? (
-                    <p className="ahr-mm-role">{getThreadPoolKey(communicationRequest) === FRONT_DESK_ASIDE_POOL_KEY ? "Staff only" : "Shared inbox"}</p>
-                  ) : isEncounterRoomThreadRequest(communicationRequest) && (
+                    <p className="ahr-mm-role inline-flex items-center gap-1">
+                      <Users size={12} aria-hidden="true" />
+                      {getThreadPoolKey(communicationRequest) === FRONT_DESK_ASIDE_POOL_KEY ? "Staff only" : "Shared inbox"}
+                    </p>
+                  ) : isRoom ? (
                     /* The patient's name stays the title, because on this side the counterparty IS the
                        patient - what the clinician needs is which of their conversations this is. The
                        patient's own inbox names the row for the visit instead, for the mirror reason:
                        there, the other party is the room. */
                     <p className="ahr-mm-role">{ROOM_THREAD_LABEL}</p>
+                  ) : sharesItsName && (
+                    /* Only beside a twin row: on its own, a one-to-one conversation needs no label. */
+                    <p className="ahr-mm-role inline-flex items-center gap-1">
+                      <User size={12} aria-hidden="true" />
+                      Direct message
+                    </p>
                   )}
                   {preview && <p className="ahr-mm-preview">{preview}</p>}
                   {needsReply(communicationRequest.id as string) && (
@@ -1078,12 +1099,8 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
               </div>
 
               <div className="ahr-mm-side flex flex-col items-end gap-1">
-                {/* Same defect as the Colleagues list, fixed the same way: the timestamp came from
-                    the CONVERSATION's `authoredOn` rather than the last message, and rendered as a bare
-                    hour and minute — so an old thread showed a time of day that could sit in the future
-                    against the viewer's clock. See `threadLastActivity`. */}
                 <p className="ahr-mm-time">
-                  {formatRelativeTime(lastActivity, now) || '--'}
+                  {formatRelativeTime(lastActivity, now) || ''}
                 </p>
                 {/* THE ONE COUNT BADGE. This was a `Badge` carrying `h-6 w-6 rounded px-1 font-mono`, so
                     it drew as a monospace SQUARE while the same unread number was a circle in the patient
@@ -1136,11 +1153,10 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
             <div>
               {filtered.map((patient: Patient) => {
                 const name = formatFhirHumanName(patient.name) || "Name not recorded";
-                const photo = patient.photo?.[0];
                 return (
                   <DeskDirectoryRow
                     key={patient.id}
-                    avatar={<InboxAvatar label={name} imageUrl={scannedPhotoSrc(photo)} />}
+                    avatar={<PatientDirectoryAvatar name={name} patient={patient} />}
                     name={name}
                     sub={patientDirectoryLine(patient)}
                     onOpen={() => handlePatientClick(patient)}
@@ -1246,9 +1262,9 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     if (entries.length === 0) {
       return (
         <EmptyState
-          title={searchTerm ? "No matching conversations" : "No conversations yet"}
-          description={searchTerm
-            ? "Try a different search term"
+          title={term ? "No conversations with that name" : "No conversations yet"}
+          description={term
+            ? "Try another patient or colleague name."
             : "Choose someone under Patients or Colleagues to start a conversation."}
           className="ahr-desk-empty"
           data-testid="patients-inbox-empty"
@@ -1274,7 +1290,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
             name={<CounterpartyName name={entry.label} />}
             chip={entry.chip}
             preview={entry.preview}
-            time={formatRelativeTime(entry.activity, now) || "--"}
+            time={formatRelativeTime(entry.activity, now) || ""}
             unread={entry.unread}
             selected={entry.selected}
             onOpen={entry.open}
@@ -1311,11 +1327,10 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
           <div className="ahr-desk-list">
             {shown.map((patient) => {
               const name = formatFhirHumanName(patient.name) || "Name not recorded";
-              const photo = patient.photo?.[0];
               return (
                 <DeskDirectoryRow
                   key={patient.id}
-                  avatar={<InboxAvatar label={name} imageUrl={scannedPhotoSrc(photo)} />}
+                  avatar={<PatientDirectoryAvatar name={name} patient={patient} />}
                   name={name}
                   onOpen={() => handlePatientClick(patient)}
                 />
@@ -1366,8 +1381,8 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       <>
         <SearchControl
           className="ahr-desk-search"
-          label="Search messages"
-          placeholder="Search messages…"
+          label="Search by patient or colleague name"
+          placeholder="Search by patient or colleague name"
           value={searchTerm}
           onChange={setSearchTerm}
         />
@@ -1472,7 +1487,9 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
   // A claim answer lands only on the conversation it was asked about.
   const claimTicket = openTicket.current;
   const applyClaim = (claim: ThreadClaimState) => {
-    if (claimTicket === openTicket.current) setPoolClaim(claim);
+    if (claimTicket !== openTicket.current) return;
+    claimAnswers.current += 1;
+    setPoolClaim(claim);
   };
 
   const ownershipUnavailable = selectedChat && !poolClaim && poolClaimUnavailable ? (
@@ -1519,7 +1536,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       staff={passableStaff}
       nameFor={nameForStaffAccount}
       onPass={async (practitionerId) => {
-        await passFrontDeskThread(selectedChat.id as string, practitionerId);
+        await passFrontDeskThread(selectedChat.id as string, practitionerId, latestMessageIn(currentChatMessages)?.id ?? null);
         toast.success('Passed to ' + (nameForStaffAccount(practitionerId) ?? 'your colleague') + '.');
       }}
     />
@@ -1542,7 +1559,8 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       onClaim={() => claimFrontDeskThread(poolClaim.threadId)}
       onRelease={() => releaseFrontDeskThread(poolClaim.threadId)}
       onChanged={applyClaim}
-      awaitingReply={awaitsDeskReply(currentChatMessages)}
+      // The queue's own decision for this thread, so a dismissed or passed message is not awaiting a reply here either.
+      awaitingReply={threadOwedToMe(selectedChat, currentChatMessages, isStaffSide, isDismissedByMe, passFacts.staffPasses)}
       // - the override calls NOTHING on the server. It used to attempt a claim, lose
       // the 409 it deserved, and re-render identically, so the button looked broken. A colleague
       // may always reply; they just do not take the claim.

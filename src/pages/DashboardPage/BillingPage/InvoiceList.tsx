@@ -10,13 +10,8 @@
 //
 // Live updates from OTHER staff members: this component subscribes directly to the invoice
 // updated/deleted WebSocket broadcasts and drives them straight into the Paginator's own `items` via
-// `actions.updateItem` / `actions.deleteItem` - the SAME array the rows render from, so there's a single
-// live source of truth (no separate overlay cache to go stale or fight with local optimistic updates). A
-// remote CREATE is intentionally not handled here - Paginator owns its own independently-fetched `items`
-// array (keyed by page), and deciding whether/where a brand-new invoice belongs on the currently-rendered
-// page requires sort/filter logic that's out of scope for this pass. A new invoice appears on next
-// re-fetch (search, pagination, or invalidatePaginatorContext('invoices'), which InvoiceEditor already
-// calls after every save) - an accepted v1 limitation, not something introduced here.
+// `actions.updateItem` and `actions.deleteItem`. The first page can also show a recent write while the
+// search index catches up.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { drillPeriodDateSearch, drillPeriodFrom } from '../../../utils/reportDrillPeriod';
 import { useSearchParams } from 'react-router-dom';
@@ -24,6 +19,7 @@ import type { Invoice } from 'fhir/r4';
 import { Paginator } from '../../../components';
 import {
     useInvoiceServiceContext,
+    usePaymentServiceContext,
     useStaffPermissionServiceContext,
     usePaginatorServiceContext,
     useWebSocketServiceContext,
@@ -36,10 +32,14 @@ import { invoiceAmountText, invoiceState } from './invoiceDisplay';
 import { InvoiceStatusMark } from './InvoiceStatusMark';
 import { useAuthServiceContext } from '../../../services/AuthService';
 import { owningPracticeOf } from '../../../utils/billOwner';
-import { compareVersions, holdWrite } from '../../../utils/writeThroughHold';
+import { compareVersions, holdDelete, holdWrite, newestById, viewerEpoch } from '../../../utils/writeThroughHold';
+import { ownedRead } from '../../../utils/ownedRead';
 import { useRereadOnReturn } from '../../../hooks/useRereadOnReturn';
+import { PAYMENT_RECORDED, useInvoiceRefundLabels } from './useInvoiceRefundLabels';
 import './billingPricingChips.css';
 import './billingInvoiceRow.css';
+
+const INVOICE_LIST_READ_DEADLINE_MS = 20_000;
 
 // The visible filter above the list. Draft/Sent/Paid/Void map straight to a server-side `status` query
 // (the datastore indexes Invoice by status, so those paginate server-side). "Past due" has no FHIR status
@@ -78,14 +78,27 @@ const isInvoiceFilter = (value: string | null): value is InvoiceFilter =>
 const patientLabel = (invoice: Invoice, names: Record<string, string>): string =>
     invoicePatientLabel(invoice, names[invoiceSubjectId(invoice) ?? '']);
 
-const InvoiceRows = ({ rows, onSelect }: { rows: Invoice[]; onSelect: (invoice: Invoice, patient: string) => void }) => {
+const isPaidInvoiceForPractice = (invoice: Invoice, organizationId: string | undefined): invoice is Invoice & { id: string } =>
+    Boolean(invoice.id && invoice.status === 'balanced' && organizationId && owningPracticeOf(invoice) === organizationId);
+
+const InvoiceRows = ({ rows, organizationId, refundRefresh, onSelect }: {
+    rows: Invoice[];
+    organizationId?: string;
+    refundRefresh: number;
+    onSelect: (invoice: Invoice, patient: string) => void;
+}) => {
     const names = useInvoicePatientNames(rows);
+    const { getPaymentRefundStatus } = usePaymentServiceContext();
+    const refunds = useInvoiceRefundLabels(rows, invoice => isPaidInvoiceForPractice(invoice, organizationId)
+        ? organizationId : undefined, organizationId, refundRefresh, getPaymentRefundStatus);
     // A flush card: the rows reach its edges, as the frame draws the list.
     return (
         <div data-slot="card">
             {rows.map((invoice) => {
                 const overdue = pastDue(invoice);
                 const patient = patientLabel(invoice, names);
+                const confirmed = invoice.id ? refunds?.get(invoice.id) : undefined;
+                const refund = confirmed === undefined && isPaidInvoiceForPractice(invoice, organizationId) ? PAYMENT_RECORDED : confirmed;
                 return (
                     <button
                         key={invoice.id}
@@ -112,7 +125,8 @@ const InvoiceRows = ({ rows, onSelect }: { rows: Invoice[]; onSelect: (invoice: 
                         </span>
                         {/* The billing deck's badge; overdue reads Past due. */}
                         <span className="order-2 sm:order-none">
-                            <InvoiceStatusMark state={invoiceState(invoice, overdue)} audience="staff" bordered />
+                            {refund ? <span className={refund === PAYMENT_RECORDED ? 'ak-pill ak-pill--square' : 'ak-pill ak-pill--square ak-pill--warn'}>{refund}</span>
+                                : <InvoiceStatusMark state={invoiceState(invoice, overdue)} audience="staff" bordered />}
                         </span>
                     </button>
                 );
@@ -121,27 +135,29 @@ const InvoiceRows = ({ rows, onSelect }: { rows: Invoice[]; onSelect: (invoice: 
     );
 };
 
-const InvoiceList = () => {
+const InvoiceList = ({ onInvoiceRetired }: { onInvoiceRetired?: (id: string) => void } = {}) => {
     const { fetchInvoices } = useInvoiceServiceContext();
     const { canManage } = useStaffPermissionServiceContext();
     const { actions } = usePaginatorServiceContext();
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
     const { currentOrganization } = useAuthServiceContext();
     const organizationId = currentOrganization?.id;
+    const retiredRef = useRef(onInvoiceRetired);
+    retiredRef.current = onInvoiceRetired;
 
     const [searchParams] = useSearchParams();
     const filterParam = searchParams.get('filter');
-    // A report's drill-down names the period its count came from; kept in state like the filter, since
-    // the Paginator rewrites the query string.
+    // Keep the drill-down period until the staff member chooses to show all dates.
     const [period, setPeriod] = useState(() => drillPeriodFrom(searchParams));
 
     const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
     const [selectedPatient, setSelectedPatient] = useState('');
+    const [refundRefresh, setRefundRefresh] = useState(0);
+    const refreshRefunds = () => setRefundRefresh(value => value + 1);
+    useRereadOnReturn(refreshRefunds, Boolean(organizationId));
     // Seed the filter from the deep-link param (Overview stat cards) so arriving here already shows the
     // right status; fall back to 'all'. The effect below follows a later param change (e.g. navigating in
-    // from another card while this list is still mounted) but never resets to 'all' when the param is
-    // dropped - the Paginator rewrites the query string, and we don't want that to clobber the user's
-    // in-page filter clicks.
+    // from another card while this list is still mounted).
     const [filter, setFilter] = useState<InvoiceFilter>(isInvoiceFilter(filterParam) ? filterParam : 'all');
     useEffect(() => {
         if (isInvoiceFilter(filterParam)) setFilter(filterParam);
@@ -150,17 +166,16 @@ const InvoiceList = () => {
     const canManageBilling = canManage('billing');
 
     const serverStatus = FILTER_SERVER_STATUS[filter];
-    // A per-filter Paginator context. The Paginator refetches whenever its `context` string changes
-    // (PaginatorService.initializeFromUrl isDifferentContext), so switching the filter re-queries the
-    // server with the new status. "All" keeps the original 'invoices' context so nothing changes for it.
-    const paginatorContext = (filter === 'all' ? 'invoices' : `invoices-${filter}`)
-        + (period ? `-${period.from}-${period.to}-${period.zone}` : '');
-    // Bind the filter's server status into a stable-per-filter fetchFunction. The search box still passes
-    // its query through as the 3rd arg, so search keeps working within each filter.
+    const viewer = viewerEpoch();
+    const paginatorContext = JSON.stringify(['invoices', viewer, organizationId, filter, period]);
     const fetchFiltered = useCallback(
         (pageSize: number, pageParam?: string, query?: string) =>
-            fetchInvoices(pageSize, pageParam, query, serverStatus, period ? drillPeriodDateSearch(period) : undefined),
-        [fetchInvoices, serverStatus, period],
+            ownedRead(
+                request => fetchInvoices(pageSize, pageParam, query, serverStatus,
+                    period ? drillPeriodDateSearch(period) : undefined, organizationId, request),
+                { deadlineMs: INVOICE_LIST_READ_DEADLINE_MS, owns: () => viewerEpoch() === viewer },
+            ),
+        [fetchInvoices, serverStatus, period, organizationId, viewer],
     );
 
     // `actions` is a fresh object every render of the app-wide PaginatorServiceProvider (its
@@ -169,7 +184,6 @@ const InvoiceList = () => {
     // (subscribe once, unsubscribe on unmount) while always calling the current actions.
     const actionsRef = useRef(actions);
     actionsRef.current = actions;
-    useRereadOnReturn(() => { void actionsRef.current.refresh(); });
 
     useEffect(() => {
         const handleInvoiceUpdated = (cloudEvent: any) => {
@@ -179,13 +193,18 @@ const InvoiceList = () => {
             if (organizationId && invoice?.id && invoice?.status && owningPracticeOf(invoice) === organizationId) {
                 holdWrite(invoice);
                 actionsRef.current.updateItem(invoice);
-                setSelectedInvoice(current => current?.id === invoice.id && compareVersions(invoice, current) !== -1 ? invoice : current);
+                if (invoice.status === 'cancelled' || invoice.status === 'entered-in-error') retiredRef.current?.(invoice.id);
+                setSelectedInvoice(current => current && current.id === invoice.id
+                    && compareVersions(invoice, current) !== -1 ? invoice : current);
             }
         };
         const handleInvoiceDeleted = (cloudEvent: any) => {
-            const invoice: Invoice = cloudEvent.data;
-            if (invoice.id) {
+            const invoice: Invoice | undefined = cloudEvent?.data;
+            const practice = owningPracticeOf(invoice);
+            if (invoice?.id && (!practice || practice === organizationId)) {
+                holdDelete({ resourceType: 'Invoice', id: invoice.id });
                 actionsRef.current.deleteItem(invoice.id);
+                retiredRef.current?.(invoice.id);
             }
         };
 
@@ -206,7 +225,7 @@ const InvoiceList = () => {
         }
 
         // A broadcast may move an invoice out of the filter after its page was fetched.
-        const rows = invoices.filter(invoice => (!serverStatus || invoice.status === serverStatus)
+        const rows = newestById(invoices).filter(invoice => (!serverStatus || serverStatus.split(',').includes(invoice.status))
             && (filter !== 'past-due' || pastDue(invoice)));
 
         if (rows.length === 0) {
@@ -220,6 +239,8 @@ const InvoiceList = () => {
         return (
             <InvoiceRows
                 rows={rows}
+                organizationId={organizationId}
+                refundRefresh={refundRefresh}
                 onSelect={(invoice, patient) => {
                     setSelectedInvoice(invoice);
                     setSelectedPatient(patient);
@@ -253,10 +274,15 @@ const InvoiceList = () => {
 
             <Paginator
                 fetchFunction={fetchFiltered}
-                config={{ pageSize: 10 }}
+                config={{ pageSize: 10, refreshOnReturn: true, preserveSearchCase: true,
+                    privateSearchScope: JSON.stringify(['invoices', viewer, organizationId]) }}
                 context={paginatorContext}
-                noMatchMessage="No invoice has that number."
-                searchPlaceholder="Search by invoice number…"
+                showPageNumber
+                loadingMessage="Loading invoices…"
+                deniedMessage="Your role does not include reading invoices. Ask an administrator if you need access."
+                noMatchMessage="No invoices match that number or patient name."
+                emptySearchPageMessage="No matches in these invoices. Use Next to continue searching."
+                searchPlaceholder="Search by invoice number or patient name…"
                 emptyMessage={
                     filter === 'all'
                         // Only somebody who can create one is told to.
@@ -271,10 +297,16 @@ const InvoiceList = () => {
                 invoice={selectedInvoice}
                 patientLabel={selectedPatient}
                 canManage={canManageBilling}
-                onClose={() => setSelectedInvoice(null)}
+                onClose={() => {
+                    if (selectedInvoice?.status === 'balanced') refreshRefunds();
+                    setSelectedInvoice(null);
+                }}
                 onChanged={(updated) => {
                     setSelectedInvoice(updated);
                     actions.updateItem(updated);
+                    if (updated.id && (updated.status === 'cancelled' || updated.status === 'entered-in-error')) {
+                        retiredRef.current?.(updated.id);
+                    }
                 }}
             />
         </>

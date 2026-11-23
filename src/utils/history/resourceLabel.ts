@@ -60,11 +60,7 @@ const LABELS: Readonly<Record<string, string>> = {
     // Administrative - the things a patient actually recognises day to day.
     Patient: 'your profile',
     Appointment: 'an appointment',
-    // Booking writes a Slot and then the Appointment, so a patient who books once sees two rows.
-    // Measured on My History 2026-09-07: the Slot arrived as "You added something to your
-    // record", the generic fallback, which is the least useful thing that page can say about an
-    // action the patient took deliberately two minutes earlier. Labelled rather than hidden -
-    // this feed never silently drops a row, so the second row has to be true instead of absent.
+    // Schedule changes and refused attempts still need a label of their own.
     Slot: 'a time on the schedule',
     Task: 'a task',
     QuestionnaireResponse: 'a form you filled in',
@@ -90,5 +86,5 @@ export const GENERIC_RESOURCE_LABEL = 'your record';
 
 export function resourceLabel(resourceType: string | undefined): string {
     if (!resourceType) return GENERIC_RESOURCE_LABEL;
-    return LABELS[resourceType] ?? GENERIC_RESOURCE_LABEL;
+    return Object.prototype.hasOwnProperty.call(LABELS, resourceType) ? LABELS[resourceType] : GENERIC_RESOURCE_LABEL;
 }

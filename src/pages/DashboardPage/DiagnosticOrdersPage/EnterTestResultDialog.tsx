@@ -397,7 +397,7 @@ const EnterTestResultDialog = ({ order, onClose, onSaved, withdrawn }: Props) =>
                             <Button className="btn btn-red-ghost" onClick={() => void reload()}>Try again</Button>
                         </Alert>
                     ) : (
-                        <p className="text-sm text-secondary" role="status">Reading this test&apos;s measurements from your catalogue…</p>
+                        <p className="text-sm text-secondary" role="status">Reading this test&apos;s measurements from your catalog…</p>
                     )
                 ) : catalogued ? (
                     <div className="grid gap-3">
@@ -419,7 +419,7 @@ const EnterTestResultDialog = ({ order, onClose, onSaved, withdrawn }: Props) =>
                 ) : (
                     <div className="grid gap-3">
                         <p className="text-sm text-secondary">
-                            Your catalogue does not define this test&apos;s measurements. Enter each one as the laboratory
+                            Your catalog does not define this test&apos;s measurements. Enter each one as the laboratory
                             reported it; nothing is filled in for you.
                         </p>
                         {manual.map((row, at) => (

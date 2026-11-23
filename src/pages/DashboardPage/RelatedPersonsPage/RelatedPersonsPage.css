@@ -71,6 +71,10 @@
   outline: 2px solid var(--primary);
   outline-offset: -2px;
 }
+#akashic-health-records-patient-portal-root .ahr-family-row .ahr-family-proofing {
+  max-inline-size: min(54%, 16rem);
+  white-space: normal;
+}
 #akashic-health-records-patient-portal-root .ahr-family-row-text {
   display: flex;
   flex-direction: column;

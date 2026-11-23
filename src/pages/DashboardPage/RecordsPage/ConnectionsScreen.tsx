@@ -18,7 +18,7 @@ import { formatDateTime } from "../../../utils/dateUtils";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { TIMED_OUT_MAY_HAVE_SAVED, isSaveRetired, isSaveTimedOut, useSaveScope, type SaveOperation } from "../../../utils/saveOperation";
 import {
-  REPLACED_IN_USE, REPLACES_EARLIER, REVOCATION_WORDS, SWITCH_OFF_UNCONFIRMED, TOKENS_DELETED, TOKENS_NOT_DELETED, connectionStateLabel, connectionRecoveryWords, readableTypes, replacedInUse,
+  REPLACED_IN_USE, REPLACES_EARLIER, REVOCATION_WORDS, SWITCH_OFF_UNCONFIRMED, TOKENS_DELETED, TOKENS_NOT_DELETED, canReconnect, connectionStateLabel, connectionRecoveryWords, readableTypes, replacedInUse,
   attemptWords, foundAs, issuerLine, offerKey, systemName, unusableGrantLine, withdrawalOwed,
 } from "./connectionWords.ts";
 import "./RecordsPage.css";
@@ -56,6 +56,8 @@ export interface ConnectionsAudience {
   /** The signed-in person as a connection names its owner, e.g. "Practitioner/p-1". */
   me: string | undefined;
   personal?: boolean;
+  personalPractice?: string;
+  earlierConnectionsOnly?: boolean;
   searchIssuers?: boolean;
   checkAttempt?: (attemptId: string, scope: RecordsCallScope) => Promise<PersonalAttempt>;
   cancelAttempt?: (attemptId: string, scope: RecordsCallScope) => Promise<PersonalAttempt>;
@@ -63,7 +65,7 @@ export interface ConnectionsAudience {
   /** Raised elsewhere on the page when a connection may have changed under it; each new value reloads the list. */
   changed?: number;
   /** Asked elsewhere on the page to show one connection: each new ask scrolls to its row and focuses its next step. */
-  show?: { connectionId: string; ask: number };
+  show?: { connectionId: string; action?: 'connect' | 'find' };
   /** Whether this person may use connections here at all; without it nothing is asked of the server. */
   mayWork: boolean;
   refusal: string;
@@ -95,7 +97,7 @@ export interface ConnectionsAudience {
 const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   const { currentOrganization } = useAuthServiceContext();
   const { listConnections, listIssuers, startConnection, disconnectConnection, mayWork, me } = audience;
-  const organizationId = audience.personal ? "" : currentOrganization?.id;
+  const organizationId = audience.personal ? audience.personalPractice ?? "" : currentOrganization?.id;
   // Viewer, practice and sign-in: an answer started under another of these is never shown here.
   const owner = (me ?? "") + "|" + (organizationId ?? "") + "|" + (authSessionId() ?? "") + "|" + environment.sessionPortal + "|" + window.location.origin + "|" + String(audience.personal ?? false);
   // Retired with its viewer or sign-in: nothing it started is still shown as running.
@@ -119,6 +121,9 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   const [connections, setConnections] = useState<RecordsConnection[]>([]);
   const [issuers, setIssuers] = useState<RecordsIssuer[]>([]);
   const [issuerSearch, setIssuerSearch] = useState("");
+  const [findConnectionNote, setFindConnectionNote] = useState(false);
+  const issuerSearchInput = useRef<HTMLInputElement>(null);
+  const connectionsHeading = useRef<HTMLHeadingElement>(null);
   const [catalogue, setCatalogue] = useState<CatalogueOffer>();
   // One catalogue search and the pages it has shown; only the newest search may change it.
   type Found = { term: string; providers: CataloguePage["providers"]; cursor?: string; busy: boolean; note?: string };
@@ -161,11 +166,13 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     const origin = view.state === 'signed-in' ? sessionOriginOf(view.session.tuple.accessToken) : undefined;
     if (!audience.personal || !mayWork || !me?.startsWith('Patient/') || !epoch || !origin || view.state !== 'signed-in' || view.session.tuple.expiresAt <= Date.now()) return undefined;
     return { scope: { kind: 'personal', patientId: me.slice('Patient/'.length) }, actor: me, epoch, sessionOrigin: origin,
+      ...(organizationId ? { practice: organizationId } : {}),
       portal: environment.sessionPortal, clientId: view.session.tuple.clientId, returnOrigin: window.location.origin, returnPath: audience.returnPath };
   };
   const ownedAttempts = () => { const binding = personalBinding(); return binding ? personalConnectionAttempts(binding) : []; };
   useEffect(() => {
     setConnections([]); setIssuers([]); setIssuerSearch(""); setCatalogue(undefined); setFound(undefined); setStarting(undefined); setStartError(undefined); setHandoff(undefined);
+    setFindConnectionNote(false);
     setConfirming(undefined); setSwitching(undefined); setSwitchNotes({}); showLink(undefined);
     generations.current.clear(); pendingRows.current.clear();
     const restored = ownedAttempts();
@@ -223,17 +230,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     return () => { run.current += 1; };
   }, [reload, owner]);
   const rowsList = useRef<HTMLUListElement>(null);
-  // A request made while the list reloads waits for its row; each request moves focus once, and a newer one replaces it.
   const shown = useRef<typeof audience.show>();
-  useEffect(() => {
-    if (!audience.show || shown.current === audience.show) return;
-    const id = audience.show.connectionId;
-    const row = id ? [...rowsList.current?.querySelectorAll<HTMLElement>("[data-connection]") ?? []].find((each) => each.dataset.connection === id) : undefined;
-    if (!row) return;
-    shown.current = audience.show;
-    row.scrollIntoView?.({ block: "center" });
-    (row.querySelector<HTMLElement>('[aria-label^="Connect again to "], [aria-label^="Find "]') ?? row).focus();
-  }, [audience.show, loading, connections]);
   const seenChange = useRef(audience.changed);
   useEffect(() => {
     if (audience.changed === seenChange.current) return;
@@ -245,6 +242,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     const retained = ownedAttempts().map(start => pendingAttempts.find(each => each.attemptId === start.attemptId) ?? start);
     if (audience.personal && retained.some(start => !start.issuer || start.issuer.issuerId === issuer.issuerId)) return;
     const life = lives.start();
+    setFindConnectionNote(false);
     const from = replacing ? "row:" + replacing.connectionId : offerKey(issuer);
     setStarting(from);
     setStartedFrom(from);
@@ -259,7 +257,8 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
         const binding = personalBinding();
         if (!binding) { setStarting(undefined); setStartError(NOT_KEPT); return; }
         prepared = { ...binding, schema: 2, attemptId: personalOperationId(), issuer: { ...issuer },
-          opening: owner + '#' + String(++openings.current), expiresAt: Date.now() + CONNECTION_START_LIFETIME_MS };
+          opening: owner + '#' + String(++openings.current), expiresAt: Date.now() + CONNECTION_START_LIFETIME_MS,
+          ...(replacing ? { replacesConnectionId: replacing.connectionId } : {}) };
         life.admit();
         if (!rememberConnectionStart(prepared)) { setStarting(undefined); setStartError(NOT_KEPT); return; }
         const held = prepared;
@@ -299,10 +298,22 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
       const release = (why?: string) => {
         if (prepared) releaseAttempt(prepared, why);
       };
-      // The offer this choice came from was replaced: the person chooses again from a fresh search.
-      // The server refuses it before any attempt is written, so the held start is released.
+      // The handler refuses an invalid return before reserving the attempt, so there is nothing to check.
+      if (prepared && failure instanceof HttpError && failure.status === 409 && failure.awsErrorType === undefined
+        && codeOf(failure) === "no-return-route") {
+        release(relayServerFailure(failure, NOT_STARTED)); return;
+      }
+      // The server rejects an old catalogue offer before recording an attempt, so it is safe to refresh the choice.
       if (codeOf(failure) === "catalogue-changed") {
-        release(); setStartError(CATALOGUE_CHANGED); setSearchRun(n => n + 1); return;
+        release();
+        setSearchRun(n => n + 1);
+        if (replacing?.reconnectOffer) {
+          setStartError("The health system’s sign-in details changed. Choose Connect again to try again.");
+          void reload();
+        } else {
+          setStartError(CATALOGUE_CHANGED);
+        }
+        return;
       }
       // The health system could not be reached or used: the server recorded the attempt as refused.
       // Unreachable means this request got no answer, which may be on either side: name the system without blaming it.
@@ -465,7 +476,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   };
   const returned = capturedConnectionReturn()?.start;
   const returnHeld = returned?.schema === 2 && pendingAttempts.some(start => start.attemptId === returned.attemptId);
-  const mayStartAny = mayWork && !starting && !returnHeld && !pendingAttempts.some(start => !start.issuer);
+  const mayStartAny = mayWork && !audience.earlierConnectionsOnly && !starting && !returnHeld && !pendingAttempts.some(start => !start.issuer);
   const waitingFor = (issuerId: string) => pendingAttempts.filter(start => start.issuer?.issuerId === issuerId);
   const attemptControls = (start: PersonalConnectionStart) => {
     const note = attemptNotes[start.attemptId];
@@ -510,6 +521,40 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
   const usableByMe = (issuerId: string) => connections.some((connection) => connection.issuerId === issuerId && connection.owner === me
     && connectionStateLabel(connection) === "Connected" && (connection.identity?.action ?? "none") === "none");
   const current = found && found.term === catalogueTerm ? found : undefined;
+  const reconnectOffer = (connection: RecordsConnection) => {
+    if (connection.owner !== me || !canReconnect(connection, connections)) return undefined;
+    const saved = connection.reconnectOffer;
+    return (saved?.issuerId === connection.issuerId ? saved : undefined)
+      ?? issuers.find(each => each.issuerId === connection.issuerId)
+      ?? current?.providers.find(each => each.issuerId === connection.issuerId);
+  };
+  // Recheck the saved row before opening sign-in because the connection may have changed since the read was refused.
+  useEffect(() => {
+    const request = audience.show;
+    if (!request || shown.current === request || loading) return;
+    const connection = connections.find(each => each.connectionId === request.connectionId);
+    const row = [...rowsList.current?.querySelectorAll<HTMLElement>("[data-connection]") ?? []]
+      .find(each => each.dataset.connection === request.connectionId);
+    if (!row && !request.action) return;
+    const offer = request.action === 'connect' && connection && reconnectOffer(connection);
+    const action = row?.querySelector<HTMLElement>('[aria-label^="Connect again to "], [aria-label^="Find "]');
+    shown.current = request;
+    if (offer && mayStartAny && !waitingFor(offer.issuerId).length) {
+      void connect(offer, connection);
+      return;
+    }
+    if (request.action === 'find' || (request.action === 'connect' && !offer)) {
+      setFindConnectionNote(true);
+      const searchInput = issuerSearchInput.current;
+      if (searchInput && connection?.environmentLabel) setIssuerSearch(connection.environmentLabel.split(" / ")[0]);
+      const destination = searchInput ?? connectionsHeading.current;
+      destination?.scrollIntoView?.({ block: "center" });
+      destination?.focus();
+      return;
+    }
+    row?.scrollIntoView?.({ block: "center" });
+    (action ?? row)?.focus();
+  });
   const searching = catalogueTerm.length >= 2 && (!current || current.busy);
   const matched = [...shownIssuers, ...(current?.providers ?? []).filter(p => !shownIssuers.some(shown => offerKey(shown) === offerKey(p)))];
   // A sign-in that serves any practice follows the matches as a way in when none of its practices was found.
@@ -523,11 +568,13 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
     </Alert>
   );
 
+  if (audience.earlierConnectionsOnly && !loading && !error && !connections.length) return null;
+
   return (
     <div>
       <div className="records-head">
         <div className="min-w-0">
-          <h1 className="ak-page-title">{audience.title}</h1>
+          <h1 ref={connectionsHeading} tabIndex={-1} className="ak-page-title">{audience.title}</h1>
           <p className="ak-page-title__sub">{audience.sub}</p>
         </div>
         {audience.aside}
@@ -535,6 +582,11 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
 
       <div className="ak-page-body">
         {!mayWork && <p className="records-note">{audience.refusal}</p>}
+        {mayWork && findConnectionNote && <p className="records-note" role="status">
+          {audience.searchIssuers && (issuers.length > 0 || offersCatalogue)
+            ? 'Find your health system to connect again, or choose one that is already connected.'
+            : 'Choose a connected health system to bring in records.'}
+        </p>}
 
         {mayWork && error && !loading && (
           <Alert variant="destructive">
@@ -548,14 +600,14 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
 
         {mayWork && !loading && !error && (
           <>
-            {issuers.length === 0 && !offersCatalogue && <p className="records-note">{audience.noIssuers}</p>}
-            {(issuers.length > 0 || offersCatalogue) && (
+            {!audience.earlierConnectionsOnly && issuers.length === 0 && !offersCatalogue && <p className="records-note">{audience.noIssuers}</p>}
+            {!audience.earlierConnectionsOnly && (issuers.length > 0 || offersCatalogue) && (
               <>
                 {audience.searchIssuers && (
                   <div role="search" aria-label="Find a health system" className="records-form mb-3">
                     <label className="records-field" htmlFor="records-issuer-search">
                       Find your practice or health system
-                      <Input id="records-issuer-search" type="search" value={issuerSearch} placeholder="Search by name"
+                      <Input ref={issuerSearchInput} id="records-issuer-search" type="search" value={issuerSearch} placeholder="Search by name"
                         onChange={event => setIssuerSearch(event.target.value)} />
                     </label>
                     {issuerSearch && <Button type="button" className="btn btn-blue-ghost justify-self-start" onClick={() => setIssuerSearch("")}>Clear search</Button>}
@@ -639,10 +691,8 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                   const staleLink = connection.status === "connected" && connection.identity?.action === "reconnect";
                   const recovery = replaced ? REPLACED_IN_USE : staleLink ? STALE_LINK : connectionRecoveryWords(connection);
                   // Connect again is the owner's, through the registration the row was made with while it is still offered.
-                  const mayAgain = (connection.status === "needs-reconnect" || staleLink) && connection.owner === me && !replaced;
-                  // A directory provider is offered only by a search, so it is connected again from the page that found it.
-                  const again = mayAgain ? issuers.find((each) => each.issuerId === connection.issuerId)
-                    ?? current?.providers.find((each) => each.issuerId === connection.issuerId) : undefined;
+                  const mayAgain = connection.owner === me && canReconnect(connection, connections);
+                  const again = reconnectOffer(connection);
                   const findAgain = mayAgain && !again && offersCatalogue && catalogue === "available" && /^epic-[0-9a-f]{24}$/.test(connection.issuerId ?? "");
                   const mayLink = Boolean(audience.confirmLink) && connection.status === "connected" && connection.identity?.action === "confirm" && connection.owner === me;
                   const link = linking?.connectionId === connection.connectionId ? linking : undefined;
@@ -671,7 +721,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                           <Button className="btn btn-blue-ghost" disabled={loading} onClick={() => void reload()}>Check again</Button>
                         </span>
                       )}
-                      {again && (
+                      {!audience.earlierConnectionsOnly && again && (
                         <span className="records-row__meta">
                           <Button className="btn btn-blue" disabled={!mayStartAny || waitingFor(again.issuerId).length > 0} aria-label={"Connect again to " + systemName(connection)}
                             onClick={() => void connect(again, connection)}>
@@ -680,7 +730,7 @@ const ConnectionsScreen = ({ audience }: { audience: ConnectionsAudience }) => {
                         </span>
                       )}
                       {errorRow === "row:" + connection.connectionId && startAlert}
-                      {findAgain && (
+                      {!audience.earlierConnectionsOnly && findAgain && (
                         <span className="records-row__meta">
                           <Button type="button" className="btn btn-blue-ghost" aria-label={"Find " + systemName(connection) + " to connect again"}
                             onClick={() => setIssuerSearch(connection.environmentLabel.split(" / ")[0] ?? connection.environmentLabel)}>

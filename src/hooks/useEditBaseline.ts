@@ -56,7 +56,7 @@ interface EditBaselineOptions<T, D> {
  * record. A dirty one is never refilled and its basis never moves: a newer version arriving marks the opening
  * `stale`, and nothing more is saved from it. A refused save, an out-of-date page or an unconfirmed result does the
  * same. The way on is Reload record - `open` from an authoritative read, which discards the draft (the page says so
- * first) - or leaving. Nothing is merged, compared or retried.
+ * first) - or leaving. An outside arrival never merges with the draft.
  *
  * Arrivals only move forward: an older read or broadcast never displaces a newer one. While a save is under way they
  * wait for its answer, so this form's own write coming back is not taken for someone else's. Each save holds a
@@ -83,14 +83,14 @@ export const useEditBaseline = <T extends Versioned, D = unknown>({ formOf, read
     }, [read, formOf]);
 
     /** A new opening: the form is filled from `record`, and any save still under way ends nothing here. */
-    const open = useCallback((record: T) => {
+    const open = useCallback((record: T, draft?: D) => {
         openingRef.current = record;
         if (!newestRef.current || newerThan(record, newestRef.current)) newestRef.current = record;
         saving.current = undefined;
         waiting.current = undefined;
         setOpening(record);
         setStale(undefined);
-        write(formOf(record));
+        write(draft ?? formOf(record));
         onFill?.(record);
     }, [formOf, write, onFill, setStale]);
 
@@ -135,15 +135,17 @@ export const useEditBaseline = <T extends Versioned, D = unknown>({ formOf, read
         return saves.current;
     }, []);
 
-    /** `saved`: what the save wrote, now the opening. Without it the save did not land. Nothing, once superseded. */
-    const endSave = useCallback((token: number, saved?: T) => {
+    /** A confirmed save becomes the opening. The caller can retain a draft when only part of the form was saved. */
+    const endSave = useCallback((token: number, saved?: T, restoreDraft?: (draft: D, savedForm: D) => D) => {
         if (saving.current !== token) return;
         saving.current = undefined;
         const arrived = waiting.current;
         waiting.current = undefined;
-        if (saved && !olderThan(saved, newestRef.current)) open(saved);
+        if (saved && !olderThan(saved, newestRef.current)) {
+            open(saved, restoreDraft?.(read(), formOf(saved)));
+        }
         if (arrived) arrive(arrived);
-    }, [arrive, open]);
+    }, [arrive, formOf, open, read]);
 
     return {
         opening,

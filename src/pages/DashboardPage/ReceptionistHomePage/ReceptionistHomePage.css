@@ -1123,6 +1123,14 @@
   letter-spacing: 0.02em;
 }
 
+/* A late-alert hint takes a second line in the detail cell; each line clips on its own. */
+#akashic-health-records-patient-portal-root .ahr-fd-row__detail-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
 /* The deck's no-consent row: a danger frame and a danger detail line. */
 #akashic-health-records-patient-portal-root .ahr-fd-row--flagged .ahr-fd-row__detail { color: var(--danger); }
 
@@ -1134,10 +1142,16 @@
 
 #akashic-health-records-patient-portal-root .ahr-fd-row--late .ahr-fd-row__age { color: var(--danger); }
 
+/* A long status wraps inside its column instead of spilling over the elapsed time or the name. */
+#akashic-health-records-patient-portal-root .ahr-fd-row__state { white-space: normal; }
+
+/* A two-line row is held at one height, the one the queue budget counts it at. */
+#akashic-health-records-patient-portal-root .ahr-fd-row--tall { min-height: var(--ahr-fd-row-tall-h, 48px); }
+
 /* A phone stacks the row: time, name and state on one line, detail and elapsed under it, each row a
    white strip, two visible per queue before the queue scrolls. */
 @media (max-width: 640px) {
-  #akashic-health-records-patient-portal-root .ahr-fd-zone { --ahr-fd-row-h: 66px; }
+  #akashic-health-records-patient-portal-root .ahr-fd-zone { --ahr-fd-row-h: 66px; --ahr-fd-row-tall-h: 66px; }
   #akashic-health-records-patient-portal-root .ahr-fd-row {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "time name state" "detail detail age";
@@ -1152,7 +1166,7 @@
   #akashic-health-records-patient-portal-root .ahr-fd-row__name { grid-area: name; font-size: 13px; }
   #akashic-health-records-patient-portal-root .ahr-fd-row__mark { display: none; }
   #akashic-health-records-patient-portal-root .ahr-fd-row__detail { grid-area: detail; }
-  #akashic-health-records-patient-portal-root .ahr-fd-row__state { grid-area: state; font-size: 11.5px; }
+  #akashic-health-records-patient-portal-root .ahr-fd-row__state { grid-area: state; max-width: 110px; font-size: 11.5px; }
   #akashic-health-records-patient-portal-root .ahr-fd-row__age { grid-area: age; }
 }
 
@@ -1160,6 +1174,11 @@
 #akashic-health-records-patient-portal-root .ahr-late-toast {
   box-sizing: border-box;
   font-family: inherit;
+}
+
+#akashic-health-records-patient-portal-root .ahr-fd-late-notices .ahr-late-toast {
+  width: 100%;
+  box-shadow: none;
 }
 
 #akashic-health-records-patient-portal-root .ahr-late-toast__title,

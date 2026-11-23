@@ -29,6 +29,9 @@
   color: var(--ink-muted);
 }
 @media (max-width: 767px) {
+  #akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table td.billing-fee-schedule__empty-kind {
+    display: none;
+  }
   #akashic-health-records-patient-portal-root .billing-fee-schedule .ak-table thead {
     display: none;
   }

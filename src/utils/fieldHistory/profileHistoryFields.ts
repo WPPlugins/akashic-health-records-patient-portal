@@ -1,4 +1,5 @@
 import type { Address, Patient } from 'fhir/r4';
+import { codedAnswerLabel } from '../codedAnswerLabel';
 import type { IValueSet } from '../../services/ValueSetService';
 import { readDemographics } from '../../components/FhirPatientDisplay/demographics';
 import { telecomSlots, telecomUseSlots } from '../../components/FhirPatientDisplay/telecomSlots';
@@ -59,8 +60,23 @@ const emailHistory = (patient: Patient): string[] | undefined => {
 };
 
 // An empty answer is absent, so a cleared list and a never-given one read alike as "(not set)".
+// Worded as the profile words them, so one saved answer reads the same in both places.
 const displays = (items: IValueSet[]): string[] | undefined =>
-  items.length ? items.map((item) => item.display || item.code) : undefined;
+  items.length ? items.map((item) => codedAnswerLabel(item) || item.code) : undefined;
+
+// Two codings can share a plain label (an imported "Not sure" and the standard one), so a change is judged by
+// the coding itself as well as its words.
+const codings = (items: IValueSet[]): string[] | undefined =>
+  items.length ? items.map((item) => [item.system, item.code, codedAnswerLabel(item) || item.code].join('|')) : undefined;
+
+const IDENTITIES: Record<string, (patient: Patient) => unknown> = {
+  [PROFILE_HISTORY.languages]: (patient) => codings(readDemographics(patient).languages),
+  [PROFILE_HISTORY.races]: (patient) => codings(readDemographics(patient).races),
+  [PROFILE_HISTORY.detailedRaces]: (patient) => codings(readDemographics(patient).detailedRaces),
+  [PROFILE_HISTORY.ethnicities]: (patient) => codings(readDemographics(patient).ethnicities),
+  [PROFILE_HISTORY.detailedEthnicities]: (patient) => codings(readDemographics(patient).detailedEthnicities),
+  [PROFILE_HISTORY.tribes]: (patient) => codings(readDemographics(patient).tribes),
+};
 
 const preferredLanguage = (patient: Patient): string | undefined => {
   const entries = patient.communication ?? [];
@@ -87,6 +103,13 @@ const READERS: Record<string, (patient: Patient) => unknown> = {
   [PROFILE_HISTORY.phone]: phoneHistory,
   [PROFILE_HISTORY.email]: emailHistory,
 };
+
+/** What decides whether a version changed the field: the saved codings for coded answers, else the shown value. */
+export function readFieldIdentity(resource: unknown, path: string): string {
+  const identity = IDENTITIES[path];
+  if (identity) return JSON.stringify(resource && typeof resource === 'object' ? identity(resource as Patient) : undefined);
+  return JSON.stringify(readFieldValue(resource, path));
+}
 
 /** One version's value for a history binding: a profile meaning, or a plain path into the resource. */
 export function readFieldValue(resource: unknown, path: string): unknown {

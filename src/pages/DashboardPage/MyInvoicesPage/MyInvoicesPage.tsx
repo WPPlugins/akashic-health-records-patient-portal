@@ -1,4 +1,6 @@
 import PatientInvoiceList from '../BillingPage/PatientInvoiceList.tsx';
+import { useAuthServiceContext } from '../../../services/AuthService';
+import { caregiverRecordSubject } from '../../../utils/caregiverRecordSubject';
 
 // My Invoices - the patient's own billing surface, as a STANDALONE page.
 //
@@ -16,15 +18,21 @@ import PatientInvoiceList from '../BillingPage/PatientInvoiceList.tsx';
 // canManage={false} keeps it read-only (no New Invoice / status actions); patientPay enables the
 // portal-only "Pay now" button and the return-from-redirect poll. That pairing is deliberate and
 // belongs ONLY to this mount - the staff view of the same list must never get Pay now.
-const MyInvoicesPage = () => (
-    <div>
-        <div className="ahr-bills-head">
-            <h1 className="ak-page-title ahr-bills-title">Bills &amp; payments</h1>
-            <p className="ak-page-title__sub ahr-bills-sub">Bills from the practices involved in your care.</p>
-        </div>
+const MyInvoicesPage = () => {
+    const { actingAs } = useAuthServiceContext();
+    const subject = caregiverRecordSubject(actingAs);
+    return (
+        <div>
+            <div className="ahr-bills-head">
+                <h1 className="ak-page-title ahr-bills-title">Bills &amp; payments</h1>
+                <p className="ak-page-title__sub ahr-bills-sub">
+                    {subject ? `Bills from practices that care for ${subject}.` : "Bills from the practices involved in your care."}
+                </p>
+            </div>
 
-        <PatientInvoiceList canManage={false} patientPay={true} />
-    </div>
-);
+            <PatientInvoiceList canManage={false} patientPay={true} />
+        </div>
+    );
+};
 
 export default MyInvoicesPage;

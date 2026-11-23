@@ -1,6 +1,6 @@
 import { isAsOfIncomplete } from '../utils/searchTruncation';
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { usePatientServiceContext, useRelatedPersonServiceContext } from '../services';
+import { useAuthServiceContext, usePatientServiceContext, useRelatedPersonServiceContext } from '../services';
 
 import { describeFetchFailure, isRefusedRead } from '../utils/fetchFailureMessage';
 import { patientCacheGuard } from '../utils/cacheOwner';
@@ -10,6 +10,7 @@ interface UseFhirRelatedPersonsOptions {
     autoLoad?: boolean;
     errorMessage?: string;
     forceReload?: boolean;
+    refreshOnEntry?: boolean;
 }
 
 interface UseFhirRelatedPersonsReturn {
@@ -29,10 +30,14 @@ export const useFhirRelatedPersons = (options: UseFhirRelatedPersonsOptions = {}
     const {
         autoLoad = true,
         errorMessage = "Failed to load related persons",
-        forceReload = false
+        forceReload = false,
+        refreshOnEntry = false,
     } = options;
 
     const { patientState } = usePatientServiceContext();
+    const { actingAs, currentUser } = useAuthServiceContext();
+    const expectedPatientId = actingAs?.subjectPatientId ?? (currentUser?.fhir?.resourceType === 'Patient' ? currentUser.fhir.id : undefined);
+    const patient = expectedPatientId && patientState?.id !== expectedPatientId ? undefined : patientState;
     const {
         cachedForPatientId,
         fetchRelatedPersonsWithPolling,
@@ -43,41 +48,45 @@ export const useFhirRelatedPersons = (options: UseFhirRelatedPersonsOptions = {}
     // What a read settles belongs to that read: its scope's lifetime and only the newest read asked in it. Every
     // change of viewer, practice or patient starts a new lifetime as it renders, so A, B, A is never the first A.
     const latest = useRef(0);
-    const scopeKey = `${viewerEpoch()}|${patientState?.id ?? ''}`;
+    const scopeKey = `${viewerEpoch()}|${patient?.id ?? ''}`;
     const scope = useRef({ key: scopeKey, lifetime: 0 });
     if (scope.current.key !== scopeKey) scope.current = { key: scopeKey, lifetime: scope.current.lifetime + 1 };
     const lifetimeNow = scope.current.lifetime;
+    const refreshedLifetime = useRef<number>();
+    const entryLifetime = autoLoad && refreshOnEntry && patient?.id ? lifetimeNow : undefined;
     const [pending, setPending] = useState<{ lifetime: number; generation: number } | undefined>();
     const [settled, setSettled] = useState<{ lifetime: number; error: string; refused: boolean } | undefined>();
     const loading = pending?.lifetime === lifetimeNow;
     const error = settled?.lifetime === lifetimeNow ? settled.error : undefined;
     const refused = settled?.lifetime === lifetimeNow && settled.refused;
 
-    const loadRelatedPersons = useCallback(async () => {
-        if (!patientState) {
+    const loadRelatedPersons = useCallback(async (fresh = false) => {
+        if (!patient) {
             return;
         }
         // Owned by the render that made it: a callback kept past any change of patient, viewer or practice, even
         // one that came back, reads nothing for the scope on screen now.
         const key = scopeKey;
         const lifetime = lifetimeNow;
-        if (scope.current.lifetime !== lifetime || `${viewerEpoch()}|${patientState.id ?? ''}` !== key) return;
+        if (scope.current.lifetime !== lifetime || `${viewerEpoch()}|${patient.id ?? ''}` !== key) return;
 
         const generation = ++latest.current;
         const current = () => generation === latest.current && scope.current.lifetime === lifetime
-            && `${viewerEpoch()}|${patientState.id ?? ''}` === key;
+            && `${viewerEpoch()}|${patient.id ?? ''}` === key;
         setPending({ lifetime, generation });
         setSettled(undefined);
 
         try {
-            await fetchRelatedPersonsWithPolling(patientState);
+            if (fresh === true) await fetchRelatedPersonsWithPolling(patient, true);
+            else await fetchRelatedPersonsWithPolling(patient);
         } catch (err) {
+            if (!current() || (err instanceof DOMException && err.name === 'AbortError')) return;
             console.error('Failed to load related persons:', err);
-            if (current()) setSettled({ lifetime, error: describeFetchFailure(err, errorMessage), refused: isRefusedRead(err) });
+            setSettled({ lifetime, error: describeFetchFailure(err, errorMessage), refused: isRefusedRead(err) });
         } finally {
             if (generation === latest.current) setPending(undefined);
         }
-    }, [patientState, fetchRelatedPersonsWithPolling, errorMessage, scopeKey, lifetimeNow]);
+    }, [patient, fetchRelatedPersonsWithPolling, errorMessage, scopeKey, lifetimeNow]);
 
     const clearError = useCallback(() => {
         setSettled(undefined);
@@ -85,22 +94,25 @@ export const useFhirRelatedPersons = (options: UseFhirRelatedPersonsOptions = {}
 
     useEffect(() => {
         if (!autoLoad) return;
-        if (!patientState) return;
+        if (!patient) return;
 
         // A bundle belonging to SOMEBODY ELSE is not a reason not to ask. This used to fire only when
         // there was no bundle at all, so moving between two charts left the previous patient's list in
         // place, with no request and nothing on screen to say it was not theirs.
         // NOT a refetch on every navigation: same patient, bundle loaded, no request.
-        if (!relatedPersonsBundle || cachedForPatientId !== patientState.id || forceReload) {
-            loadRelatedPersons();
+        const fresh = entryLifetime !== undefined && refreshedLifetime.current !== entryLifetime;
+        if (fresh) refreshedLifetime.current = entryLifetime;
+        if (fresh || !relatedPersonsBundle || cachedForPatientId !== patient.id || forceReload) {
+            void loadRelatedPersons(fresh);
         }
-    }, [autoLoad, patientState, relatedPersonsBundle, cachedForPatientId, forceReload, loadRelatedPersons]);
+    }, [autoLoad, patient, relatedPersonsBundle, cachedForPatientId, forceReload, entryLifetime, loadRelatedPersons]);
 
     // The cache outlives a change of patient: hand out only the patient asked about.
-    const guard = patientCacheGuard(cachedForPatientId, patientState?.id);
+    const guard = patientCacheGuard(cachedForPatientId, patient?.id);
+    const needsEntryRefresh = entryLifetime !== undefined && refreshedLifetime.current !== entryLifetime;
 
     return {
-        loading: guard.loading(loading, Boolean(error)),
+        loading: guard.loading(loading || needsEntryRefresh, Boolean(error)),
         error,
         refused,
         loadRelatedPersons,

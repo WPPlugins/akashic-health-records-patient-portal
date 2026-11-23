@@ -1,5 +1,6 @@
 import { RECORD_FIELD_CATALOGUE } from './recordFieldCatalogue.generated';
 import type { ProposalKind } from './recordProposals';
+import type { DiagnosticOrderKind } from './diagnosticOrderQueue';
 
 /**
  * The search that resolves to THINGS rather than to kinds.
@@ -27,6 +28,7 @@ export interface RecordThing {
     kind: ProposalKind;
     code?: string;
     system?: string;
+    orderKind?: DiagnosticOrderKind;
 }
 
 /**
@@ -56,7 +58,8 @@ export const SEARCHABLE_THING_KINDS: readonly ProposalKind[] = ['medication', 'c
  * display alone would put the clinician back where free text left them - words that look coded.
  */
 export const seedForThing = (thing: RecordThing): Record<string, unknown> => {
-    const field = PRIMARY_FIELD[thing.kind];
+    if (thing.kind === 'labOrder' && !thing.orderKind) return { testSearch: thing.label };
+    const field = thing.kind === 'labOrder' ? 'code' : PRIMARY_FIELD[thing.kind];
     if (!field) return {};
 
     return {
@@ -65,6 +68,7 @@ export const seedForThing = (thing: RecordThing): Record<string, unknown> => {
             ...(thing.code ? { code: thing.code } : {}),
             ...(thing.system ? { system: thing.system } : {}),
         },
+        ...(thing.kind === 'labOrder' && thing.orderKind ? { orderKind: thing.orderKind } : {}),
     };
 };
 

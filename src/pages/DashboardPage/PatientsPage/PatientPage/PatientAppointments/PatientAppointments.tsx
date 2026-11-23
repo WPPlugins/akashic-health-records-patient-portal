@@ -1,6 +1,7 @@
 import { Appointment } from "fhir/r4";
 import { statusLabel } from "../../../../../utils/fhirStatusVocabulary";
-import { bookingReasonOf, pastAppointmentBand } from '../../../../../utils/pastAppointmentBand';
+import { bookingReasonOf, pastAppointmentBand, visitBand } from '../../../../../utils/pastAppointmentBand';
+import { useVisitLookup } from '../../../../../hooks/useVisitRecords';
 import {
   useAppointmentServiceContext,
   useAuthServiceContext,
@@ -12,7 +13,7 @@ import {
   useFhirAppointmentTargetedBroadcast,
   useFhirTasks,
 } from "../../../../../hooks";
-import { usePortalClinicians } from "../../../../../hooks/usePracticeClinicians";
+import { useAppointmentClinicians } from "../../../../../hooks/useAppointmentClinicians";
 import {
   Clock4,
   House,
@@ -31,9 +32,9 @@ import {
   DialogTitle,
 } from "../../../../../components/ui/dialog";
 import { Skeleton } from "../../../../../components/ui/skeleton";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { categorizePatientAppointments, isAppointmentHappeningNow } from "../../../../../utils/patientAppointmentCategorization";
-import { getAppointmentLocationName } from "../../../../../utils/appointmentLocation";
+import { APPOINTMENT_LOCATION_CHECKING, APPOINTMENT_LOCATION_NOT_LISTED, getAppointmentLocationName } from "../../../../../utils/appointmentLocation";
 import {
   appointmentTaskSummary,
   tasksByAppointmentId,
@@ -47,12 +48,14 @@ import {
 } from "../../../../../utils/appointmentDirections.ts";
 import { isVirtualLocation } from "../../../../../utils/roomLocation";
 import { isOrglessPatientsHost } from "../../../../../utils/hostedMount";
-import { VideoVisitJoinNotice } from "../../../../../components/appointments/VideoVisitJoinNotice";
+import { VideoVisitJoinNotice, timeOf } from "../../../../../components/appointments/VideoVisitJoinNotice";
 import { useFhirLocations } from "../../../../../hooks";
 import ReceptionistBookAppointment from "../../../ReceptionistHomePage/ReceptionistBookAppointment";
 import { appointmentSubjectLine } from '../../../../../utils/appointmentSubject';
 import { appointmentPatientId, resolveAppointmentPractitionerLabel } from '../../../../../utils/appointmentParticipants.ts';
 import RecordAuthorizationDialog from '../../../../../components/RecordAuthorizationDialog/RecordAuthorizationDialog.tsx';
+import { orgAgreementName } from '../../../../../components/OrgAgreements/orgAgreements';
+import { RECORDS_INSTRUMENT } from '../../../../../config/consentInstruments';
 import {
   isAwaitingPractice,
   AWAITING_PRACTICE_LABEL,
@@ -67,7 +70,9 @@ import { getFhirPhotoUrl } from "../../../../../utils/fhirPhoto";
 import { viewerZoneLabelFor } from "../../../../../utils/practiceTimezone";
 import { useAppointmentPractices } from "../../../../../hooks/useAppointmentPractices";
 import { useAppointmentSites } from "../../../../../hooks/useAppointmentSites";
-import { appointmentIsAtPractice, appointmentPracticeId } from "../../../../../utils/appointmentPractice";
+import { useMyProxies } from "../../../../../hooks/useMyProxies";
+import { mayBookAsProxy } from "../../../../../utils/proxyFormAuthority";
+import { appointmentOwningPracticeId, appointmentPracticeId } from "../../../../../utils/appointmentPractice";
 import {
   appointmentDetailDate,
   appointmentDetailTime,
@@ -93,7 +98,18 @@ const PractitionerMark = ({ name, photo }: { name: string; photo?: import("fhir/
 
 // `isRoot` marks the patient's own page; the list and panel read the viewer instead.
 const PatientAppointments = (_props: { isRoot?: boolean }) => {
-  const { userRole, USER_ROLES, actingAs, wpOrganization } = useAuthServiceContext();
+  const { userRole, USER_ROLES, currentUser, actingAs, wpOrganization } = useAuthServiceContext();
+  const { proxies, listAnswered, latestUnconfirmed, error: grantError, refetch: refetchGrant } =
+    useMyProxies({ enabled: Boolean(actingAs && !actingAs.scope) });
+  const grant = actingAs && proxies.find(link =>
+    link.relatedPersonId === actingAs.relatedPersonId && link.subjectPatientId === actingAs.subjectPatientId);
+  const visitAccess = !actingAs ? 'allowed'
+    : actingAs.scope ? 'denied'
+    : grantError || latestUnconfirmed ? 'unavailable'
+    : !listAnswered ? 'checking'
+    : grant ? 'allowed' : 'denied';
+  const actingTier = grant?.careTier;
+  const canCancel = !actingAs || (visitAccess === 'allowed' && actingTier !== undefined && mayBookAsProxy(actingTier));
 
   // Mounted as the staff chart and as the patient's own list: gate on the viewer, never on `isRoot`.
   const viewerIsPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
@@ -103,42 +119,65 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
     : viewerIsPatient ? { kind: "self" } : { kind: "staff" };
   // Booking is practice-bound; the org-less patients address has no practice, so it offers none.
   const offersBooking = !isOrglessPatientsHost();
-  const { setAppointmentsList } = useAppointmentServiceContext();
-  const { loading, error, answered, listIsThisPatients, loadAppointments, appointmentsList } = useFhirAppointments();
+  const { patientState } = usePatientServiceContext();
+  const ownPatient = userRole === USER_ROLES.PATIENT;
+  const expectedPatientId = actingAs?.subjectPatientId ?? (ownPatient ? currentUser?.fhir?.id : undefined);
+  // After Exit, patientState can still hold the former subject until the account's own record is loaded.
+  const subjectReady = (actingAs || ownPatient) ? Boolean(expectedPatientId && patientState?.id === expectedPatientId) : true;
+  const canRead = subjectReady && visitAccess === 'allowed';
+  const { rereadAfterAbsence, setAppointmentsList } = useAppointmentServiceContext();
+  // A visit may have changed while the patient was on another page.
+  useEffect(() => {
+    if (viewerIsPatient && canRead) rereadAfterAbsence(true);
+  }, [viewerIsPatient, canRead, rereadAfterAbsence]);
+  const { loading, error, answered, listIsThisPatients, loadAppointments, appointmentsList, showingConfirmedCancellation } = useFhirAppointments({ autoLoad: canRead });
   // The patient whose chart this is - only once the list on screen is theirs, so a booking never starts
   // on the previous chart's patient while this one loads.
-  const { patientState } = usePatientServiceContext();
-  const chartPatient = listIsThisPatients ? patientState : undefined;
+  const chartPatient = canRead && listIsThisPatients ? patientState : undefined;
   // Loaded once here rather than per open panel.
   const { locationsList } = useFhirLocations();
-  const practitionersList = usePortalClinicians();
-  const { tasksList } = useFhirTasks();
+  const { tasksList } = useFhirTasks({ autoLoad: canRead });
   const { openBookAppointment } = useBookAppointmentDialog();
   const [showBookingModal, setShowBookingModal] = useState(false);
   // An id resolved against the current list, so a list that no longer holds it closes the panel.
   const [selectedId, setSelectedId] = useState<string | undefined>();
+  useEffect(() => { setSelectedId(undefined); }, [expectedPatientId, actingAs?.relatedPersonId, canRead]);
 
   // A cached list may be another chart's: nothing is shown or called empty until this patient's answers.
   const shownAppointments = useMemo(
-    () => (listIsThisPatients ? appointmentsList ?? [] : []),
-    [appointmentsList, listIsThisPatients],
+    () => (canRead && listIsThisPatients ? appointmentsList ?? [] : []),
+    [appointmentsList, canRead, listIsThisPatients],
   );
+  const { practitioners: practitionersList, legacyClinicians } = useAppointmentClinicians(shownAppointments, locationsList ?? []);
 
   // A patient's own bookings at other practices bring their sites; a staff chart reads only its own.
   const practiceIdOf = useCallback(
-    (appointment: Appointment) => appointmentPracticeId(appointment, practitionersList ?? [], locationsList ?? []),
-    [practitionersList, locationsList],
+    (appointment: Appointment) => appointmentPracticeId(appointment, practitionersList ?? [], locationsList ?? [], legacyClinicians),
+    [practitionersList, locationsList, legacyClinicians],
   );
-  const sites = useAppointmentSites(viewerIsPatient ? shownAppointments : NO_APPOINTMENTS, locationsList ?? [], practiceIdOf);
+  const { sites, pendingLocationIds } = useAppointmentSites(viewerIsPatient ? shownAppointments : NO_APPOINTMENTS, locationsList ?? [], practiceIdOf);
 
   const practiceOf = useAppointmentPractices(shownAppointments, practitionersList ?? [], sites, {
     readPatientPractices: viewerIsPatient,
+    legacyClinicians,
   });
 
+  // What the visit record says once care is recorded, so this list agrees with the desk and the clinician:
+  // its grouping, its words and "Happening now" all read it.
+  const visitOf = useVisitLookup(shownAppointments);
   const categorizedAppointments = useMemo(
-    () => categorizePatientAppointments(shownAppointments),
-    [shownAppointments],
+    () => categorizePatientAppointments(shownAppointments, undefined, visitOf),
+    [shownAppointments, visitOf],
   );
+  // Whether this practice has an upcoming visit: booked, none (every visit is known to be elsewhere), or unknown.
+  const currentPracticeId = wpOrganization?.current?.id;
+  const bookHere = useMemo((): "booked" | "none" | "unknown" => {
+    if (!currentPracticeId) return "booked";
+    const practices = categorizedAppointments.upcoming.map((appointment) => appointmentOwningPracticeId(appointment) ?? practiceIdOf(appointment));
+    if (practices.includes(currentPracticeId)) return "booked";
+    return practices.includes(undefined) ? "unknown" : "none";
+  }, [categorizedAppointments.upcoming, currentPracticeId, practiceIdOf]);
+  const visitLine = (appointment: Appointment) => visitBand(appointment.status, visitOf(appointment), !viewerIsPatient);
 
   const selectedAppointment = selectedId
     ? shownAppointments.find((appointment) => appointment.id === selectedId)
@@ -226,9 +265,8 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
   const getAppointmentType = (appointment: Appointment): string =>
     appointmentSubjectLine(appointment);
 
-  // The appointment's own Location, falling back to its own practice for one that names none.
   const getLocationName = (appointment: Appointment): string =>
-    getAppointmentLocationName(appointment, practiceOf(appointment).organization?.name);
+    getAppointmentLocationName(appointment, viewerIsPatient ? undefined : practiceOf(appointment).organization?.name, sites);
 
   // One answer for the glyph and the join sentence; the building when the Location is not loaded.
   const isVideoVisit = (appointment: Appointment): boolean => {
@@ -251,16 +289,28 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
   const getLocationAddress = (appointment: Appointment): string | undefined => {
     const locationId = appointmentLocationId(appointment);
     if (!locationId) return undefined;
-    return formatLocationAddress(
-      sites.find((candidate) => candidate.id === locationId),
-    );
+    const location = sites.find((candidate) => candidate.id === locationId);
+    return location && !isVirtualLocation(location) ? formatLocationAddress(location) : undefined;
   };
 
-  // The row says where, as the deck draws it: "Video visit", else the street address, else the place.
-  const getRowWhere = (appointment: Appointment): string =>
-    isVideoVisit(appointment)
-      ? "Video visit"
-      : getLocationAddress(appointment) || getLocationName(appointment);
+  // The booked site's own name, from its record or the booking; never the practice standing in for it.
+  const getSiteName = (appointment: Appointment): string => {
+    const locationId = appointmentLocationId(appointment);
+    const site = locationId ? sites.find((candidate) => candidate.id === locationId) : undefined;
+    return site?.name?.trim() || getAppointmentLocationName(appointment, undefined);
+  };
+
+  // The row says where: "Video visit", else the site's name with its street address, else whichever is known.
+  // The two are separate pieces so a long clinic name wraps rather than hiding the address on a phone.
+  const getRowWhere = (appointment: Appointment): { site?: string; place: string } => {
+    if (isVideoVisit(appointment)) return { place: "Video visit" };
+    const address = getLocationAddress(appointment);
+    const name = getSiteName(appointment);
+    if (name && address && name !== address) return { site: name, place: address };
+    const checking = pendingLocationIds.has(appointmentLocationId(appointment) ?? "");
+    return { place: address || name || getLocationName(appointment)
+      || (checking ? APPOINTMENT_LOCATION_CHECKING : APPOINTMENT_LOCATION_NOT_LISTED) };
+  };
 
   const zoneLabelFor = (appointment: Appointment) =>
     appointment.start ? viewerZoneLabelFor(new Date(appointment.start), practiceOf(appointment).zone) : null;
@@ -279,10 +329,14 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
     const summary = upcoming
       ? appointmentTaskSummary(appointment.id ? tasksByAppointment.get(appointment.id) : undefined)
       : undefined;
-    const happening = upcoming && isAppointmentHappeningNow(appointment);
+    // A request the practice has not confirmed is never "happening now", whatever the clock says.
+    const happening = upcoming && !isAwaitingPractice(appointment) && isAppointmentHappeningNow(appointment, undefined, visitOf);
     // A cancelled visit listed under Past can still have a future date; "in 5 days" there misleads.
     const laterButOver = !upcoming && !!appointment.start && new Date(appointment.start).getTime() > Date.now();
     const relative = happening ? "Happening now" : laterButOver ? "" : appointmentRelativeDay(appointment.start);
+    const note = visitLine(appointment)
+      ?? (appointment.status === "cancelled" || appointment.status === "noshow" ? pastAppointmentBand(appointment.status) : undefined)
+      ?? (!upcoming && isAwaitingPractice(appointment) ? "Request was not confirmed" : undefined);
     return (
       <div
         role="button"
@@ -314,16 +368,17 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
             </span>
             <span className="ahr-appt-where">
               <LocationGlyph appointment={appointment} />
-              <span className="ahr-appt-where-text">{getRowWhere(appointment)}</span>
+              <span className="ahr-appt-where-text">
+                {getRowWhere(appointment).site && <span className="ahr-appt-where-site">{getRowWhere(appointment).site}</span>}
+                <span className="ahr-appt-where-place">{getRowWhere(appointment).place}</span>
+              </span>
             </span>
           </span>
           {/* The row says the practice has not agreed yet; a patient reads it without opening it. */}
           {upcoming && isAwaitingPractice(appointment) && (
             <span className="ahr-appt-note ahr-appt-note--open">{AWAITING_PRACTICE_LABEL}</span>
           )}
-          {(appointment.status === "cancelled" || appointment.status === "noshow") && (
-            <span className="ahr-appt-note">{pastAppointmentBand(appointment.status)}</span>
-          )}
+          {note && <span className="ahr-appt-note">{note}</span>}
           {/* Absent means no tasks were assigned, a different fact from all complete. */}
           {summary && (
             <span className={`ahr-appt-note ${summary.done === summary.total ? "" : "ahr-appt-note--open"}`}>
@@ -339,8 +394,13 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
   const detail = selectedAppointment && (() => {
     const appointment = selectedAppointment;
     const upcoming = categorizedAppointments.upcoming.some((candidate) => candidate.id === appointment.id);
-    const held = upcoming && isAwaitingPractice(appointment);
+    const request = isAwaitingPractice(appointment);
+    const held = upcoming && request;
+    const happening = upcoming && !request && isAppointmentHappeningNow(appointment, undefined, visitOf);
+    const confirmed = upcoming && !held && appointment.status !== "waitlist";
     const address = getLocationAddress(appointment);
+    const place = getLocationName(appointment);
+    const checkingLocation = pendingLocationIds.has(appointmentLocationId(appointment) ?? "");
     const booked = appointmentShortDate(appointment.created);
     const practitionerName = getPractitionerName(appointment);
     const { organization } = practiceOf(appointment);
@@ -353,14 +413,16 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
         <div
           className={`ahr-appt-status ${held ? "ahr-appt-status--held" : upcoming ? "" : "ahr-appt-status--past"}`}
         >
-          <span>{upcoming
+          <span>{visitLine(appointment) ?? (upcoming
             ? held
               ? AWAITING_PRACTICE_SENTENCE
               : appointment.status === "booked"
                 ? "Booking confirmed"
                 // The shared words for a status, never the code; an unmapped one says nothing specific.
                 : statusLabel(appointment.status) ?? "Upcoming appointment"
-            : pastAppointmentBand(appointment.status)}</span>
+            : request
+              ? "The requested time has passed without the practice confirming it."
+              : pastAppointmentBand(appointment.status))}</span>
           <DialogClose className="ahr-appt-close focus-visible:outline-2 focus-visible:outline-offset-2" aria-label="Close appointment details">
             <X aria-hidden="true" />
           </DialogClose>
@@ -369,14 +431,16 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
           <div className="ahr-appt-head-d">
             <b className={upcoming ? "" : "ahr-appt-head-past"}>{appointmentDetailDate(appointment.start)}</b>
             {upcoming && (
-              <span className={`ahr-appt-rel ${isAppointmentHappeningNow(appointment) ? "ahr-appt-rel--now" : ""}`}>
-                {isAppointmentHappeningNow(appointment) ? "Happening now" : appointmentRelativeDay(appointment.start)}
+              <span className={`ahr-appt-rel ${happening ? "ahr-appt-rel--now" : ""}`}>
+                {happening ? "Happening now" : appointmentRelativeDay(appointment.start)}
               </span>
             )}
           </div>
           <div className="ahr-appt-head-t">
             <Clock4 className="ahr-appt-glyph" aria-hidden="true" />
-            {appointmentDetailTime(appointment.start, zoneLabelFor(appointment))}
+            {viewerIsPatient
+              ? timeOf(appointment.start)
+              : appointmentDetailTime(appointment.start, zoneLabelFor(appointment))}
           </div>
         </div>
         <div className="ahr-appt-body">
@@ -399,14 +463,17 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
               <span className="ahr-appt-flab">Location</span>
               <span className="ahr-appt-val">
                 <LocationGlyph appointment={appointment} />
-                <span>{getLocationName(appointment)}</span>
+                <span>{place || address || (checkingLocation ? APPOINTMENT_LOCATION_CHECKING : APPOINTMENT_LOCATION_NOT_LISTED)}</span>
               </span>
-              {address && <span className="ahr-appt-addr">{address}</span>}
+              {place && address && place !== address && <span className="ahr-appt-addr">{address}</span>}
+              {!place && !address && viewerIsPatient && confirmed && !checkingLocation && (
+                <span className="ahr-appt-addr">Ask the practice where to go.</span>
+              )}
             </div>
             {/* `created`, never the visit's own date; omitted when the booking carries none. */}
             {booked && (
               <div className="ahr-appt-fld">
-                <span className="ahr-appt-flab">Booked on</span>
+                <span className="ahr-appt-flab">{request ? "Requested on" : "Booked on"}</span>
                 <span className="ahr-appt-val">{booked}</span>
               </div>
             )}
@@ -419,7 +486,8 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
               <span className="ahr-appt-val">{getAppointmentType(appointment)}</span>
             </div>
           )}
-          {upcoming && (
+          {/* How to join waits until the practice has agreed to the visit. */}
+          {(viewerIsPatient ? confirmed : upcoming && !held) && (
             <VideoVisitJoinNotice
               isVideoVisit={isVideoVisit(appointment)}
               start={appointment.start as string | undefined}
@@ -445,7 +513,9 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
           {upcoming && (
             <div className="ahr-appt-acts">
               <PatientAppointmentActions
+                key={`${appointment.id}|${canCancel}`}
                 appointment={appointment}
+                canCancel={canCancel}
                 locations={sites}
                 onClose={() => setSelectedId(undefined)}
                 canceller={viewerIsPatient ? "patient" : "practice"}
@@ -463,9 +533,10 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
         {/* The same component the calendar mounts, shown where the clinician looks. */}
         {!viewerIsPatient && appointmentPatientId(appointment) && (
           <div className="ahr-appt-extra">
-            <h3 className="ahr-appt-extra-title">Authorization to Treat</h3>
+            <h3 className="ahr-appt-extra-title">{orgAgreementName(RECORDS_INSTRUMENT)}</h3>
             <RecordAuthorizationDialog
               patientId={appointmentPatientId(appointment) as string}
+              instrument={RECORDS_INSTRUMENT}
             />
           </div>
         )}
@@ -514,12 +585,14 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
         />
       ) : (
         <>
-        {/* Visits only at other practices: booking here keeps its own door, which a visit elsewhere never closes. */}
-        {viewerIsPatient && offersBooking && wpOrganization?.current?.id && !categorizedAppointments.upcoming.some((appointment) =>
-          appointmentIsAtPractice(appointment, wpOrganization.current!.id!, practitionersList ?? [], locationsList ?? [])) && (
+        {/* Visits only at other practices: booking here keeps its own door, which a visit elsewhere never closes.
+            "Nothing booked" is said only when every upcoming visit is known to be elsewhere; an unknown practice may be this one. */}
+        {viewerIsPatient && offersBooking && bookHere !== "booked" && (
           <EmptyState
             className="ak-card"
-            title={`Nothing booked at ${wpOrganization.current.name?.trim() || "this practice"}`}
+            title={bookHere === "none"
+              ? `Nothing booked at ${wpOrganization?.current?.name?.trim() || "this practice"}`
+              : `Book a visit at ${wpOrganization?.current?.name?.trim() || "this practice"}`}
             data-testid="patient-appointments-book-here"
             action={<Button onClick={openBooking} className="btn btn-blue">Book a visit</Button>}
           />
@@ -569,7 +642,14 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
             empty states keep their own. */}
       </div>
 
-      {error ? (
+      {visitAccess === 'denied' ? (
+        <p role="status">You don't have access to these appointments.</p>
+      ) : visitAccess === 'unavailable' ? (
+        <div className="ak-notice ak-notice--error grid justify-items-start gap-2" role="alert">
+          <p>We could not check your access to appointments.</p>
+          <Button className="btn btn-blue" onClick={() => void refetchGrant()}>Check appointment access</Button>
+        </div>
+      ) : canRead && error ? (
         <div className="ak-notice ak-notice--error grid justify-items-start gap-2" role="alert" data-testid="patient-appointments-failed">
           <p><b>Could not load appointments</b></p>
           <p>We could not load the appointments. Try again.</p>
@@ -577,7 +657,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
             Try again
           </Button>
         </div>
-      ) : loading || !answered ? (
+      ) : !canRead || !answered || (loading && !showingConfirmedCancellation) ? (
         <div data-testid="patient-appointments-loading" aria-busy="true">
           {["Upcoming appointments", "Past and cancelled appointments"].map((title) => (
             <div key={title}>

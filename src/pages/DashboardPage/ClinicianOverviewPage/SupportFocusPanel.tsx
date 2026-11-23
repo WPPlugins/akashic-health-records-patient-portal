@@ -4,7 +4,7 @@ import { MapPin } from 'lucide-react';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
 import { usePatientSnapshot } from '../../../hooks/usePatientSnapshot';
 import { SnapshotChart } from '../../../components/PatientSnapshot/SnapshotChart';
-import { availableActions, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
+import { availableActions, encounterHasRoom, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
 import { useEncounterActions } from './useEncounterActions';
 import { VitalsForm } from './VitalsForm';
 import { RoomPickerDialog } from './RoomPickerDialog';
@@ -34,7 +34,8 @@ export const SupportFocusPanel: React.FC<Props> = ({ item, patient: supplied, on
       case 'room': setRoomPickerOpen(true); return;
       case 'mark-ready': return actions.markReady(item);
       case 'open-chart':
-      case 'preview': return actions.openChart(item);
+      case 'preview': return actions.openPatientChart(item);
+      case 'view-encounter': return actions.openPatientChart(item, item.encounter?.id);
     }
   };
 
@@ -67,7 +68,7 @@ export const SupportFocusPanel: React.FC<Props> = ({ item, patient: supplied, on
 
       {/* action bar */}
       <div className="flex gap-2.5 flex-wrap p-4 bg-sunken border-b border-line">
-        {availableActions(item.status, 'support', Boolean(item.room), roomsInUse).map((a) => (
+        {availableActions(item.status, 'support', encounterHasRoom(item.encounter), roomsInUse).map((a) => (
           <button key={a.kind} type="button" disabled={busy} onClick={() => run(a)} className={`${BTN_CLASS[a.variant]} ${busy ? 'opacity-60 cursor-wait' : ''}`}>
             {a.label}
           </button>
@@ -76,11 +77,6 @@ export const SupportFocusPanel: React.FC<Props> = ({ item, patient: supplied, on
 
       {/* body — read-only prep, not a documentation workspace */}
       <div className="p-5 space-y-4">
-        <div>
-          <h3 className="text-xs font-bold uppercase tracking-wide text-faint mb-2">Prep</h3>
-          {/* 🏷️ Card 644 — level 4: the "Prep" heading above is an h3. */}
-          <SnapshotChart results={results} emptyLabel="currently" collapseEmptySections headingLevel={4} staffReader />
-        </div>
         <div>
           <h3 className="text-xs font-bold uppercase tracking-wide text-faint mb-2">Vitals</h3>
           {patient ? (
@@ -97,6 +93,10 @@ export const SupportFocusPanel: React.FC<Props> = ({ item, patient: supplied, on
               Vitals open once this patient's record has loaded.
             </div>
           )}
+        </div>
+        <div className="ak-clinday__prep-history">
+          <h3 className="text-xs font-bold uppercase tracking-wide text-faint mb-2">Prep</h3>
+          <SnapshotChart results={results} emptyLabel="currently" collapseEmptySections headingLevel={4} staffReader />
         </div>
       </div>
 

@@ -7,9 +7,11 @@ import {
   useFhirFamilyMemberHistories,
   useFhirClinicalLists,
   useFhirCoverages,
+  useFhirMedicationRequests,
   useFhirMedicationStatements,
   useFhirRelatedPersons,
 } from "../../../hooks";
+import { useMyProxies } from "../../../hooks/useMyProxies";
 import {
   buildPatientSystemTasks,
   summarizePatientSystemTasks,
@@ -36,7 +38,7 @@ import {
 const PRACTICE_SCOPED_SETUP_STEPS = new Set(["system-related-persons", "system-insurance", "system-first-appointment"]);
 
 export const usePatientSetupSummary = (): PatientSystemTaskSummary | undefined => {
-  const { currentUser } = useAuthServiceContext();
+  const { currentUser, actingAs } = useAuthServiceContext();
   const { patientState } = usePatientServiceContext();
 
   /**
@@ -54,19 +56,26 @@ export const usePatientSetupSummary = (): PatientSystemTaskSummary | undefined =
   // Caregivers and insurance are still read through a practice, so the org-less portal leaves those
   // two steps to the practice portals rather than waiting on reads it cannot make.
   const orgless = isOrglessPatientsHost();
-  const { relatedPersonsList, relatedPersonsBundle } = useFhirRelatedPersons({ autoLoad: !orgless });
-  const { medicationStatementsList, medicationStatementsBundle } = useFhirMedicationStatements();
-  const { allergyIntolerancesList, allergyIntolerancesBundle } = useFhirAllergyIntolerances();
-  const { coverageList, coveragesBundle } = useFhirCoverages({ autoLoad: !orgless });
+  const canReadSetup = !actingAs && currentUser?.fhir?.resourceType === "Patient"
+    && Boolean(patientState?.id) && currentUser.fhir.id === patientState?.id;
+  const readsPracticeSteps = canReadSetup && !orgless;
+  const relatedPersons = useFhirRelatedPersons({ autoLoad: readsPracticeSteps, refreshOnEntry: readsPracticeSteps });
+  const { proxies, listAnswered, latestUnconfirmed } = useMyProxies();
+  const linkedFamilyAnswered = listAnswered && !latestUnconfirmed;
+  const hasLinkedFamilyAccounts = linkedFamilyAnswered && proxies.length > 0;
+  const prescriptions = useFhirMedicationRequests({ autoLoad: canReadSetup });
+  const { medicationStatementsList, medicationStatementsBundle } = useFhirMedicationStatements({ autoLoad: canReadSetup });
+  const { allergyIntolerancesList, allergyIntolerancesBundle } = useFhirAllergyIntolerances({ autoLoad: canReadSetup });
+  const { coverageList, coveragesBundle } = useFhirCoverages({ autoLoad: readsPracticeSteps });
   const {
     clinicalListsBundle,
     hasConfirmedNoCurrentMedications,
     hasConfirmedNoKnownAllergies,
     hasConfirmedNoKnownFamilyHistory,
     hasConfirmedNoRelatedPersons,
-  } = useFhirClinicalLists();
-  const { familyMemberHistoriesList, familyMemberHistoriesBundle } = useFhirFamilyMemberHistories();
-  const { appointmentsList, appointmentsBundle } = useFhirAppointments({ autoLoad: !orgless });
+  } = useFhirClinicalLists({ autoLoad: canReadSetup });
+  const { familyMemberHistoriesList, familyMemberHistoriesBundle } = useFhirFamilyMemberHistories({ autoLoad: canReadSetup });
+  const appointments = useFhirAppointments({ autoLoad: readsPracticeSteps, refreshOnEntry: readsPracticeSteps });
 
   /**
  * HAVE THE READS ANSWERED YET? - and until they have, there is NO summary to offer.
@@ -80,19 +89,25 @@ export const usePatientSetupSummary = (): PatientSystemTaskSummary | undefined =
  * Not keyed on `loading`: that starts false and only rises after the first paint, so it says
  * "idle" during the exact window this guard exists for. A delivered bundle is the fact.
  */
+  const practiceReadsAnswered = coveragesBundle
+    && relatedPersons.relatedPersonsBundle && !relatedPersons.loading && !relatedPersons.error
+    && appointments.appointmentsBundle && !appointments.loading && !appointments.error && !appointments.refreshFailed;
+  const prescriptionsAnswered = prescriptions.medicationRequestsBundle && prescriptions.freshness === "fresh"
+    && !prescriptions.loading && !prescriptions.error && !prescriptions.refused;
   const readsAnswered = Boolean(
-    (orgless || relatedPersonsBundle) && medicationStatementsBundle && allergyIntolerancesBundle && clinicalListsBundle
-      && (orgless || coveragesBundle) && familyMemberHistoriesBundle && (orgless || appointmentsBundle),
+    (orgless || practiceReadsAnswered) && prescriptionsAnswered && medicationStatementsBundle
+      && allergyIntolerancesBundle && clinicalListsBundle && familyMemberHistoriesBundle,
   );
 
   return useMemo(() => {
-    if (!readsAnswered) return undefined;
-    const patient = patientState ?? (currentUser?.fhir?.resourceType === "Patient" ? currentUser.fhir : undefined);
+    if (!canReadSetup || !readsAnswered) return undefined;
     // Reads the tasks the system ALREADY computes and summarises them with the module's own
     // function. Deriving a second count here is the defect this app has shipped four times.
     const tasks = buildPatientSystemTasks({
-        patient,
-        relatedPersons: relatedPersonsList ?? [],
+        patient: patientState ?? undefined,
+        relatedPersons: relatedPersons.relatedPersonsList ?? [],
+        hasLinkedFamilyAccounts,
+        medicationRequests: prescriptions.medicationRequestsList ?? [],
         medicationStatements: medicationStatementsList ?? [],
         allergyIntolerances: allergyIntolerancesList ?? [],
         coverages: coverageList ?? [],
@@ -101,17 +116,22 @@ export const usePatientSetupSummary = (): PatientSystemTaskSummary | undefined =
         familyMemberHistories: familyMemberHistoriesList ?? [],
         hasConfirmedNoKnownFamilyHistory,
         hasConfirmedNoRelatedPersons,
-        appointments: appointmentsList ?? [],
+        appointments: appointments.appointmentsList ?? [],
       });
+    // An inbound caregiver can finish the step even while the outbound list is still loading.
+    if (!orgless && !linkedFamilyAnswered && tasks.some((task) => task.id === "system-related-persons" && !task.completed)) return undefined;
     return summarizePatientSystemTasks(
       orgless ? tasks.filter((task) => !PRACTICE_SCOPED_SETUP_STEPS.has(task.id)) : tasks,
     );
   }, [
     orgless,
+    canReadSetup,
     readsAnswered,
     patientState,
-    currentUser,
-    relatedPersonsList,
+    relatedPersons.relatedPersonsList,
+    linkedFamilyAnswered,
+    hasLinkedFamilyAccounts,
+    prescriptions.medicationRequestsList,
     medicationStatementsList,
     allergyIntolerancesList,
     coverageList,
@@ -120,6 +140,6 @@ export const usePatientSetupSummary = (): PatientSystemTaskSummary | undefined =
     familyMemberHistoriesList,
     hasConfirmedNoKnownFamilyHistory,
     hasConfirmedNoRelatedPersons,
-    appointmentsList,
+    appointments.appointmentsList,
   ]);
 };

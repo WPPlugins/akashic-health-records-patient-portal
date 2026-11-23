@@ -3,12 +3,14 @@ import type {
   Appointment,
   Coverage,
   FamilyMemberHistory,
+  MedicationRequest,
   MedicationStatement,
   Patient,
   RelatedPerson,
 } from "fhir/r4";
 import { getAllCommPreferences } from "../config/communicationPreferences";
 import { isSelfPayCoverage } from "./coverageKind";
+import { requestMeaning } from "./medicationMeaning";
 
 // Sending a request finishes the patient's step; confirming its time is the practice's next action.
 const FIRST_APPOINTMENT_STATUSES = new Set<string>(["proposed", "pending", "waitlist", "booked", "arrived", "checked-in", "fulfilled"]);
@@ -44,6 +46,8 @@ export type PatientSystemTaskSummary = {
 type BuildPatientSystemTasksInput = {
   patient?: Patient;
   relatedPersons: RelatedPerson[];
+  hasLinkedFamilyAccounts?: boolean;
+  medicationRequests?: MedicationRequest[];
   medicationStatements: MedicationStatement[];
   allergyIntolerances: AllergyIntolerance[];
   coverages: Coverage[];
@@ -58,6 +62,8 @@ type BuildPatientSystemTasksInput = {
 export const buildPatientSystemTasks = ({
   patient,
   relatedPersons,
+  hasLinkedFamilyAccounts = false,
+  medicationRequests = [],
   medicationStatements,
   allergyIntolerances,
   coverages,
@@ -101,12 +107,16 @@ export const buildPatientSystemTasks = ({
   const hasRelatedPersons = relatedPersons.some(
     (relatedPerson) => relatedPerson.active !== false,
   );
-  const relatedPersonsCompleted = hasRelatedPersons || hasConfirmedNoRelatedPersons;
+  const relatedPersonsCompleted = hasRelatedPersons || hasLinkedFamilyAccounts || hasConfirmedNoRelatedPersons;
+  const hasActivePrescription = medicationRequests.some((prescription) => {
+    const { group } = requestMeaning(prescription);
+    return group === "current" || group === "elsewhere";
+  });
   const hasMedicationHistory = medicationStatements.some(
     (medicationStatement) => medicationStatement.status !== "entered-in-error",
   );
   const medicationsCompleted =
-    hasMedicationHistory || hasConfirmedNoCurrentMedications;
+    hasMedicationHistory || hasActivePrescription || hasConfirmedNoCurrentMedications;
   const hasAllergyHistory = allergyIntolerances.some(
     (allergyIntolerance) =>
       allergyIntolerance.verificationStatus?.coding?.[0]?.code !== "entered-in-error",

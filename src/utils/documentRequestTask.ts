@@ -221,6 +221,12 @@ const refusalBody = (error: unknown): { code?: unknown; documentState?: unknown 
 /** A refusal that says a file is already saved for this request, though the request was not closed. */
 export const refusalSavedAnswer = (error: unknown): boolean => refusalBody(error)?.documentState === 'saved';
 
+export const refusalRetiredUpload = (error: unknown, key: string | undefined): boolean => {
+    const response = error as { status?: unknown; body?: { code?: unknown; uploadKey?: unknown } } | undefined;
+    return Boolean(key && response?.status === 409
+        && response.body?.code === 'ANSWER_UPLOAD_RETIRED' && response.body.uploadKey === key);
+};
+
 /**
  * A refusal the server gave before any file was sent for this request, so a send this tab made is known not to have
  * landed. A refusal that says a file is saved, or a lost or failed answer, proves nothing of the kind.
@@ -257,6 +263,10 @@ export const settledRequestOf = (body: unknown, task: Task): Task | undefined =>
 // for which patient and request; it holds no clinical content.
 export type PendingAnswer = 'saved' | 'unknown';
 export interface AnswerScope { key: string; taskId: string }
+export interface PendingRequestedUpload {
+    attachment: Pick<Attachment, 'url' | 'title' | 'contentType' | 'size' | 'creation'>;
+    openedVersion?: string;
+}
 const PENDING_PREFIX = 'ahr-request-answer:';
 
 const patientIdOf = (task: Task): string | undefined => {
@@ -271,16 +281,44 @@ export const answerScopeFor = (task: Task, viewer: string | null | undefined): A
     return { key: `${PENDING_PREFIX}v2|${viewer}|${patientId}|${task.id}`, taskId: task.id };
 };
 
-/** The kept send as stored: its state and the send that kept it, so one send never clears another. */
-export const pendingAnswerMark = (scope: AnswerScope | undefined): string | undefined => {
+type StoredAnswerHold = { mark: string; upload?: PendingRequestedUpload; legacy?: true };
+const VALID_MARK = /^(unknown|saved):[a-z0-9]+$/i;
+
+function readPendingHold(scope: AnswerScope | undefined): StoredAnswerHold | undefined {
     if (!scope) return undefined;
+    let found = false;
     try {
         // The key the request alone once named is never adopted: whose send it was is unknown.
         stackSessionStorage.removeItem(PENDING_PREFIX + scope.taskId);
-        return stackSessionStorage.getItem(scope.key) ?? undefined;
+        const stored = stackSessionStorage.getItem(scope.key);
+        if (stored === null) return undefined;
+        found = true;
+        if (VALID_MARK.test(stored)) {
+            const priorUpload = stackSessionStorage.getItem(scope.key + ':upload');
+            if (priorUpload === null) return { mark: stored, legacy: true };
+            try {
+                const { send, attachment, openedVersion } = JSON.parse(priorUpload) as PendingRequestedUpload & { send?: unknown };
+                if (send === stored.split(':')[1] && typeof attachment?.url === 'string') {
+                    return { mark: stored, upload: { attachment, openedVersion } };
+                }
+            } catch { /* An unreadable upload still keeps the mark. */ }
+            return { mark: stored };
+        }
+        const { mark, upload } = JSON.parse(stored) as StoredAnswerHold;
+        if (typeof mark === 'string' && VALID_MARK.test(mark)) {
+            return { mark, ...(typeof upload?.attachment?.url === 'string' ? { upload } : {}) };
+        }
     } catch {
-        return undefined;
+        // An unreadable hold cannot be called a legacy send.
     }
+    return found ? { mark: 'unknown:unclassified' } : undefined;
+}
+
+export const pendingAnswerMark = (scope: AnswerScope | undefined): string | undefined => readPendingHold(scope)?.mark;
+
+export const pendingLegacyAnswer = (scope: AnswerScope | undefined, mark: string | undefined): boolean => {
+    const stored = readPendingHold(scope);
+    return stored?.mark === mark && stored?.legacy === true;
 };
 
 export const pendingAnswerFor = (scope: AnswerScope | undefined): PendingAnswer | undefined => {
@@ -291,10 +329,20 @@ export const pendingAnswerFor = (scope: AnswerScope | undefined): PendingAnswer 
 /** A new mark for one send. */
 export const newSendMark = (): string => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 
-export const keepPendingAnswer = (scope: AnswerScope | undefined, state: PendingAnswer, send: string): void => {
+export const keepPendingAnswer = (scope: AnswerScope | undefined, state: PendingAnswer, send: string, upload?: PendingRequestedUpload): void => {
     if (!scope) return;
-    try { stackSessionStorage.setItem(scope.key, state + ':' + send); } catch { /* the server still refuses a second answer */ }
+    try {
+        stackSessionStorage.setItem(scope.key, JSON.stringify({ mark: state + ':' + send, upload }));
+        stackSessionStorage.removeItem(scope.key + ':upload');
+    } catch { /* the server still refuses a second answer */ }
 };
+
+export const pendingAnswerUpload = (scope: AnswerScope | undefined, mark: string | undefined): PendingRequestedUpload | undefined => {
+    const stored = readPendingHold(scope);
+    return stored?.mark === mark ? stored?.upload : undefined;
+};
+
+export const isTransientRequestedUpload = (key: string | undefined): boolean => key?.startsWith('uploads-transient/') ?? false;
 
 /**
  * Marks this send's kept hold saved, only while the hold is still this send's own unanswered one: a newer send's hold
@@ -303,7 +351,13 @@ export const keepPendingAnswer = (scope: AnswerScope | undefined, state: Pending
 export const promotePendingAnswer = (scope: AnswerScope | undefined, send: string): void => {
     if (!scope) return;
     try {
-        if (stackSessionStorage.getItem(scope.key) === 'unknown:' + send) stackSessionStorage.setItem(scope.key, 'saved:' + send);
+        const stored = readPendingHold(scope);
+        if (stored?.mark !== 'unknown:' + send) return;
+        if (stored.legacy) {
+            stackSessionStorage.setItem(scope.key, 'saved:' + send);
+        } else {
+            keepPendingAnswer(scope, 'saved', send, stored.upload);
+        }
     } catch { /* the server still refuses a second answer */ }
 };
 
@@ -311,6 +365,9 @@ export const promotePendingAnswer = (scope: AnswerScope | undefined, send: strin
 export const forgetPendingAnswer = (scope: AnswerScope | undefined, mark: string | undefined): void => {
     if (!scope || mark === undefined) return;
     try {
-        if (stackSessionStorage.getItem(scope.key) === mark) stackSessionStorage.removeItem(scope.key);
+        if (readPendingHold(scope)?.mark === mark) {
+            stackSessionStorage.removeItem(scope.key);
+            stackSessionStorage.removeItem(scope.key + ':upload');
+        }
     } catch { /* nothing was kept */ }
 };
